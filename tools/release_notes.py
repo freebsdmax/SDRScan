@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Builds the Markdown body for a GitHub Release.
+
+Structure:
+  * title and one-line intro
+  * "Що нового" — from docs/releases/v<version>.md (curated), or commits since
+    the previous tag as a fallback
+  * download table for every staged asset (size + direct link)
+  * short installation cheat-sheet
+  * SHA-256 checksums of all assets
+  * documentation / full changelog links
+
+Usage:
+  python tools/release_notes.py --version 0.1.0 --tag v0.1.0 \
+      --assets-dir release --output release_body.md
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import quote
+
+ROOT = Path(__file__).resolve().parent.parent
+REPO = "freebsdmax/SDRScan"
+
+ASSETS = [
+    ("SDRScan-Server-Setup.exe", "Сервер · Windows 10/11 x64 (інсталятор)"),
+    ("SDRScan-Client-Setup.exe", "Клієнт · Windows 10/11 x64 (інсталятор)"),
+    ("sdrscan-server-linux.tar.gz", "Сервер · Linux (tar.gz, Python + rtl_tcp)"),
+    ("sdrscan-client-linux.tar.gz", "Клієнт · Linux (GTK4 + GStreamer)"),
+    ("SdrScan-Server.apk", "Сервер · Android 8+ (APK, донгл через OTG)"),
+    ("SdrScan-Client.apk", "Клієнт · Android 8+ (APK)"),
+    ("Інструкція_з_налаштування.pdf", "Інструкція з налаштування (PDF)"),
+    ("Опис_програми.pdf", "Опис програми (PDF)"),
+    ("SDRScan-Довідка.chm", "Довідка HTML Help (CHM, Windows)"),
+]
+EXTRA_ASSETS = [
+    ("SDRScan-{version}-distrib.zip", "Повний дистрибутив одним архівом (усі платформи + документація)"),
+]
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def human_size(size: int) -> str:
+    if size >= 1024 * 1024:
+        return f"{size / (1024 * 1024):.1f} МБ"
+    return f"{max(1, round(size / 1024))} КБ"
+
+
+def run_git(*args: str) -> str:
+    try:
+        proc = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=30)
+        return proc.stdout.strip() if proc.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def curated_notes(version: str) -> str | None:
+    for name in (f"v{version}.md", f"{version}.md"):
+        path = ROOT / "docs" / "releases" / name
+        if path.exists():
+            text = path.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+    return None
+
+
+def auto_notes(tag: str) -> str:
+    previous = run_git("describe", "--tags", "--abbrev=0", f"{tag}^")
+    if previous:
+        log = run_git("log", "--no-merges", "--pretty=- %s", f"{previous}..HEAD")
+    else:
+        log = run_git("log", "--no-merges", "--pretty=- %s", "-n", "40")
+    if not log:
+        return "Технічне оновлення."
+    return log
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--tag")
+    parser.add_argument("--assets-dir", required=True)
+    parser.add_argument("--output", required=True)
+    args = parser.parse_args()
+
+    version = args.version.lstrip("vV")
+    tag = args.tag or f"v{version}"
+    assets_dir = Path(args.assets_dir)
+    notes = curated_notes(version) or auto_notes(tag)
+
+    lines: list[str] = []
+    lines.append(f"# SDR Scan {version}")
+    lines.append("")
+    lines.append("Система автоматичного сканування радіоефіру на RTL-SDR: сервер із донглом "
+                 "шукає, демодулює й записує сигнали, а нативні клієнти для Windows, Linux і "
+                 "Android слухають ефір, керують сервером і зберігають записи.")
+    lines.append("")
+    lines.append("## Що нового")
+    lines.append("")
+    lines.append(notes)
+    lines.append("")
+
+    # ------------------------------------------------------------- downloads
+    lines.append("## Завантаження")
+    lines.append("")
+    lines.append("| Файл | Призначення | Розмір |")
+    lines.append("|---|---|---:|")
+    present: list[Path] = []
+    planned = [(name, label) for name, label in ASSETS]
+    planned += [(name.format(version=version), label) for name, label in EXTRA_ASSETS]
+    for name, label in planned:
+        path = assets_dir / name
+        if not path.exists():
+            continue
+        present.append(path)
+        url = f"https://github.com/{REPO}/releases/download/{tag}/{quote(name)}"
+        lines.append(f"| [{name}]({url}) | {label} | {human_size(path.stat().st_size)} |")
+    for path in sorted(p for p in assets_dir.iterdir() if p.is_file()):
+        if path in present or path.name.startswith("SHA256"):
+            continue
+        url = f"https://github.com/{REPO}/releases/download/{tag}/{quote(path.name)}"
+        lines.append(f"| [{path.name}]({url}) | — | {human_size(path.stat().st_size)} |")
+    lines.append("")
+
+    # ------------------------------------------------------------- install
+    lines.append("## Як встановити (коротко)")
+    lines.append("")
+    lines.append("- **Сервер · Windows:** запустіть `SDRScan-Server-Setup.exe` → один раз "
+                 "задайте драйвер WinUSB через Zadig (Пуск → SDR Scan Server → Zadig, "
+                 "`Bulk-In, Interface 0` → WinUSB) → у вікні сервера зніміть «Режим емулятора», "
+                 "увімкніть «Запускати rtl_tcp автоматично», «Зберегти налаштування», "
+                 "вкладка «Сервер» → «Запустити».")
+    lines.append("- **Сервер · Linux:** `tar xzf sdrscan-server-linux.tar.gz && "
+                 "cd sdrscan-server-linux/linux && ./install.sh`, потім "
+                 "`rtl_tcp -a 127.0.0.1 -p 1234 &` і `./run-rtl.sh` "
+                 "(потрібні `python3-venv` і пакет `rtl-sdr`).")
+    lines.append("- **Сервер · Android:** встановіть `SdrScan-Server.apk`, підключіть донгл "
+                 "через OTG → вкладка «USB / RTL-SDR» → режим **B** → «Запустити USB» → "
+                 "вкладка «Сервер» → «Запустити». Для автозапуску після перезавантаження "
+                 "увімкніть «Автозапуск при старті системи» та «Автопідтвердження USB».")
+    lines.append("- **Клієнти:** встановіть `SDRScan-Client-Setup.exe` (Windows), "
+                 "`sdrscan-client-linux.tar.gz` (`./install.sh && ./run.sh`) або "
+                 "`SdrScan-Client.apk` (Android). У клієнті введіть **IP-адресу сервера** і "
+                 "**порт 47391** окремими полями (без `http://`) і натисніть «Підключитись» / «On».")
+    lines.append("")
+    lines.append("> Інсталятори Windows і Zadig не підписані сертифікатом, тому SmartScreen "
+                 "може попередити: **«Додаткові відомості» → «Все одно запустити»**. "
+                 "APK підписані release-ключем SDR Scan; якщо на телефоні стояла старіша "
+                 "debug-збірка, один раз видаліть її перед встановленням.")
+    lines.append("")
+
+    # ------------------------------------------------------------- checksums
+    if present:
+        lines.append("## Контрольні суми SHA-256")
+        lines.append("")
+        lines.append("```")
+        for path in present:
+            lines.append(f"{sha256(path)}  {path.name}")
+        lines.append("```")
+        lines.append("")
+        lines.append("Повний перелік файлів дистрибутива — у `SHA256-distrib.txt` / "
+                     "`SHA256.txt` усередині архіву.")
+        lines.append("")
+
+    # ------------------------------------------------------------- docs
+    lines.append("## Документація та посилання")
+    lines.append("")
+    lines.append(f"- Репозиторій: https://github.com/{REPO}")
+    lines.append(f"- Інструкція з налаштування та опис програми — у файлах "
+                 f"`Інструкція_з_налаштування.pdf`, `Опис_програми.pdf`, `SDRScan-Довідка.chm` "
+                 f"цього релізу, а також у `docs/` репозиторію.")
+    previous = run_git("describe", "--tags", "--abbrev=0", f"{tag}^") if tag else ""
+    if previous:
+        lines.append(f"- Повний список змін: https://github.com/{REPO}/compare/{previous}...{tag}")
+    lines.append(f"- Перевірка оновлень у застосунках: кнопка «⟳ Оновлення» (перевіряє "
+                 f"`releases/latest`).")
+    lines.append("")
+
+    output = Path(args.output)
+    output.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"release notes written to {output} ({len(present)} assets listed)")
+
+
+if __name__ == "__main__":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+    main()

@@ -21,7 +21,7 @@ data class UpdateInfo(
  * page (or the APK asset) in the browser.
  */
 object Updater {
-    private const val REPO = "freebsdmax/sdrscan"
+    private const val REPO = "freebsdmax/SDRScan"
     private const val ASSET = "SdrScan-Client.apk"
 
     fun currentVersion(context: Context): String = try {

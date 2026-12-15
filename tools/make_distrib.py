@@ -166,7 +166,7 @@ SDR Scan — система автоматичного сканування ра
 Оновлення
 ---------
   У застосунках є кнопка «⟳ Оновлення» (перевірка нових релізів на GitHub).
-  Нові версії публікуються на https://github.com/freebsdmax/sdrscan/releases
+  Нові версії публікуються на https://github.com/freebsdmax/SDRScan/releases
 
 Важливо
 -------

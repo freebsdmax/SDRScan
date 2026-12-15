@@ -24,7 +24,7 @@ public sealed class UpdateInfo
 /// </summary>
 public static class UpdateChecker
 {
-    public const string Repo = "freebsdmax/sdrscan";
+    public const string Repo = "freebsdmax/SDRScan";
 
     private static readonly HttpClient Http = CreateClient();
 
