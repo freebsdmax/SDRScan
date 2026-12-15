@@ -26,6 +26,8 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parent.parent
 REPO = "freebsdmax/SDRScan"
 
+# Release asset names must be ASCII: GitHub replaces non-ASCII characters in
+# uploaded asset names with underscores, which breaks the download links.
 ASSETS = [
     ("SDRScan-Server-Setup.exe", "Сервер · Windows 10/11 x64 (інсталятор)"),
     ("SDRScan-Client-Setup.exe", "Клієнт · Windows 10/11 x64 (інсталятор)"),
@@ -33,9 +35,10 @@ ASSETS = [
     ("sdrscan-client-linux.tar.gz", "Клієнт · Linux (GTK4 + GStreamer)"),
     ("SdrScan-Server.apk", "Сервер · Android 8+ (APK, донгл через OTG)"),
     ("SdrScan-Client.apk", "Клієнт · Android 8+ (APK)"),
-    ("Інструкція_з_налаштування.pdf", "Інструкція з налаштування (PDF)"),
-    ("Опис_програми.pdf", "Опис програми (PDF)"),
-    ("SDRScan-Довідка.chm", "Довідка HTML Help (CHM, Windows)"),
+    ("SDRScan-Setup-Guide.pdf", "Інструкція з налаштування (PDF, українською)"),
+    ("SDRScan-Program-Description.pdf", "Опис програми (PDF, українською)"),
+    ("SDRScan-Help.chm", "Довідка HTML Help (CHM, Windows, українською)"),
+    ("SHA256-distrib.txt", "Контрольні суми SHA-256 файлів дистрибутива"),
 ]
 EXTRA_ASSETS = [
     ("SDRScan-{version}-distrib.zip", "Повний дистрибутив одним архівом (усі платформи + документація)"),
@@ -177,9 +180,10 @@ def main() -> None:
     lines.append("## Документація та посилання")
     lines.append("")
     lines.append(f"- Репозиторій: https://github.com/{REPO}")
-    lines.append(f"- Інструкція з налаштування та опис програми — у файлах "
-                 f"`Інструкція_з_налаштування.pdf`, `Опис_програми.pdf`, `SDRScan-Довідка.chm` "
-                 f"цього релізу, а також у `docs/` репозиторію.")
+    lines.append("- Інструкція з налаштування та опис програми — у файлах "
+                 "`SDRScan-Setup-Guide.pdf`, `SDRScan-Program-Description.pdf` і "
+                 "`SDRScan-Help.chm` цього релізу (усередині архіву дистрибутива вони мають "
+                 "українські назви), а також у `docs/` репозиторію.")
     previous = run_git("describe", "--tags", "--abbrev=0", f"{tag}^") if tag else ""
     if previous:
         lines.append(f"- Повний список змін: https://github.com/{REPO}/compare/{previous}...{tag}")

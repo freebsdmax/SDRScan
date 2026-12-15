@@ -282,9 +282,11 @@ jobs:
           cp "Дистрибутив/Клієнт/Linux/sdrscan-client-linux.tar.gz" release/
           cp ci-apks/SdrScan-Server.apk release/
           cp ci-apks/SdrScan-Client.apk release/
-          cp "Дистрибутив/Інструкція_з_налаштування.pdf" release/
-          cp "Дистрибутив/Опис_програми.pdf" release/
-          cp "Дистрибутив/SDRScan-Довідка.chm" release/
+          # GitHub replaces non-ASCII characters in release asset names with "_",
+          # so the documentation is uploaded under ASCII names.
+          cp "Дистрибутив/Інструкція_з_налаштування.pdf" release/SDRScan-Setup-Guide.pdf
+          cp "Дистрибутив/Опис_програми.pdf" release/SDRScan-Program-Description.pdf
+          cp "Дистрибутив/SDRScan-Довідка.chm" release/SDRScan-Help.chm
           cp "Дистрибутив/SHA256.txt" "release/SHA256-distrib.txt"
           cp "SDRScan-${VERSION}-distrib.zip" release/
           ls -l release
