@@ -116,6 +116,9 @@ push у `main`, pull request, ручний запуск і на теги `v*`.
 
 - **windows**: `dotnet publish` (self-contained single-file) → PyInstaller →
   Inno Setup → `SDRScan-Server-Setup.exe`, `SDRScan-Client-Setup.exe`; збірка PDF/CHM.
+- **linux**: `apt install python3-venv rtl-sdr` → `server/linux/install.sh` (venv +
+  залежності) → smoke-тест сервера в режимі `mock` (`/api/health`) → перевірка синтаксису
+  GTK-клієнта → пакування `sdrscan-server-linux.tar.gz` і `sdrscan-client-linux.tar.gz`.
 - **android**: `assembleRelease` для сервера й клієнта, підпис release-ключем із
   GitHub Secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`).
 - **bundle**: складає `Дистрибутив/`, рахує `SHA256.txt`, пакує zip і (для тегу `v*`)

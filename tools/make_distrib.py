@@ -295,6 +295,8 @@ def main() -> None:
     parser.add_argument("--skip-docs", action="store_true", help="use existing docs/help/out")
     parser.add_argument("--server-apk")
     parser.add_argument("--client-apk")
+    parser.add_argument("--linux-server-tar", help="use this prebuilt Linux server tarball")
+    parser.add_argument("--linux-client-tar", help="use this prebuilt Linux client tarball")
     args = parser.parse_args()
 
     if not args.skip_docs:
@@ -322,8 +324,12 @@ def main() -> None:
     # ---- server
     server = DISTRIB / "Сервер"
     copy(DIST / "windows" / "SDRScan-Server-Setup.exe", server / "Windows" / "SDRScan-Server-Setup.exe")
-    fresh_linux_server_tarball(server / "Linux" / "sdrscan-server-linux.tar.gz")
-    print(f"  Сервер/Linux/sdrscan-server-linux.tar.gz  ({(server / 'Linux' / 'sdrscan-server-linux.tar.gz').stat().st_size / 1e6:.2f} MB)")
+    linux_server_tar = server / "Linux" / "sdrscan-server-linux.tar.gz"
+    if args.linux_server_tar:
+        copy(Path(args.linux_server_tar), linux_server_tar)
+    else:
+        fresh_linux_server_tarball(linux_server_tar)
+        print(f"  Сервер/Linux/sdrscan-server-linux.tar.gz  ({linux_server_tar.stat().st_size / 1e6:.2f} MB)")
     copy(server_apk, server / "Android" / "SdrScan-Server.apk")
     write_text(server / "README.txt", SERVER_README)
     write_checksums(server)
@@ -331,8 +337,12 @@ def main() -> None:
     # ---- client
     client = DISTRIB / "Клієнт"
     copy(DIST / "windows" / "SDRScan-Client-Setup.exe", client / "Windows" / "SDRScan-Client-Setup.exe")
-    fresh_linux_client_tarball(client / "Linux" / "sdrscan-client-linux.tar.gz")
-    print(f"  Клієнт/Linux/sdrscan-client-linux.tar.gz  ({(client / 'Linux' / 'sdrscan-client-linux.tar.gz').stat().st_size / 1e6:.2f} MB)")
+    linux_client_tar = client / "Linux" / "sdrscan-client-linux.tar.gz"
+    if args.linux_client_tar:
+        copy(Path(args.linux_client_tar), linux_client_tar)
+    else:
+        fresh_linux_client_tarball(linux_client_tar)
+        print(f"  Клієнт/Linux/sdrscan-client-linux.tar.gz  ({linux_client_tar.stat().st_size / 1e6:.2f} MB)")
     copy(client_apk, client / "Android" / "SdrScan-Client.apk")
     write_text(client / "README.txt", CLIENT_README)
     write_checksums(client)
