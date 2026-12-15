@@ -85,7 +85,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -117,7 +117,13 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --console=plain
-          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/SdrScan-Server.apk"
+          APK=app/build/outputs/apk/release/app-release.apk
+          if [ ! -f "$APK" ]; then
+            echo "Signed release APK was not produced (signing secrets missing?)" >&2
+            ls -l app/build/outputs/apk/release || true
+            exit 1
+          fi
+          cp "$APK" "$RUNNER_TEMP/SdrScan-Server.apk"
 
       - name: Build client APK (release)
         working-directory: client/android
@@ -129,7 +135,13 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --console=plain
-          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/SdrScan-Client.apk"
+          APK=app/build/outputs/apk/release/app-release.apk
+          if [ ! -f "$APK" ]; then
+            echo "Signed release APK was not produced (signing secrets missing?)" >&2
+            ls -l app/build/outputs/apk/release || true
+            exit 1
+          fi
+          cp "$APK" "$RUNNER_TEMP/SdrScan-Client.apk"
 
       - name: Verify APK signatures
         run: |
