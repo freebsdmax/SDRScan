@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SDR Scan
+Comment=Remote SDR scanner client
+Exec=/opt/sdrscan/client/linux/sdrscan_gtk/run.sh
+Icon=sdrscan
+Terminal=false
+Categories=Network;AudioVideo;

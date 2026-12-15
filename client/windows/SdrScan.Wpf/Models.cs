@@ -1,0 +1,170 @@
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace SdrScan.Wpf;
+
+public static class Names
+{
+    public static string FileLabel(DateTime startedAt, long freq, string? name)
+    {
+        var stamp = startedAt.ToLocalTime().ToString("yyyy-MM-dd_HH-mm-ss");
+        var label = string.IsNullOrWhiteSpace(name) ? $"{freq / 1e6:0.0000}MHz" : Sanitize(name);
+        return $"{stamp}_{label}";
+    }
+
+    public static string Sanitize(string value)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var builder = new System.Text.StringBuilder(value.Length);
+        foreach (var ch in value.Trim())
+        {
+            builder.Append(Array.IndexOf(invalid, ch) >= 0 || ch == ' ' ? '_' : ch);
+        }
+
+        var result = builder.ToString().Trim('_', '.', '-');
+        if (result.Length > 40) result = result[..40].TrimEnd('_');
+        return string.IsNullOrWhiteSpace(result) ? "recording" : result;
+    }
+
+    public static string Display(DateTime startedAt, long freq, string? name, string mode, int durationMs)
+    {
+        var when = startedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss");
+        var label = string.IsNullOrWhiteSpace(name)
+            ? $"{freq / 1e6:0.0000} MHz"
+            : $"{name} ({freq / 1e6:0.0000} MHz)";
+        var duration = durationMs > 0 ? $"{durationMs / 1000.0:0.0}s" : "запис…";
+        return $"{when}   {label}   {mode.ToUpperInvariant()}   {duration}";
+    }
+}
+
+public static class Json
+{
+    public static readonly JsonSerializerOptions Options = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        PropertyNameCaseInsensitive = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+}
+
+public sealed class SdrDevice
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Driver { get; set; } = "";
+    public long MinFreq { get; set; }
+    public long MaxFreq { get; set; }
+    public int SampleRate { get; set; }
+}
+
+public sealed class ScanEntry
+{
+    public string Kind { get; set; } = "freq";
+    public long? Freq { get; set; }
+    public long? Start { get; set; }
+    public long? End { get; set; }
+    public long Step { get; set; } = 12_500;
+    public string Mode { get; set; } = "nfm";
+    public string? Name { get; set; }
+    public bool Enabled { get; set; } = true;
+}
+
+public sealed class ScanProfile
+{
+    public string Name { get; set; } = "default";
+    public List<ScanEntry> Entries { get; set; } = new();
+    public double SquelchDb { get; set; } = 6;
+    public int MinSignalMs { get; set; } = 400;
+    public int HangMs { get; set; } = 1200;
+    public int SettleMs { get; set; } = 60;
+    public int MeasureMs { get; set; } = 80;
+    public int MaxRecordSeconds { get; set; }
+}
+
+public sealed class RecordingInfo
+{
+    public string Id { get; set; } = "";
+    public string Sdr { get; set; } = "";
+    public long Freq { get; set; }
+    public string Mode { get; set; } = "nfm";
+    public string? Name { get; set; }
+    public DateTime StartedAt { get; set; }
+    public DateTime? EndedAt { get; set; }
+    public int DurationMs { get; set; }
+    public double? PeakSnr { get; set; }
+    public double? Rssi { get; set; }
+    public string Codec { get; set; } = "pcm_s16le";
+    public int SampleRate { get; set; } = 16000;
+    public int Channels { get; set; } = 1;
+    public long SizeBytes { get; set; }
+
+    public string Display =>
+        Names.Display(StartedAt, Freq, Name, Mode, DurationMs);
+}
+
+public sealed class StateMsg
+{
+    public string Sdr { get; set; } = "";
+    public string State { get; set; } = "idle";
+    public long Freq { get; set; }
+    public string Mode { get; set; } = "nfm";
+    public double Rssi { get; set; } = -100;
+    public double Snr { get; set; }
+    public double NoiseFloor { get; set; } = -80;
+    public string Profile { get; set; } = "default";
+    public bool ManualRecord { get; set; }
+}
+
+public sealed class HelloMsg
+{
+    public string Server { get; set; } = "";
+    public string Version { get; set; } = "";
+    public SdrDevice Device { get; set; } = new();
+    public ScanProfile Profile { get; set; } = new();
+    public StateMsg State { get; set; } = new();
+    public int RecordingsTotal { get; set; }
+}
+
+public sealed class AudioMeta
+{
+    public string RecId { get; set; } = "";
+}
+
+public sealed class Settings
+{
+    public const int DefaultPort = 47391;
+
+    public string Host { get; set; } = "127.0.0.1";
+    public int Port { get; set; } = DefaultPort;
+    public string? RecordingsDir { get; set; }
+    public string? ServerUrl { get; set; }
+}
+
+public sealed class SignalRow
+{
+    public RecordingInfo Rec { get; init; } = new();
+    public override string ToString() => Rec.Display;
+}
+
+public sealed class LocalRecording
+{
+    public string Id { get; set; } = "";
+    public long Freq { get; set; }
+    public string Mode { get; set; } = "nfm";
+    public string? Name { get; set; }
+    public DateTime StartedAt { get; set; }
+    public int DurationMs { get; set; }
+    public string Path { get; set; } = "";
+    public string Source { get; set; } = "local";
+
+    public string Display =>
+        Names.Display(StartedAt, Freq, Name, Mode, DurationMs) +
+        $"   {(Source == "server" ? "з сервера" : Source == "local-partial" ? "обрив" : "локально")}";
+}
+
+public sealed class LocalRow
+{
+    public LocalRecording Rec { get; init; } = new();
+    public override string ToString() => Rec.Display;
+}

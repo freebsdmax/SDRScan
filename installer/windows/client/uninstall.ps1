@@ -1,0 +1,8 @@
+$name = "SDR Scan Client"
+$dest = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+Remove-Item (Join-Path ([Environment]::GetFolderPath("Programs")) $name) -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item (Join-Path ([Environment]::GetFolderPath("Desktop")) "$name.lnk") -Force -ErrorAction SilentlyContinue
+Remove-Item "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SdrScanClient" -Recurse -Force -ErrorAction SilentlyContinue
+
+Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "timeout /t 2 >nul & rmdir /s /q `"$dest`"" -WindowStyle Hidden

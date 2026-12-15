@@ -1,0 +1,1022 @@
+using System.Diagnostics;
+using System.IO;
+using System.Net.Http;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using SdrScan.Shared;
+
+namespace SdrScan.ServerGui;
+
+public partial class MainWindow : Window
+{
+    private static readonly Brush Green = new SolidColorBrush(Color.FromRgb(0x39, 0xD9, 0x8A));
+    private static readonly Brush Red = new SolidColorBrush(Color.FromRgb(0xFF, 0x5D, 0x5D));
+    private static readonly Brush Muted = new SolidColorBrush(Color.FromRgb(0x8B, 0x98, 0xA5));
+
+    private readonly bool _autoStart;
+    private Process? _process;
+    private Process? _rtlProcess;
+    private DateTime _rtlStartedAt;
+    private int _rtlFastFailures;
+    private bool _loadingSettings;
+    private UpdateInfo? _updateInfo;
+    private bool _checkingUpdate;
+    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private const string RunValue = "SdrScanServer";
+    private readonly DispatcherTimer _stateTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly DispatcherTimer _addressTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+
+    public MainWindow(bool autoStart)
+    {
+        InitializeComponent();
+        _autoStart = autoStart;
+
+        LoadSettings();
+        UpdateMode();
+        UpdateAddress();
+        UpdateControls();
+
+        PortBox.TextChanged += (_, _) => UpdateAddress();
+
+        _stateTimer.Tick += (_, _) => RefreshState();
+        _stateTimer.Start();
+
+        _addressTimer.Tick += (_, _) => UpdateAddress();
+        _addressTimer.Start();
+
+        Loaded += (_, _) =>
+        {
+            AppendLog($"config: {AppPaths.ConfigPath}");
+            VersionText.Text = $"Версія {UpdateChecker.CurrentVersion}";
+            _ = CheckUpdatesAsync(silent: true);
+            if (_autoStart || AutoStartCheck.IsChecked == true)
+                StartServer();
+        };
+
+        Closed += (_, _) => StopServer();
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* updates                                                             */
+    /* ------------------------------------------------------------------ */
+
+    private async void Update_Click(object sender, RoutedEventArgs e)
+    {
+        if (_updateInfo != null)
+        {
+            OpenUrl(_updateInfo.DownloadUrl);
+            return;
+        }
+        await CheckUpdatesAsync(silent: false);
+    }
+
+    private static void OpenUrl(string url)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch
+        {
+            // no browser / blocked url: the user still has the release page link
+        }
+    }
+
+    private async Task CheckUpdatesAsync(bool silent)
+    {
+        if (_checkingUpdate) return;
+        _checkingUpdate = true;
+        if (silent) UpdateBtn.IsEnabled = false;
+        try
+        {
+            var info = await Task.Run(() => UpdateChecker.CheckAsync("SDRScan-Server-Setup.exe"));
+            if (info != null)
+            {
+                _updateInfo = info;
+                UpdateBtn.Content = $"⬇ Доступна версія {info.Version}";
+                UpdateBtn.Foreground = Green;
+                UpdateBtn.BorderBrush = Green;
+                if (!silent)
+                {
+                    var text = $"Доступна нова версія SDR Scan Server {info.Version} " +
+                               $"(у вас {UpdateChecker.CurrentVersion}).";
+                    if (!string.IsNullOrWhiteSpace(info.Notes)) text += "\n\n" + info.Notes;
+                    text += "\n\nВідкрити сторінку завантаження?";
+                    var answer = MessageBox.Show(this, text, "Оновлення SDR Scan",
+                        MessageBoxButton.YesNo, MessageBoxImage.Information);
+                    if (answer == MessageBoxResult.Yes) OpenUrl(info.DownloadUrl);
+                }
+            }
+            else if (!silent)
+            {
+                MessageBox.Show(this,
+                    $"У вас остання версія ({UpdateChecker.CurrentVersion}) або не вдалося " +
+                    $"зв'язатися з GitHub.\n\nСторінка релізів: https://github.com/{UpdateChecker.Repo}/releases",
+                    "Оновлення SDR Scan", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        }
+        finally
+        {
+            _checkingUpdate = false;
+            UpdateBtn.IsEnabled = true;
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* settings                                                            */
+    /* ------------------------------------------------------------------ */
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        FitToScreen();
+    }
+
+    private void FitToScreen()
+    {
+        if (WindowState == WindowState.Maximized) return;
+
+        var area = SystemParameters.WorkArea;
+        MaxWidth = area.Width;
+        MaxHeight = area.Height;
+
+        if (Width > area.Width - 40) Width = area.Width - 40;
+        if (Height > area.Height - 40) Height = area.Height - 40;
+
+        Left = area.Left + (area.Width - Width) / 2;
+        Top = area.Top + (area.Height - Height) / 2;
+    }
+
+    private void LoadSettings()
+    {
+        _loadingSettings = true;
+        ServerConfig config;
+        try
+        {
+            config = File.Exists(AppPaths.ConfigPath)
+                ? JsonSerializer.Deserialize<ServerConfig>(File.ReadAllText(AppPaths.ConfigPath), AppPaths.Json) ?? new ServerConfig()
+                : new ServerConfig();
+        }
+        catch
+        {
+            config = new ServerConfig();
+        }
+
+        HostBox.Text = config.Host;
+        PortBox.Text = config.Port.ToString();
+        RtlHostBox.Text = config.RtlTcpHost;
+        RtlPortBox.Text = config.RtlTcpPort.ToString();
+        RtlGainBox.Text = string.IsNullOrWhiteSpace(config.RtlGain) ? "auto" : config.RtlGain;
+        RetentionBox.Text = config.RetentionHours.ToString();
+        MaxRecordBox.Text = config.MaxRecordSeconds.ToString();
+        DataDirBox.Text = config.DataDir;
+
+        var hasGuiSettings = false;
+        try
+        {
+            if (File.Exists(AppPaths.GuiPath))
+            {
+                var gui = JsonSerializer.Deserialize<GuiSettings>(File.ReadAllText(AppPaths.GuiPath), AppPaths.Json);
+                if (gui != null)
+                {
+                    MockCheck.IsChecked = gui.Mock;
+                    AutoStartCheck.IsChecked = gui.AutoStart;
+                    AutoRtlCheck.IsChecked = gui.AutoRtl;
+                    hasGuiSettings = true;
+                }
+            }
+        }
+        catch { /* defaults */ }
+
+        if (!hasGuiSettings)
+            MockCheck.IsChecked = string.Equals(config.Backend, "mock", StringComparison.OrdinalIgnoreCase);
+
+        StartWithWindowsCheck.IsChecked = IsStartWithWindowsEnabled();
+        _loadingSettings = false;
+    }
+
+    private static bool IsStartWithWindowsEnabled()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RunKey);
+            return key?.GetValue(RunValue) != null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void StartWithWindowsChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loadingSettings) return;
+
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RunKey, true);
+            if (StartWithWindowsCheck.IsChecked == true)
+            {
+                var exe = Environment.ProcessPath;
+                if (string.IsNullOrWhiteSpace(exe))
+                    exe = Path.Combine(AppContext.BaseDirectory, "SdrScanServerGui.exe");
+                key.SetValue(RunValue, $"\"{exe}\" --start");
+                StatusText.Text = "Автозапуск при старті Windows увімкнено";
+            }
+            else
+            {
+                key.DeleteValue(RunValue, throwOnMissingValue: false);
+                StatusText.Text = "Автозапуск при старті Windows вимкнено";
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "Автозапуск", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void SaveGuiSettings()
+    {
+        try
+        {
+            Directory.CreateDirectory(AppPaths.Dir);
+            File.WriteAllText(AppPaths.GuiPath, JsonSerializer.Serialize(new GuiSettings
+            {
+                Mock = MockCheck.IsChecked == true,
+                AutoStart = AutoStartCheck.IsChecked == true,
+                AutoRtl = AutoRtlCheck.IsChecked == true,
+            }, AppPaths.Json));
+        }
+        catch { /* ignore */ }
+    }
+
+    private bool TryBuildConfig(out ServerConfig config)
+    {
+        config = new ServerConfig();
+
+        if (!int.TryParse(PortBox.Text.Trim(), out var port) || port is < 1 or > 65535)
+        {
+            MessageBox.Show(this, "Некоректний порт (1–65535).", "SDR Scan Server",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+
+        if (!int.TryParse(RtlPortBox.Text.Trim(), out var rtlPort) || rtlPort is < 1 or > 65535)
+            rtlPort = 1234;
+        if (!int.TryParse(RetentionBox.Text.Trim(), out var retention) || retention < 1)
+            retention = 72;
+        if (!int.TryParse(MaxRecordBox.Text.Trim(), out var maxRecord) || maxRecord < 1)
+            maxRecord = 30;
+
+        config.Host = string.IsNullOrWhiteSpace(HostBox.Text) ? "0.0.0.0" : HostBox.Text.Trim();
+        config.Port = port;
+        config.Backend = MockCheck.IsChecked == true ? "mock" : "rtltcp";
+        config.RtlTcpHost = string.IsNullOrWhiteSpace(RtlHostBox.Text) ? "127.0.0.1" : RtlHostBox.Text.Trim();
+        config.RtlTcpPort = rtlPort;
+        config.RtlGain = string.IsNullOrWhiteSpace(RtlGainBox.Text) ? "auto" : RtlGainBox.Text.Trim();
+        config.RetentionHours = retention;
+        config.MaxRecordSeconds = maxRecord;
+        config.DataDir = DataDirBox.Text.Trim();
+        return true;
+    }
+
+    private void SaveConfig()
+    {
+        if (!TryBuildConfig(out var config)) return;
+        Directory.CreateDirectory(AppPaths.Dir);
+        File.WriteAllText(AppPaths.ConfigPath, JsonSerializer.Serialize(config, AppPaths.Json));
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* ui                                                                  */
+    /* ------------------------------------------------------------------ */
+    private string SelectedBackend()
+    {
+        return MockCheck.IsChecked == true ? "mock" : "rtltcp";
+    }
+
+    private void ModeChanged(object sender, RoutedEventArgs e) => UpdateMode();
+
+    private void UpdateMode()
+    {
+        var mock = MockCheck.IsChecked == true;
+        RtlHostBox.IsEnabled = !mock;
+        RtlPortBox.IsEnabled = !mock;
+        AutoRtlCheck.IsEnabled = !mock;
+    }
+
+    private void UpdateAddress()
+    {
+        var port = int.TryParse(PortBox.Text.Trim(), out var value) ? value : 47391;
+        PortText.Text = $"порт: {port}";
+
+        var addresses = LocalIpv4Addresses();
+        var lines = new List<string> { "127.0.0.1" };
+        lines.AddRange(addresses.Select(item => item.Address));
+        AddressList.Text = string.Join(Environment.NewLine, lines);
+    }
+
+    private static List<(string Name, string Address)> LocalIpv4Addresses()
+    {
+        var result = new List<(string, string)>();
+
+        try
+        {
+            foreach (var network in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (network.OperationalStatus != OperationalStatus.Up)
+                    continue;
+
+                foreach (var unicast in network.GetIPProperties().UnicastAddresses)
+                {
+                    if (unicast.Address.AddressFamily != AddressFamily.InterNetwork)
+                        continue;
+
+                    var ip = unicast.Address.ToString();
+                    if (System.Net.IPAddress.IsLoopback(unicast.Address))
+                        continue;
+                    if (ip.StartsWith("169.254.", StringComparison.Ordinal))
+                        continue; // APIPA / link-local
+
+                    result.Add((network.Name, ip));
+                }
+            }
+        }
+        catch { /* ignore */ }
+
+        return result;
+    }
+
+    private void SetStatus(string text, bool running)
+    {
+        StatusText.Text = text;
+        HeaderStatus.Text = running ? "працює" : "зупинено";
+        StatusDot.Fill = running ? Green : Red;
+        HeaderStatus.Foreground = running ? Green : Muted;
+    }
+
+    private void UpdateControls()
+    {
+        var running = _process is { HasExited: false };
+        StartBtn.IsEnabled = !running;
+        StopBtn.IsEnabled = running;
+        MockCheck.IsEnabled = !running;
+        if (!running)
+            ClientsText.Text = "сервер зупинено";
+    }
+
+    private void RefreshState()
+    {
+        if (_process is not { HasExited: false })
+        {
+            ClientsText.Text = "сервер зупинено";
+            ScanStateText.Text = "сервер зупинено";
+            ProfileText.Text = "";
+            return;
+        }
+
+        try
+        {
+            if (!File.Exists(AppPaths.StatePath))
+            {
+                ClientsText.Text = "очікування…";
+                ScanStateText.Text = "очікування…";
+                ProfileText.Text = "";
+                return;
+            }
+
+            using var doc = JsonDocument.Parse(ReadSharedText(AppPaths.StatePath));
+            var root = doc.RootElement;
+
+            var state = root.TryGetProperty("state", out var s) ? s.GetString() : "?";
+            var freq = root.TryGetProperty("freq", out var f) ? f.GetInt64() : 0;
+            var snr = root.TryGetProperty("snr", out var n) ? n.GetDouble() : 0;
+            ScanStateText.Text = freq > 0
+                ? $"Стан: {state}   {freq / 1e6:0.0000} MHz   SNR {snr:0.0} dB"
+                : $"Стан: {state}";
+
+            var clients = root.TryGetProperty("clients", out var c) && c.ValueKind == JsonValueKind.Array
+                ? c
+                : default;
+            var addresses = new List<string>();
+            if (clients.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in clients.EnumerateArray())
+                {
+                    if (item.TryGetProperty("address", out var a) && a.ValueKind == JsonValueKind.String)
+                        addresses.Add(a.GetString() ?? "");
+                }
+            }
+            ClientsText.Text = addresses.Count == 0
+                ? "нікого"
+                : string.Join(Environment.NewLine, addresses);
+
+            var profile = root.TryGetProperty("profile_data", out var p) ? p : default;
+            var name = profile.TryGetProperty("name", out var pn) ? pn.GetString() : "profile";
+            var entries = profile.TryGetProperty("entries", out var pe) ? pe : default;
+            var count = entries.ValueKind == JsonValueKind.Array ? entries.GetArrayLength() : 0;
+
+            var lines = new List<string> { $"Профіль: {name}   точок: {count}", "" };
+            if (entries.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var entry in entries.EnumerateArray())
+                {
+                    var enabled = entry.TryGetProperty("enabled", out var en) && en.GetBoolean() ? "✓" : "✗";
+                    var kind = entry.TryGetProperty("kind", out var k) ? k.GetString() : "freq";
+                    var mode = entry.TryGetProperty("mode", out var m) ? m.GetString()?.ToUpperInvariant() : "NFM";
+                    var label = entry.TryGetProperty("name", out var ln) && ln.ValueKind == JsonValueKind.String
+                        ? ln.GetString()
+                        : "";
+
+                    string range;
+                    if (kind == "range")
+                    {
+                        var start = entry.TryGetProperty("start", out var st) ? st.GetInt64() : 0;
+                        var end = entry.TryGetProperty("end", out var ed) ? ed.GetInt64() : 0;
+                        var step = entry.TryGetProperty("step", out var sp) ? sp.GetInt64() : 0;
+                        range = $"{start / 1e6:0.0000}–{end / 1e6:0.0000} MHz, крок {step / 1000.0:0.0} кГц";
+                    }
+                    else
+                    {
+                        var freqEntry = entry.TryGetProperty("freq", out var fe) ? fe.GetInt64() : 0;
+                        range = $"{freqEntry / 1e6:0.0000} MHz";
+                    }
+
+                    lines.Add($"{enabled}  {range}  {mode}  {label}");
+                }
+            }
+
+            ProfileText.Text = string.Join(Environment.NewLine, lines);
+
+            if (StatusText.Text.StartsWith("сервер запускається", StringComparison.Ordinal))
+                StatusText.Text = "сервер працює";
+        }
+        catch
+        {
+            ClientsText.Text = "—";
+            ScanStateText.Text = "—";
+        }
+    }
+
+    private void StartServer()
+    {
+        if (_process is { HasExited: false }) return;
+
+        _rtlFastFailures = 0;
+        SaveConfig();
+        SaveGuiSettings();
+
+        var exe = Path.Combine(AppContext.BaseDirectory, "sdrscan-server.exe");
+        if (!File.Exists(exe))
+        {
+            SetStatus("sdrscan-server.exe не знайдено поруч із програмою", false);
+            MessageBox.Show(this, "Не знайдено sdrscan-server.exe.\nВін має лежати в тій самій теці.",
+                "SDR Scan Server", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        var info = new ProcessStartInfo(exe)
+        {
+            WorkingDirectory = AppContext.BaseDirectory,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        info.Environment["SDRSCAN_CONFIG"] = AppPaths.ConfigPath;
+        info.Environment["SDRSCAN_STATE"] = AppPaths.StatePath;
+
+        var mock = MockCheck.IsChecked == true;
+        var autoRtl = AutoRtlCheck.IsChecked == true;
+
+        if (mock)
+        {
+            info.Environment["SDRSCAN_BACKEND"] = "mock";
+        }
+        else
+        {
+            if (autoRtl)
+            {
+                var rtlPort = int.TryParse(RtlPortBox.Text.Trim(), out var value) ? value : 1234;
+                if (!StartRtlTcp(rtlPort))
+                {
+                    SetStatus("rtl_tcp не запустився", false);
+                    return;
+                }
+            }
+            info.Environment["SDRSCAN_BACKEND"] = "rtltcp";
+        }
+
+        try
+        {
+            var process = new Process { StartInfo = info, EnableRaisingEvents = true };
+            process.OutputDataReceived += (_, e) => AppendLog(e.Data);
+            process.ErrorDataReceived += (_, e) => AppendLog(e.Data);
+            process.Exited += (_, _) => Dispatcher.BeginInvoke(OnProcessExited);
+
+            _process = process;
+            process.Start();
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+
+            SetStatus("сервер запускається…", true);
+            UpdateControls();
+        }
+        catch (Exception ex)
+        {
+            _process = null;
+            SetStatus("помилка запуску", false);
+            UpdateControls();
+            MessageBox.Show(this, ex.Message, "SDR Scan Server",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void OnProcessExited()
+    {
+        _process = null;
+        StopRtlTcp();
+        SetStatus("зупинено", false);
+        UpdateControls();
+    }
+
+    private bool StartRtlTcp(int port)
+    {
+        StopRtlTcp();
+
+        var exe = Path.Combine(AppContext.BaseDirectory, "rtl_tcp.exe");
+        if (!File.Exists(exe))
+        {
+            AppendLog("[rtl_tcp] не знайдено rtl_tcp.exe поруч із програмою");
+            MessageBox.Show(this,
+                "Не знайдено rtl_tcp.exe.\nВін має лежати в теці встановлення разом із DLL.",
+                "SDR Scan Server", MessageBoxButton.OK, MessageBoxImage.Error);
+            return false;
+        }
+
+        try
+        {
+            var info = new ProcessStartInfo(exe, $"-a 127.0.0.1 -p {port}")
+            {
+                WorkingDirectory = AppContext.BaseDirectory,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+
+            var process = new Process { StartInfo = info, EnableRaisingEvents = true };
+            process.OutputDataReceived += (_, e) => AppendLog("[rtl_tcp] " + e.Data);
+            process.ErrorDataReceived += (_, e) => AppendLog("[rtl_tcp] " + e.Data);
+            process.Exited += (_, _) => Dispatcher.BeginInvoke(() =>
+            {
+                AppendLog("[rtl_tcp] процес завершився");
+                if (!ReferenceEquals(_rtlProcess, process)) return;
+                _rtlProcess = null;
+
+                if (_process is not { HasExited: false } || AutoRtlCheck.IsChecked != true)
+                    return;
+
+                // The dongle may have been unplugged or the USB stack reset it.
+                // Bring rtl_tcp back so the server can reconnect on its own.
+                if ((DateTime.Now - _rtlStartedAt).TotalSeconds < 3)
+                {
+                    _rtlFastFailures++;
+                    if (_rtlFastFailures >= 3)
+                    {
+                        AppendLog("[rtl_tcp] не запускається — перевірте донгл і драйвер");
+                        return;
+                    }
+                    AppendLog("[rtl_tcp] завершився одразу — повторний запуск через 3 с");
+                }
+                else
+                {
+                    _rtlFastFailures = 0;
+                }
+
+                var restartPort = int.TryParse(RtlPortBox.Text.Trim(), out var value) ? value : 1234;
+                var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+                timer.Tick += (_, _) =>
+                {
+                    timer.Stop();
+                    if (_process is { HasExited: false })
+                    {
+                        AppendLog("[rtl_tcp] перезапуск…");
+                        StartRtlTcp(restartPort);
+                    }
+                };
+                timer.Start();
+            });
+
+            _rtlProcess = process;
+            process.Start();
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            _rtlStartedAt = DateTime.Now;
+
+            AppendLog($"[rtl_tcp] запущено на 127.0.0.1:{port}");
+            Thread.Sleep(800);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppendLog("[rtl_tcp] " + ex.Message);
+            MessageBox.Show(this, ex.Message, "rtl_tcp", MessageBoxButton.OK, MessageBoxImage.Error);
+            return false;
+        }
+    }
+
+    private void StopRtlTcp()
+    {
+        var process = _rtlProcess;
+        _rtlProcess = null;
+        if (process == null) return;
+
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+                process.WaitForExit(2000);
+            }
+        }
+        catch { /* already gone */ }
+    }
+
+    private void StopServer()
+    {
+        var process = _process;
+        _process = null;
+        if (process != null)
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    process.WaitForExit(3000);
+                }
+            }
+            catch { /* already gone */ }
+        }
+        StopRtlTcp();
+        SetStatus("зупинено", false);
+        UpdateControls();
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* ProScan import / export                                             */
+    /* ------------------------------------------------------------------ */
+    private async void ImportProScan_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Імпорт списку ProScan",
+            Filter = ProScanList.ImportFilter,
+        };
+        if (dialog.ShowDialog(this) != true) return;
+
+        try
+        {
+            var channels = ProScanList.Import(dialog.FileName);
+            var current = TryReadProfileElement();
+
+            var profile = new ScanProfileDto();
+            if (current is { } existing)
+            {
+                profile.Name = GetString(existing, "name") ??
+                               Path.GetFileNameWithoutExtension(dialog.FileName);
+                profile.Entries = ReadProfileEntries(existing);
+                ApplyCurrentSettings(profile, existing);
+            }
+            else
+            {
+                profile.Name = Path.GetFileNameWithoutExtension(dialog.FileName);
+            }
+
+            var added = 0;
+            var duplicate = 0;
+            foreach (var channel in channels)
+            {
+                if (CoversFrequency(profile.Entries, channel.FrequencyHz))
+                {
+                    duplicate++;
+                    continue;
+                }
+
+                profile.Entries.Add(new ScanEntryDto
+                {
+                    Kind = "freq",
+                    Freq = channel.FrequencyHz,
+                    Step = 12_500,
+                    Mode = ProScanList.GuessMode(channel.FrequencyHz),
+                    Name = channel.Name,
+                    Enabled = !channel.Avoid,
+                });
+                added++;
+            }
+
+            var applied = await ApplyProfileAsync(profile);
+            ProScanStatus.Text = (duplicate > 0
+                ? $"додано {added}, уже є {duplicate}"
+                : $"додано {added}") + (applied ? " — застосовано" : " — при старті");
+            AppendLog($"ProScan: додано {added} частот" +
+                      (duplicate > 0 ? $", пропущено дублікатів: {duplicate}" : ""));
+
+            RefreshState();
+        }
+        catch (Exception ex)
+        {
+            ProScanStatus.Text = "помилка імпорту";
+            MessageBox.Show(this, ex.Message, "Імпорт ProScan",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void ExportProScan_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Експорт списку ProScan",
+            Filter = ProScanList.ExportFilter,
+            FileName = "sdrscan-proscan.csv",
+            DefaultExt = "csv",
+            AddExtension = true,
+        };
+        if (dialog.ShowDialog(this) != true) return;
+
+        try
+        {
+            var profile = TryReadProfileElement();
+            if (profile is null)
+            {
+                MessageBox.Show(this, "Профіль ще не створено — запустіть сервер.",
+                    "Експорт ProScan", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            var root = profile.Value;
+            var name = GetString(root, "name") ?? "sdrscan";
+            var sources = ReadProfileEntries(root)
+                .Select(entry => new ProScanSourceEntry
+                {
+                    Kind = entry.Kind,
+                    Freq = entry.Freq,
+                    Start = entry.Start,
+                    End = entry.End,
+                    Step = entry.Step,
+                    Name = entry.Name,
+                    Enabled = entry.Enabled,
+                })
+                .ToList();
+
+            var channels = ProScanList.Expand(sources, out var skipped);
+            ProScanList.Export(dialog.FileName, name, channels, DateTime.Now);
+            ProScanStatus.Text = skipped > 0
+                ? $"експортовано {channels.Count}, діапазонів пропущено: {skipped}"
+                : $"експортовано {channels.Count}";
+            AppendLog(
+                $"ProScan: експортовано {channels.Count} частот у {Path.GetFileName(dialog.FileName)}");
+        }
+        catch (Exception ex)
+        {
+            ProScanStatus.Text = "помилка експорту";
+            MessageBox.Show(this, ex.Message, "Експорт ProScan",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void ClearProfile_Click(object sender, RoutedEventArgs e)
+    {
+        var current = TryReadProfileElement();
+        if (current is null)
+        {
+            ProScanStatus.Text = "профіль порожній";
+            return;
+        }
+
+        var count = ReadProfileEntries(current.Value).Count;
+        if (count == 0)
+        {
+            ProScanStatus.Text = "список уже порожній";
+            return;
+        }
+
+        var answer = MessageBox.Show(
+            this,
+            $"Видалити всі точки профілю ({count})?",
+            "Очистити список",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (answer != MessageBoxResult.Yes) return;
+
+        var profile = new ScanProfileDto
+        {
+            Name = GetString(current.Value, "name") ?? "default",
+        };
+        ApplyCurrentSettings(profile, current);
+
+        try
+        {
+            var applied = await ApplyProfileAsync(profile);
+            ProScanStatus.Text = applied ? "список очищено" : "список очищено — при старті";
+            AppendLog("ProScan: список профілю очищено");
+            RefreshState();
+        }
+        catch (Exception ex)
+        {
+            ProScanStatus.Text = "помилка очищення";
+            MessageBox.Show(this, ex.Message, "Очистити список",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async Task<bool> ApplyProfileAsync(ScanProfileDto profile)
+    {
+        var json = JsonSerializer.Serialize(profile, AppPaths.Json);
+
+        if (_process is { HasExited: false })
+        {
+            var port = int.TryParse(PortBox.Text.Trim(), out var value) ? value : 47391;
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+            using var content = new StringContent(json, Encoding.UTF8, "application/json");
+            var response = await http.PostAsync($"http://127.0.0.1:{port}/api/profile", content);
+            response.EnsureSuccessStatusCode();
+            return true;
+        }
+
+        File.WriteAllText(Path.Combine(AppPaths.Dir, "profile.json"), json,
+            new UTF8Encoding(false));
+        return false;
+    }
+
+    private static List<ScanEntryDto> ReadProfileEntries(JsonElement root)
+    {
+        var result = new List<ScanEntryDto>();
+        if (!root.TryGetProperty("entries", out var entries) ||
+            entries.ValueKind != JsonValueKind.Array)
+            return result;
+
+        foreach (var entry in entries.EnumerateArray())
+        {
+            result.Add(new ScanEntryDto
+            {
+                Kind = GetString(entry, "kind") ?? "freq",
+                Freq = GetLong(entry, "freq"),
+                Start = GetLong(entry, "start"),
+                End = GetLong(entry, "end"),
+                Step = GetLong(entry, "step") ?? 12_500,
+                Mode = GetString(entry, "mode") ?? "nfm",
+                Name = GetString(entry, "name"),
+                Enabled = !(entry.TryGetProperty("enabled", out var enabled) &&
+                            enabled.ValueKind == JsonValueKind.False),
+            });
+        }
+
+        return result;
+    }
+
+    private static bool CoversFrequency(List<ScanEntryDto> entries, long hz) =>
+        ProScanList.Covers(entries.Select(entry => new ProScanSourceEntry
+        {
+            Kind = entry.Kind,
+            Freq = entry.Freq,
+            Start = entry.Start,
+            End = entry.End,
+            Step = entry.Step,
+            Name = entry.Name,
+            Enabled = entry.Enabled,
+        }), hz);
+
+    private static void ApplyCurrentSettings(ScanProfileDto profile, JsonElement? current)
+    {
+        if (current is not { } root) return;
+        if (GetDouble(root, "squelch_db") is { } squelch) profile.SquelchDb = squelch;
+        if (GetInt(root, "min_signal_ms") is { } minimum) profile.MinSignalMs = minimum;
+        if (GetInt(root, "hang_ms") is { } hang) profile.HangMs = hang;
+        if (GetInt(root, "settle_ms") is { } settle) profile.SettleMs = settle;
+        if (GetInt(root, "measure_ms") is { } measure) profile.MeasureMs = measure;
+    }
+
+    /// <summary>
+    /// Reads a file that another process may replace at the same time.  The
+    /// default File.ReadAllText holds a share mode that blocks os.replace().
+    /// </summary>
+    private static string ReadSharedText(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    private static JsonElement? TryReadProfileElement()
+    {
+        if (File.Exists(AppPaths.StatePath))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(ReadSharedText(AppPaths.StatePath));
+                if (doc.RootElement.TryGetProperty("profile_data", out var profile) &&
+                    profile.ValueKind == JsonValueKind.Object)
+                    return profile.Clone();
+            }
+            catch { /* ignore */ }
+        }
+
+        var path = Path.Combine(AppPaths.Dir, "profile.json");
+        if (File.Exists(path))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(path));
+                return doc.RootElement.Clone();
+            }
+            catch { /* ignore */ }
+        }
+
+        return null;
+    }
+
+    private static string? GetString(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static long? GetLong(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number &&
+        value.TryGetInt64(out var number)
+            ? number
+            : null;
+
+    private static int? GetInt(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number &&
+        value.TryGetInt32(out var number)
+            ? number
+            : null;
+
+    private static double? GetDouble(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number &&
+        value.TryGetDouble(out var number)
+            ? number
+            : null;
+
+    private void AppendLog(string? line)
+    {
+        if (string.IsNullOrEmpty(line)) return;
+
+        // Python logs already carry their own "2026-12-13 15:12:07,411" prefix;
+        // drop it so the window shows a single timestamp per line.
+        var text = Regex.Replace(
+            line,
+            @"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}\s+",
+            string.Empty);
+
+        var stamp = DateTime.Now.ToString("dd.MM.yyyy HH:mm:ss");
+        Dispatcher.BeginInvoke(() =>
+        {
+            LogBox.AppendText($"{stamp}  {text}{Environment.NewLine}");
+            LogBox.ScrollToEnd();
+        });
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* buttons                                                             */
+    /* ------------------------------------------------------------------ */
+    private void SaveConfig_Click(object sender, RoutedEventArgs e)
+    {
+        SaveConfig();
+        SaveGuiSettings();
+        StatusText.Text = "Налаштування збережено";
+    }
+
+    private void Start_Click(object sender, RoutedEventArgs e) => StartServer();
+
+    private void Stop_Click(object sender, RoutedEventArgs e) => StopServer();
+
+    private void ClearLog_Click(object sender, RoutedEventArgs e) => LogBox.Clear();
+
+    private void OpenConfigFolder_Click(object sender, RoutedEventArgs e)
+    {
+        Directory.CreateDirectory(AppPaths.Dir);
+        Process.Start(new ProcessStartInfo { FileName = AppPaths.Dir, UseShellExecute = true });
+    }
+
+    private void BrowseDataDir_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = "Тека даних сервера",
+            InitialDirectory = Directory.Exists(DataDirBox.Text) ? DataDirBox.Text : AppPaths.Dir,
+        };
+        if (dialog.ShowDialog(this) == true)
+            DataDirBox.Text = dialog.FolderName;
+    }
+}

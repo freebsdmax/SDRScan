@@ -1,0 +1,55 @@
+<h1>Клієнт · Linux</h1>
+
+<p class="lead">Нативний клієнт на Python + GTK4 із відтворенням через GStreamer.
+Постачається як архів <code>sdrscan-client-linux.tar.gz</code>.</p>
+
+<h2>Що потрібно</h2>
+<ul>
+  <li>Python 3 з PyGObject (GTK4) і GStreamer.</li>
+  <li>Пакет <code>websockets</code> (ставить <code>install.sh</code> у venv).</li>
+  <li>Цільові системи: Ubuntu 22.04+, Debian 12+, Fedora 39+ (на Fedora назви
+      пакетів інші: <code>gtk4</code>, <code>python3-gobject</code>,
+      <code>gstreamer1-plugins-good</code>).</li>
+</ul>
+
+<h2>Встановлення й запуск</h2>
+<pre><code>tar xzf sdrscan-client-linux.tar.gz
+cd sdrscan-client-linux/sdrscan_gtk
+chmod +x install.sh run.sh
+./install.sh
+./run.sh</code></pre>
+<p><code>install.sh</code> ставить потрібні пакети GTK4/GStreamer через apt (або
+відповідний менеджер пакетів), створює venv з <code>--system-site-packages</code>
+(щоб було видно PyGObject) і встановлює туди <code>websockets</code>.</p>
+
+<h2>Робота з клієнтом</h2>
+<ul>
+  <li>У верхньому рядку — поля <b>Сервер</b> (IP/хост) і <b>Порт</b> (типово
+      <code>47391</code>), кнопка <b>Підключитися</b>, індикатор
+      <code>offline</code>/<code>online</code> і кнопка <b>⟳ Оновлення</b> (перевірка
+      GitHub Releases; якщо є новіша версія — <b>«⬇ Оновлення X.Y.Z»</b>, клік відкриває
+      завантаження).</li>
+  <li>Три вкладки: <b>Сканер</b> (стан, частота, RSSI/SNR, кнопки <b>▶ Сканувати</b>,
+      <b>■ Стоп</b>, <b>Live</b>, ручна частота з режимом і кнопкою «Налаштувати»),
+      <b>Профіль</b> (редактор точок, пороги, <b>Застосувати профіль</b>),
+      <b>Записи</b> (записи сервера й локальні: відтворити, зберегти, синхронізувати,
+      вибрати теку, видалити, очистити).</li>
+  <li>Звук: 16 кГц моно PCM16 подається в конвеєр GStreamer.</li>
+</ul>
+
+<h2>Теки й налаштування</h2>
+<table>
+  <tr><th style="width:46%">Шлях</th><th>Що там</th></tr>
+  <tr><td><code>~/.local/share/sdrscan/recordings/</code></td><td>Локальні записи WAV (типово).</td></tr>
+  <tr><td><code>~/.local/share/sdrscan/index.json</code></td><td>Індекс локальних записів.</td></tr>
+  <tr><td><code>~/.config/sdrscan/client.json</code></td><td>Збережені налаштування клієнта (адреса сервера, тека записів).</td></tr>
+</table>
+
+<p>Ім'я файлу запису — дата, час і назва з профілю (або частота):
+<code>2026-12-13_14-35-22_PMR446.wav</code>. Галочка «Видаляти з сервера після
+синхронізації» типово вимкнена.</p>
+
+<h2>Ярлик у меню застосунків</h2>
+<pre><code>cp sdrscan.desktop ~/.local/share/applications/</code></pre>
+<p>За потреби виправте <code>Exec=</code> у файлі <code>sdrscan.desktop</code> на
+повний шлях до <code>run.sh</code>.</p>

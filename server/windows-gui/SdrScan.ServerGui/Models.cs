@@ -1,0 +1,73 @@
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace SdrScan.ServerGui;
+
+public sealed class ServerConfig
+{
+    public string Host { get; set; } = "0.0.0.0";
+    public int Port { get; set; } = 47391;
+    public string Backend { get; set; } = "auto";
+    public string RtlTcpHost { get; set; } = "127.0.0.1";
+    public int RtlTcpPort { get; set; } = 1234;
+    public int RtlSampleRate { get; set; } = 240000;
+    public string RtlGain { get; set; } = "auto";
+    public string DataDir { get; set; } = "";
+    public int RetentionHours { get; set; } = 72;
+    public int MaxRecordSeconds { get; set; } = 300;
+}
+
+public sealed class GuiSettings
+{
+    public bool Mock { get; set; }
+    public bool AutoStart { get; set; }
+    public bool AutoRtl { get; set; }
+}
+
+public sealed class ClientInfo
+{
+    public string Address { get; set; } = "";
+    public DateTime ConnectedAt { get; set; }
+}
+
+public sealed class ScanEntryDto
+{
+    public string Kind { get; set; } = "freq";
+    public long? Freq { get; set; }
+    public long? Start { get; set; }
+    public long? End { get; set; }
+    public long Step { get; set; } = 12_500;
+    public string Mode { get; set; } = "nfm";
+    public string? Name { get; set; }
+    public bool Enabled { get; set; } = true;
+}
+
+public sealed class ScanProfileDto
+{
+    public string Name { get; set; } = "default";
+    public List<ScanEntryDto> Entries { get; set; } = new();
+    public double SquelchDb { get; set; } = 6;
+    public int MinSignalMs { get; set; } = 400;
+    public int HangMs { get; set; } = 1200;
+    public int SettleMs { get; set; } = 60;
+    public int MeasureMs { get; set; } = 80;
+}
+
+public static class AppPaths
+{
+    public static readonly string Dir = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SdrScan");
+
+    public static readonly string ConfigPath = Path.Combine(Dir, "config.json");
+    public static readonly string GuiPath = Path.Combine(Dir, "server-gui.json");
+    public static readonly string StatePath = Path.Combine(Dir, "state.json");
+
+    public static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+}

@@ -1,0 +1,206 @@
+# Протокол
+
+Сервер віддає два інтерфейси:
+
+- **REST** (`/api/*`) — метадані, профіль, список записів, завантаження WAV.
+- **WebSocket** (`/ws`) — керування, стан у реальному часі, аудіопотік.
+
+Усі JSON-поля — `snake_case`. Аудіо — PCM16, 16000 Гц, моно, little-endian.
+
+## WebSocket
+
+### Підключення
+
+```
+ws://<host>:<port>/ws
+```
+
+Одразу після `accept` сервер надсилає `hello`:
+
+```json
+{
+  "type": "hello",
+  "server": "sdrscan",
+  "version": "0.1.0",
+  "device": {
+    "id": "rtl0", "name": "RTL-SDR @ 127.0.0.1:1234", "driver": "rtltcp",
+    "min_freq": 24000000, "max_freq": 1766000000, "sample_rate": 240000
+  },
+  "profile": {
+    "name": "demo",
+    "entries": [
+      {"kind": "freq", "freq": 145500000, "mode": "nfm", "name": "VHF call", "enabled": true, "step": 12500},
+      {"kind": "range", "start": 433050000, "end": 433550000, "step": 25000,
+       "mode": "nfm", "name": "PMR446", "enabled": true}
+    ],
+    "squelch_db": 6.0, "min_signal_ms": 400, "hang_ms": 1200,
+    "settle_ms": 60, "measure_ms": 80
+  },
+  "state": {
+    "sdr": "rtl0", "state": "scanning", "freq": 145500000, "mode": "nfm",
+    "rssi": -73.4, "snr": 9.2, "noise_floor": -82.6, "profile": "demo"
+  },
+  "recordings_total": 42
+}
+```
+
+### Клієнт → сервер
+
+| `type` | Поля | Дія |
+|---|---|---|
+| `hello` | `client_id` (необов'язково) | рукостискання, сервер ігнорує |
+| `start` | — | почати сканування |
+| `stop` | — | зупинити сканування |
+| `tune` | `freq` (Гц), `mode` | ручне налаштування, стан `listening` |
+| `profile` | `profile` (об'єкт) | замінити профіль і зберегти на диск |
+| `status` | — | попросити поточний стан |
+
+Приклад:
+
+```json
+{"type": "profile", "profile": {"name": "default", "entries": [...],
+ "squelch_db": 6, "min_signal_ms": 400, "hang_ms": 1200,
+ "settle_ms": 60, "measure_ms": 80}}
+```
+
+### Сервер → клієнт
+
+| `type` | Поля | Коли |
+|---|---|---|
+| `hello` | див. вище | після підключення |
+| `state` | `sdr`, `state`, `freq`, `mode`, `rssi`, `snr`, `noise_floor`, `profile` | кожні ~0.5 с під час сканування |
+| `profile` | `profile` | після застосування профілю |
+| `signal_start` | `recording` | сигнал пробив squelch, запис почався |
+| `audio` | `rec_id`, `seq`, `sr`, `rssi` | перед кожним бінарним кадром |
+| `signal_end` | `recording` | запис завершено, файл збережено |
+| `signal_discard` | `rec_id` | сигнал коротший за `min_signal_ms`, файл видалено |
+| `warn` | `message` | некритична проблема |
+| `error` | `message` | помилка (наприклад, втрачено SDR) |
+
+`recording`:
+
+```json
+{
+  "id": "66b28ee36e214ec6",
+  "sdr": "rtl0",
+  "freq": 433100000,
+  "mode": "nfm",
+  "name": "PMR446",
+  "started_at": "2026-12-13T08:22:41.427000Z",
+  "ended_at": "2026-12-13T08:22:46.167000Z",
+  "duration_ms": 4400,
+  "peak_snr": 14.6,
+  "rssi": -51.5,
+  "codec": "pcm_s16le",
+  "sample_rate": 16000,
+  "channels": 1,
+  "size_bytes": 140844
+}
+```
+
+### Аудіокадри
+
+Правило просте: **спочатку JSON `audio`, одразу за ним один бінарний кадр**.
+
+```json
+{"type": "audio", "rec_id": "66b28ee36e214ec6", "seq": 17, "sr": 16000, "rssi": -51.2}
+```
+
+Далі йде `ArrayBuffer`/`ByteString` з PCM16. Обидва повідомлення йдуть в
+одній черзі WebSocket, тому порядок гарантований. Клієнт запам'ятовує
+`rec_id` з JSON і застосовує його до наступного бінарного кадру.
+
+Для ручного прослуховування `rec_id` дорівнює `"live"` — ці кадри не
+потрапляють у файл, лише в динамік.
+
+Розмір кадру залежить від бекенда: `mock` — 100 мс, `rtltcp` — ~68 мс.
+
+## REST
+
+Базовий URL — `http://<host>:<port>`. Порт за замовчуванням — `47391`
+(`server/config.json`). У нативних клієнтах host і port вводяться окремими
+полями, `http://` писати не потрібно.
+
+### `GET /api/health`
+
+```json
+{"ok": true, "version": "0.1.0", "uptime_s": 120, "backend": "rtltcp",
+ "device": {...}, "clients": 2, "recordings": 42, "engine": "scanning"}
+```
+
+### `GET /api/status`
+
+Скорочений знімок стану (те саме, що `state` у WebSocket).
+
+### `GET /api/sdrs`
+
+Масив доступних SDR (у v0.1 — один елемент).
+
+### `GET /api/profile` / `POST /api/profile`
+
+`GET` повертає поточний профіль, `POST` приймає його ж і зберігає в
+`data/profile.json`. `POST` також розсилає `profile` усім WebSocket-клієнтам.
+
+### `GET /api/recordings`
+
+| Параметр | Опис |
+|---|---|
+| `since_ms` | Unix-час у мс; повернути записи, старші за цей момент |
+| `since` | те саме у форматі ISO 8601 (альтернатива `since_ms`) |
+| `limit` | максимум записів, за замовчуванням 200, максимум 2000 |
+
+Сортування — від новіших до старіших. Поле `path` у відповідь не входить.
+
+### `GET /api/recordings/{id}`
+
+Метадані одного запису або `404`.
+
+### `GET /api/recordings/{id}/audio`
+
+WAV-файл. Підтримується `Range`:
+
+```
+GET /api/recordings/66b2/audio
+Range: bytes=0-43
+
+206 Partial Content
+Content-Range: bytes 0-43/140844
+```
+
+Без `Range` — `200` і повний файл. Це дозволяє докачувати великі записи
+після обриву.
+
+### `DELETE /api/recordings/{id}`
+
+Видаляє метадані та файл.
+
+## Синхронізація клієнта
+
+```
+1. Клієнт зберігає last_sync_ms (максимальний started_at, який уже має).
+2. Після підключення: GET /api/recordings?since_ms=<last_sync_ms>&limit=500
+3. Для кожного id, якого немає локально:
+       GET /api/recordings/<id>/audio
+       зберегти у локальне сховище
+4. Після успішного збереження:
+       DELETE /api/recordings/<id>
+   (сервер — лише буфер; архів живе на клієнті)
+5. last_sync_ms = max(started_at) із відповіді.
+6. Повторити, якщо відповідь була повною (limit досягнуто).
+```
+
+Ідемпотентність забезпечує `id`: повторне завантаження нічого не дублює.
+Клієнт також пише власні записи під час сесії; вони мають той самий `id`,
+тому синхронізація їх пропускає.
+
+## Помилки
+
+- Некоректний JSON у WebSocket — ігнорується.
+- Невалідний профіль — `{"type": "error", "message": "invalid profile: ..."}`.
+- Втрата SDR — стан `error`, спроба перепідключення кожні 3 с.
+- HTTP-помилки — стандартні коди (`400`, `404`, `416`).
+
+## Сумісність
+
+Протокол версійований полем `version` у `hello`. Нові поля додаються без
+зміни наявних; клієнти мають ігнорувати невідомі `type` та поля.

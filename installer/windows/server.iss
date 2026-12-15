@@ -1,0 +1,46 @@
+﻿#define MyAppName "SDR Scan Server"
+#ifndef MyAppVersion
+  #define MyAppVersion "0.1.0"
+#endif
+#define MyAppExe "sdrscan-server.exe"
+#define MyAppId "8F2A1C64-7B3E-4D2A-9E51-3C6B0A1D5E71"
+
+[Setup]
+AppId={{{#MyAppId}}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher=SDR Scan
+SetupIconFile=server.ico
+DefaultDirName={autopf}\SDR Scan Server
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+OutputDir=..\..\dist\windows
+OutputBaseFilename=SDRScan-Server-Setup
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+PrivilegesRequired=admin
+ArchitecturesInstallIn64BitMode=x64compatible
+UninstallDisplayIcon={app}\SdrScanServerGui.exe
+
+[Files]
+Source: "..\..\dist\windows\server-gui-build\SdrScanServerGui.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\windows\build\sdrscan-server.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\vendor\windows-rtlsdr\*"; DestDir: "{app}"; Flags: ignoreversion
+Source: "server\README.txt"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\SDR Scan Server"; Filename: "{app}\SdrScanServerGui.exe"; WorkingDir: "{app}"
+Name: "{group}\SDR Scan Server (console)"; Filename: "{app}\sdrscan-server.exe"; WorkingDir: "{app}"
+Name: "{group}\Zadig (драйвер RTL-SDR)"; Filename: "{app}\zadig.exe"; WorkingDir: "{app}"
+Name: "{group}\Uninstall SDR Scan Server"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\SDR Scan Server"; Filename: "{app}\SdrScanServerGui.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"
+Name: "firewall"; Description: "Open TCP port 47391 in Windows Firewall"; GroupDescription: "Network:"; Flags: checkedonce
+
+[Run]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""SDR Scan Server"" dir=in action=allow protocol=TCP localport=47391"; Flags: runhidden; Tasks: firewall
+Filename: "{app}\zadig.exe"; Description: "Встановити драйвер RTL-SDR (Zadig: виберіть донгл → WinUSB → Replace Driver)"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\SdrScanServerGui.exe"; Description: "Start SDR Scan Server"; Flags: nowait postinstall skipifsilent

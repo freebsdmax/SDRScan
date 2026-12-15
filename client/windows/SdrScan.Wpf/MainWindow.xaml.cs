@@ -1,0 +1,1077 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using Microsoft.Win32;
+using NAudio.Wave;
+using SdrScan.Shared;
+
+namespace SdrScan.Wpf;
+
+public partial class MainWindow : Window
+{
+    private static readonly Brush Green = new SolidColorBrush(Color.FromRgb(0x39, 0xD9, 0x8A));
+    private static readonly Brush Orange = new SolidColorBrush(Color.FromRgb(0xFF, 0xB0, 0x20));
+    private static readonly Brush Blue = new SolidColorBrush(Color.FromRgb(0x7C, 0xC4, 0xFF));
+    private static readonly Brush Red = new SolidColorBrush(Color.FromRgb(0xFF, 0x5D, 0x5D));
+    private static readonly Brush Muted = new SolidColorBrush(Color.FromRgb(0x8B, 0x98, 0xA5));
+
+    private readonly SdrClient _client = new();
+    private readonly AudioOut _audio = new();
+    private LocalStore _store = null!;
+    private string? _recordingsDir;
+
+    private static readonly string SettingsPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "SdrScan", "settings.json");
+
+    private readonly ObservableCollection<SignalRow> _signals = new();
+    private readonly ObservableCollection<LocalRow> _local = new();
+
+    private readonly object _recLock = new();
+    private WaveFileWriter? _writer;
+    private string? _recId;
+    private string? _recPath;
+    private RecordingInfo? _recInfo;
+
+    private bool _live;
+    private bool _manualRecording;
+    private bool _syncing;
+    private bool _manualDisconnect;
+    private bool _reconnecting;
+    private UpdateInfo? _updateInfo;
+    private bool _checkingUpdate;
+
+    public ObservableCollection<ScanEntryVm> Entries { get; } = new();
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        DataContext = this;
+
+        SignalsList.ItemsSource = _signals;
+        LocalList.ItemsSource = _local;
+
+        _client.StateChanged += OnState;
+        _client.ProfileChanged += OnProfile;
+        _client.SignalStarted += OnSignalStarted;
+        _client.SignalEnded += rec => FinishRecording(rec, partial: false);
+        _client.SignalDiscarded += OnSignalDiscarded;
+        _client.AudioReceived += OnAudio;
+        _client.ConnectionChanged += OnConnectionChanged;
+        _client.ErrorMessage += message => SetStatus("! " + message);
+
+        Entries.Add(new ScanEntryVm { Kind = "freq", FreqMhz = 145.5, Mode = "nfm", Name = "VHF" });
+        Entries.Add(new ScanEntryVm
+        {
+            Kind = "range", StartMhz = 433.05, EndMhz = 433.55, StepKhz = 25, Mode = "nfm", Name = "PMR446",
+        });
+
+        LoadSettings();
+        _store = new LocalStore(_recordingsDir);
+        RefreshLocal();
+        UpdateFolderLabel();
+
+        Activated += (_, _) => RefreshLocal();
+        Loaded += async (_, _) => await ToggleConnectionAsync(interactive: false);
+        Loaded += async (_, _) => await CheckUpdatesAsync(silent: true);
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* updates                                                             */
+    /* ------------------------------------------------------------------ */
+
+    private async void Update_Click(object sender, RoutedEventArgs e)
+    {
+        if (_updateInfo != null)
+        {
+            OpenUrl(_updateInfo.DownloadUrl);
+            return;
+        }
+        await CheckUpdatesAsync(silent: false);
+    }
+
+    private static void OpenUrl(string url)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch
+        {
+            // no browser available
+        }
+    }
+
+    private async Task CheckUpdatesAsync(bool silent)
+    {
+        if (_checkingUpdate) return;
+        _checkingUpdate = true;
+        if (silent) UpdateBtn.IsEnabled = false;
+        try
+        {
+            var info = await Task.Run(() => UpdateChecker.CheckAsync("SDRScan-Client-Setup.exe"));
+            if (info != null)
+            {
+                _updateInfo = info;
+                UpdateBtn.Content = $"⬇ Доступна версія {info.Version}";
+                UpdateBtn.Foreground = Green;
+                UpdateBtn.BorderBrush = Green;
+                if (!silent)
+                {
+                    var text = $"Доступна нова версія SDR Scan {info.Version} " +
+                               $"(у вас {UpdateChecker.CurrentVersion}).";
+                    if (!string.IsNullOrWhiteSpace(info.Notes)) text += "\n\n" + info.Notes;
+                    text += "\n\nВідкрити сторінку завантаження?";
+                    var answer = MessageBox.Show(this, text, "Оновлення SDR Scan",
+                        MessageBoxButton.YesNo, MessageBoxImage.Information);
+                    if (answer == MessageBoxResult.Yes) OpenUrl(info.DownloadUrl);
+                }
+            }
+            else if (!silent)
+            {
+                MessageBox.Show(this,
+                    $"У вас остання версія ({UpdateChecker.CurrentVersion}) або не вдалося " +
+                    $"зв'язатися з GitHub.\n\nСторінка релізів: https://github.com/{UpdateChecker.Repo}/releases",
+                    "Оновлення SDR Scan", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        }
+        finally
+        {
+            _checkingUpdate = false;
+            UpdateBtn.IsEnabled = true;
+        }
+    }
+
+    private void FitToScreen()
+    {
+        if (WindowState == WindowState.Maximized) return;
+
+        var area = SystemParameters.WorkArea;
+        MaxWidth = area.Width;
+        MaxHeight = area.Height;
+
+        if (Width > area.Width - 40) Width = area.Width - 40;
+        if (Height > area.Height - 40) Height = area.Height - 40;
+
+        Left = area.Left + (area.Width - Width) / 2;
+        Top = area.Top + (area.Height - Height) / 2;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* settings                                                            */
+    /* ------------------------------------------------------------------ */
+    private void LoadSettings()
+    {
+        try
+        {
+            if (!File.Exists(SettingsPath)) return;
+            var settings = JsonSerializer.Deserialize<Settings>(
+                File.ReadAllText(SettingsPath), Json.Options);
+            if (settings == null) return;
+
+            _recordingsDir = settings.RecordingsDir;
+
+            // migrate the old single "server_url" setting
+            if (!string.IsNullOrWhiteSpace(settings.ServerUrl))
+            {
+                var raw = settings.ServerUrl.Contains("://")
+                    ? settings.ServerUrl
+                    : "http://" + settings.ServerUrl;
+                if (Uri.TryCreate(raw, UriKind.Absolute, out var uri))
+                {
+                    HostBox.Text = uri.Host;
+                    PortBox.Text = (uri.Port > 0 ? uri.Port : Settings.DefaultPort).ToString();
+                    return;
+                }
+            }
+
+            HostBox.Text = settings.Host;
+            PortBox.Text = settings.Port.ToString();
+        }
+        catch { /* first run */ }
+    }
+
+    private void SaveSettings()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+            File.WriteAllText(
+                SettingsPath,
+                JsonSerializer.Serialize(new Settings
+                {
+                    Host = HostBox.Text.Trim(),
+                    Port = TryParsePort() ?? Settings.DefaultPort,
+                    RecordingsDir = _recordingsDir,
+                }, Json.Options));
+        }
+        catch { /* read-only profile */ }
+    }
+
+    private int? TryParsePort()
+    {
+        return int.TryParse(PortBox.Text.Trim(), out var port) && port is > 0 and < 65536
+            ? port
+            : null;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* connection                                                          */
+    /* ------------------------------------------------------------------ */
+    private async void Connect_Click(object sender, RoutedEventArgs e) =>
+        await ToggleConnectionAsync(interactive: true);
+
+    private async Task ToggleConnectionAsync(bool interactive)
+    {
+        if (_client.Connected)
+        {
+            _manualDisconnect = true;
+            await _client.DisconnectAsync();
+            return;
+        }
+
+        _manualDisconnect = false;
+
+        var host = HostBox.Text.Trim();
+        if (host.Length == 0)
+        {
+            SetStatus("Вкажіть IP або ім'я сервера");
+            return;
+        }
+
+        var port = TryParsePort();
+        if (port == null)
+        {
+            SetStatus("Некоректний порт (1–65535)");
+            return;
+        }
+
+        ConnectBtn.IsEnabled = false;
+        SetStatus("підключення…");
+        try
+        {
+            await _client.ConnectAsync($"http://{host}:{port}");
+            HostBox.Text = host;
+            PortBox.Text = port.Value.ToString();
+            SaveSettings();
+            SetStatus($"Підключено до {_client.Hello?.Device.Name} ({_client.Hello?.Device.Driver})");
+            await LoadSignalsAsync();
+            _ = SyncAsync(silent: true);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Сервер недоступний: " + ex.Message);
+            if (interactive)
+            {
+                MessageBox.Show(this, ex.Message, "Не вдалось підключитись",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            else
+            {
+                _ = AutoReconnectAsync();
+            }
+        }
+        finally
+        {
+            ConnectBtn.IsEnabled = true;
+        }
+    }
+
+    private void OnConnectionChanged(bool online)
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            ConnDot.Fill = online ? Green : Red;
+            ConnText.Text = online ? "online" : "offline";
+            ConnectBtn.Content = online ? "Відключитись" : "Підключитись";
+        }));
+
+        if (!online)
+        {
+            FinishRecording(null, partial: true);
+            if (!_manualDisconnect)
+                _ = AutoReconnectAsync();
+        }
+    }
+
+    private async Task AutoReconnectAsync()
+    {
+        if (_reconnecting) return;
+        _reconnecting = true;
+
+        try
+        {
+            while (!_client.Connected && !_manualDisconnect)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5));
+                if (_client.Connected || _manualDisconnect) break;
+
+                try
+                {
+                    await Dispatcher.InvokeAsync(() => ToggleConnectionAsync(false));
+                }
+                catch { /* keep trying */ }
+            }
+        }
+        finally
+        {
+            _reconnecting = false;
+        }
+    }
+
+    private async Task LoadSignalsAsync()
+    {
+        try
+        {
+            var items = await _client.GetRecordingsAsync(0);
+            _ = Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _signals.Clear();
+                foreach (var rec in items.Take(50))
+                    _signals.Add(new SignalRow { Rec = rec });
+            }));
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Не вдалось завантажити список: " + ex.Message);
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* live state                                                          */
+    /* ------------------------------------------------------------------ */
+    private void OnState(StateMsg state)
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            StateBadge.Text = state.State;
+            StateBadge.Foreground = state.State switch
+            {
+                "scanning" => Green,
+                "recording" => Orange,
+                "listening" => Blue,
+                "error" => Red,
+                _ => Muted,
+            };
+
+            FreqText.Text = state.Freq > 0 ? $"{state.Freq / 1e6:0.0000} MHz" : "—";
+            ModeText.Text = state.Mode.ToUpperInvariant();
+
+            RssiBar.Value = Math.Clamp(state.Rssi, RssiBar.Minimum, RssiBar.Maximum);
+            RssiText.Text = $"{state.Rssi:0.0} dBFS";
+
+            var snr = state.State == "idle" ? 0.0 : state.Snr;
+            SnrBar.Value = Math.Clamp(snr, SnrBar.Minimum, SnrBar.Maximum);
+            SnrText.Text = $"{snr:0.0} dB";
+
+            if (state.ManualRecord != _manualRecording)
+            {
+                _manualRecording = state.ManualRecord;
+                ApplyRecordButton();
+            }
+        }));
+    }
+
+    private void OnProfile(ScanProfile profile)
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            Entries.Clear();
+            foreach (var entry in profile.Entries)
+                Entries.Add(ScanEntryVm.FromDto(entry));
+
+            SquelchBox.Text = profile.SquelchDb.ToString(CultureInfo.InvariantCulture);
+            MinBox.Text = profile.MinSignalMs.ToString(CultureInfo.InvariantCulture);
+            HangBox.Text = profile.HangMs.ToString(CultureInfo.InvariantCulture);
+            MaxRecordBox.Text = profile.MaxRecordSeconds.ToString(CultureInfo.InvariantCulture);
+            ProfileStatus.Text = $"профіль «{profile.Name}», точок: {profile.Entries.Count}";
+        }));
+    }
+
+    private void SetStatus(string text)
+    {
+        if (Dispatcher.CheckAccess())
+            StatusText.Text = text;
+        else
+            Dispatcher.BeginInvoke(new Action(() => StatusText.Text = text));
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* audio + recording                                                   */
+    /* ------------------------------------------------------------------ */
+    private void OnAudio(AudioMeta meta, byte[] pcm)
+    {
+        lock (_recLock)
+        {
+            if (_writer != null && _recId == meta.RecId)
+                _writer.Write(pcm, 0, pcm.Length);
+        }
+
+        if (_live)
+            _audio.AddLive(pcm);
+    }
+
+    private void OnSignalStarted(RecordingInfo rec)
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            _signals.Insert(0, new SignalRow { Rec = rec });
+            while (_signals.Count > 100)
+                _signals.RemoveAt(_signals.Count - 1);
+        }));
+
+        lock (_recLock)
+        {
+            if (_writer != null)
+            {
+                try { _writer.Dispose(); } catch { }
+                _writer = null;
+            }
+
+            try
+            {
+                var path = _store.NewPath(rec.StartedAt, rec.Freq, rec.Name);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                _writer = new WaveFileWriter(path, new WaveFormat(16000, 16, 1));
+                _recId = rec.Id;
+                _recPath = path;
+                _recInfo = rec;
+            }
+            catch (Exception ex)
+            {
+                SetStatus("Запис не стартував: " + ex.Message);
+            }
+        }
+    }
+
+    private void OnSignalDiscarded(string id)
+    {
+        lock (_recLock)
+        {
+            string? path = null;
+            if (_writer != null && _recId == id)
+            {
+                try { _writer.Dispose(); } catch { }
+                _writer = null;
+                _recId = null;
+                _recInfo = null;
+                path = _recPath;
+                _recPath = null;
+            }
+
+            if (path != null)
+            {
+                try { File.Delete(path); } catch { }
+            }
+        }
+    }
+
+    private void FinishRecording(RecordingInfo? rec, bool partial)
+    {
+        LocalRecording? entry = null;
+
+        lock (_recLock)
+        {
+            if (_writer == null) return;
+            if (rec != null && _recId != rec.Id) return;
+
+            try { _writer.Dispose(); } catch { }
+            _writer = null;
+
+            var info = rec ?? _recInfo;
+            var id = _recId ?? info?.Id;
+            var path = _recPath;
+            _recId = null;
+            _recPath = null;
+            _recInfo = null;
+
+            if (info == null || id == null) return;
+
+            if (path == null || !File.Exists(path))
+                path = _store.Find(id)?.Path;
+            if (path == null || !File.Exists(path)) return;
+
+            var size = new FileInfo(path).Length;
+            if (size <= 1024)
+            {
+                // Header-only file: the audio did not match this recording id
+                // (or the client joined too late).  Drop it so that sync can
+                // download the complete copy from the server.
+                try { File.Delete(path); } catch { }
+                return;
+            }
+
+            entry = new LocalRecording
+            {
+                Id = id,
+                Freq = info.Freq,
+                Mode = info.Mode,
+                Name = info.Name,
+                StartedAt = info.StartedAt,
+                DurationMs = partial ? (int)((size - 44) / 32) : info.DurationMs,
+                Path = path,
+                Source = partial ? "local-partial" : "local",
+            };
+        }
+
+        if (entry != null)
+        {
+            _store.Add(entry);
+            Dispatcher.BeginInvoke(new Action(RefreshLocal));
+        }
+    }
+
+    private void RefreshLocal()
+    {
+        _store.Reconcile();
+        _local.Clear();
+        foreach (var rec in _store.All())
+            _local.Add(new LocalRow { Rec = rec });
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* scanner buttons                                                     */
+    /* ------------------------------------------------------------------ */
+    private async void Start_Click(object sender, RoutedEventArgs e) => await SendSafe(new { type = "start" });
+
+    private async void Stop_Click(object sender, RoutedEventArgs e)
+    {
+        _manualRecording = false;
+        ApplyRecordButton();
+        await SendSafe(new { type = "stop" });
+    }
+
+    private void Live_Click(object sender, RoutedEventArgs e)
+    {
+        _live = !_live;
+        if (_live) _audio.StartLive();
+        else _audio.StopLive();
+
+        LiveBtn.Content = _live ? "🔊  Live" : "🔇  Live";
+        LiveBtn.Background = _live ? Green : (Brush)FindResource("Card2");
+    }
+
+    private async void Tune_Click(object sender, RoutedEventArgs e)
+    {
+        if (!TryParseDouble(TuneFreq.Text, out var mhz) || mhz <= 0)
+        {
+            SetStatus("Некоректна частота");
+            return;
+        }
+
+        _manualRecording = false;
+        ApplyRecordButton();
+        var mode = TuneMode.SelectedItem as string ?? "nfm";
+        await SendSafe(new { type = "tune", freq = (long)Math.Round(mhz * 1e6), mode });
+    }
+
+    private async void Record_Click(object sender, RoutedEventArgs e)
+    {
+        _manualRecording = !_manualRecording;
+        ApplyRecordButton();
+        await SendSafe(new { type = "record", on = _manualRecording });
+    }
+
+    private async void TuneDown_Click(object sender, RoutedEventArgs e) => await StepTune(-1);
+
+    private async void TuneUp_Click(object sender, RoutedEventArgs e) => await StepTune(+1);
+
+    private async void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Left && e.Key != Key.Right) return;
+        if (e.KeyboardDevice.Modifiers != ModifierKeys.None) return;
+
+        // Let text fields, the mode combo and lists keep their normal arrow
+        // behaviour; anywhere else the arrows tune the receiver.
+        var focused = Keyboard.FocusedElement;
+        if (focused is TextBox box && !ReferenceEquals(box, TuneFreq)) return;
+        if (focused is ComboBox or ListBox or ListView or DataGrid) return;
+
+        e.Handled = true;
+        await StepTune(e.Key == Key.Right ? +1 : -1);
+    }
+
+    private async Task StepTune(int direction)
+    {
+        if (!TryParseDouble(TuneFreq.Text, out var mhz) || mhz <= 0)
+        {
+            SetStatus("Некоректна частота");
+            return;
+        }
+
+        var stepKhz = TryParseDouble(StepBox.Text, out var step) && step > 0 ? step : 5.0;
+        mhz += direction * stepKhz / 1000.0;
+        if (mhz < 0.1) mhz = 0.1;
+        if (mhz > 2000.0) mhz = 2000.0;
+
+        TuneFreq.Text = mhz.ToString("0.0000", CultureInfo.InvariantCulture);
+        _manualRecording = false;
+        ApplyRecordButton();
+        var mode = TuneMode.SelectedItem as string ?? "nfm";
+        await SendSafe(new { type = "tune", freq = (long)Math.Round(mhz * 1e6), mode });
+    }
+
+    private void ApplyRecordButton()
+    {
+        RecordBtn.Content = _manualRecording ? "■  Стоп запису" : "●  Запис";
+        RecordBtn.Background = _manualRecording ? Red : (Brush)FindResource("Card2");
+    }
+
+    private async Task SendSafe(object payload)
+    {
+        try
+        {
+            await _client.SendAsync(payload);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Не надіслано: " + ex.Message);
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* profile                                                             */
+    /* ------------------------------------------------------------------ */
+    private void AddFreq_Click(object sender, RoutedEventArgs e) =>
+        Entries.Add(new ScanEntryVm { Kind = "freq", FreqMhz = 145.5, Mode = "nfm" });
+
+    private void AddRange_Click(object sender, RoutedEventArgs e) =>
+        Entries.Add(new ScanEntryVm
+        {
+            Kind = "range", StartMhz = 144.0, EndMhz = 146.0, StepKhz = 12.5, Mode = "nfm",
+        });
+
+    private void DeleteEntry_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: ScanEntryVm vm })
+            Entries.Remove(vm);
+    }
+
+    private void ImportProScan_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Імпорт списку ProScan",
+            Filter = ProScanList.ImportFilter,
+        };
+        if (dialog.ShowDialog(this) != true) return;
+
+        try
+        {
+            var channels = ProScanList.Import(dialog.FileName);
+
+            var added = 0;
+            var duplicate = 0;
+            foreach (var channel in channels)
+            {
+                if (CoversFrequency(channel.FrequencyHz))
+                {
+                    duplicate++;
+                    continue;
+                }
+
+                Entries.Add(new ScanEntryVm
+                {
+                    Kind = "freq",
+                    FreqMhz = channel.FrequencyHz / 1e6,
+                    Mode = ProScanList.GuessMode(channel.FrequencyHz),
+                    Name = channel.Name,
+                    Enabled = !channel.Avoid,
+                });
+                added++;
+            }
+
+            ProScanStatus.Text = duplicate > 0
+                ? $"додано {added}, уже є {duplicate}"
+                : $"додано {added}";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "Імпорт ProScan",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    /// <summary>True when the frequency is already covered by the editor list.</summary>
+    private bool CoversFrequency(long hz) =>
+        ProScanList.Covers(Entries.Select(entry => new ProScanSourceEntry
+        {
+            Kind = entry.Kind,
+            Freq = entry.Kind == "freq" && entry.FreqMhz.HasValue
+                ? (long)Math.Round(entry.FreqMhz.Value * 1e6)
+                : null,
+            Start = entry.Kind == "range" && entry.StartMhz.HasValue
+                ? (long)Math.Round(entry.StartMhz.Value * 1e6)
+                : null,
+            End = entry.Kind == "range" && entry.EndMhz.HasValue
+                ? (long)Math.Round(entry.EndMhz.Value * 1e6)
+                : null,
+            Step = Math.Max(1000, (long)Math.Round(entry.StepKhz * 1000)),
+            Name = entry.Name,
+            Enabled = entry.Enabled,
+        }), hz);
+
+    private void ClearProfile_Click(object sender, RoutedEventArgs e)
+    {
+        if (Entries.Count == 0)
+        {
+            ProScanStatus.Text = "список уже порожній";
+            return;
+        }
+
+        var answer = MessageBox.Show(
+            this,
+            $"Видалити всі точки зі списку ({Entries.Count})?",
+            "Очистити список",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (answer != MessageBoxResult.Yes) return;
+
+        Entries.Clear();
+        ProScanStatus.Text = "список очищено — натисніть «Застосувати»";
+    }
+
+    private void ExportProScan_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Експорт списку ProScan",
+            Filter = ProScanList.ExportFilter,
+            FileName = "sdrscan-proscan.csv",
+            DefaultExt = "csv",
+            AddExtension = true,
+        };
+        if (dialog.ShowDialog(this) != true) return;
+
+        try
+        {
+            var sources = Entries.Select(entry => new ProScanSourceEntry
+            {
+                Kind = entry.Kind,
+                Freq = entry.Kind == "freq" && entry.FreqMhz.HasValue
+                    ? (long)Math.Round(entry.FreqMhz.Value * 1e6)
+                    : null,
+                Start = entry.Kind == "range" && entry.StartMhz.HasValue
+                    ? (long)Math.Round(entry.StartMhz.Value * 1e6)
+                    : null,
+                End = entry.Kind == "range" && entry.EndMhz.HasValue
+                    ? (long)Math.Round(entry.EndMhz.Value * 1e6)
+                    : null,
+                Step = Math.Max(1000, (long)Math.Round(entry.StepKhz * 1000)),
+                Name = entry.Name,
+                Enabled = entry.Enabled,
+            }).ToList();
+
+            var channels = ProScanList.Expand(sources, out var skipped);
+            ProScanList.Export(dialog.FileName, "sdrscan", channels, DateTime.Now);
+
+            ProScanStatus.Text = skipped > 0
+                ? $"експортовано {channels.Count}, діапазонів пропущено: {skipped}"
+                : $"експортовано {channels.Count}";
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, "Експорт ProScan",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void ApplyProfile_Click(object sender, RoutedEventArgs e)
+    {
+        var profile = new ScanProfile
+        {
+            Name = "default",
+            Entries = Entries.Select(entry => entry.ToDto()).ToList(),
+            SquelchDb = TryParseDouble(SquelchBox.Text, out var squelch) ? squelch : 6,
+            MinSignalMs = TryParseDouble(MinBox.Text, out var min) ? (int)min : 400,
+            HangMs = TryParseDouble(HangBox.Text, out var hang) ? (int)hang : 1200,
+            MaxRecordSeconds = TryParseDouble(MaxRecordBox.Text, out var maxRec) ? (int)maxRec : 0,
+        };
+
+        ProfileStatus.Text = "надсилаю…";
+        await SendSafe(new { type = "profile", profile });
+    }
+
+    private void SettingsToggle_Click(object sender, RoutedEventArgs e)
+    {
+        var show = SettingsPanel.Visibility != Visibility.Visible;
+        SettingsPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        SettingsToggle.Content = show ? "▾  Налаштування частот" : "▸  Налаштування частот";
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* recordings                                                          */
+    /* ------------------------------------------------------------------ */
+    private async void Sync_Click(object sender, RoutedEventArgs e) => await SyncAsync(silent: false);
+
+    private async Task SyncAsync(bool silent)
+    {
+        if (_syncing || !_client.Connected) return;
+        _syncing = true;
+
+        try
+        {
+            SyncStatus.Text = "синхронізація…";
+            var items = await _client.GetRecordingsAsync(0);
+            var deleteAfter = DeleteAfterSyncCheck.IsChecked == true;
+            var added = 0;
+            var removed = 0;
+
+            foreach (var rec in items)
+            {
+                var existing = _store.Find(rec.Id);
+                var needsDownload = existing == null;
+                if (!needsDownload)
+                {
+                    if (string.IsNullOrWhiteSpace(existing!.Path) || !File.Exists(existing.Path))
+                    {
+                        needsDownload = true;
+                    }
+                    else
+                    {
+                        try
+                        {
+                            // Files created by the live mirror used to stay at
+                            // ~1 KB when the audio id did not match.  Repair
+                            // those instead of treating them as synced.
+                            if (new FileInfo(existing.Path).Length <= 1024)
+                                needsDownload = true;
+                        }
+                        catch
+                        {
+                            needsDownload = true;
+                        }
+                    }
+                }
+
+                if (needsDownload)
+                {
+                    var data = await _client.DownloadAsync(rec.Id);
+                    var path = existing != null && !string.IsNullOrWhiteSpace(existing.Path)
+                        ? existing.Path
+                        : _store.NewPath(rec.StartedAt, rec.Freq, rec.Name);
+                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                    await File.WriteAllBytesAsync(path, data);
+
+                    _store.Add(new LocalRecording
+                    {
+                        Id = rec.Id,
+                        Freq = rec.Freq,
+                        Mode = rec.Mode,
+                        Name = rec.Name,
+                        StartedAt = rec.StartedAt,
+                        DurationMs = rec.DurationMs,
+                        Path = path,
+                        Source = "server",
+                    });
+                    added++;
+                }
+
+                if (!deleteAfter) continue;
+
+                try
+                {
+                    await _client.DeleteRecordingAsync(rec.Id);
+                    removed++;
+
+                    var row = _signals.FirstOrDefault(item => item.Rec.Id == rec.Id);
+                    if (row != null) _signals.Remove(row);
+                }
+                catch (Exception ex)
+                {
+                    SetStatus("не видалено з сервера: " + ex.Message);
+                }
+            }
+
+            SyncStatus.Text = deleteAfter
+                ? $"додано: {added}, видалено з сервера: {removed}"
+                : $"додано: {added}";
+            RefreshLocal();
+
+            if (!silent)
+            {
+                MessageBox.Show(this,
+                    $"Додано записів: {added}\nВидалено з сервера: {removed}",
+                    "Синхронізація", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        }
+        catch (Exception ex)
+        {
+            SyncStatus.Text = "помилка: " + ex.Message;
+        }
+        finally
+        {
+            _syncing = false;
+        }
+    }
+
+    private async void PlaySignal_Click(object sender, RoutedEventArgs e)
+    {
+        if (SignalsList.SelectedItem is not SignalRow row) return;
+
+        try
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "sdrscan");
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, row.Rec.Id + ".wav");
+
+            if (!File.Exists(path))
+                await File.WriteAllBytesAsync(path, await _client.DownloadAsync(row.Rec.Id));
+
+            _audio.PlayFile(path);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Відтворення не вдалось: " + ex.Message);
+        }
+    }
+
+    private async void SaveSignal_Click(object sender, RoutedEventArgs e)
+    {
+        if (SignalsList.SelectedItem is not SignalRow row) return;
+
+        var dialog = new SaveFileDialog
+        {
+            Filter = "WAV (*.wav)|*.wav",
+            FileName = Names.FileLabel(row.Rec.StartedAt, row.Rec.Freq, row.Rec.Name) + ".wav",
+        };
+        if (dialog.ShowDialog(this) != true) return;
+
+        try
+        {
+            await File.WriteAllBytesAsync(dialog.FileName, await _client.DownloadAsync(row.Rec.Id));
+            SetStatus("Збережено: " + dialog.FileName);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Збереження не вдалось: " + ex.Message);
+        }
+    }
+
+    private void PlayLocal_Click(object sender, RoutedEventArgs e)
+    {
+        if (LocalList.SelectedItem is not LocalRow row) return;
+        if (!File.Exists(row.Rec.Path))
+        {
+            SetStatus("Файл відсутній");
+            return;
+        }
+        _audio.PlayFile(row.Rec.Path);
+    }
+
+    private void ChooseFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = "Тека для записів",
+            InitialDirectory = _store.DirectoryPath,
+        };
+        if (dialog.ShowDialog(this) != true) return;
+
+        var dir = dialog.FolderName;
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var probe = Path.Combine(dir, ".sdrscan-write-test");
+            File.WriteAllText(probe, "ok");
+            File.Delete(probe);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Немає доступу до цієї теки:\n" + ex.Message, "SDR Scan",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        _store.ChangeDirectory(dir);
+        _recordingsDir = dir;
+        SaveSettings();
+        UpdateFolderLabel();
+        SetStatus("Тека записів: " + dir);
+    }
+
+    private void UpdateFolderLabel()
+    {
+        FolderLabel.Text = _store.DirectoryPath;
+        FolderLabel.ToolTip = _store.DirectoryPath;
+    }
+
+    private void OpenFolder_Click(object sender, RoutedEventArgs e)
+    {
+        Process.Start(new ProcessStartInfo
+        {
+            FileName = _store.DirectoryPath,
+            UseShellExecute = true,
+        });
+    }
+
+    private void DeleteLocal_Click(object sender, RoutedEventArgs e)
+    {
+        if (LocalList.SelectedItem is not LocalRow row) return;
+
+        var answer = MessageBox.Show(this, "Видалити цей запис?", "SDR Scan",
+            MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (answer != MessageBoxResult.Yes) return;
+
+        _store.Delete(row.Rec.Id);
+        RefreshLocal();
+    }
+
+    private void ClearLocal_Click(object sender, RoutedEventArgs e)
+    {
+        var count = _local.Count;
+        if (count == 0)
+        {
+            SetStatus("Локальних записів немає");
+            return;
+        }
+
+        var answer = MessageBox.Show(
+            this,
+            $"Видалити всі локальні записи ({count})?\nФайли буде стерто з диска.",
+            "SDR Scan",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (answer != MessageBoxResult.Yes) return;
+
+        _store.ClearAll();
+        RefreshLocal();
+        SetStatus("Локальні записи очищено");
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* helpers                                                             */
+    /* ------------------------------------------------------------------ */
+    private static bool TryParseDouble(string text, out double value)
+    {
+        text = (text ?? "").Trim().Replace(',', '.');
+        return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        var enabled = 1;
+        DwmSetWindowAttribute(handle, 20, ref enabled, sizeof(int)); // Win10 1809+
+        DwmSetWindowAttribute(handle, 19, ref enabled, sizeof(int)); // older builds
+        FitToScreen();
+    }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _audio.Dispose();
+        _ = _client.DisposeAsync().AsTask();
+        base.OnClosed(e);
+    }
+}

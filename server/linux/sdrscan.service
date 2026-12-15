@@ -1,0 +1,20 @@
+[Unit]
+Description=SDR Scan server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# adjust these three lines to your install location and user
+User=pi
+WorkingDirectory=/opt/sdrscan/server/core
+Environment=PYTHONPATH=/opt/sdrscan/server/core
+# host/port come from /opt/sdrscan/server/config.json; uncomment to override
+# Environment=SDRSCAN_HOST=0.0.0.0
+# Environment=SDRSCAN_PORT=47391
+ExecStart=/opt/sdrscan/server/linux/.venv/bin/python -m app.main
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

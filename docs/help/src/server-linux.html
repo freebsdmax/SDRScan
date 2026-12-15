@@ -1,0 +1,82 @@
+<h1>Сервер · Linux</h1>
+
+<p class="lead">Для Linux сервер постачається як архів <code>sdrscan-server-linux.tar.gz</code>
+зі скриптами встановлення й запуску та systemd-юнітом. Підходить для ПК, міні-ПК
+і Raspberry Pi (arm64).</p>
+
+<h2>Що потрібно</h2>
+<ul>
+  <li>Python 3.10+ (на Ubuntu 22.04+/Debian 12+ — штатний), пакет <code>python3-venv</code> і <code>python3-pip</code>.</li>
+  <li>Пакет <code>rtl-sdr</code> — містить <code>rtl_tcp</code> і правила udev для донгла.</li>
+  <li>Доступ до інтернету під час <code>./install.sh</code> (створюється venv і ставляться залежності).</li>
+</ul>
+
+<h2>Встановлення</h2>
+<pre><code>sudo apt install rtl-sdr python3-venv python3-pip
+tar xzf sdrscan-server-linux.tar.gz
+cd sdrscan-server-linux/linux
+chmod +x install.sh run.sh run-rtl.sh run-mock.sh configure.sh
+./install.sh</code></pre>
+<p>Скрипт <code>install.sh</code> створює <code>sdrscan-server-linux/linux/.venv</code>
+і встановлює залежності з <code>requirements.txt</code> (FastAPI, uvicorn, numpy та ін.).</p>
+
+<h2>Запуск із реальним донглом</h2>
+<ol class="steps">
+  <li>Перевірте, що донгл бачиться: <code>rtl_test -t</code> (або <code>rtl_eeprom</code>).</li>
+  <li>Запустіть <code>rtl_tcp</code> на локальному інтерфейсі:
+<pre><code>rtl_tcp -a 127.0.0.1 -p 1234 &amp;</code></pre></li>
+  <li>Запустіть сервер у режимі реального донгла:
+<pre><code>./run-rtl.sh</code></pre>
+      Скрипт виставляє <code>SDRSCAN_BACKEND=rtltcp</code> і підключається до
+      <code>127.0.0.1:1234</code>.</li>
+</ol>
+
+<p>Якщо <code>rtl_tcp</code> запущено на іншій машині:</p>
+<pre><code>SDRSCAN_RTL_TCP_HOST=192.168.1.50 ./run-rtl.sh</code></pre>
+
+<h2>Запуск без донгла (емулятор)</h2>
+<pre><code>./run-mock.sh</code></pre>
+<p>Сервер працюватиме з синтетичним сигналом — зручно для перевірки клієнтів і мережі.</p>
+
+<h2>Права доступу до донгла</h2>
+<p>Пакет <code>rtl-sdr</code> ставить правила udev; щоб <code>rtl_tcp</code> працював
+без root, користувач має входити до групи <code>plugdev</code>. Перевірка:</p>
+<pre><code>groups | grep plugdev
+sudo usermod -aG plugdev $USER      # після цього — вийти і зайти знову</code></pre>
+<p>Якщо правила для вашої системи відсутні, створіть
+<code>/etc/udev/rules.d/60-rtl-sdr.rules</code> з рядком
+<code>SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2838", MODE="0666"</code>
+і виконайте <code>sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code>.</p>
+
+<h2>Налаштування</h2>
+<pre><code>./configure.sh</code></pre>
+<p>Редагує <code>sdrscan-server-linux/config.json</code> (host, port, backend,
+rtl_tcp, retention). Після зміни перезапустіть сервер. Можна також редагувати файл
+вручну — формат описаний у розділі <a href="reference.html">«Довідник»</a>.</p>
+
+<h2>Автозапуск через systemd</h2>
+<pre><code>sudo cp sdrscan.service /etc/systemd/system/
+sudo nano /etc/systemd/system/sdrscan.service   # виправте User= і шляхи
+sudo systemctl daemon-reload
+sudo systemctl enable --now sdrscan
+journalctl -u sdrscan -f</code></pre>
+<p>Типовий юніт розрахований на теку <code>/opt/sdrscan/server</code> і користувача
+<code>pi</code>; якщо сервер лежить в іншому місці, змініть <code>User</code>,
+<code>WorkingDirectory</code>, <code>PYTHONPATH</code> і <code>ExecStart</code>.
+<code>rtl_tcp</code> для режиму <code>rtltcp</code> має бути запущений окремо
+(окремим сервісом або рядком у <code>ExecStartPre</code>).</p>
+
+<h2>Мережа й дані</h2>
+<ul>
+  <li>Сервер слухає <code>0.0.0.0:47391</code>. Відкрийте порт у файрволі:
+      <code>sudo ufw allow 47391/tcp</code> (або відповідно у firewalld).</li>
+  <li>Дані: <code>sdrscan-server-linux/data/</code> (<code>profile.json</code>,
+      <code>sdrscan.sqlite3</code>, <code>audio/РІК/МІСЯЦЬ/ДЕНЬ/*.wav</code>).</li>
+  <li>Налаштування: <code>sdrscan-server-linux/config.json</code>.</li>
+  <li>Змінні середовища: <code>SDRSCAN_BACKEND</code>, <code>SDRSCAN_PORT</code>,
+      <code>SDRSCAN_RTL_TCP_HOST</code>, <code>SDRSCAN_RTL_TCP_PORT</code>,
+      <code>SDRSCAN_DATA</code>.</li>
+</ul>
+
+<div class="tip"><b>Перевірка.</b> <code>curl http://127.0.0.1:47391/api/health</code>
+має повернути JSON із <code>"ok": true</code> і полем <code>"backend"</code>.</div>

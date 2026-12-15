@@ -1,0 +1,611 @@
+<Window x:Class="SdrScan.Wpf.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:sys="clr-namespace:System;assembly=System.Runtime"
+        Title="SDR Scan" Height="720" Width="1000" MinWidth="900" MinHeight="600"
+        Icon="pack://application:,,,/app.ico"
+        WindowStartupLocation="CenterScreen" WindowState="Maximized"
+        Background="{StaticResource Bg}" Foreground="{StaticResource Text}"
+        FontFamily="Segoe UI" FontSize="13"
+        PreviewKeyDown="Window_PreviewKeyDown">
+
+    <Window.Resources>
+        <x:Array x:Key="Kinds" Type="{x:Type sys:String}">
+            <sys:String>freq</sys:String>
+            <sys:String>range</sys:String>
+        </x:Array>
+        <x:Array x:Key="Modes" Type="{x:Type sys:String}">
+            <sys:String>nfm</sys:String>
+            <sys:String>wfm</sys:String>
+            <sys:String>am</sys:String>
+            <sys:String>usb</sys:String>
+            <sys:String>lsb</sys:String>
+        </x:Array>
+
+        <!-- ============================ theme ============================ -->
+        <Style TargetType="TextBox">
+            <Setter Property="Background" Value="{StaticResource Card2}"/>
+            <Setter Property="Foreground" Value="{StaticResource Text}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+            <Setter Property="CaretBrush" Value="{StaticResource Text}"/>
+            <Setter Property="SelectionBrush" Value="#2F6F4E"/>
+            <Setter Property="Padding" Value="7,5"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1" CornerRadius="7">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="7,4"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsFocused" Value="True">
+                                <Setter Property="BorderBrush" Value="#2F6F4E"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="{StaticResource Card2}"/>
+            <Setter Property="Foreground" Value="{StaticResource Text}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+            <Setter Property="Padding" Value="12,7"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                                CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#3A5068"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#24313F"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="ComboBox">
+            <Setter Property="Foreground" Value="{StaticResource Text}"/>
+            <Setter Property="Background" Value="{StaticResource Card2}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="ToggleButton" Focusable="False" ClickMode="Press"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay,
+                                                      RelativeSource={RelativeSource TemplatedParent}}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border Background="{StaticResource Card2}"
+                                                BorderBrush="{StaticResource Line}"
+                                                BorderThickness="1" CornerRadius="7"/>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+
+                            <ContentPresenter IsHitTestVisible="False"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              Margin="9,0,24,0" VerticalAlignment="Center"
+                                              HorizontalAlignment="Left"/>
+
+                            <Path Data="M0,0 L8,0 L4,5 Z" Fill="#8B98A5"
+                                  HorizontalAlignment="Right" VerticalAlignment="Center"
+                                  Margin="0,0,9,0"/>
+
+                            <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}"
+                                   Placement="Bottom" AllowsTransparency="True" Focusable="False"
+                                   PopupAnimation="Fade">
+                                <Border Background="{StaticResource Card2}"
+                                        BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                        CornerRadius="7" Margin="0,2,0,0"
+                                        MinWidth="{TemplateBinding ActualWidth}"
+                                        MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                                    <ScrollViewer>
+                                        <ItemsPresenter/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="ComboBoxItem">
+            <Setter Property="Foreground" Value="{StaticResource Text}"/>
+            <Setter Property="Padding" Value="9,5"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="Bd" Background="Transparent" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#24313F"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#1F3A2C"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="ListBox">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{StaticResource Text}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+        </Style>
+
+        <Style TargetType="ListBoxItem">
+            <Setter Property="Foreground" Value="{StaticResource Text}"/>
+            <Setter Property="Padding" Value="8,6"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="6"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#1B2532"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#1F3A2C"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="ProgressBar">
+            <Setter Property="Height" Value="8"/>
+            <Setter Property="Background" Value="{StaticResource Card2}"/>
+            <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ProgressBar">
+                        <Grid>
+                            <Border x:Name="PART_Track" Background="{TemplateBinding Background}"
+                                    CornerRadius="4"/>
+                            <Border x:Name="PART_Indicator" Background="{TemplateBinding Foreground}"
+                                    CornerRadius="4" HorizontalAlignment="Left"/>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="10"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Grid Background="Transparent">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                <Track.Thumb>
+                                    <Thumb>
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Border Background="#35506A" CornerRadius="4" Margin="2"/>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0"
+                                                  Focusable="False"/>
+                                </Track.IncreaseRepeatButton>
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0"
+                                                  Focusable="False"/>
+                                </Track.DecreaseRepeatButton>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="CardBorder" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource Card}"/>
+            <Setter Property="CornerRadius" Value="12"/>
+            <Setter Property="Padding" Value="14"/>
+        </Style>
+
+        <Style x:Key="Section" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+
+        <Style x:Key="Label" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+    </Window.Resources>
+
+    <DockPanel>
+        <!-- ============================ top bar ============================ -->
+        <Border DockPanel.Dock="Top" Background="{StaticResource Card}" Padding="14,10"
+                BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock Text="SDR" FontSize="20" FontWeight="Bold" VerticalAlignment="Center"/>
+                <TextBlock Text="Scan" FontSize="20" FontWeight="Bold" VerticalAlignment="Center"
+                           Foreground="{StaticResource Accent}"/>
+                <TextBlock Text="Сервер" Style="{StaticResource Label}" Margin="24,0,6,0"/>
+                <TextBox x:Name="HostBox" Width="180" Text="127.0.0.1"
+                         ToolTip="IP-адреса або ім'я хоста" VerticalContentAlignment="Center"/>
+                <TextBlock Text="Порт" Style="{StaticResource Label}" Margin="10,0,6,0"/>
+                <TextBox x:Name="PortBox" Width="80" Text="47391"
+                         ToolTip="Порт сервера (за замовчуванням 47391)"
+                         VerticalContentAlignment="Center"/>
+                <Button x:Name="ConnectBtn" Content="Підключитись" Click="Connect_Click"
+                        Margin="8,0,0,0"/>
+                <Ellipse x:Name="ConnDot" Width="10" Height="10" Fill="#FF5D5D"
+                         Margin="14,0,6,0" VerticalAlignment="Center"/>
+                <TextBlock x:Name="ConnText" Text="offline" VerticalAlignment="Center"
+                           Foreground="{StaticResource Muted}"/>
+                <Button x:Name="UpdateBtn" Content="⟳ Оновлення" Click="Update_Click"
+                        Margin="14,0,0,0" FontSize="11" Padding="10,5"
+                        ToolTip="Перевірити, чи є нова версія SDR Scan на GitHub"
+                        VerticalAlignment="Center"/>
+            </StackPanel>
+        </Border>
+
+        <Border DockPanel.Dock="Bottom" Background="{StaticResource Card}" Padding="12,6"
+                BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0">
+            <TextBlock x:Name="StatusText" Text="Готово" Foreground="{StaticResource Muted}"/>
+        </Border>
+
+        <!-- ============================ page ============================ -->
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      Padding="14">
+            <StackPanel>
+
+                <!-- status card -->
+                <Border Style="{StaticResource CardBorder}">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Background="{StaticResource Card2}" CornerRadius="10" Padding="9,3"
+                                    Margin="0,0,14,0">
+                                <TextBlock x:Name="StateBadge" Text="idle" FontSize="11"
+                                           Foreground="{StaticResource Muted}"/>
+                            </Border>
+                            <TextBlock x:Name="FreqText" Text="—" FontSize="28" FontWeight="Bold"
+                                       VerticalAlignment="Center"/>
+                            <TextBlock x:Name="ModeText" Text="" Margin="12,0,0,4"
+                                       Foreground="{StaticResource Muted}" VerticalAlignment="Bottom"/>
+                        </StackPanel>
+
+                        <Grid Margin="0,14,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="170"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="26"/>
+                                <RowDefinition Height="26"/>
+                            </Grid.RowDefinitions>
+
+                            <StackPanel Grid.Column="0" Orientation="Horizontal">
+                                <TextBlock Text="RSSI" Style="{StaticResource Label}" Width="42"/>
+                                <TextBlock x:Name="RssiText" Text="—" VerticalAlignment="Center"
+                                           Foreground="{StaticResource Text}"/>
+                            </StackPanel>
+                            <ProgressBar x:Name="RssiBar" Grid.Column="1" Minimum="-80" Maximum="0"
+                                         VerticalAlignment="Center"/>
+
+                            <StackPanel Grid.Row="1" Grid.Column="0" Orientation="Horizontal">
+                                <TextBlock Text="SNR" Style="{StaticResource Label}" Width="42"/>
+                                <TextBlock x:Name="SnrText" Grid.Row="1" Text="—" VerticalAlignment="Center"
+                                           Foreground="{StaticResource Text}"/>
+                            </StackPanel>
+                            <ProgressBar x:Name="SnrBar" Grid.Row="1" Grid.Column="1" Minimum="0"
+                                         Maximum="30" VerticalAlignment="Center"/>
+                        </Grid>
+
+                        <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                            <Button x:Name="StartBtn" Content="▶  Сканувати" Click="Start_Click"
+                                    Background="#2AA76B" BorderBrush="#2AA76B" Foreground="#04110A"
+                                    FontWeight="SemiBold" Padding="16,8"/>
+                            <Button x:Name="StopBtn" Content="■  Стоп" Click="Stop_Click" Margin="8,0,0,0"/>
+                            <Button x:Name="LiveBtn" Content="🔇  Live" Click="Live_Click"
+                                    Margin="8,0,0,0"/>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                            <TextBlock Text="Ручна частота" Style="{StaticResource Label}"/>
+                            <TextBox x:Name="TuneFreq" Width="110" Margin="10,0,0,0" Text="145.500"/>
+                            <TextBlock Text="MHz" Style="{StaticResource Label}" Margin="6,0,0,0"/>
+                            <TextBlock Text="Режим" Style="{StaticResource Label}" Margin="12,0,0,0"/>
+                            <ComboBox x:Name="TuneMode" Width="90" Margin="6,0,0,0"
+                                      ItemsSource="{StaticResource Modes}" SelectedIndex="0"/>
+                            <Button x:Name="TuneDownBtn" Content="◀" Click="TuneDown_Click"
+                                    Width="34" Margin="12,0,0,0" ToolTip="На крок вниз"/>
+                            <TextBox x:Name="StepBox" Width="62" Margin="6,0,0,0" Text="5.0"
+                                     ToolTip="Крок перестроювання, кГц"/>
+                            <TextBlock Text="кГц" Style="{StaticResource Label}" Margin="6,0,0,0"/>
+                            <Button x:Name="TuneUpBtn" Content="▶" Click="TuneUp_Click"
+                                    Width="34" Margin="6,0,0,0" ToolTip="На крок вгору"/>
+                            <Button Content="Налаштувати" Click="Tune_Click" Margin="10,0,0,0"/>
+                            <Button x:Name="RecordBtn" Content="●  Запис" Click="Record_Click"
+                                    Margin="8,0,0,0" Background="#2A1414"
+                                    BorderBrush="#FF5D5D" Foreground="#FF5D5D"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- collapsible frequency settings -->
+                <Button x:Name="SettingsToggle" Content="▸  Налаштування частот"
+                        Click="SettingsToggle_Click" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+
+                <Border x:Name="SettingsPanel" Style="{StaticResource CardBorder}"
+                        Margin="0,8,0,0" Visibility="Collapsed">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource Section}" Text="ПРОФІЛЬ СКАНУВАННЯ"
+                                   Margin="0,0,0,8"/>
+
+                        <Grid Margin="0,0,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="34"/>
+                                <ColumnDefinition Width="110"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="92"/>
+                                <ColumnDefinition Width="180"/>
+                                <ColumnDefinition Width="36"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="1" Text="Тип" Style="{StaticResource Label}"/>
+                            <TextBlock Grid.Column="2" Style="{StaticResource Label}"
+                                       Text="Частота, MHz   /   діапазон: від — до, крок кГц"/>
+                            <TextBlock Grid.Column="3" Text="Режим" Style="{StaticResource Label}"/>
+                            <TextBlock Grid.Column="4" Text="Назва" Style="{StaticResource Label}"/>
+                        </Grid>
+                        <TextBlock Margin="0,0,0,6" FontSize="11" Foreground="{StaticResource Muted}"
+                                   Text="Назва з колонки «Назва» потрапляє в ім'я файлу запису та в список записів."/>
+
+                        <ScrollViewer MaxHeight="280" VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled">
+                            <ItemsControl ItemsSource="{Binding Entries}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,3">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="34"/>
+                                                <ColumnDefinition Width="110"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="92"/>
+                                                <ColumnDefinition Width="180"/>
+                                                <ColumnDefinition Width="36"/>
+                                            </Grid.ColumnDefinitions>
+
+                                            <CheckBox Grid.Column="0"
+                                                      IsChecked="{Binding Enabled, Mode=TwoWay}"
+                                                      VerticalAlignment="Center"/>
+
+                                            <ComboBox Grid.Column="1" Margin="2"
+                                                      ItemsSource="{StaticResource Kinds}"
+                                                      SelectedItem="{Binding Kind, Mode=TwoWay}"/>
+
+                                            <Grid Grid.Column="2">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <StackPanel.Style>
+                                                        <Style TargetType="StackPanel">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsFreq}"
+                                                                             Value="True">
+                                                                    <Setter Property="Visibility"
+                                                                            Value="Visible"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </StackPanel.Style>
+                                                    <TextBox Width="110" Margin="2"
+                                                             Text="{Binding FreqMhz, Mode=TwoWay,
+                                                                    UpdateSourceTrigger=PropertyChanged}"/>
+                                                    <TextBlock Text="MHz" Style="{StaticResource Label}"
+                                                               Margin="4,0,0,0"/>
+                                                </StackPanel>
+
+                                                <StackPanel Orientation="Horizontal">
+                                                    <StackPanel.Style>
+                                                        <Style TargetType="StackPanel">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsRange}"
+                                                                             Value="True">
+                                                                    <Setter Property="Visibility"
+                                                                            Value="Visible"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </StackPanel.Style>
+                                                    <TextBox Width="100" Margin="2"
+                                                             Text="{Binding StartMhz, Mode=TwoWay,
+                                                                    UpdateSourceTrigger=PropertyChanged}"/>
+                                                    <TextBlock Text="—" Style="{StaticResource Label}"/>
+                                                    <TextBox Width="100" Margin="2"
+                                                             Text="{Binding EndMhz, Mode=TwoWay,
+                                                                    UpdateSourceTrigger=PropertyChanged}"/>
+                                                    <TextBox Width="80" Margin="8,2,2,2"
+                                                             Text="{Binding StepKhz, Mode=TwoWay,
+                                                                    UpdateSourceTrigger=PropertyChanged}"/>
+                                                    <TextBlock Text="kHz крок"
+                                                               Style="{StaticResource Label}"
+                                                               Margin="4,0,0,0"/>
+                                                </StackPanel>
+
+                                            </Grid>
+
+                                            <ComboBox Grid.Column="3" Margin="6,2,2,2"
+                                                      ItemsSource="{StaticResource Modes}"
+                                                      SelectedItem="{Binding Mode, Mode=TwoWay}"/>
+
+                                            <Grid Grid.Column="4" Margin="6,2,2,2">
+                                                <TextBox Text="{Binding Name, Mode=TwoWay,
+                                                                        UpdateSourceTrigger=PropertyChanged}"/>
+                                                <TextBlock Text="назва" IsHitTestVisible="False"
+                                                           Margin="10,0,0,0" VerticalAlignment="Center"
+                                                           Foreground="#5A6B7C">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Name}"
+                                                                             Value="{x:Null}">
+                                                                    <Setter Property="Visibility"
+                                                                            Value="Visible"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Name}" Value="">
+                                                                    <Setter Property="Visibility"
+                                                                            Value="Visible"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </Grid>
+
+                                            <Button Grid.Column="5" Content="×" Tag="{Binding}"
+                                                    Click="DeleteEntry_Click" Margin="4,2,2,2"
+                                                    FontSize="16"/>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+
+                        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                            <Button Content="＋  Частота" Click="AddFreq_Click"/>
+                            <Button Content="＋  Діапазон" Click="AddRange_Click" Margin="8,0,0,0"/>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                            <Button Content="Імпорт ProScan…" Click="ImportProScan_Click"/>
+                            <Button Content="Експорт ProScan…" Click="ExportProScan_Click" Margin="8,0,0,0"/>
+                            <Button Content="Очистити список" Click="ClearProfile_Click" Margin="8,0,0,0"
+                                    Foreground="#FF5D5D" BorderBrush="#FF5D5D"/>
+                            <TextBlock x:Name="ProScanStatus" Style="{StaticResource Label}"
+                                       Margin="12,0,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                            <TextBlock Text="Поріг, дБ" Style="{StaticResource Label}"/>
+                            <TextBox x:Name="SquelchBox" Width="70" Margin="8,0,20,0" Text="6"/>
+                            <TextBlock Text="Мін. сигнал, мс" Style="{StaticResource Label}"/>
+                            <TextBox x:Name="MinBox" Width="80" Margin="8,0,20,0" Text="400"/>
+                            <TextBlock Text="Утримання, мс" Style="{StaticResource Label}"/>
+                            <TextBox x:Name="HangBox" Width="80" Margin="8,0,20,0" Text="1200"/>
+                            <TextBlock Text="Макс. запис, с" Style="{StaticResource Label}"/>
+                            <TextBox x:Name="MaxRecordBox" Width="80" Margin="8,0,0,0" Text="0"/>
+                            <TextBlock Text="(0 — як на сервері)" Style="{StaticResource Label}"
+                                       Margin="8,0,0,0"/>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                            <Button Content="Застосувати" Click="ApplyProfile_Click"
+                                    Background="#2AA76B" BorderBrush="#2AA76B" Foreground="#04110A"
+                                    FontWeight="SemiBold" Padding="16,8"/>
+                            <TextBlock x:Name="ProfileStatus" Style="{StaticResource Label}"
+                                       Margin="12,0,0,0"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- recordings: server + local, visible on the main page -->
+                <Grid Margin="0,10,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="12"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <Border Grid.Column="0" Style="{StaticResource CardBorder}">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource Section}" Text="ЗАПИСИ (СЕРВЕР)"
+                                       Margin="0,0,0,8"/>
+                            <ListBox x:Name="SignalsList" Height="250"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}" TextWrapping="Wrap"/>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                <Button Content="▶  Відтворити" Click="PlaySignal_Click"
+                                        ToolTip="Прослухати вибраний запис із сервера"/>
+                                <Button Content="⬇  Зберегти як…" Click="SaveSignal_Click"
+                                        Margin="8,0,0,0"
+                                        ToolTip="Завантажити вибраний запис із сервера у файл"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Grid.Column="2" Style="{StaticResource CardBorder}">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,8">
+                                <TextBlock Style="{StaticResource Section}" Text="ЛОКАЛЬНІ ЗАПИСИ"
+                                           VerticalAlignment="Center"/>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Button Content="⟳  Синхронізувати" Click="Sync_Click"/>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock x:Name="SyncStatus" Foreground="{StaticResource Muted}"
+                                       FontSize="11" Margin="0,0,0,4"/>
+                            <CheckBox x:Name="DeleteAfterSyncCheck"
+                                      Content="Видаляти з сервера після синхронізації"
+                                      IsChecked="False" FontSize="11" Margin="0,0,0,6"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                <TextBlock Text="Тека:" Foreground="{StaticResource Muted}"
+                                           FontSize="11" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="FolderLabel" MaxWidth="300"
+                                           Foreground="{StaticResource Muted}" FontSize="11"
+                                           TextTrimming="CharacterEllipsis" Margin="6,0"
+                                           VerticalAlignment="Center"/>
+                                <Button Content="📂 Змінити" Click="ChooseFolder_Click"
+                                        FontSize="11" Padding="8,4"/>
+                            </StackPanel>
+                            <ListBox x:Name="LocalList" Height="170"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}" TextWrapping="Wrap"/>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                <Button Content="▶  Відтворити" Click="PlayLocal_Click"/>
+                                <Button Content="📂  Тека" Click="OpenFolder_Click" Margin="8,0,0,0"/>
+                                <Button Content="✕  Видалити" Click="DeleteLocal_Click" Margin="8,0,0,0"/>
+                                <Button Content="🗑  Очистити" Click="ClearLocal_Click" Margin="8,0,0,0"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+            </StackPanel>
+        </ScrollViewer>
+    </DockPanel>
+</Window>

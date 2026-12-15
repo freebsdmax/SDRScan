@@ -1,0 +1,62 @@
+# --- local data / logs / caches -------------------------------------------
+data/
+*.log
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+
+# --- Python virtual environments ------------------------------------------
+.venv/
+server/windows/.venv/
+server/*/.venv/
+client/linux/sdrscan_gtk/.venv/
+
+# --- .NET build output -----------------------------------------------------
+**/bin/
+**/obj/
+client/windows/publish/
+server/windows-gui/**/publish/
+*.pdb
+
+# --- distribution / build output (built by CI or tools/ scripts) -----------
+dist/
+Дистрибутив/
+docs/help/build/
+docs/help/out/
+
+# --- Node ------------------------------------------------------------------
+node_modules/
+tools/chmkit/node_modules/
+
+# --- Android / Gradle ------------------------------------------------------
+.gradle/
+**/build/
+local.properties
+*.apk
+*.aab
+*.idsig
+*.dex
+captures/
+
+# --- secrets / signing -----------------------------------------------------
+*.keystore
+*.jks
+keystore.properties
+.secrets/
+release-keystore*
+
+# --- dev scratch / third-party unpacked archives ---------------------------
+android-shots/
+android-dist/
+android-usb/build/
+android-usb/libusb/
+android-usb/*.deb
+
+# --- IDE / OS --------------------------------------------------------------
+.vs/
+.idea/
+*.user
+*.suo
+Thumbs.db
+.DS_Store

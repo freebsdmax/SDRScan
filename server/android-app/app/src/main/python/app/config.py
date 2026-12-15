@@ -1,0 +1,147 @@
+"""Configuration for the SDR Scan server.
+
+Priority: environment variable > server/config.json > built-in default.
+The JSON file is created with defaults on first start and can be edited
+locally (or via server/<os>/configure.*).
+"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sys
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parent        # server/core/app
+CORE_DIR = APP_DIR.parent                        # server/core
+SERVER_DIR = CORE_DIR.parent                     # server
+PROJECT_DIR = SERVER_DIR.parent                  # D:\sdrscan
+
+FROZEN = bool(getattr(sys, "frozen", False))
+if FROZEN:
+    # one-file PyInstaller build: keep settings and data in a writable place
+    BASE_DIR = Path(
+        os.environ.get("SDRSCAN_HOME", Path(os.environ.get("LOCALAPPDATA", Path.home())) / "SdrScan")
+    ).expanduser()
+else:
+    BASE_DIR = PROJECT_DIR
+
+CONFIG_PATH = Path(
+    os.environ.get("SDRSCAN_CONFIG", BASE_DIR / "config.json")
+).expanduser()
+
+DEFAULT_PORT = 47391
+
+DEFAULTS: dict = {
+    "host": "0.0.0.0",
+    "port": DEFAULT_PORT,
+    "backend": "auto",
+    "rtl_tcp_host": "127.0.0.1",
+    "rtl_tcp_port": 1234,
+    "rtl_sample_rate": 240000,
+    "rtl_gain": "auto",
+    "noise_gate": True,
+    "noise_flatness": 0.50,
+    "data_dir": "",
+    "retention_hours": 72,
+    "max_record_seconds": 30,
+}
+
+
+def _load() -> dict:
+    try:
+        if CONFIG_PATH.exists():
+            raw = json.loads(CONFIG_PATH.read_text("utf-8"))
+            if isinstance(raw, dict):
+                return {**DEFAULTS, **raw}
+    except Exception as exc:  # noqa: BLE001
+        print(f"[config] cannot read {CONFIG_PATH}: {exc}")
+    return dict(DEFAULTS)
+
+
+def _ensure_file(config: dict) -> None:
+    try:
+        if CONFIG_PATH.exists():
+            return
+        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        CONFIG_PATH.write_text(json.dumps(config, indent=2) + "\n", "utf-8")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[config] cannot create {CONFIG_PATH}: {exc}")
+
+
+_config = _load()
+_ensure_file(_config)
+
+
+def _get(env_name: str, key: str):
+    if env_name in os.environ:
+        return os.environ[env_name]
+    return _config.get(key, DEFAULTS[key])
+
+
+HOST = str(_get("SDRSCAN_HOST", "host"))
+PORT = int(_get("SDRSCAN_PORT", "port"))
+
+BACKEND = str(_get("SDRSCAN_BACKEND", "backend")).strip().lower()
+RTL_TCP_HOST = str(_get("SDRSCAN_RTL_TCP_HOST", "rtl_tcp_host"))
+RTL_TCP_PORT = int(_get("SDRSCAN_RTL_TCP_PORT", "rtl_tcp_port"))
+RTL_SAMPLE_RATE = int(_get("SDRSCAN_RTL_SAMPLE_RATE", "rtl_sample_rate"))
+
+
+def _parse_gain(raw) -> float | None:
+    text = str(raw).strip().lower()
+    if not text or text == "auto":
+        return None
+    try:
+        return float(text.replace(",", "."))
+    except ValueError:
+        return None
+
+
+RTL_GAIN = _parse_gain(_get("SDRSCAN_RTL_GAIN", "rtl_gain"))
+
+
+def _parse_bool(raw, default: bool) -> bool:
+    text = str(raw).strip().lower()
+    if text in ("1", "true", "yes", "on"):
+        return True
+    if text in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
+NOISE_GATE = _parse_bool(_get("SDRSCAN_NOISE_GATE", "noise_gate"), True)
+try:
+    NOISE_FLATNESS = float(_get("SDRSCAN_NOISE_FLATNESS", "noise_flatness"))
+except (TypeError, ValueError):
+    NOISE_FLATNESS = 0.50
+
+_data_dir = _get("SDRSCAN_DATA", "data_dir")
+DATA_DIR = (
+    Path(_data_dir).expanduser().resolve()
+    if str(_data_dir).strip()
+    else (BASE_DIR / "data").resolve()
+)
+AUDIO_DIR = DATA_DIR / "audio"
+DB_PATH = DATA_DIR / "sdrscan.sqlite3"
+PROFILE_PATH = DATA_DIR / "profile.json"
+STATE_PATH = Path(os.environ.get("SDRSCAN_STATE", BASE_DIR / "state.json")).expanduser()
+
+AUDIO_SR = 16000
+AUDIO_CODEC = "pcm_s16le"
+MAX_RECORD_SECONDS = int(_get("SDRSCAN_MAX_RECORD_SECONDS", "max_record_seconds"))
+RETENTION_HOURS = int(_get("SDRSCAN_RETENTION_HOURS", "retention_hours"))
+PURGE_INTERVAL_SECONDS = int(os.environ.get("SDRSCAN_PURGE_INTERVAL", "3600"))
+
+
+def lan_address() -> str | None:
+    """Best-effort LAN IPv4 so the startup log can show a usable address."""
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(("8.8.8.8", 80))
+            return sock.getsockname()[0]
+        finally:
+            sock.close()
+    except Exception:  # noqa: BLE001
+        return None

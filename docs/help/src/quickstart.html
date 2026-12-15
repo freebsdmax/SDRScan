@@ -1,0 +1,72 @@
+<h1>Швидкий старт</h1>
+
+<p class="lead">Мінімум дій, щоб почути ефір: один сервер із донглом RTL-SDR і один
+клієнт у тій самій локальній мережі. Порт за замовчуванням — <b>47391</b>.</p>
+
+<h2>1. Підготуйте донгл</h2>
+<ul>
+  <li><b>Windows:</b> встановіть драйвер WinUSB через Zadig (є в інсталяторі сервера
+      або в меню Пуск → «Zadig (драйвер RTL-SDR)»). У Zadig виберіть
+      <code>Bulk-In, Interface 0</code> донгла RTL2838 і драйвер <b>WinUSB</b> →
+      <i>Replace Driver</i>. Детально: <a href="server-windows.html">Сервер · Windows</a>.</li>
+  <li><b>Linux:</b> <code>sudo apt install rtl-sdr</code>.</li>
+  <li><b>Android:</b> підключіть донгл через OTG-перехідник — жодних драйверів не треба,
+      усе всередині APK. Детально: <a href="server-android.html">Сервер · Android</a>.</li>
+</ul>
+
+<h2>2. Встановіть і запустіть сервер</h2>
+<table>
+  <tr><th style="width:22%">Платформа</th><th>Файл у дистрибутиві</th><th>Запуск</th></tr>
+  <tr><td>Windows 10/11 x64</td>
+      <td><code>Сервер\Windows\SDRScan-Server-Setup.exe</code></td>
+      <td>Пуск → <b>SDR Scan Server</b> → вкладка «Сервер» → <b>▶ Запустити</b></td></tr>
+  <tr><td>Linux</td>
+      <td><code>Сервер\Linux\sdrscan-server-linux.tar.gz</code></td>
+      <td><code>tar xzf … &amp;&amp; cd sdrscan-server-linux/linux &amp;&amp; ./install.sh &amp;&amp; ./run-rtl.sh</code></td></tr>
+  <tr><td>Android 8+</td>
+      <td><code>Сервер\Android\SdrScan-Server.apk</code></td>
+      <td>Вкладка «USB / RTL-SDR» → режим <b>B</b> → <b>Запустити USB</b> →
+          вкладка «Сервер» → <b>Запустити</b></td></tr>
+</table>
+
+<p>Сервер покаже адресу для клієнтів у вигляді <code>192.168.x.x:47391</code> —
+саме IP і порт, без <code>http://</code>. На Android адресу видно у вкладці
+«Сервер» у блоці «Адреси для клієнтів».</p>
+
+<h2>3. Встановіть клієнт</h2>
+<table>
+  <tr><th style="width:22%">Платформа</th><th>Файл у дистрибутиві</th><th>Запуск</th></tr>
+  <tr><td>Windows 10/11 x64</td>
+      <td><code>Клієнт\Windows\SDRScan-Client-Setup.exe</code></td>
+      <td>Пуск → <b>SDR Scan Client</b></td></tr>
+  <tr><td>Linux</td>
+      <td><code>Клієнт\Linux\sdrscan-client-linux.tar.gz</code></td>
+      <td><code>tar xzf … &amp;&amp; cd sdrscan-client-linux/sdrscan_gtk &amp;&amp; ./install.sh &amp;&amp; ./run.sh</code></td></tr>
+  <tr><td>Android 8+</td>
+      <td><code>Клієнт\Android\SdrScan-Client.apk</code></td>
+      <td>Відкрити застосунок <b>SDR Scan</b></td></tr>
+</table>
+
+<h2>4. Підключіться й увімкніть скан</h2>
+<ol class="steps">
+  <li>У верхньому рядку клієнта введіть <b>IP-адресу</b> сервера (наприклад
+      <code>192.168.0.101</code>) і <b>порт</b> <code>47391</code>.</li>
+  <li>Натисніть <b>Підключитись</b>. Індикатор має стати зеленим, стан — <code>online</code>
+      (або з'явиться поточний стан сканера).</li>
+  <li>Натисніть <b>▶ Сканувати</b> — сервер почне обхід профілю частот. Щойно сигнал
+      перевищить поріг, клієнт почує звук і побачить запис у списку.</li>
+  <li>Щоб послухати конкретну частоту: введіть її в полі <b>Ручна частота</b> (MHz),
+      виберіть режим (для FM-мовлення 88–108 МГц — <code>wfm</code>) і натисніть
+      <b>Налаштувати</b>. Кнопки ◀ / ▶ перестроюють частоту на крок із поля «кГц».</li>
+</ol>
+
+<div class="warn"><b>Важливо.</b> Сервер і клієнт мають бути в одній локальній мережі
+(один Wi-Fi роутер). На Windows дозвольте серверу вхідні підключення в брандмауері
+для приватної мережі — інсталятор додає правило для TCP 47391, якщо залишити
+відповідну галочку.</div>
+
+<h2>Перевірка без донгла</h2>
+<p>Якщо донгла ще немає, на сервері можна увімкнути емулятор (mock): у Windows —
+галочка «Режим емулятора (mock)» на вкладці «Налаштування»; на Android — режим
+«Емулятор (без донгла)»; на Linux — <code>./run-mock.sh</code>. Сервер працюватиме
+з синтетичним сигналом, і весь ланцюжок «сервер → клієнт» можна перевірити заздалегідь.</p>

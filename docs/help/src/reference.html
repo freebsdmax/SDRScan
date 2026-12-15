@@ -1,0 +1,126 @@
+<h1>Довідник</h1>
+
+<p class="lead">Технічні деталі для адміністраторів і розробників: HTTP/WebSocket API,
+формат налаштувань і профілю, розташування файлів.</p>
+
+<h2>REST API</h2>
+<p>Базовий URL: <code>http://IP-сервера:47391</code>. Відповіді — JSON. Веб-інтерфейсу
+немає; маршрути <code>/</code> лише прибирають кеш старих браузерів.</p>
+<table>
+  <tr><th style="width:16%">Метод</th><th style="width:32%">Шлях</th><th>Опис</th></tr>
+  <tr><td>GET</td><td><code>/api/health</code></td>
+      <td><code>ok</code>, <code>version</code>, <code>uptime_s</code>, <code>backend</code>
+          (<code>rtltcp</code>/<code>mock</code>), <code>device</code>, <code>clients</code>,
+          <code>recordings</code>, <code>engine</code>.</td></tr>
+  <tr><td>GET</td><td><code>/api/status</code></td>
+      <td>Поточний стан сканера: <code>state</code>, <code>freq</code>, <code>mode</code>,
+          <code>rssi</code>, <code>snr</code>, <code>noise_floor</code>, <code>manual_record</code>…</td></tr>
+  <tr><td>GET</td><td><code>/api/sdrs</code></td><td>Список доступних SDR (у v0.1 — один елемент).</td></tr>
+  <tr><td>GET</td><td><code>/api/clients</code></td><td>Підключені WebSocket-клієнти: <code>address</code>, <code>connected_at</code>.</td></tr>
+  <tr><td>GET / POST</td><td><code>/api/profile</code></td>
+      <td>Отримати / замінити профіль. <code>POST</code> зберігає <code>profile.json</code> і розсилає <code>profile</code> усім клієнтам.</td></tr>
+  <tr><td>GET</td><td><code>/api/recordings</code></td>
+      <td>Список записів (від новіших). Параметри: <code>since_ms</code> (Unix-час, мс),
+          <code>since</code> (ISO 8601), <code>limit</code> (типово 200, макс. 2000).
+          Поле <code>path</code> не повертається.</td></tr>
+  <tr><td>GET</td><td><code>/api/recordings/{id}</code></td><td>Метадані одного запису або <code>404</code>.</td></tr>
+  <tr><td>GET</td><td><code>/api/recordings/{id}/audio</code></td>
+      <td>WAV-файл; підтримує <code>Range</code> (<code>206 Partial Content</code>) для докачки після обриву.</td></tr>
+  <tr><td>DELETE</td><td><code>/api/recordings/{id}</code></td><td>Видалити метадані й файл запису.</td></tr>
+</table>
+
+<h2>WebSocket</h2>
+<p>Адреса: <code>ws://IP-сервера:47391/ws</code>. Усі текстові повідомлення — JSON із
+полем <code>type</code>. Аудіо — PCM16, 16 кГц, моно, little-endian.</p>
+
+<h3>Клієнт → сервер</h3>
+<table>
+  <tr><th style="width:16%">type</th><th style="width:30%">Поля</th><th>Дія</th></tr>
+  <tr><td><code>start</code></td><td>—</td><td>Почати сканування профілю.</td></tr>
+  <tr><td><code>stop</code></td><td>—</td><td>Зупинити сканування.</td></tr>
+  <tr><td><code>tune</code></td><td><code>freq</code> (Гц), <code>mode</code></td>
+      <td>Ручна частота; стан <code>listening</code>.</td></tr>
+  <tr><td><code>record</code></td><td><code>on</code> (true/false)</td>
+      <td>Ручний запис поточної частоти (спершу <code>tune</code>).</td></tr>
+  <tr><td><code>profile</code></td><td><code>profile</code> (об'єкт)</td>
+      <td>Замінити профіль, зберегти на диск, розіслати всім.</td></tr>
+  <tr><td><code>status</code></td><td>—</td><td>Попросити поточний стан (<code>state</code>).</td></tr>
+  <tr><td><code>hello</code>, <code>ping</code></td><td>—</td><td>Ігноруються (сумісність).</td></tr>
+</table>
+
+<h3>Сервер → клієнт</h3>
+<table>
+  <tr><th style="width:18%">type</th><th>Зміст</th></tr>
+  <tr><td><code>hello</code></td><td>Одразу після підключення: <code>server</code>, <code>version</code>,
+      <code>device</code>, <code>profile</code>, <code>state</code>, <code>recordings_total</code>.</td></tr>
+  <tr><td><code>state</code></td><td>Стан сканера (періодично під час роботи): <code>sdr</code>, <code>state</code>,
+      <code>freq</code>, <code>mode</code>, <code>rssi</code>, <code>snr</code>, <code>noise_floor</code>,
+      <code>profile</code>, <code>manual_record</code>.</td></tr>
+  <tr><td><code>profile</code></td><td>Підтвердження застосованого профілю.</td></tr>
+  <tr><td><code>signal_start</code></td><td><code>recording</code> — почався запис сигналу (або ручний запис).</td></tr>
+  <tr><td><code>audio</code></td><td><code>rec_id</code>, <code>seq</code>, <code>sr</code>, <code>rssi</code> — перед кожним бінарним кадром PCM16 з тим самим <code>rec_id</code>. Для Live <code>rec_id = "live"</code>.</td></tr>
+  <tr><td><code>signal_end</code></td><td><code>recording</code> — запис завершено, файл збережено.</td></tr>
+  <tr><td><code>signal_discard</code></td><td><code>rec_id</code> — сигнал коротший за <code>min_signal_ms</code>, файл видалено.</td></tr>
+  <tr><td><code>warn</code>, <code>error</code></td><td><code>message</code> — некритичне попередження / помилка.</td></tr>
+</table>
+<p>Порядок кадрів гарантований: спочатку JSON <code>audio</code>, одразу за ним —
+бінарний кадр; клієнт застосовує <code>rec_id</code> до наступного бінарного кадру.
+Розмір кадру залежить від бекенда: <code>mock</code> — 100 мс, <code>rtltcp</code> — ~68 мс.</p>
+
+<h2>config.json (сервер)</h2>
+<p>Windows: <code>%LOCALAPPDATA%\SdrScan\config.json</code>; Linux:
+<code>sdrscan-server-linux/config.json</code>; Android: налаштування в застосунку.
+Пріоритет: змінна середовища → <code>config.json</code> → вбудоване значення.</p>
+<table>
+  <tr><th style="width:22%">Поле</th><th style="width:20%">Типово</th><th>Опис</th></tr>
+  <tr><td><code>host</code></td><td><code>"0.0.0.0"</code></td><td>Адреса прослуховування.</td></tr>
+  <tr><td><code>port</code></td><td><code>47391</code></td><td>Порт сервера.</td></tr>
+  <tr><td><code>backend</code></td><td><code>"auto"</code></td><td><code>auto</code> / <code>rtltcp</code> / <code>mock</code>.</td></tr>
+  <tr><td><code>rtl_tcp_host</code>, <code>rtl_tcp_port</code></td><td><code>"127.0.0.1"</code>, <code>1234</code></td><td>Адреса джерела <code>rtl_tcp</code>.</td></tr>
+  <tr><td><code>rtl_sample_rate</code></td><td><code>240000</code></td><td>Частота дискретизації IQ.</td></tr>
+  <tr><td><code>rtl_gain</code></td><td><code>"auto"</code></td><td><code>auto</code> або число (дБ), наприклад <code>"28.0"</code>.</td></tr>
+  <tr><td><code>noise_gate</code></td><td><code>true</code></td><td>Фільтр спектральної пласкості.</td></tr>
+  <tr><td><code>noise_flatness</code></td><td><code>0.50</code></td><td>Поріг пласкості (більше — суворіше).</td></tr>
+  <tr><td><code>data_dir</code></td><td><code>""</code></td><td>Тека даних; порожньо — типова.</td></tr>
+  <tr><td><code>retention_hours</code></td><td><code>72</code></td><td>Скільки годин зберігати записи.</td></tr>
+  <tr><td><code>max_record_seconds</code></td><td><code>30</code></td><td>Стеля тривалості запису.</td></tr>
+</table>
+<p>Змінні середовища: <code>SDRSCAN_HOST</code>, <code>SDRSCAN_PORT</code>,
+<code>SDRSCAN_BACKEND</code>, <code>SDRSCAN_RTL_TCP_HOST</code>,
+<code>SDRSCAN_RTL_TCP_PORT</code>, <code>SDRSCAN_RTL_SAMPLE_RATE</code>,
+<code>SDRSCAN_RTL_GAIN</code>, <code>SDRSCAN_NOISE_GATE</code>,
+<code>SDRSCAN_NOISE_FLATNESS</code>, <code>SDRSCAN_DATA</code>,
+<code>SDRSCAN_CONFIG</code>, <code>SDRSCAN_STATE</code>,
+<code>SDRSCAN_MAX_RECORD_SECONDS</code>, <code>SDRSCAN_RETENTION_HOURS</code>.</p>
+
+<h2>profile.json (профіль сканування)</h2>
+<pre><code>{
+  "name": "demo",
+  "entries": [
+    {"kind": "freq",  "freq": 145500000, "mode": "nfm", "name": "VHF call", "enabled": true},
+    {"kind": "range", "start": 433050000, "end": 433550000, "step": 25000,
+     "mode": "nfm", "name": "PMR446", "enabled": true}
+  ],
+  "squelch_db": 6.0,
+  "min_signal_ms": 400,
+  "hang_ms": 1200,
+  "settle_ms": 60,
+  "measure_ms": 80,
+  "max_record_seconds": 0
+}</code></pre>
+<p>Частоти — у Гц, крок — у Гц. <code>max_record_seconds: 0</code> означає «як на сервері».
+Режими: <code>nfm</code>, <code>wfm</code>, <code>am</code>, <code>usb</code>, <code>lsb</code>.</p>
+
+<h2>Файли й теки</h2>
+<table>
+  <tr><th style="width:30%">Windows</th><th style="width:34%">Linux</th><th>Що там</th></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\config.json</code></td><td><code>sdrscan-server-linux/config.json</code></td><td>Налаштування сервера</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\server-gui.json</code></td><td>—</td><td>Налаштування вікна сервера Windows</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\state.json</code></td><td>—</td><td>Стан для вікна сервера Windows</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\data\profile.json</code></td><td><code>…/data/profile.json</code></td><td>Поточний профіль</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\data\sdrscan.sqlite3</code></td><td><code>…/data/sdrscan.sqlite3</code></td><td>Метадані записів</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\data\audio\…</code></td><td><code>…/data/audio/…</code></td><td>WAV-записи</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\recordings</code></td><td><code>~/.local/share/sdrscan/recordings</code></td><td>Локальні копії записів клієнта</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\index.json</code></td><td><code>~/.local/share/sdrscan/index.json</code></td><td>Індекс локальних записів клієнта</td></tr>
+  <tr><td>—</td><td><code>~/.config/sdrscan/client.json</code></td><td>Налаштування Linux-клієнта</td></tr>
+</table>

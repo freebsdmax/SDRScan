@@ -1,0 +1,445 @@
+"""FastAPI application: REST API and the WebSocket stream."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import time
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response
+
+try:  # newer Starlette (desktop builds)
+    from starlette.websockets import WebSocketDisconnected
+except ImportError:  # Starlette 0.27 used by the Android/Chaquopy build
+    from starlette.websockets import WebSocketDisconnect as WebSocketDisconnected
+
+from . import __version__, config
+from .hub import Client, Hub
+from .models import ScanProfile, default_profile, public_recording
+from .scan import ScanEngine
+from .storage import Storage
+from .tuners import create_device
+
+log = logging.getLogger("sdrscan")
+
+
+# --------------------------------------------------------------------------
+# application state
+# --------------------------------------------------------------------------
+class AppState:
+    def __init__(self) -> None:
+        self.storage: Storage | None = None
+        self.engine: ScanEngine | None = None
+        self.hub = Hub()
+        self.device = None
+        self.started_at = time.time()
+        self.purge_task: asyncio.Task | None = None
+        self.state_task: asyncio.Task | None = None
+
+
+state = AppState()
+
+
+def load_profile() -> ScanProfile:
+    try:
+        if config.PROFILE_PATH.exists():
+            return ScanProfile.model_validate_json(config.PROFILE_PATH.read_text("utf-8"))
+    except Exception:  # noqa: BLE001
+        log.exception("cannot read %s, using the default profile", config.PROFILE_PATH)
+    profile = default_profile()
+    save_profile(profile)
+    return profile
+
+
+def save_profile(profile: ScanProfile) -> None:
+    try:
+        config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        config.PROFILE_PATH.write_text(
+            profile.model_dump_json(indent=2), encoding="utf-8"
+        )
+    except Exception:  # noqa: BLE001
+        log.exception("cannot save profile")
+
+
+async def _purge_loop() -> None:
+    while True:
+        try:
+            removed = await asyncio.to_thread(
+                state.storage.purge, config.RETENTION_HOURS
+            )
+            if removed:
+                log.info("purged %s old recordings", removed)
+        except Exception:  # noqa: BLE001
+            log.exception("purge failed")
+        await asyncio.sleep(config.PURGE_INTERVAL_SECONDS)
+
+
+async def _state_writer() -> None:
+    """Write the live state to a local file so the server window needs no HTTP."""
+    while True:
+        try:
+            if state.engine is not None:
+                payload = dict(state.engine.snapshot())
+                payload["profile_data"] = state.engine.profile.model_dump(mode="json")
+                payload["clients"] = [
+                    {"address": client.address, "connected_at": client.connected_at.isoformat()}
+                    for client in sorted(state.hub.clients, key=lambda item: item.connected_at)
+                ]
+                payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+
+                config.STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+                tmp = config.STATE_PATH.with_suffix(".tmp")
+                tmp.write_text(json.dumps(payload, ensure_ascii=False), "utf-8")
+                for attempt in range(5):
+                    try:
+                        os.replace(tmp, config.STATE_PATH)
+                        break
+                    except PermissionError:
+                        if attempt == 4:
+                            # The server window or an antivirus had the file open;
+                            # the next tick will refresh it anyway.
+                            log.warning("state file is busy; skipping this update")
+                        else:
+                            await asyncio.sleep(0.05)
+        except Exception:  # noqa: BLE001
+            log.exception("state writer failed")
+        await asyncio.sleep(1.0)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+    )
+    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    config.AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+
+    state.storage = Storage(config.DB_PATH, config.AUDIO_DIR)
+    state.device = await create_device(config.BACKEND)
+    state.engine = ScanEngine(
+        state.device,
+        state.storage,
+        state.hub.publish_json,
+        state.hub.publish_audio,
+    )
+    state.engine.set_profile(load_profile())
+    await state.engine.start()
+    state.purge_task = asyncio.create_task(_purge_loop(), name="purge")
+    state.state_task = asyncio.create_task(_state_writer(), name="state-writer")
+
+    log.info(
+        "SDR Scan %s | backend=%s | config=%s",
+        __version__, state.device.info.driver, config.CONFIG_PATH,
+    )
+    log.info("server on %s:%s", config.HOST, config.PORT)
+    lan = config.lan_address()
+    if lan:
+        log.info("LAN address: %s:%s", lan, config.PORT)
+    try:
+        yield
+    finally:
+        if state.purge_task:
+            state.purge_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await state.purge_task
+        if state.state_task:
+            state.state_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await state.state_task
+        if state.engine:
+            await state.engine.stop()
+        if state.device:
+            with contextlib.suppress(Exception):
+                await state.device.close()
+
+
+app = FastAPI(
+    title="SDR Scan",
+    version=__version__,
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# --------------------------------------------------------------------------
+# REST API
+# --------------------------------------------------------------------------
+@app.get("/api/health")
+async def health() -> dict:
+    assert state.storage is not None
+    assert state.engine is not None
+    return {
+        "ok": True,
+        "version": __version__,
+        "uptime_s": int(time.time() - state.started_at),
+        "backend": state.device.info.driver,
+        "device": state.device.info.model_dump(),
+        "clients": state.hub.online,
+        "recordings": state.storage.count(),
+        "engine": state.engine.state,
+    }
+
+
+@app.get("/api/status")
+async def status() -> dict:
+    assert state.engine is not None
+    return state.engine.snapshot()
+
+
+@app.get("/api/sdrs")
+async def sdrs() -> list[dict]:
+    return [state.device.info.model_dump()]
+
+
+@app.get("/api/clients")
+async def connected_clients() -> list[dict]:
+    return [
+        {
+            "address": client.address,
+            "connected_at": client.connected_at.isoformat(),
+        }
+        for client in sorted(state.hub.clients, key=lambda item: item.connected_at)
+    ]
+
+
+@app.get("/api/profile")
+async def get_profile() -> dict:
+    assert state.engine is not None
+    return state.engine.profile.model_dump(mode="json")
+
+
+@app.post("/api/profile")
+async def set_profile(profile: ScanProfile) -> dict:
+    assert state.engine is not None
+    state.engine.set_profile(profile)
+    save_profile(profile)
+    await state.hub.publish_json(
+        {"type": "profile", "profile": profile.model_dump(mode="json")}
+    )
+    return profile.model_dump(mode="json")
+
+
+@app.get("/api/recordings")
+async def list_recordings(
+    since_ms: int = 0,
+    since: str | None = None,
+    limit: int = 200,
+) -> list[dict]:
+    assert state.storage is not None
+    if since:
+        try:
+            since_ms = int(datetime.fromisoformat(since.replace("Z", "+00:00")).timestamp() * 1000)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="invalid 'since' timestamp")
+    rows = await asyncio.to_thread(state.storage.list, since_ms or None, limit)
+    return [public_recording(r) for r in rows]
+
+
+@app.get("/api/recordings/{rec_id}")
+async def get_recording(rec_id: str) -> dict:
+    assert state.storage is not None
+    rec = await asyncio.to_thread(state.storage.get, rec_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="recording not found")
+    return public_recording(rec)
+
+
+@app.delete("/api/recordings/{rec_id}")
+async def delete_recording(rec_id: str) -> dict:
+    assert state.storage is not None
+    ok = await asyncio.to_thread(state.storage.delete, rec_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="recording not found")
+    return {"deleted": rec_id}
+
+
+def _serve_audio(path: Path, request: Request) -> Response:
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="audio file missing")
+    size = path.stat().st_size
+    rng = request.headers.get("range")
+    if not rng:
+        return FileResponse(path, media_type="audio/wav", filename=path.name)
+
+    try:
+        _, _, spec = rng.partition("=")
+        start_s, _, end_s = spec.partition("-")
+        start = int(start_s) if start_s else 0
+        end = int(end_s) if end_s else size - 1
+        start = max(0, start)
+        end = min(size - 1, end)
+        if start > end:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(status_code=416, detail="invalid range") from None
+
+    with open(path, "rb") as fh:
+        fh.seek(start)
+        data = fh.read(end - start + 1)
+    return Response(
+        content=data,
+        status_code=206,
+        media_type="audio/wav",
+        headers={
+            "Content-Range": f"bytes {start}-{end}/{size}",
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(len(data)),
+        },
+    )
+
+
+@app.get("/api/recordings/{rec_id}/audio")
+async def recording_audio(rec_id: str, request: Request) -> Response:
+    assert state.storage is not None
+    rec = await asyncio.to_thread(state.storage.get, rec_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="recording not found")
+    return _serve_audio(Path(rec.path), request)
+
+
+# --------------------------------------------------------------------------
+# WebSocket
+# --------------------------------------------------------------------------
+async def _handle_ws(msg: dict) -> None:
+    assert state.engine is not None
+    engine = state.engine
+    kind = msg.get("type")
+
+    if kind == "start":
+        await engine.start()
+    elif kind == "stop":
+        await engine.stop()
+    elif kind == "tune":
+        try:
+            freq = int(msg["freq"])
+            mode = str(msg.get("mode", "nfm"))
+        except (KeyError, TypeError, ValueError):
+            await state.hub.publish_json({"type": "error", "message": "bad tune request"})
+            return
+        await engine.tune(freq, mode)
+    elif kind == "record":
+        await engine.set_manual_record(bool(msg.get("on", True)))
+    elif kind == "profile":
+        try:
+            profile = ScanProfile.model_validate(msg.get("profile"))
+        except Exception as exc:  # noqa: BLE001
+            await state.hub.publish_json(
+                {"type": "error", "message": f"invalid profile: {exc}"}
+            )
+            return
+        engine.set_profile(profile)
+        save_profile(profile)
+        await state.hub.publish_json(
+            {"type": "profile", "profile": profile.model_dump(mode="json")}
+        )
+    elif kind == "status":
+        await state.hub.publish_json({"type": "state", **engine.snapshot()})
+    elif kind in ("ping", "hello"):
+        return
+    else:
+        await state.hub.publish_json(
+            {"type": "warn", "message": f"unknown message type: {kind!r}"}
+        )
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(ws: WebSocket) -> None:
+    await ws.accept()
+    client = Client(ws)
+    client.task = asyncio.create_task(client.sender(), name="ws-sender")
+    state.hub.add(client)
+
+    assert state.engine is not None
+    assert state.storage is not None
+    client.send_json(
+        {
+            "type": "hello",
+            "server": "sdrscan",
+            "version": __version__,
+            "device": state.device.info.model_dump(),
+            "profile": state.engine.profile.model_dump(mode="json"),
+            "state": state.engine.snapshot(),
+            "recordings_total": state.storage.count(),
+        }
+    )
+
+    try:
+        while True:
+            raw = await ws.receive_text()
+            try:
+                msg = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(msg, dict):
+                await _handle_ws(msg)
+    except (WebSocketDisconnect, WebSocketDisconnected):
+        pass
+    except Exception:  # noqa: BLE001
+        log.exception("websocket error")
+    finally:
+        state.hub.discard(client)
+        client.close()
+
+
+# --------------------------------------------------------------------------
+# There is no web client. These two routes only clean up browsers that still
+# have the old PWA cached; they can be deleted after all clients update.
+# --------------------------------------------------------------------------
+_SW_CLEANUP = """
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.map((key) => caches.delete(key)));
+    await self.registration.unregister();
+  })());
+});
+"""
+
+
+@app.get("/sw.js", include_in_schema=False)
+async def service_worker_cleanup() -> Response:
+    return Response(
+        content=_SW_CLEANUP,
+        media_type="application/javascript",
+        headers={
+            "Cache-Control": "no-store, max-age=0",
+            "Clear-Site-Data": '"cache", "storage"',
+        },
+    )
+
+
+@app.get("/", include_in_schema=False)
+@app.get("/index.html", include_in_schema=False)
+async def no_web_interface() -> Response:
+    return Response(
+        content="SDR Scan: web interface removed. Use the native client.",
+        status_code=410,
+        media_type="text/plain; charset=utf-8",
+        headers={
+            "Cache-Control": "no-store",
+            "Clear-Site-Data": '"cache", "storage"',
+        },
+    )
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host=config.HOST, port=config.PORT, log_level="warning")

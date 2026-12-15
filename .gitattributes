@@ -1,0 +1,17 @@
+* text=auto
+*.sh text eol=lf
+gradlew text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.png binary
+*.ico binary
+*.jar binary
+*.dll binary
+*.exe binary
+*.so binary
+*.zip binary
+*.tar.gz binary
+*.deb binary
+*.pdf binary
+*.chm binary

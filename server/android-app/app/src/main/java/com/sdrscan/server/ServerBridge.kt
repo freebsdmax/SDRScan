@@ -1,0 +1,59 @@
+package com.sdrscan.server
+
+import android.content.Context
+import android.util.Log
+import com.chaquo.python.PyObject
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
+import java.io.File
+
+object ServerBridge {
+
+    private var module: PyObject? = null
+
+    /** Returns false instead of crashing the service when Python refuses to start. */
+    fun start(
+        context: Context,
+        port: Int,
+        backend: String = "mock",
+        rtlHost: String = "127.0.0.1",
+        rtlPort: Int = UsbSdr.DEFAULT_PORT,
+    ): Boolean {
+        return try {
+            if (!Python.isStarted()) {
+                Python.start(AndroidPlatform(context.applicationContext))
+            }
+
+            val launcher = Python.getInstance().getModule("server_launcher")
+            module = launcher
+
+            val dataDir = File(context.filesDir, "server-data").apply { mkdirs() }
+            val pythonBackend = if (backend == "rtltcp") "rtltcp" else "mock"
+            launcher.callAttr("start", dataDir.absolutePath, port, pythonBackend, rtlHost, rtlPort)
+
+            ServerState.port.value = port
+            ServerState.running.value = true
+            true
+        } catch (error: Throwable) {
+            Log.e("SdrScanServer", "python start failed", error)
+            UsbSdr.appendLog("сервер не стартував: ${error.message}")
+            ServerState.running.value = false
+            false
+        }
+    }
+
+    fun stop() {
+        try {
+            module?.callAttr("stop")
+        } catch (error: Throwable) {
+            Log.e("SdrScanServer", "python stop failed", error)
+        }
+        ServerState.running.value = false
+    }
+
+    fun logText(): String = try {
+        module?.callAttr("log_text")?.toString() ?: ""
+    } catch (error: Exception) {
+        "log error: ${error.message}"
+    }
+}

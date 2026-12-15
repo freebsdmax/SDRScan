@@ -1,0 +1,225 @@
+package com.sdrscan.server
+
+import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbManager
+import android.os.Build
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.runBlocking
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Starts the Python server after the device boots, if the user enabled it.
+ *
+ * Android clears the USB permission on reboot and only shows the confirmation
+ * dialog when somebody can see it.  While the phone is locked there is nobody
+ * to answer, so boot starts on the emulator and the dongle is picked up later:
+ * the first unlock (or the next dongle attach) switches the running server
+ * over to the real USB stream without any manual steps.
+ */
+class BootReceiver : BroadcastReceiver() {
+
+    companion object {
+        /** Sent with adb to replay the whole boot sequence without rebooting. */
+        const val ACTION_SIMULATE_BOOT = "com.sdrscan.server.action.SIMULATE_BOOT"
+
+        /** Asks for another USB attempt right now (used by the UI / tests). */
+        const val ACTION_RETRY_USB = "com.sdrscan.server.action.RETRY_USB"
+
+        private val watching = AtomicBoolean(false)
+        private val retrying = AtomicBoolean(false)
+
+        fun isLocked(context: Context): Boolean {
+            val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                ?: return false
+            return keyguard.isDeviceLocked
+        }
+
+        /** Listens for unlock / dongle attach until the app process dies. */
+        fun watchUnlock(context: Context) {
+            if (!watching.compareAndSet(false, true)) return
+            val app = context.applicationContext
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+                addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            }
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, event: Intent?) {
+                    val action = event?.action ?: return
+                    if (!UsbSdr.running) {
+                        bootLog(app, "подія $action → пробую USB")
+                        retryUsb(app)
+                    } else if (action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
+                        bootLog(app, "донгл від'єднано, USB-стрім зупиняю")
+                        UsbSdr.stopStream()
+                    }
+                }
+            }
+            try {
+                ContextCompat.registerReceiver(app, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            } catch (error: Exception) {
+                watching.set(false)
+                bootLog(app, "не вдалося слухати розблокування: ${error.message}")
+            }
+        }
+
+        /** Starts the dongle and, when it works, moves the server onto it. */
+        fun retryUsb(context: Context) {
+            if (!retrying.compareAndSet(false, true)) return
+            val app = context.applicationContext
+            Thread {
+                try {
+                    val prefs = prefs(app)
+                    val mode = prefs.getString("backend", UsbSdr.MODE_MOCK) ?: UsbSdr.MODE_MOCK
+                    if (mode == UsbSdr.MODE_MOCK) return@Thread
+                    if (!prefs.getBoolean("autostart", false)) return@Thread
+                    if (isLocked(app)) {
+                        bootLog(app, "USB: екран ще заблоковано — чекаю розблокування")
+                        return@Thread
+                    }
+
+                    UsbSdr.init(app)
+                    val rtlPort = prefs.getInt("rtlport", UsbSdr.DEFAULT_PORT)
+                    val ok = runBlocking { UsbSdr.startStream(mode, rtlPort, askPermission = true) }
+                    bootLog(app, "USB після розблокування: ${if (ok) "ок" else "немає"}")
+                    if (!ok) {
+                        // A freshly attached dongle may enumerate a moment later.
+                        Thread.sleep(4_000)
+                        if (!UsbSdr.running) {
+                            val again = runBlocking { UsbSdr.startStream(mode, rtlPort, askPermission = true) }
+                            bootLog(app, "USB друга спроба: ${if (again) "ок" else "немає"}")
+                            if (again) switchServer(app)
+                        }
+                        return@Thread
+                    }
+                    switchServer(app)
+                } catch (error: Exception) {
+                    bootLog(app, "USB retry: ${error.message}")
+                } finally {
+                    retrying.set(false)
+                }
+            }.start()
+        }
+
+        private fun switchServer(context: Context) {
+            val prefs = prefs(context)
+            val port = prefs.getInt("port", 47391)
+            val rtlPort = prefs.getInt("rtlport", UsbSdr.DEFAULT_PORT)
+            startServer(context, port, "rtltcp", rtlPort)
+            bootLog(context, "сервер перемкнувся на USB (rtl_tcp :$rtlPort)")
+        }
+
+        fun startServer(context: Context, port: Int, backend: String, rtlPort: Int) {
+            val intent = Intent(context, ServerService::class.java)
+                .setAction(ServerService.ACTION_START)
+                .putExtra(ServerService.EXTRA_PORT, port)
+                .putExtra(ServerService.EXTRA_BACKEND, backend)
+                .putExtra(ServerService.EXTRA_RTL_PORT, rtlPort)
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (error: Exception) {
+                bootLog(context, "FGS не стартував: ${error.message}")
+                try {
+                    context.startService(intent)
+                } catch (second: Exception) {
+                    bootLog(context, "service не стартував: ${second.message}")
+                }
+            }
+        }
+
+        fun prefs(context: Context) =
+            context.getSharedPreferences("sdrscan", Context.MODE_PRIVATE)
+
+        fun bootLog(context: Context, text: String) {
+            try {
+                val file = File(context.filesDir, "boot.log")
+                if (file.exists() && file.length() > 32_000) file.writeText("")
+                val stamp = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US).format(Date())
+                file.appendText("$stamp  $text\n")
+            } catch (_: Exception) {
+                // diagnostics must never break the boot path
+            }
+        }
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        when (intent.action) {
+            Intent.ACTION_BOOT_COMPLETED,
+            ACTION_SIMULATE_BOOT,
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                val action = intent.action ?: return
+                val pending = goAsync()
+                Thread {
+                    try {
+                        boot(context.applicationContext, action)
+                    } finally {
+                        pending.finish()
+                    }
+                }.start()
+            }
+
+            ACTION_RETRY_USB -> retryUsb(context.applicationContext)
+        }
+    }
+
+    private fun boot(context: Context, action: String) {
+        val prefs = prefs(context)
+        if (!prefs.getBoolean("autostart", false)) {
+            bootLog(context, "autostart вимкнено в налаштуваннях")
+            return
+        }
+
+        val port = prefs.getInt("port", 47391)
+        val mode = prefs.getString("backend", UsbSdr.MODE_MOCK) ?: UsbSdr.MODE_MOCK
+        val rtlPort = prefs.getInt("rtlport", UsbSdr.DEFAULT_PORT)
+
+        bootLog(
+            context,
+            "подія $action: mode=$mode, порт=$port, екран заблоковано=${isLocked(context)}",
+        )
+
+        // The unlock watcher is what saves an unattended reboot: the USB dialog
+        // can only be answered after the phone is unlocked.
+        watchUnlock(context)
+
+        var effective = "mock"
+        if (mode != UsbSdr.MODE_MOCK) {
+            if (action != Intent.ACTION_MY_PACKAGE_REPLACED) {
+                bootLog(context, "очікування 8 с перед USB…")
+                Thread.sleep(8_000)
+            }
+            val usbAuto = prefs.getBoolean("usb_auto", false) &&
+                UsbPermissionService.isEnabled(context)
+            bootLog(context, "авто-USB=$usbAuto, заблоковано=${isLocked(context)}")
+            UsbSdr.init(context)
+
+            var started = false
+            for (attempt in 1..3) {
+                started = runBlocking {
+                    UsbSdr.startStream(mode, rtlPort, askPermission = usbAuto)
+                }
+                bootLog(context, "USB спроба $attempt: ${if (started) "ок" else "немає"}")
+                if (started) break
+                Thread.sleep(6_000)
+            }
+            if (started) {
+                effective = "rtltcp"
+            } else {
+                UsbSdr.appendLog("автозапуск: USB недоступний, стартую емулятор")
+                bootLog(context, "чекаю розблокування телефона, щоб підняти USB")
+            }
+        }
+
+        startServer(context, port, effective, rtlPort)
+        bootLog(context, "сервіс запущено, backend=$effective")
+    }
+}

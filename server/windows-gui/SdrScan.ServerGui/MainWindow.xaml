@@ -1,0 +1,296 @@
+<Window x:Class="SdrScan.ServerGui.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SDR Scan Server" Height="700" Width="1100" MinWidth="900" MinHeight="560"
+        Icon="pack://application:,,,/app.ico"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource Bg}" Foreground="{StaticResource Text}"
+        FontFamily="Segoe UI" FontSize="13">
+
+    <DockPanel>
+        <Border DockPanel.Dock="Top" Background="{StaticResource Card}" Padding="14,10"
+                BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
+            <DockPanel>
+                <Button x:Name="UpdateBtn" DockPanel.Dock="Right" Content="⟳ Оновлення"
+                        Click="Update_Click" FontSize="11" Padding="10,5"
+                        ToolTip="Перевірити, чи є нова версія SDR Scan на GitHub"
+                        VerticalAlignment="Center"/>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="SDR" FontSize="20" FontWeight="Bold"/>
+                    <TextBlock Text="Scan" FontSize="20" FontWeight="Bold" Foreground="{StaticResource Accent}"/>
+                    <TextBlock Text="SERVER" FontSize="11" Foreground="{StaticResource Muted}"
+                               VerticalAlignment="Center" Margin="8,0,0,0"/>
+                    <Ellipse x:Name="StatusDot" Width="10" Height="10" Fill="#FF5D5D"
+                             Margin="18,0,6,0" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="HeaderStatus" Text="зупинено" Foreground="{StaticResource Muted}"
+                               VerticalAlignment="Center"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <Border DockPanel.Dock="Bottom" Background="{StaticResource Card}" Padding="12,6"
+                BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0">
+            <TextBlock x:Name="StatusText" Text="Готово" Foreground="{StaticResource Muted}"/>
+        </Border>
+
+        <TabControl Margin="8" Background="{StaticResource Bg}" BorderBrush="{StaticResource Line}">
+
+            <!-- ============================ СЕРВЕР ============================ -->
+            <TabItem Header="  Сервер  ">
+                <Grid Margin="12">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="370"/>
+                        <ColumnDefinition Width="12"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <Border Grid.Column="0" Style="{StaticResource CardBorder}">
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+                                <Button x:Name="StartBtn" Content="▶  Запустити" Click="Start_Click"
+                                        Background="#2AA76B" BorderBrush="#2AA76B" Foreground="#04110A"
+                                        FontWeight="SemiBold" Padding="16,8"/>
+                                <Button x:Name="StopBtn" Content="■  Зупинити" Click="Stop_Click" Margin="8,0,0,0"/>
+                            </StackPanel>
+
+                            <TextBlock Style="{StaticResource Section}" Text="ПІДКЛЮЧЕНІ КЛІЄНТИ" Margin="0,0,0,6"/>
+                            <TextBlock x:Name="ClientsText" FontFamily="Consolas" FontSize="12"
+                                       Foreground="{StaticResource Muted}" Text="сервер зупинено"/>
+
+                            <TextBlock Style="{StaticResource Section}" Text="АДРЕСИ ДЛЯ КЛІЄНТІВ" Margin="0,14,0,6"/>
+                            <TextBlock x:Name="PortText" Foreground="{StaticResource Muted}" FontSize="11"
+                                       FontFamily="Consolas" Margin="0,0,0,4"/>
+                            <ScrollViewer MaxHeight="140" VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled">
+                                <TextBlock x:Name="AddressList" FontFamily="Consolas" FontSize="12"/>
+                            </ScrollViewer>
+                            <TextBlock Margin="0,6,0,0" Foreground="{StaticResource Muted}" FontSize="10"
+                                       TextWrapping="Wrap"
+                                       Text="У клієнті введіть хост і порт окремими полями."/>
+
+                            <TextBlock Margin="0,18,0,0" Foreground="{StaticResource Muted}" FontSize="11"
+                                       TextWrapping="Wrap"
+                                       Text="Параметри сервера, драйвер і автозапуск — на вкладці «Налаштування»."/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Grid.Column="2" Style="{StaticResource CardBorder}">
+                        <DockPanel>
+                            <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
+                                <TextBlock Style="{StaticResource Section}" Text="ЖУРНАЛ" VerticalAlignment="Center"/>
+                                <Button Content="Очистити" HorizontalAlignment="Right" Click="ClearLog_Click"
+                                        FontSize="11" Padding="8,4"/>
+                            </Grid>
+                            <TextBox x:Name="LogBox" IsReadOnly="True" AcceptsReturn="True"
+                                     FontFamily="Consolas" FontSize="11"
+                                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                     Background="#0E151D" BorderBrush="{StaticResource Line}"
+                                     TextWrapping="Wrap"/>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </TabItem>
+
+            <!-- ============================ СКАНУВАННЯ ============================ -->
+            <TabItem Header="  Сканування  ">
+                <Grid Margin="12">
+                    <Border Style="{StaticResource CardBorder}">
+                        <DockPanel>
+                            <TextBlock x:Name="ScanStateText" DockPanel.Dock="Top"
+                                       Foreground="{StaticResource Muted}" FontSize="12"
+                                       Margin="0,0,0,8" Text="сервер зупинено"/>
+                            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+                                <Button Content="Імпорт ProScan…" Click="ImportProScan_Click"/>
+                                <Button Content="Експорт ProScan…" Click="ExportProScan_Click" Margin="8,0,0,0"/>
+                                <Button Content="Очистити список" Click="ClearProfile_Click" Margin="8,0,0,0"
+                                        Foreground="#FF5D5D" BorderBrush="#FF5D5D"/>
+                                <TextBlock x:Name="ProScanStatus" Foreground="{StaticResource Muted}"
+                                           FontSize="11" VerticalAlignment="Center" Margin="12,0,0,0"
+                                           TextWrapping="Wrap"/>
+                            </StackPanel>
+                            <TextBox x:Name="ProfileText" IsReadOnly="True" AcceptsReturn="True"
+                                     FontFamily="Consolas" FontSize="12"
+                                     VerticalScrollBarVisibility="Auto"
+                                     Background="#0E151D" BorderBrush="{StaticResource Line}"
+                                     TextWrapping="Wrap"/>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </TabItem>
+
+            <!-- ============================ НАЛАШТУВАННЯ ============================ -->
+            <TabItem Header="  Налаштування  ">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                              Margin="12">
+                    <StackPanel MaxWidth="1000" HorizontalAlignment="Center">
+
+                        <TextBlock Text="Налаштування сервера" FontSize="20" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="VersionText" Foreground="{StaticResource Muted}" FontSize="11"
+                                   Margin="0,3,0,0"/>
+                        <TextBlock Text="Зміни застосовуються після збереження та перезапуску сервера."
+                                   Foreground="{StaticResource Muted}" FontSize="12" Margin="0,4,0,0"/>
+
+                        <Grid Margin="0,16,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="14"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0">
+                                <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource Section}" Text="СЕРВЕР"/>
+
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="12"/>
+                                                <ColumnDefinition Width="130"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="Адреса" Style="{StaticResource Label}" Margin="0,0,0,5"/>
+                                                <TextBox x:Name="HostBox" Text="0.0.0.0"/>
+                                                <TextBlock Text="0.0.0.0 — слухати всі інтерфейси"
+                                                           Foreground="{StaticResource Muted}" FontSize="10"
+                                                           Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="Порт" Style="{StaticResource Label}" Margin="0,0,0,5"/>
+                                                <TextBox x:Name="PortBox" Text="47391"/>
+                                                <TextBlock Text="типово 47391"
+                                                           Foreground="{StaticResource Muted}" FontSize="10"
+                                                           Margin="0,4,0,0"/>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <Border Height="1" Background="{StaticResource Line}" Margin="0,14,0,12"/>
+
+                                        <CheckBox x:Name="MockCheck"
+                                                  Content="Режим емулятора (mock) — без донгла"
+                                                  Checked="ModeChanged" Unchecked="ModeChanged"/>
+                                        <TextBlock Text="Увімкніть, щоб перевірити зв'язок із клієнтом без SDR."
+                                                   Foreground="{StaticResource Muted}" FontSize="10"
+                                                   Margin="0,5,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Style="{StaticResource CardBorder}">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource Section}" Text="RTL-SDR / RTL_TCP"/>
+
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="12"/>
+                                                <ColumnDefinition Width="130"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="Хост" Style="{StaticResource Label}" Margin="0,0,0,5"/>
+                                                <TextBox x:Name="RtlHostBox" Text="127.0.0.1"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="Порт" Style="{StaticResource Label}" Margin="0,0,0,5"/>
+                                                <TextBox x:Name="RtlPortBox" Text="1234"/>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <Grid Margin="0,10,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="12"/>
+                                                <ColumnDefinition Width="130"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="Підсилення, дБ" Style="{StaticResource Label}"
+                                                           Margin="0,0,0,5"/>
+                                                <TextBox x:Name="RtlGainBox" Text="auto"/>
+                                                <TextBlock Text="auto — автоматичне; число, наприклад 28.0"
+                                                           Foreground="{StaticResource Muted}" FontSize="10"
+                                                           Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <CheckBox x:Name="AutoRtlCheck" Margin="0,12,0,0"
+                                                  Content="Запускати rtl_tcp автоматично"
+                                                  Checked="ModeChanged" Unchecked="ModeChanged"/>
+                                        <TextBlock Text="Донгл підключений до цього ПК; потрібен драйвер WinUSB (Zadig)."
+                                                   Foreground="{StaticResource Muted}" FontSize="10"
+                                                   Margin="0,5,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="2">
+                                <Border Style="{StaticResource CardBorder}" Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource Section}" Text="ЗБЕРІГАННЯ"/>
+
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="12"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="Зберігати записи, год"
+                                                           Style="{StaticResource Label}" Margin="0,0,0,5"/>
+                                                <TextBox x:Name="RetentionBox" Text="72"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="Макс. запис, с"
+                                                           Style="{StaticResource Label}" Margin="0,0,0,5"/>
+                                                <TextBox x:Name="MaxRecordBox" Text="30"/>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <TextBlock Text="Тека даних (порожньо = за замовчуванням)"
+                                                   Style="{StaticResource Label}" Margin="0,12,0,5"/>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="8"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBox x:Name="DataDirBox" Grid.Column="0"/>
+                                            <Button Grid.Column="2" Content="Огляд…" Click="BrowseDataDir_Click"/>
+                                        </Grid>
+                                        <TextBlock Text="База, записи та профіль зберігаються в цій теці."
+                                                   Foreground="{StaticResource Muted}" FontSize="10"
+                                                   Margin="0,5,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <Border Style="{StaticResource CardBorder}">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource Section}" Text="АВТОЗАПУСК"/>
+                                        <CheckBox x:Name="AutoStartCheck"
+                                                  Content="Запускати сервер при відкритті вікна"/>
+                                        <TextBlock Text="Корисно, якщо вікно відкривається вручну."
+                                                   Foreground="{StaticResource Muted}" FontSize="10"
+                                                   Margin="0,5,0,0" TextWrapping="Wrap"/>
+                                        <CheckBox x:Name="StartWithWindowsCheck" Margin="0,10,0,0"
+                                                  Content="Запускати сервер при старті Windows"
+                                                  Checked="StartWithWindowsChanged"
+                                                  Unchecked="StartWithWindowsChanged"/>
+                                        <TextBlock Text="Додає запис до автозапуску поточного користувача."
+                                                   Foreground="{StaticResource Muted}" FontSize="10"
+                                                   Margin="0,5,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </Grid>
+
+                        <StackPanel Orientation="Horizontal" Margin="0,16,0,16">
+                            <Button Content="Зберегти налаштування" Click="SaveConfig_Click"
+                                    Background="#2AA76B" BorderBrush="#2AA76B" Foreground="#04110A"
+                                    FontWeight="SemiBold" Padding="16,8"/>
+                            <Button Content="📂 Конфіг" Click="OpenConfigFolder_Click" Margin="8,0,0,0"/>
+                        </StackPanel>
+
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+        </TabControl>
+    </DockPanel>
+</Window>

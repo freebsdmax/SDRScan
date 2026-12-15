@@ -1,0 +1,7 @@
+{
+  "name": "sdrscan-chmkit-tools",
+  "private": true,
+  "dependencies": {
+    "chmkit": "^1.3.1"
+  }
+}

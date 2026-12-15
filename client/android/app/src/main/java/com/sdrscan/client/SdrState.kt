@@ -1,0 +1,17 @@
+package com.sdrscan.client
+
+import kotlinx.coroutines.flow.MutableStateFlow
+
+object SdrState {
+    val connected = MutableStateFlow(false)
+    val status = MutableStateFlow(Status())
+    val profile = MutableStateFlow(Profile())
+    val signals = MutableStateFlow<List<Recording>>(emptyList())
+    val local = MutableStateFlow<List<LocalRecording>>(emptyList())
+    val live = MutableStateFlow(false)
+    val manualRecord = MutableStateFlow(false)
+    val recordingId = MutableStateFlow<String?>(null)
+    val message = MutableStateFlow("")
+    val baseUrl = MutableStateFlow("")
+    val update = MutableStateFlow<UpdateInfo?>(null)
+}

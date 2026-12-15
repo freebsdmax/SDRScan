@@ -1,0 +1,49 @@
+package com.sdrscan.server
+
+/** Thin wrapper over the native USB bridge (libsdrusb.so). */
+object NativeUsb {
+
+    init {
+        System.loadLibrary("sdrusb")
+    }
+
+    /** Variant A: fork/exec the bundled rtl_tcp. Returns the child pid, or a negative error. */
+    external fun rtlTcpStart(
+        usbFd: Int,
+        execPath: String,
+        port: Int,
+        sampleRate: Int,
+        logPath: String,
+    ): Int
+
+    external fun rtlTcpAlive(pid: Int): Boolean
+
+    external fun rtlTcpStop(pid: Int)
+
+    /** Variant B: in-process rtl_tcp-compatible server over librtlsdr. 0 = ok. */
+    external fun nativeStart(
+        usbFd: Int,
+        port: Int,
+        sampleRate: Int,
+        frequency: Int,
+        gain: Int,
+        ppm: Int,
+    ): Int
+
+    external fun nativeStop()
+
+    /** Synthetic IQ source for testing without a dongle. 0 = ok. */
+    external fun nativeFakeStart(port: Int, sampleRate: Int): Int
+
+    external fun nativeRunning(): Boolean
+
+    external fun fdIsUsbDevice(fd: Int): Boolean
+
+    external fun fdTarget(fd: Int): String
+
+    external fun lastError(): String
+
+    external fun selfTest(): String
+
+    external fun execProbe(execPath: String, logPath: String): Int
+}

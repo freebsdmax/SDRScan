@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Assembles the user-facing distribution folder <repo>/Дистрибутив.
+
+Layout:
+  Дистрибутив/
+    ПОЧНІТЬ ЗВІДСИ.txt
+    Інструкція_з_налаштування.pdf
+    Опис_програми.pdf
+    SDRScan-Довідка.chm
+    Сервер/{Windows,Linux,Android}/..., README.txt, SHA256.txt
+    Клієнт/{Windows,Linux,Android}/..., README.txt, SHA256.txt
+    SHA256.txt
+
+Inputs are expected in the standard build locations:
+  dist/windows/SDRScan-Server-Setup.exe, SDRScan-Client-Setup.exe
+  server/android-app/app/build/outputs/apk/{release/app-release.apk | debug/app-debug.apk}
+  client/android/app/build/outputs/apk/{release/app-release.apk | debug/app-debug.apk}
+  docs/help/out/*.pdf, *.chm (built by tools/build_docs.py unless --skip-docs)
+The Linux tarballs are packed here from the repository sources.
+
+Usage:
+  python tools/make_distrib.py [--skip-docs] [--server-apk PATH] [--client-apk PATH]
+"""
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DIST = ROOT / "dist"
+DISTRIB = ROOT / "Дистрибутив"
+DOCS_OUT = ROOT / "docs" / "help" / "out"
+
+VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip() if (ROOT / "VERSION").exists() else "0.1.0"
+BUILD_DATE = datetime.date.today().strftime("%d.%m.%Y")
+
+SERVER_README = f"""SDR Scan Server {VERSION} — сервер
+Дата збірки: {BUILD_DATE}
+
+Повні інструкції: ..\\Інструкція_з_налаштування.pdf та ..\\SDRScan-Довідка.chm
+(розділ «Сервер»).
+
+Windows\\SDRScan-Server-Setup.exe
+  Інсталятор для Windows 10/11 x64 (~95 МБ).
+  Ставить графічне вікно сервера, сам сервер, rtl_tcp, DLL-бібліотеки
+  (librtlsdr, libusb) та Zadig для драйвера WinUSB.
+  Після встановлення: Пуск → «SDR Scan Server».
+  Донгл: один раз замінити драйвер через Zadig (Bulk-In, Interface 0 → WinUSB),
+  у вікні сервера зняти «Режим емулятора», увімкнути «Запускати rtl_tcp
+  автоматично», «Зберегти налаштування», вкладка «Сервер» → «Запустити».
+  Типовий порт — 47391. У клієнті IP і порт вводяться окремими полями.
+
+Linux\\sdrscan-server-linux.tar.gz
+  Архів для Linux:
+    tar xzf sdrscan-server-linux.tar.gz
+    cd sdrscan-server-linux/linux
+    ./install.sh
+    rtl_tcp -a 127.0.0.1 -p 1234 &
+    ./run-rtl.sh        # реальний донгл через rtl_tcp
+    ./run-mock.sh       # без заліза (емулятор)
+  Потрібні python3, python3-venv і пакет rtl-sdr (див. інструкцію, розділ «Сервер · Linux»).
+  systemd-юніт: linux/sdrscan.service
+
+Android\\SdrScan-Server.apk
+  Сервер для Android 8+ (arm64-v8a, x86_64).
+  Python-сервер, rtl_tcp і librtlsdr уже всередині — Termux і root не потрібні.
+  Донгл підключається через OTG:
+    вкладка «USB / RTL-SDR» → режим «B — librtlsdr через JNI (у процесі)»
+    → «Запустити USB» → дозволити доступ до USB (за можливості «Завжди дозволяти»);
+    потім вкладка «Сервер» → «Запустити».
+  Автозапуск після перезавантаження: перемикач «Автозапуск при старті системи»;
+  для автоматичного підтвердження USB-діалогу — «Автопідтвердження USB»
+  (див. інструкцію: «Дозволити обмежені налаштування» + «Спеціальні можливості»).
+  Без донгла можна натиснути «Тест стріму» (синтетичний IQ).
+
+Списки частот ProScan (вкладка «Сканування» у Windows-сервері)
+  «Імпорт ProScan…» читає CSV або HTML, експортовані ProScan, і ДОДАЄ нові
+  частоти до профілю; «Експорт ProScan…» зберігає профіль у CSV або HTML;
+  «Очистити список» видаляє всі точки профілю.
+
+Оновлення: кнопка «⟳ Оновлення» у вікні сервера перевіряє GitHub Releases.
+Веб-інтерфейсу немає — сервер обслуговує лише нативні клієнти SDR Scan.
+Перевірка: http://IP-сервера:47391/api/health (поле "backend": "rtltcp" або "mock").
+"""
+
+CLIENT_README = f"""SDR Scan Client {VERSION} — клієнт
+Дата збірки: {BUILD_DATE}
+
+Повні інструкції: ..\\Інструкція_з_налаштування.pdf та ..\\SDRScan-Довідка.chm
+(розділ «Клієнт»).
+
+Windows\\SDRScan-Client-Setup.exe
+  Інсталятор нативного клієнта C# / WPF для Windows 10/11 x64 (~64 МБ).
+  Після встановлення: Пуск → «SDR Scan Client».
+  У верхньому рядку введіть IP-адресу сервера і порт (типово 47391) окремими
+  полями та натисніть «Підключитись». http:// писати не потрібно.
+  Кнопка «⟳ Оновлення» перевіряє GitHub Releases.
+
+Linux\\sdrscan-client-linux.tar.gz
+  Нативний клієнт GTK4 + GStreamer:
+    tar xzf sdrscan-client-linux.tar.gz
+    cd sdrscan-client-linux/sdrscan_gtk
+    ./install.sh
+    ./run.sh
+  Потрібні GTK4, PyGObject і GStreamer (див. інструкцію, розділ «Клієнт · Linux»).
+
+Android\\SdrScan-Client.apk
+  Нативний клієнт Kotlin / Jetpack Compose для Android 8+.
+  Екран «Сканер» (скани, Live, ручна частота, кроки ◀/▶, ручний запис «● Запис»),
+  вкладки «Профіль» і «Записи», синхронізація записів із сервером.
+  Перевірка оновлень: банер при старті та кнопка «⟳ Оновлення» на вкладці «Профіль».
+
+Коротко про роботу
+  - У клієнті введіть IP-адресу сервера і порт окремими полями (типово 47391).
+  - «▶ Сканувати» — сервер починає обхід профілю частот.
+  - Ручна частота: введіть MHz, виберіть режим (для FM-мовлення 88–108 МГц — wfm),
+    натисніть «Налаштувати». Кнопки ◀ / ▶ змінюють частоту на крок із поля «кГц».
+  - «Live» — слухати ефір наживо.
+  - «● Запис» — ручний запис поточної частоти; повторне натискання зупиняє запис.
+  - «▸ Налаштування частот» (Windows): профіль, пороги, імпорт/експорт ProScan
+    (CSV/HTML, імпорт додає частоти й пропускає дублікати), «Очистити список».
+  - «⟳ Синхронізувати» — завантажити записи з сервера; галочка «Видаляти з сервера
+    після синхронізації» типово вимкнена.
+"""
+
+START_HERE = f"""SDR Scan {VERSION} — дистрибутив
+================================
+
+SDR Scan — система автоматичного сканування радіоефіру на RTL-SDR:
+сервер із донглом шукає, демодулює й записує сигнали, а нативні клієнти
+(Windows, Linux, Android) слухають ефір, керують сервером і зберігають записи.
+
+Що в цій теці
+-------------
+  Інструкція_з_налаштування.pdf   Як встановити й налаштувати сервер із донглом
+                                  і клієнт на Windows, Linux та Android.
+  Опис_програми.pdf               Призначення, архітектура, можливості,
+                                  технології, API і налаштування.
+  SDRScan-Довідка.chm             Повна довідка HTML Help (відкрити у Windows
+                                  подвійним кліком; містить ті самі розділи).
+  Сервер\\                         Сервер: Windows, Linux, Android + README.txt
+  Клієнт\\                         Клієнт: Windows, Linux, Android + README.txt
+  SHA256.txt                      Контрольні суми всіх файлів дистрибутива.
+
+З чого почати
+-------------
+  1. Відкрийте «Інструкція_з_налаштування.pdf» → розділ «Швидкий старт».
+  2. Встановіть сервер на пристрій, до якого підключено донгл RTL-SDR:
+       Сервер\\Windows\\SDRScan-Server-Setup.exe
+       Сервер\\Linux\\sdrscan-server-linux.tar.gz
+       Сервер\\Android\\SdrScan-Server.apk
+  3. Встановіть клієнт на будь-який пристрій у тій самій мережі:
+       Клієнт\\Windows\\SDRScan-Client-Setup.exe
+       Клієнт\\Linux\\sdrscan-client-linux.tar.gz
+       Клієнт\\Android\\SdrScan-Client.apk
+  4. У клієнті введіть IP-адресу сервера і порт 47391 окремими полями
+     (без http://) і натисніть «Підключитись» / «On».
+
+Оновлення
+---------
+  У застосунках є кнопка «⟳ Оновлення» (перевірка нових релізів на GitHub).
+  Нові версії публікуються на https://github.com/freebsdmax/sdrscan/releases
+
+Важливо
+-------
+  * Windows-сервер: один раз встановіть драйвер WinUSB через Zadig
+    (Пуск → SDR Scan Server → Zadig), виберіть Bulk-In, Interface 0 → WinUSB.
+  * Android-сервер: донгл через OTG; після перезавантаження телефону
+    розблокуйте екран — сервер сам підхопить донгл (див. інструкцію).
+  * Брандмауер Windows має пропускати TCP 47391 для приватної мережі
+    (інсталятор додає таке правило).
+  * Веб-інтерфейсу немає — лише нативні клієнти SDR Scan.
+  * Автентифікації немає: використовуйте лише в довіреній локальній мережі.
+"""
+
+
+def write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8-sig", newline="\r\n")
+
+
+def _add_tar_entry(tar: tarfile.TarFile, source: Path, arcname: str, mode: int) -> None:
+    info = tar.gettarinfo(str(source), arcname=arcname)
+    info.uid = 0
+    info.gid = 0
+    info.uname = "root"
+    info.gname = "root"
+    info.mode = mode
+    with source.open("rb") as fh:
+        tar.addfile(info, fh)
+
+
+def _add_dir_entry(tar: tarfile.TarFile, arcname: str) -> None:
+    info = tarfile.TarInfo(arcname)
+    info.type = tarfile.DIRTYPE
+    info.mode = 0o755
+    info.uid = 0
+    info.gid = 0
+    info.uname = "root"
+    info.gname = "root"
+    tar.addfile(info)
+
+
+def fresh_linux_server_tarball(dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    top = "sdrscan-server-linux"
+    with tarfile.open(dest, "w:gz") as tar:
+        _add_dir_entry(tar, top)
+        _add_tar_entry(tar, ROOT / "server" / "requirements.txt", f"{top}/requirements.txt", 0o644)
+        _add_tar_entry(tar, ROOT / "server" / "config.json", f"{top}/config.json", 0o644)
+        _add_dir_entry(tar, f"{top}/core")
+        for item in sorted((ROOT / "server" / "core" / "app").rglob("*")):
+            if "__pycache__" in item.parts or item.suffix == ".pyc" or not item.is_file():
+                continue
+            rel = item.relative_to(ROOT / "server" / "core").as_posix()
+            _add_tar_entry(tar, item, f"{top}/core/{rel}", 0o644)
+        _add_dir_entry(tar, f"{top}/linux")
+        for item in sorted((ROOT / "server" / "linux").iterdir()):
+            if not item.is_file():
+                continue
+            mode = 0o755 if item.suffix == ".sh" else 0o644
+            _add_tar_entry(tar, item, f"{top}/linux/{item.name}", mode)
+
+
+def fresh_linux_client_tarball(dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    top = "sdrscan-client-linux"
+    src = ROOT / "client" / "linux" / "sdrscan_gtk"
+    with tarfile.open(dest, "w:gz") as tar:
+        _add_dir_entry(tar, top)
+        _add_dir_entry(tar, f"{top}/sdrscan_gtk")
+        for item in sorted(src.rglob("*")):
+            if not item.is_file() or "__pycache__" in item.parts or item.suffix == ".pyc":
+                continue
+            rel = item.relative_to(src).as_posix()
+            mode = 0o755 if item.suffix in (".sh", ".desktop") or item.name == "run.sh" else 0o644
+            _add_tar_entry(tar, item, f"{top}/sdrscan_gtk/{rel}", mode)
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def write_checksums(base: Path, out_name: str = "SHA256.txt") -> None:
+    lines = []
+    for item in sorted(p for p in base.rglob("*") if p.is_file()):
+        if item.name == out_name:
+            continue
+        rel = item.relative_to(base).as_posix()
+        lines.append(f"{sha256(item)}  {rel}")
+    (base / out_name).write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+
+def copy(src: Path, dst: Path) -> None:
+    if not src.exists():
+        raise SystemExit(f"missing source file: {src}")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    try:
+        shown = dst.relative_to(DISTRIB).as_posix()
+    except ValueError:
+        shown = dst.as_posix()
+    print(f"  {shown}  ({dst.stat().st_size / 1e6:.1f} MB)")
+
+
+def find_apk(project_dir: Path, env_name: str, explicit: str | None) -> Path:
+    if explicit:
+        path = Path(explicit)
+        if not path.exists():
+            raise SystemExit(f"APK not found: {path}")
+        return path
+    env_value = os.environ.get(env_name)
+    if env_value and Path(env_value).exists():
+        return Path(env_value)
+    base = project_dir / "app" / "build" / "outputs" / "apk"
+    for candidate in (base / "release" / "app-release.apk", base / "debug" / "app-debug.apk"):
+        if candidate.exists():
+            return candidate
+    raise SystemExit(f"APK not found under {base}; build the Android app first")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--skip-docs", action="store_true", help="use existing docs/help/out")
+    parser.add_argument("--server-apk")
+    parser.add_argument("--client-apk")
+    args = parser.parse_args()
+
+    if not args.skip_docs:
+        print("== building docs ==")
+        subprocess.run([sys.executable, str(ROOT / "tools" / "build_docs.py")], check=True)
+    for name in ("Інструкція_з_налаштування.pdf", "Опис_програми.pdf", "SDRScan-Довідка.chm"):
+        if not (DOCS_OUT / name).exists():
+            raise SystemExit(f"documentation file missing: {DOCS_OUT / name} (run tools/build_docs.py)")
+
+    server_apk = find_apk(ROOT / "server" / "android-app", "SERVER_APK", args.server_apk)
+    client_apk = find_apk(ROOT / "client" / "android", "CLIENT_APK", args.client_apk)
+    print(f"server APK: {server_apk}")
+    print(f"client APK: {client_apk}")
+
+    print("== assembling Дистрибутив ==")
+    if DISTRIB.exists():
+        shutil.rmtree(DISTRIB)
+    DISTRIB.mkdir(parents=True)
+
+    # ---- documentation
+    for name in ("Інструкція_з_налаштування.pdf", "Опис_програми.pdf", "SDRScan-Довідка.chm"):
+        copy(DOCS_OUT / name, DISTRIB / name)
+    write_text(DISTRIB / "ПОЧНІТЬ ЗВІДСИ.txt", START_HERE)
+
+    # ---- server
+    server = DISTRIB / "Сервер"
+    copy(DIST / "windows" / "SDRScan-Server-Setup.exe", server / "Windows" / "SDRScan-Server-Setup.exe")
+    fresh_linux_server_tarball(server / "Linux" / "sdrscan-server-linux.tar.gz")
+    print(f"  Сервер/Linux/sdrscan-server-linux.tar.gz  ({(server / 'Linux' / 'sdrscan-server-linux.tar.gz').stat().st_size / 1e6:.2f} MB)")
+    copy(server_apk, server / "Android" / "SdrScan-Server.apk")
+    write_text(server / "README.txt", SERVER_README)
+    write_checksums(server)
+
+    # ---- client
+    client = DISTRIB / "Клієнт"
+    copy(DIST / "windows" / "SDRScan-Client-Setup.exe", client / "Windows" / "SDRScan-Client-Setup.exe")
+    fresh_linux_client_tarball(client / "Linux" / "sdrscan-client-linux.tar.gz")
+    print(f"  Клієнт/Linux/sdrscan-client-linux.tar.gz  ({(client / 'Linux' / 'sdrscan-client-linux.tar.gz').stat().st_size / 1e6:.2f} MB)")
+    copy(client_apk, client / "Android" / "SdrScan-Client.apk")
+    write_text(client / "README.txt", CLIENT_README)
+    write_checksums(client)
+
+    # ---- root checksums (docs + readmes; binaries already covered by subfolders)
+    root_lines = []
+    for item in sorted(p for p in DISTRIB.rglob("*") if p.is_file()):
+        rel = item.relative_to(DISTRIB).as_posix()
+        if item.name == "SHA256.txt":
+            continue
+        if rel.startswith("Сервер/") or rel.startswith("Клієнт/"):
+            continue
+        root_lines.append(f"{sha256(item)}  {rel}")
+    (DISTRIB / "SHA256.txt").write_text("\n".join(root_lines) + "\n", encoding="utf-8", newline="\n")
+
+    print("\n== result ==")
+    for item in sorted(DISTRIB.rglob("*")):
+        if item.is_file():
+            rel = item.relative_to(DISTRIB).as_posix()
+            print(f"{rel:58s} {item.stat().st_size / 1e6:7.2f} MB")
+
+
+if __name__ == "__main__":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+    main()

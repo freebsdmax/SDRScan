@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Realtek RTL2832/RTL2838 based RTL-SDR dongles (vendor 0x0bda). -->
+    <usb-device vendor-id="3034" />
+</resources>
