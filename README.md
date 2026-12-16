@@ -22,6 +22,20 @@ Android слухають ефір, керують сервером і збері
 
 ![Вікно сервера SDR Scan](docs/screenshots/server-windows-gui.png)
 
+### Клієнт (Android)
+
+| Сканер | Спектр і водоспад |
+|---|---|
+| ![Сканер (Android)](docs/screenshots/client-android-scanner.png) | ![Спектр і водоспад (Android)](docs/screenshots/client-android-spectrum.png) |
+
+| Профіль | Записи |
+|---|---|
+| ![Профіль (Android)](docs/screenshots/client-android-profile.png) | ![Записи (Android)](docs/screenshots/client-android-recordings.png) |
+
+### Сервер (Android)
+
+![Сервер SDR Scan (Android)](docs/screenshots/server-android.png)
+
 ## Можливості
 
 - Сканування профілю: окремі частоти й діапазони з кроком, режими `nfm`, `wfm`,
