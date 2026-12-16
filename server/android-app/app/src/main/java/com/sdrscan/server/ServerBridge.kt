@@ -29,7 +29,19 @@ object ServerBridge {
 
             val dataDir = File(context.filesDir, "server-data").apply { mkdirs() }
             val pythonBackend = if (backend == "rtltcp") "rtltcp" else "mock"
-            launcher.callAttr("start", dataDir.absolutePath, port, pythonBackend, rtlHost, rtlPort)
+            val dsdExe = File(context.applicationInfo.nativeLibraryDir, "libsdr_dsd_fme.so")
+            if (!dsdExe.isFile) {
+                UsbSdr.appendLog("DSD-FME: немає ${dsdExe.absolutePath}")
+            }
+            launcher.callAttr(
+                "start",
+                dataDir.absolutePath,
+                port,
+                pythonBackend,
+                rtlHost,
+                rtlPort,
+                dsdExe.absolutePath,
+            )
 
             ServerState.port.value = port
             ServerState.running.value = true

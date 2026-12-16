@@ -83,6 +83,9 @@ def find_dsd_fme() -> str | None:
     names = [_exe_name()]
     if os.name != "nt":
         names.append("dsd-fme")
+        # Android packages the native executable as a jniLib so it is
+        # extracted into the read-only, executable nativeLibraryDir.
+        names.append("libsdr_dsd_fme.so")
     if env:
         path = Path(env).expanduser()
         if path.is_file():

@@ -50,7 +50,8 @@ _thread = None
 
 
 def start(data_dir: str, port: int = 47391, backend: str = "mock",
-          rtl_host: str = "127.0.0.1", rtl_port: int = 1234) -> str:
+          rtl_host: str = "127.0.0.1", rtl_port: int = 1234,
+          dsd_path: str = "") -> str:
     global _server, _thread
     if _server is not None and not _server.should_exit:
         return "already running"
@@ -62,6 +63,12 @@ def start(data_dir: str, port: int = 47391, backend: str = "mock",
     os.environ["SDRSCAN_RTL_TCP_HOST"] = rtl_host
     os.environ["SDRSCAN_RTL_TCP_PORT"] = str(int(rtl_port))
     os.environ["SDRSCAN_RTL_SAMPLE_RATE"] = "240000"
+    # DSD-FME is bundled in the APK as libsdr_dsd_fme.so inside
+    # nativeLibraryDir (the only app directory Android allows exec()).
+    if dsd_path and os.path.isfile(dsd_path):
+        os.environ["SDRSCAN_DSD_FME"] = dsd_path
+    else:
+        os.environ.pop("SDRSCAN_DSD_FME", None)
 
     # Chaquopy keeps the Python interpreter alive between Start/Stop presses,
     # so app.config would otherwise keep the values from the first start.

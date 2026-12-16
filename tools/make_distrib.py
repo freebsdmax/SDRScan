@@ -71,6 +71,8 @@ Linux\\sdrscan-server-linux.tar.gz
 Android\\SdrScan-Server.apk
   Сервер для Android 8+ (arm64-v8a, x86_64).
   Python-сервер, rtl_tcp і librtlsdr уже всередині — Termux і root не потрібні.
+  У APK також вбудовано нативний декодер DSD-FME + mbelib (arm64-v8a, x86_64):
+  цифрові режими p25/dmr/nxdn/nxdn96 і транкинг працюють без додаткових програм.
   Донгл підключається через OTG:
     вкладка «USB / RTL-SDR» → режим «B — librtlsdr через JNI (у процесі)»
     → «Запустити USB» → дозволити доступ до USB (за можливості «Завжди дозволяти»);

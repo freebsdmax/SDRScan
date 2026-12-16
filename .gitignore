@@ -49,6 +49,7 @@ release-keystore*
 # --- dev scratch / third-party unpacked archives ---------------------------
 android-shots/
 android-dist/
+android-dsd/build/
 android-usb/build/
 android-usb/libusb/
 android-usb/*.deb

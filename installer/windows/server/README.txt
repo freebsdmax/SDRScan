@@ -41,4 +41,6 @@ SDR Scan Server
     "dsd_channel_map": "C:\\шлях\\channel_map.csv",
     "dsd_group_list": "C:\\шлях\\group.csv"
   Сканер також декодує цифрові частоти з профілю (без транкингу).
-  На Android-сервері DSD-FME відсутній.
+  В Android-сервері (APK) DSD-FME (mbelib) вбудований нативно для arm64-v8a
+  і x86_64 — додатково нічого встановлювати не треба; цифрові режими
+  p25/dmr/nxdn/nxdn96 і транкинг працюють одразу.
