@@ -335,10 +335,19 @@ async def _handle_ws(msg: dict) -> None:
     elif kind == "spectrum_config":
         if msg.get("fft") is not None:
             engine.set_spectrum_bins(msg.get("fft"))
+        engine.set_waterfall_config(avg=msg.get("avg"), flatten=msg.get("flatten"))
+        await state.hub.publish_json({"type": "state", **engine.snapshot()})
     elif kind == "bandwidth":
-        engine.set_bandwidth(msg.get("hz"))
+        if engine.set_bandwidth(msg.get("hz"), mode=msg.get("mode")):
+            await state.hub.publish_json({"type": "state", **engine.snapshot()})
     elif kind == "sample_rate":
-        await engine.set_sample_rate(msg.get("hz"))
+        if await engine.set_sample_rate(msg.get("hz")):
+            await state.hub.publish_json({"type": "state", **engine.snapshot()})
+    elif kind == "noise_gate":
+        value = bool(msg.get("on", True))
+        config.NOISE_GATE = value
+        config.save_receiver_settings({"noise_gate": value})
+        await state.hub.publish_json({"type": "state", **engine.snapshot()})
     elif kind == "offset":
         await engine.set_offset(msg.get("hz"))
     elif kind == "gain":

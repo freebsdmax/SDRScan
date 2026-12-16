@@ -229,6 +229,20 @@ public partial class MainWindow : Window
                 var fftText = (settings.SpectrumFft > 0 ? settings.SpectrumFft : 1024).ToString();
                 if (SpecFftBox.Items.Contains(fftText)) SpecFftBox.SelectedItem = fftText;
             }
+            _waterfallAvg = settings.WaterfallAvg is >= 1 and <= 8 ? settings.WaterfallAvg : 2;
+            _waterfallFlatten = settings.WaterfallFlatten;
+            _syncingWaterfall = true;
+            try
+            {
+                if (SpecAvgBox != null)
+                    SpecAvgBox.SelectedItem = _waterfallAvg.ToString(CultureInfo.InvariantCulture);
+                if (SpecFlattenCheck != null)
+                    SpecFlattenCheck.IsChecked = _waterfallFlatten;
+            }
+            finally
+            {
+                _syncingWaterfall = false;
+            }
             ApplyAnalysisSettings(settings.AnalysisZoom, settings.AnalysisContrast,
                 settings.AnalysisOffset, settings.AnalysisVolume, settings.AnalysisFft);
             var lastFreq = settings.LastFreqMhz > 0 ? settings.LastFreqMhz : 145.5;
@@ -298,6 +312,8 @@ public partial class MainWindow : Window
                     AnalysisOffset = _analysisOffset,
                     AnalysisVolume = _analysisVolume,
                     AnalysisFft = analysisFft,
+                    WaterfallAvg = _waterfallAvg,
+                    WaterfallFlatten = _waterfallFlatten,
                 }, Json.Options));
         }
         catch { /* read-only profile */ }
@@ -349,6 +365,8 @@ public partial class MainWindow : Window
             HostBox.Text = host;
             PortBox.Text = port.Value.ToString();
             var initialState = _client.Hello?.State;
+            var appliedServerSettings = initialState != null &&
+                                        ApplyServerReceiverSettings(initialState);
             if (initialState != null && (initialState.State == "listening" || initialState.State == "recording"))
                 SyncTuningFromState(initialState, force: true, sendBandwidth: false);
             _serverWasListening = initialState?.State == "listening";
@@ -361,7 +379,8 @@ public partial class MainWindow : Window
             SetStatus($"Підключено до {device?.Name} ({device?.Driver}{tunerInfo})");
             UpdateSpanChoices(_preferredSpanHz);
             ApplyServerGain(device?.GainDb);
-            await SendSpectrumSettingsAsync();
+            if (!appliedServerSettings)
+                await SendSpectrumSettingsAsync();
             await LoadSignalsAsync();
             _ = SyncAsync(silent: true);
         }
@@ -473,6 +492,10 @@ public partial class MainWindow : Window
             SnrText.Text = idleState ? "—" : $"{snr:0.0} dB";
             DecoderText.Text = FormatDecoderStatus(state);
             UpdateSpectrumSignal(state.Rssi, snr, state.State);
+            if (state.SquelchDb is double stateSquelch && stateSquelch > 0)
+                ApplySquelchFromState(stateSquelch);
+            else
+                UpdateThresholdOverlay();
 
             if (state.ManualRecord != _manualRecording)
             {
@@ -528,6 +551,8 @@ public partial class MainWindow : Window
                 Entries.Add(ScanEntryVm.FromDto(entry));
 
             SquelchBox.Text = profile.SquelchDb.ToString(CultureInfo.InvariantCulture);
+            _squelchDb = Math.Clamp(profile.SquelchDb, 0.0, 60.0);
+            UpdateThresholdOverlay();
             MinBox.Text = profile.MinSignalMs.ToString(CultureInfo.InvariantCulture);
             HangBox.Text = profile.HangMs.ToString(CultureInfo.InvariantCulture);
             MaxRecordBox.Text = profile.MaxRecordSeconds.ToString(CultureInfo.InvariantCulture);
@@ -965,9 +990,9 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void ApplyProfile_Click(object sender, RoutedEventArgs e)
+    private ScanProfile BuildProfileFromEditor()
     {
-        var profile = new ScanProfile
+        return new ScanProfile
         {
             Name = "default",
             Entries = Entries.Select(entry => entry.ToDto()).ToList(),
@@ -976,9 +1001,18 @@ public partial class MainWindow : Window
             HangMs = TryParseDouble(HangBox.Text, out var hang) ? (int)hang : 1200,
             MaxRecordSeconds = TryParseDouble(MaxRecordBox.Text, out var maxRec) ? (int)maxRec : 0,
         };
+    }
 
-        ProfileStatus.Text = "надсилаю…";
+    private async Task SendProfileFromEditorAsync(string? status = null)
+    {
+        var profile = BuildProfileFromEditor();
+        if (status != null) ProfileStatus.Text = status;
         await SendSafe(new { type = "profile", profile });
+    }
+
+    private async void ApplyProfile_Click(object sender, RoutedEventArgs e)
+    {
+        await SendProfileFromEditorAsync("надсилаю…");
     }
 
     private void SettingsToggle_Click(object sender, RoutedEventArgs e)

@@ -67,9 +67,14 @@ public partial class MainWindow
     private long _tunedFreq;          // software VFO (what the demodulator listens to)
     private double _offsetHz;         // VFO offset from LO
     private double _spectrumSpan = 240_000;
-    private double _spectrumLo = -120;
-    private double _spectrumHi;
+    private double _spectrumLo = -10;
+    private double _spectrumHi = 30;
     private int _spectrumBins;
+    private double _squelchDb = 6.0;
+    private int _waterfallAvg = 2;
+    private bool _waterfallFlatten = true;
+    private bool _syncingWaterfall;
+    private bool _applyingServerSettings;
 
     private bool _spectrumReady;
     private bool _syncingMode;
@@ -104,6 +109,7 @@ public partial class MainWindow
     private const int PointerBandwidth = 1;
     private const int PointerClickPending = 2;
     private const int PointerPan = 3;
+    private const int PointerThreshold = 4;
     private int _pointerMode;
     private int _dragEdge;
     private long _lastBwSendMs;
@@ -192,6 +198,21 @@ public partial class MainWindow
         BuildDisplayLut();
         UpdateDisplayLabels();
         ApplyServerGain(null);
+        _syncingWaterfall = true;
+        try
+        {
+            if (SpecAvgBox != null)
+            {
+                SpecAvgBox.ItemsSource = new[] { "1", "2", "4", "8" };
+                SpecAvgBox.SelectedItem = _waterfallAvg.ToString(CultureInfo.InvariantCulture);
+            }
+            if (SpecFlattenCheck != null)
+                SpecFlattenCheck.IsChecked = _waterfallFlatten;
+        }
+        finally
+        {
+            _syncingWaterfall = false;
+        }
         _spectrumReady = true;
         var mode = (SpecModeBox.SelectedItem as string) ?? "nfm";
         ApplyModeBandwidth(mode);
@@ -433,7 +454,10 @@ public partial class MainWindow
             "−{0:0.#} кГц  …  +{0:0.#} кГц{1}", visibleKhz / 2, zoomSuffix);
         SpecFreqLabel.Text = string.Format(CultureInfo.InvariantCulture,
             "смуга огляду {0:0.#} кГц{1}", spanKhz, zoomSuffix);
-        SpecDbLow.Text = "−120…0 дБ";
+        SpecDbLow.Text = string.Format(CultureInfo.InvariantCulture,
+            "{0:0.#}…+{1:0.#} дБ над шумом", _spectrumLo, _spectrumHi);
+        if (SpecDbHigh != null)
+            SpecDbHigh.Text = string.Format(CultureInfo.InvariantCulture, "+{0:0.#} дБ", _spectrumHi);
         UpdateBandwidthOverlay();
         UpdateFrequencyScale();
     }
@@ -722,7 +746,7 @@ public partial class MainWindow
 
     private async void SpecFft_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (!_spectrumReady) return;
+        if (!_spectrumReady || _applyingServerSettings) return;
         SaveSettings();
         await SendSpectrumConfigAsync();
     }
@@ -766,7 +790,7 @@ public partial class MainWindow
 
     private async void SpecSpan_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (!_spectrumReady || _syncingSpan) return;
+        if (!_spectrumReady || _syncingSpan || _applyingServerSettings) return;
         if (SpecSpanBox.SelectedIndex < 0 || SpecSpanBox.SelectedIndex >= _spanChoices.Count) return;
         var hz = _spanChoices[SpecSpanBox.SelectedIndex].Hz;
         _spanHz = hz;
@@ -788,7 +812,8 @@ public partial class MainWindow
     private async Task SendBandwidthAsync()
     {
         if (!_client.Connected) return;
-        await SendSafe(new { type = "bandwidth", hz = _bandwidthHz });
+        var mode = SpecModeBox?.SelectedItem as string ?? TuneMode?.SelectedItem as string ?? "nfm";
+        await SendSafe(new { type = "bandwidth", hz = _bandwidthHz, mode });
     }
 
     private void ThrottledSendBandwidth()
@@ -797,13 +822,20 @@ public partial class MainWindow
         var now = Environment.TickCount64;
         if (now - _lastBwSendMs < 70) return;
         _lastBwSendMs = now;
-        _ = SendSafe(new { type = "bandwidth", hz = _bandwidthHz });
+        var mode = SpecModeBox?.SelectedItem as string ?? TuneMode?.SelectedItem as string ?? "nfm";
+        _ = SendSafe(new { type = "bandwidth", hz = _bandwidthHz, mode });
     }
 
     private async Task SendSpectrumConfigAsync()
     {
         if (!_client.Connected) return;
-        await SendSafe(new { type = "spectrum_config", fft = SelectedSpecFft() });
+        await SendSafe(new
+        {
+            type = "spectrum_config",
+            fft = SelectedSpecFft(),
+            avg = _waterfallAvg,
+            flatten = _waterfallFlatten,
+        });
     }
 
     private async Task SendSpectrumSettingsAsync()
@@ -829,6 +861,7 @@ public partial class MainWindow
             SpecBwLeft.Visibility = SpecBwRight.Visibility = Visibility.Collapsed;
             WfBwLeft.Visibility = WfBwRight.Visibility = Visibility.Collapsed;
             SpecVfoLine.Visibility = WfVfoLine.Visibility = Visibility.Collapsed;
+            UpdateThresholdOverlay();
             return;
         }
         var vfo = VfoFraction();
@@ -839,6 +872,184 @@ public partial class MainWindow
         PlaceOverlayLines(WfBwLeft, WfBwRight, WaterfallImage, left, right);
         PlaceOverlayLine(SpecVfoLine, SpectrumImage, vfo);
         PlaceOverlayLine(WfVfoLine, WaterfallImage, vfo);
+        UpdateThresholdOverlay();
+    }
+
+    /* ---------------------------------------------------- scan threshold */
+    // The spectrum is in dB above the mean noise density.  A modulated signal
+    // that fills the demod channel with SNR = S dB raises its bins by about S
+    // dB above the noise, so the yellow threshold line sits exactly at
+    // squelch_db and dragging it maps 1:1 to the scanner threshold.
+    private double ThresholdRelDb => _squelchDb;
+
+    private double ThresholdYFraction()
+    {
+        var range = _spectrumHi - _spectrumLo;
+        if (range <= 0) return 0.0;
+        return Math.Clamp((ThresholdRelDb - _spectrumLo) / range, 0.0, 1.0);
+    }
+
+    private void UpdateThresholdOverlay()
+    {
+        if (SpecThresholdLine == null) return;
+        if (_spectrumHi <= _spectrumLo || SpectrumImage == null)
+        {
+            SpecThresholdLine.Visibility = Visibility.Collapsed;
+            if (SpecThresholdLabel != null) SpecThresholdLabel.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var w = SpectrumImage.ActualWidth;
+        var h = SpectrumImage.ActualHeight;
+        if (w <= 1 || h <= 1)
+        {
+            SpecThresholdLine.Visibility = Visibility.Collapsed;
+            if (SpecThresholdLabel != null) SpecThresholdLabel.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var y = (1.0 - ThresholdYFraction()) * h;
+        SpecThresholdLine.Visibility = Visibility.Visible;
+        SpecThresholdLine.X1 = 0;
+        SpecThresholdLine.X2 = w;
+        SpecThresholdLine.Y1 = SpecThresholdLine.Y2 = y;
+        if (SpecThresholdLabel != null)
+        {
+            SpecThresholdLabel.Visibility = Visibility.Visible;
+            SpecThresholdLabel.Text = string.Format(CultureInfo.InvariantCulture,
+                "поріг SNR {0:0.#} дБ", _squelchDb);
+            Canvas.SetLeft(SpecThresholdLabel, double.NaN);
+            Canvas.SetRight(SpecThresholdLabel, 8);
+            Canvas.SetTop(SpecThresholdLabel, Math.Clamp(y - 15, 20, Math.Max(20, h - 18)));
+        }
+    }
+
+    private bool IsNearThreshold(double y, double height)
+    {
+        if (height <= 1 || _spectrumHi <= _spectrumLo) return false;
+        var ty = (1.0 - ThresholdYFraction()) * height;
+        return Math.Abs(y - ty) <= 8.0;
+    }
+
+    private void SetSquelchFromY(double y, double height, bool commit)
+    {
+        if (height <= 1 || _spectrumHi <= _spectrumLo) return;
+        var frac = Math.Clamp(1.0 - y / height, 0.0, 1.0);
+        var rel = _spectrumLo + frac * (_spectrumHi - _spectrumLo);
+        _squelchDb = Math.Round(Math.Clamp(rel, 0.0, 60.0) * 2.0) / 2.0;
+        UpdateThresholdOverlay();
+        if (commit) CommitThreshold();
+    }
+
+    private void CommitThreshold()
+    {
+        if (SquelchBox != null)
+            SquelchBox.Text = _squelchDb.ToString("0.#", CultureInfo.InvariantCulture);
+        SetStatus(string.Format(CultureInfo.InvariantCulture,
+            "поріг SNR {0:0.#} дБ над шумом", _squelchDb));
+        _ = SendProfileFromEditorAsync("збереження порогу…");
+    }
+
+    private void ApplySquelchFromState(double squelch)
+    {
+        if (!double.IsFinite(squelch)) return;
+        _squelchDb = Math.Clamp(squelch, 0.0, 60.0);
+        if (SquelchBox != null && !SquelchBox.IsKeyboardFocusWithin)
+            SquelchBox.Text = _squelchDb.ToString("0.#", CultureInfo.InvariantCulture);
+        UpdateThresholdOverlay();
+    }
+
+    /// <summary>Applies the receiver/waterfall settings saved on the server.
+    /// Returns false for old servers that do not send them (fallback path).</summary>
+    private bool ApplyServerReceiverSettings(StateMsg state)
+    {
+        if (state.Fft is not int fft || fft <= 0)
+        {
+            if (state.SampleRate is not int savedSr || savedSr <= 0)
+                return false;
+        }
+        _applyingServerSettings = true;
+        try
+        {
+            if (state.BandwidthByMode != null && state.BandwidthByMode.Count > 0)
+            {
+                _bandwidthByMode.Clear();
+                foreach (var pair in state.BandwidthByMode)
+                    if (pair.Value > 0) _bandwidthByMode[pair.Key] = pair.Value / 1000.0;
+            }
+            if (state.BandwidthHz is int stateBw && stateBw > 0 && IsKnownMode(state.Mode))
+                _bandwidthByMode[state.Mode] = stateBw / 1000.0;
+
+            if (state.Fft is int stateFft && stateFft > 0 && SpecFftBox != null)
+            {
+                var fftText = stateFft.ToString(CultureInfo.InvariantCulture);
+                if (SpecFftBox.Items.Contains(fftText)) SpecFftBox.SelectedItem = fftText;
+            }
+            if (state.SampleRate is int savedSampleRate && savedSampleRate >= 240_000)
+            {
+                _preferredSpanHz = savedSampleRate;
+                UpdateSpanChoices(savedSampleRate);
+                _spectrumSpan = _spanHz;
+            }
+            _syncingWaterfall = true;
+            try
+            {
+                _waterfallAvg = Math.Clamp(state.SpectrumAvg is int avg && avg > 0 ? avg : 2, 1, 8);
+                _waterfallFlatten = state.SpectrumFlatten ?? true;
+                if (SpecAvgBox != null)
+                    SpecAvgBox.SelectedItem = _waterfallAvg.ToString(CultureInfo.InvariantCulture);
+                if (SpecFlattenCheck != null)
+                    SpecFlattenCheck.IsChecked = _waterfallFlatten;
+            }
+            finally
+            {
+                _syncingWaterfall = false;
+            }
+            if (state.SquelchDb is double stateSquelch && stateSquelch > 0)
+                _squelchDb = Math.Clamp(stateSquelch, 0.0, 60.0);
+            ApplySquelchFromState(_squelchDb);
+            var mode = IsKnownMode(state.Mode) ? state.Mode : "nfm";
+            ApplyModeBandwidth(mode);
+            UpdateThresholdOverlay();
+            SaveSettings();
+            return true;
+        }
+        finally
+        {
+            _applyingServerSettings = false;
+        }
+    }
+
+    private void SpecAvg_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_spectrumReady || _syncingWaterfall || _applyingServerSettings) return;
+        if (SpecAvgBox?.SelectedItem is not string text || !int.TryParse(text, out var avg)) return;
+        _waterfallAvg = Math.Clamp(avg, 1, 8);
+        SaveSettings();
+        _ = SendSpectrumConfigAsync();
+    }
+
+    private void SpecFlatten_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_spectrumReady || _syncingWaterfall || _applyingServerSettings) return;
+        _waterfallFlatten = SpecFlattenCheck?.IsChecked == true;
+        SaveSettings();
+        _ = SendSpectrumConfigAsync();
+    }
+
+    private void DisplayAuto_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastSpectrumBins == null || _lastSpectrumBins.Length == 0) return;
+        var sorted = _lastSpectrumBins.Select(b => (int)b).OrderBy(v => v).ToArray();
+        var noise = sorted[(int)(sorted.Length * 0.35)] / 255.0;
+        var peak = sorted[Math.Min(sorted.Length - 1, (int)(sorted.Length * 0.995))] / 255.0;
+        double contrast = 1.0, offset = 0.0;
+        if (peak - noise > 0.02)
+        {
+            const double targetLow = 0.04, targetHigh = 0.92;
+            contrast = Math.Clamp((targetHigh - targetLow) / (peak - noise), 0.5, 4.0);
+            offset = Math.Clamp(noise - targetLow / contrast, -0.5, 0.9);
+        }
+        ApplyDisplayValues(_displayZoom, contrast, offset);
+        SaveSettings();
     }
 
     private static void PlaceOverlayLine(Line line, FrameworkElement host, double fraction)
@@ -1000,11 +1211,23 @@ public partial class MainWindow
         if (_spectrumFreq <= 0 || _spectrumSpan <= 0) return;
         var x = e.GetPosition(element).X;
         var width = element.ActualWidth;
+        var y = e.GetPosition(element).Y;
+        var height = element.ActualHeight;
         var vfo = VfoFraction() * width;
         var half = Math.Min(0.5, (_bandwidthHz / 2.0) / VisibleSpan) * width;
         var leftX = vfo - half;
         var rightX = vfo + half;
         const double grab = 8.0;
+
+        // grab the yellow squelch threshold line on the spectrum plot
+        if (ReferenceEquals(sender, SpectrumImage) && IsNearThreshold(y, height))
+        {
+            _pointerMode = PointerThreshold;
+            _dragEdge = 0;
+            element.CaptureMouse();
+            e.Handled = true;
+            return;
+        }
 
         // grab a pass-band edge -> drag the channel width
         var leftDist = Math.Abs(x - leftX);
@@ -1039,6 +1262,13 @@ public partial class MainWindow
         var width = element.ActualWidth;
         var x = e.GetPosition(element).X;
         var fraction = Math.Clamp(x / width, 0, 1);
+
+        if (_pointerMode == PointerThreshold)
+        {
+            SetSquelchFromY(e.GetPosition(element).Y, element.ActualHeight, commit: false);
+            element.Cursor = Cursors.SizeNS;
+            return;
+        }
 
         if (_pointerMode == PointerBandwidth)
         {
@@ -1083,7 +1313,10 @@ public partial class MainWindow
         var halfPx = Math.Min(0.5, (_bandwidthHz / 2.0) / Math.Max(1.0, VisibleSpan)) * width;
         var nearEdge = Math.Abs(x - (vfoPx - halfPx)) <= 8.0 ||
                        Math.Abs(x - (vfoPx + halfPx)) <= 8.0;
-        element.Cursor = nearEdge ? Cursors.SizeWE : Cursors.Cross;
+        var py = e.GetPosition(element).Y;
+        var nearThreshold = ReferenceEquals(sender, SpectrumImage) &&
+                            IsNearThreshold(py, element.ActualHeight);
+        element.Cursor = nearEdge ? Cursors.SizeWE : nearThreshold ? Cursors.SizeNS : Cursors.Cross;
         UpdateHover(fraction);
     }
 
@@ -1095,10 +1328,16 @@ public partial class MainWindow
         if (mode == PointerNone) return;
         if (sender is FrameworkElement element)
         {
+            if (mode == PointerThreshold && element.ActualHeight > 0)
+                SetSquelchFromY(e.GetPosition(element).Y, element.ActualHeight, commit: false);
             if (element.IsMouseCaptured) element.ReleaseMouseCapture();
             if (mode == PointerBandwidth || mode == PointerPan) element.Cursor = Cursors.Cross;
         }
-        if (mode == PointerBandwidth)
+        if (mode == PointerThreshold)
+        {
+            CommitThreshold();
+        }
+        else if (mode == PointerBandwidth)
         {
             CommitDraggedBandwidth();
         }
@@ -1125,7 +1364,8 @@ public partial class MainWindow
         if (mode == PointerNone) return;
         _pointerMode = PointerNone;
         _dragEdge = 0;
-        if (mode == PointerBandwidth) CommitDraggedBandwidth();
+        if (mode == PointerThreshold) CommitThreshold();
+        else if (mode == PointerBandwidth) CommitDraggedBandwidth();
         else if (mode == PointerPan)
         {
             _panReleased = true;
@@ -1244,7 +1484,7 @@ public partial class MainWindow
         ApplyModeBandwidth(mode);
         SaveSettings();
         if (_client.Connected)
-            _ = SendSafe(new { type = "bandwidth", hz = _bandwidthHz });
+            _ = SendSafe(new { type = "bandwidth", hz = _bandwidthHz, mode });
     }
 
     /* ------------------------------------------------------------ keyboard */

@@ -7,9 +7,11 @@ from dataclasses import dataclass
 from ..models import SdrInfo
 
 # RF panorama (waterfall) parameters shared by the devices and the scan engine.
+# The panorama is sent in dB *above the tracked noise floor*: 0 dB is the noise
+# level, signals stand out as positive peaks.
 SPECTRUM_BINS = 1024
-SPECTRUM_LO_DB = -120.0
-SPECTRUM_HI_DB = 0.0
+SPECTRUM_LO_DB = -10.0
+SPECTRUM_HI_DB = 30.0
 
 # Digital voice modes handled by the external DSD-FME decoder (see app/decoder.py).
 DIGITAL_MODES = ("p25", "dmr", "nxdn", "nxdn96")

@@ -29,6 +29,7 @@ from .models import RecordingInfo, ScanProfile, public_recording
 from .recorder import WavWriter
 from .storage import Storage
 from .tuners.base import (
+    DEFAULT_BANDWIDTHS,
     DIGITAL_MODES,
     SPECTRUM_BINS,
     SPECTRUM_HI_DB,
@@ -76,9 +77,16 @@ class ScanEngine:
         self._manual_info: RecordingInfo | None = None
         self._manual_path: Path | None = None
         self._manual_bytes = 0
-        # client-tunable waterfall and demodulator settings
-        self.spectrum_bins = SPECTRUM_BINS
+        # client-tunable waterfall and demodulator settings, shared across
+        # clients and persisted on the server (config.json)
+        saved = config.receiver_settings()
+        self.spectrum_bins = saved["fft"]
         self.bandwidth_hz: int | None = None
+        self.bandwidth_by_mode: dict[str, int] = dict(saved["bandwidth_by_mode"])
+        self.spectrum_avg = saved["avg"]
+        self.spectrum_flatten = saved["flatten"]
+        self._saved_sample_rate = int(saved["sample_rate"])
+        self._sample_rate_applied = False
         # hardware centre (waterfall centre) and software VFO offset
         self.lo_freq = 0
         self._offset_hz = 0
@@ -235,7 +243,14 @@ class ScanEngine:
             "device": self.device.info.model_dump(),
             "manual_record": self._manual_record,
             "fft": self.spectrum_bins,
-            "bandwidth_hz": self.bandwidth_hz or 0,
+            "bandwidth_hz": self.bandwidth_hz
+            or int(DEFAULT_BANDWIDTHS.get(self.current_mode, 12_500)),
+            "bandwidth_by_mode": {k: int(v) for k, v in self.bandwidth_by_mode.items()},
+            "sample_rate": int(getattr(self.device.info, "sample_rate", 0) or 0),
+            "spectrum_avg": self.spectrum_avg,
+            "spectrum_flatten": self.spectrum_flatten,
+            "squelch_db": round(float(self.profile.squelch_db), 1),
+            "noise_gate": bool(config.NOISE_GATE),
             "lo_freq": self.lo_freq,
             "offset_hz": self._offset_hz,
             "decoder": self._decoder_snapshot(),
@@ -253,9 +268,36 @@ class ScanEngine:
         setter = getattr(self.device, "set_spectrum_bins", None)
         if callable(setter):
             setter(value)
+        config.save_receiver_settings({"spectrum_fft": value})
         return True
 
-    def set_bandwidth(self, hz: int) -> bool:
+    def set_waterfall_config(self, avg: object = None, flatten: object = None) -> None:
+        """Temporal averaging frames (1..8) and per-bin noise-floor flattening."""
+        changed = False
+        if avg is not None:
+            try:
+                value = max(1, min(8, int(float(avg))))
+            except (TypeError, ValueError):
+                value = None
+            if value is not None and value != self.spectrum_avg:
+                self.spectrum_avg = value
+                changed = True
+                config.save_receiver_settings({"spectrum_avg": value})
+        if flatten is not None:
+            value = bool(flatten)
+            if value != self.spectrum_flatten:
+                self.spectrum_flatten = value
+                changed = True
+                config.save_receiver_settings({"spectrum_flatten": value})
+        if changed:
+            setter = getattr(self.device, "set_waterfall_config", None)
+            if callable(setter):
+                try:
+                    setter(avg=self.spectrum_avg, flatten=self.spectrum_flatten)
+                except Exception:  # noqa: BLE001
+                    log.exception("cannot apply waterfall config")
+
+    def set_bandwidth(self, hz: int, mode: object = None) -> bool:
         """Demodulator channel bandwidth requested by the client (Hz)."""
         try:
             value = int(hz)
@@ -263,11 +305,25 @@ class ScanEngine:
             return False
         if value < 500 or value > 250_000:
             return False
+        mode_key = str(mode).strip().lower() if mode else (self.current_mode or "nfm")
+        self.bandwidth_by_mode[mode_key] = value
         self.bandwidth_hz = value
         setter = getattr(self.device, "set_bandwidth", None)
         if callable(setter):
             setter(value)
+        config.save_receiver_settings({"bandwidth_by_mode": dict(self.bandwidth_by_mode)})
         return True
+
+    def _apply_mode_bandwidth(self, mode: str) -> None:
+        """Use the saved channel bandwidth for this mode (or the default)."""
+        saved = self.bandwidth_by_mode.get(mode)
+        self.bandwidth_hz = int(saved) if saved else None
+        setter = getattr(self.device, "set_bandwidth", None)
+        if callable(setter):
+            try:
+                setter(int(saved) if saved else None)
+            except Exception:  # noqa: BLE001
+                log.exception("cannot apply bandwidth for mode %s", mode)
 
     async def set_sample_rate(self, hz: int) -> bool:
         """Dongle IQ sample rate requested by the client (waterfall span)."""
@@ -283,7 +339,12 @@ class ScanEngine:
         result = setter(value)
         if inspect.isawaitable(result):
             result = await result
-        return bool(result)
+        if not result:
+            return False
+        self._saved_sample_rate = value
+        self._sample_rate_applied = True
+        config.save_receiver_settings({"sample_rate": value})
+        return True
 
     async def set_offset(self, hz: int) -> bool:
         """Move the software VFO inside the visible panorama.
@@ -409,6 +470,7 @@ class ScanEngine:
             config.clear_last_tune()
         if self._task is not None and not self._task.done():
             return
+        self._apply_device_receiver_settings()
         self._stop = asyncio.Event()
         self._task = asyncio.create_task(self._run(), name=f"scan-{self.device.info.id}")
 
@@ -517,6 +579,36 @@ class ScanEngine:
         )
 
     # -- lifecycle ------------------------------------------------------
+    def _apply_device_receiver_settings(self) -> None:
+        """Push saved FFT / waterfall settings into the device."""
+        setter = getattr(self.device, "set_spectrum_bins", None)
+        if callable(setter):
+            with contextlib.suppress(Exception):
+                setter(self.spectrum_bins)
+        setter = getattr(self.device, "set_waterfall_config", None)
+        if callable(setter):
+            with contextlib.suppress(Exception):
+                setter(avg=self.spectrum_avg, flatten=self.spectrum_flatten)
+
+    async def _apply_pending_sample_rate(self) -> None:
+        if self._sample_rate_applied:
+            return
+        self._sample_rate_applied = True
+        hz = int(self._saved_sample_rate or 0)
+        if hz < 240_000:
+            return
+        setter = getattr(self.device, "set_sample_rate", None)
+        if not callable(setter):
+            return
+        try:
+            result = setter(hz)
+            if inspect.isawaitable(result):
+                result = await result
+            if result:
+                log.info("restored saved waterfall span %s Hz", hz)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("cannot restore saved sample rate %s: %s", hz, exc)
+
     async def _ensure_open(self) -> None:
         if self._opened:
             return
@@ -526,6 +618,8 @@ class ScanEngine:
             try:
                 await asyncio.wait_for(self.device.open(), timeout=5.0)
                 self._opened = True
+                self._apply_device_receiver_settings()
+                await self._apply_pending_sample_rate()
                 if warned:
                     log.info("SDR connection restored")
                 return
@@ -635,6 +729,7 @@ class ScanEngine:
         digital = mode in DIGITAL_MODES
         if digital:
             await self._ensure_decoder(mode, False)
+        self._apply_mode_bandwidth(mode)
 
         await self.device.tune(freq, mode)
         await asyncio.sleep(self.profile.settle_ms / 1000.0)
@@ -682,6 +777,29 @@ class ScanEngine:
             # signal; a single noise burst is not enough to start a recording.
             if signal_chunks * 3 < max(1, chunks):
                 wanted = False
+
+        # Second confirmation block: one noisy measurement window (often just
+        # one 68 ms block) must not open a recording by itself.
+        if wanted and not self._stop.is_set() and self._manual is None:
+            confirm = await self._read()
+            if confirm.pcm:
+                if confirm.noise_db is not None and math.isfinite(confirm.noise_db):
+                    noise = max(-130.0, min(-20.0, float(confirm.noise_db)))
+                    self.noise_floor = self.noise_floor * 0.88 + noise * 0.12
+                self.rssi = confirm.rssi
+                peak = max(peak, confirm.rssi)
+                self.snr = max(0.0, confirm.rssi - self.noise_floor)
+                ok = self.snr >= self.profile.squelch_db
+                if ok and config.NOISE_GATE and not digital:
+                    ok = analysis.is_signal(analysis.classify(confirm.pcm))
+                if ok:
+                    self._pre.append((confirm.ts, confirm.pcm, confirm.rssi))
+                else:
+                    wanted = False
+                await self._emit_spectrum(confirm)
+            else:
+                wanted = False
+            await self._emit_state()
 
         if wanted:
             await self._record(freq, mode, name, peak)
@@ -841,6 +959,7 @@ class ScanEngine:
         self.lo_freq = freq
         self.current_mode = mode
         self._pre.clear()
+        self._apply_mode_bandwidth(mode)
         await self.device.tune(freq, mode)
         setter = getattr(self.device, "set_offset", None)
         if callable(setter) and self._offset_hz:
@@ -1005,6 +1124,7 @@ class ScanEngine:
                 "bins": chunk.spectrum_bins,
                 "lo": SPECTRUM_LO_DB,
                 "hi": SPECTRUM_HI_DB,
+                "squelch_db": round(float(self.profile.squelch_db), 1),
                 "data": base64.b64encode(chunk.spectrum).decode("ascii"),
             }
         )

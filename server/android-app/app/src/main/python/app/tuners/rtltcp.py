@@ -58,6 +58,37 @@ def _spectrum_window(n: int) -> tuple[np.ndarray, float]:
     return cached
 
 
+def _rolling_min(values: np.ndarray, window: int) -> np.ndarray:
+    pad = window // 2
+    padded = np.pad(values, (pad, pad), mode="edge")
+    return np.lib.stride_tricks.sliding_window_view(padded, window).min(axis=1)
+
+
+def _rolling_max(values: np.ndarray, window: int) -> np.ndarray:
+    pad = window // 2
+    padded = np.pad(values, (pad, pad), mode="edge")
+    return np.lib.stride_tricks.sliding_window_view(padded, window).max(axis=1)
+
+
+def _flatten_baseline(db: np.ndarray) -> np.ndarray:
+    """Smooth noise baseline under peaks: morphological opening.
+
+    A window of ~1/8 of the panorama ignores any signal narrower than that
+    (a 12.5 kHz channel is ~0.5 % of a 2.4 MHz span) while following tuner
+    slope and ripple.  It is stateless, so steady signals are never absorbed
+    into the noise profile.
+    """
+    n = len(db)
+    if n < 8:
+        return db.copy()
+    window = max(5, (n // 8) | 1)
+    window = min(window, n if n % 2 == 1 else n - 1)
+    if window < 3:
+        return db.copy()
+    low = _rolling_min(db, window)
+    return _rolling_max(low, window)
+
+
 class RtltcpDevice(SdrDevice):
     # rtl_tcp command ids
     CMD_SET_FREQ = 0x01
@@ -110,6 +141,11 @@ class RtltcpDevice(SdrDevice):
         self.tuner_name = ""
         self._offset_hz = 0.0
         self._mix_phase = 0.0
+        # Waterfall processing (shared, saved settings via the scan engine).
+        self.waterfall_avg = 2
+        self.waterfall_flatten = True
+        self._noise_profile: np.ndarray | None = None
+        self._avg_psd: np.ndarray | None = None
 
     @staticmethod
     def _block_bytes(sample_rate: int) -> int:
@@ -157,6 +193,8 @@ class RtltcpDevice(SdrDevice):
         self._mix_phase = 0.0
         self._iq_tail = np.zeros(0, dtype=np.complex64)
         self._decim_tail = np.zeros(0, dtype=np.complex64)
+        self._mix_phase = 0.0
+        self._reset_spectrum_filters()
         if writer is not None:
             writer.close()
             try:
@@ -184,15 +222,45 @@ class RtltcpDevice(SdrDevice):
         self._iq_tail = np.zeros(0, dtype=np.complex64)
         self._decim_tail = np.zeros(0, dtype=np.complex64)
         if changed:
+            self._reset_spectrum_filters()
             await self._cmd(self.CMD_SET_FREQ, freq)
 
     # -- waterfall / channel settings ----------------------------------
+    def _reset_spectrum_filters(self) -> None:
+        self._noise_profile = None
+        self._avg_psd = None
+
+    def set_waterfall_config(self, avg: int | None = None, flatten: bool | None = None) -> None:
+        """Temporal averaging frames (1..8) and per-bin noise-floor flattening."""
+        changed = False
+        if avg is not None:
+            try:
+                value = max(1, min(8, int(avg)))
+            except (TypeError, ValueError):
+                value = None
+            if value is not None and value != self.waterfall_avg:
+                self.waterfall_avg = value
+                changed = True
+        if flatten is not None:
+            value = bool(flatten)
+            if value != self.waterfall_flatten:
+                self.waterfall_flatten = value
+                changed = True
+        if changed:
+            self._reset_spectrum_filters()
+
     def set_spectrum_bins(self, bins: int) -> None:
         bins = int(bins)
         if 128 <= bins <= 4096 and (bins & (bins - 1)) == 0:
-            self.spectrum_bins = bins
+            if bins != self.spectrum_bins:
+                self.spectrum_bins = bins
+                self._reset_spectrum_filters()
 
-    def set_bandwidth(self, hz: int) -> None:
+    def set_bandwidth(self, hz: int | None) -> None:
+        if hz is None:
+            self.bandwidth_hz = None
+            self._iq_tail = np.zeros(0, dtype=np.complex64)
+            return
         hz = int(hz)
         if 500 <= hz <= 250_000:
             self.bandwidth_hz = hz
@@ -220,6 +288,8 @@ class RtltcpDevice(SdrDevice):
         else:
             await self._cmd(self.CMD_SET_GAIN_MODE, 1)
             await self._cmd(self.CMD_SET_GAIN, tenths)
+        # A gain change shifts the whole panorama; restart the tracked floor.
+        self._reset_spectrum_filters()
         return True
 
     async def set_sample_rate(self, hz: int) -> bool:
@@ -233,6 +303,7 @@ class RtltcpDevice(SdrDevice):
         self._block = self._block_bytes(hz)
         self._iq_tail = np.zeros(0, dtype=np.complex64)
         self._decim_tail = np.zeros(0, dtype=np.complex64)
+        self._reset_spectrum_filters()
         self._filter_cache.clear()
         self._deemph = 0.0
         await asyncio.sleep(0.03)
@@ -401,9 +472,12 @@ class RtltcpDevice(SdrDevice):
         """RF panorama around the tuned frequency (fftshift'ed, N bins).
 
         The IQ block is split into segments, each windowed and FFT'ed, the
-        power spectra are averaged (Welch) and converted to dBFS relative to a
-        full-scale complex tone, then mapped to one byte per bin.  Also returns
-        an estimate of the noise power (dBFS) in the demodulator channel.
+        power spectra are averaged (Welch).  The panorama itself is mapped in
+        dB *above the tracked noise floor* (SPECTRUM_LO_DB..SPECTRUM_HI_DB):
+        with ``waterfall_flatten`` the per-bin floor is tracked over time, so
+        the noise band looks flat and signals stand out as peaks.  Also
+        returns the noise power (dBFS) inside the demodulator channel, which
+        is what the scanner compares with ``squelch_db``.
         """
         n = self.spectrum_bins
         segments = len(iq) // n
@@ -415,14 +489,12 @@ class RtltcpDevice(SdrDevice):
         spec = np.fft.fftshift(np.fft.fft(data * window, axis=1), axes=1)
         amp = np.abs(spec) / (n * coherent_gain)
         psd = (amp * amp).mean(axis=0)
-        db = 10.0 * np.log10(psd + 1e-12)
-        scaled = (db - SPECTRUM_LO_DB) / (SPECTRUM_HI_DB - SPECTRUM_LO_DB)
-        panorama = np.clip(scaled * 255.0, 0.0, 255.0).astype(np.uint8).tobytes()
 
         # Robust noise-density estimate: a low percentile of the bins ignores
         # the signal itself (narrow or wideband) and measures the noise floor.
         # Convert from per-bin PSD to the power inside the demod channel.
         noise_db: float | None = None
+        noise_bin_db: float | None = None
         try:
             p10 = float(np.percentile(psd, 10.0))
             noise_factor = float(np.mean(window * window)) / (coherent_gain * coherent_gain)
@@ -433,13 +505,45 @@ class RtltcpDevice(SdrDevice):
             # Wilson-Hilferty quantile approximation.
             df = max(2.0, 2.0 * segments)
             z10 = -1.2815515655446004
-            base = 1.0 - 2.0 / (9.0 * df) + z10 * math.sqrt(2.0 / (9.0 * df))
-            q10 = df * base * base * base
+            base_q = 1.0 - 2.0 / (9.0 * df) + z10 * math.sqrt(2.0 / (9.0 * df))
+            q10 = df * base_q * base_q * base_q
             noise_mean_bin = p10 * (df / max(q10, 1e-9))
+            noise_bin_db = float(10.0 * np.log10(noise_mean_bin + 1e-18))
             noise_power = noise_mean_bin * (bandwidth * n / float(self.sample_rate)) / max(noise_factor, 1e-9)
             noise_db = float(10.0 * np.log10(noise_power + 1e-18))
         except Exception:  # noqa: BLE001
             noise_db = None
+            noise_bin_db = None
+
+        # Display PSD: optional temporal averaging reduces noise speckle.
+        avg = max(1, int(self.waterfall_avg))
+        if avg > 1:
+            if self._avg_psd is None or len(self._avg_psd) != n:
+                self._avg_psd = psd.astype(np.float64, copy=True)
+            else:
+                self._avg_psd += (psd - self._avg_psd) * (1.0 / float(avg))
+            disp_psd = self._avg_psd
+        else:
+            self._avg_psd = None
+            disp_psd = psd
+        db = 10.0 * np.log10(disp_psd + 1e-18)
+
+        if self.waterfall_flatten:
+            # Stateless baseline (morphological opening): removes tuner slope
+            # and ripple without ever learning steady signals as noise.  The
+            # scalar bias puts the 0 dB reference at the mean noise density.
+            base = _flatten_baseline(db)
+            if noise_bin_db is not None:
+                bias = noise_bin_db - float(np.median(base))
+            else:
+                bias = 0.0
+            rel = db - (base + bias)
+        else:
+            ref = noise_bin_db if noise_bin_db is not None else float(np.percentile(db, 10.0))
+            rel = db - ref
+
+        scaled = (rel - SPECTRUM_LO_DB) / (SPECTRUM_HI_DB - SPECTRUM_LO_DB)
+        panorama = np.clip(scaled * 255.0, 0.0, 255.0).astype(np.uint8).tobytes()
         return panorama, noise_db
 
     def _demod(self, raw: bytes) -> AudioChunk:

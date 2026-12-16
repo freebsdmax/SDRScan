@@ -44,6 +44,8 @@ class MockDevice(SdrDevice):
         self.spectrum_span = SPECTRUM_SPAN
         self.bandwidth_hz: int | None = None
         self._offset_hz = 0.0
+        self.waterfall_avg = 2
+        self.waterfall_flatten = True
 
     def set_offset(self, hz: float) -> bool:
         try:
@@ -63,10 +65,19 @@ class MockDevice(SdrDevice):
         if 128 <= bins <= 4096 and (bins & (bins - 1)) == 0:
             self.spectrum_bins = bins
 
-    def set_bandwidth(self, hz: int) -> None:
+    def set_bandwidth(self, hz: int | None) -> None:
+        if hz is None:
+            self.bandwidth_hz = None
+            return
         hz = int(hz)
         if 500 <= hz <= 250_000:
             self.bandwidth_hz = hz
+
+    def set_waterfall_config(self, avg: int | None = None, flatten: bool | None = None) -> None:
+        if avg is not None:
+            self.waterfall_avg = max(1, min(8, int(avg)))
+        if flatten is not None:
+            self.waterfall_flatten = bool(flatten)
 
     async def set_gain(self, db: float | None) -> bool:
         if db is None:
@@ -112,15 +123,16 @@ class MockDevice(SdrDevice):
         # waterfall to tune to it makes sense
         offset_hz = ((slot % 7) - 3) * 25_000.0
         peak_pos = bins / 2.0 + offset_hz / self.spectrum_span * bins
-        peak_db = -36.0 if active else -80.0
+        peak_db = 24.0 if active else 1.0
         out = bytearray(bins)
         for i in range(bins):
-            db = -94.0 + random.uniform(-3.0, 3.0) - 5.0 * abs(i - bins / 2.0) / (bins / 2.0)
+            # values are dB above the noise floor (SPECTRUM_LO_DB..SPECTRUM_HI_DB)
+            db = random.uniform(0.0, 4.0) - 5.0 * abs(i - bins / 2.0) / (bins / 2.0)
             d = abs(i - peak_pos)
             if active and d < 16:
                 db = max(db, peak_db - (d * d) * 0.3)
             elif d < 2:
-                db = max(db, -80.0 - d * 2.0)
+                db = max(db, 2.0 - d * 2.0)
             scaled = (db - lo) / (hi - lo)
             out[i] = max(0, min(255, int(scaled * 255.0)))
         return bytes(out)

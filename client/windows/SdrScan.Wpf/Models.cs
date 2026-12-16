@@ -135,6 +135,14 @@ public sealed class StateMsg
     public long LoFreq { get; set; }
     public double OffsetHz { get; set; }
     public DecoderInfo? Decoder { get; set; }
+    public int? Fft { get; set; }
+    public int? BandwidthHz { get; set; }
+    public Dictionary<string, double>? BandwidthByMode { get; set; }
+    public int? SampleRate { get; set; }
+    public int? SpectrumAvg { get; set; }
+    public bool? SpectrumFlatten { get; set; }
+    public double? SquelchDb { get; set; }
+    public bool? NoiseGate { get; set; }
 }
 
 public sealed class HelloMsg
@@ -189,6 +197,8 @@ public sealed class Settings
     public double AnalysisOffset { get; set; }
     public double AnalysisVolume { get; set; } = 1.0;
     public int AnalysisFft { get; set; } = 1024;
+    public int WaterfallAvg { get; set; } = 2;
+    public bool WaterfallFlatten { get; set; } = true;
 }
 
 public sealed class SignalRow

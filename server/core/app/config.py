@@ -48,6 +48,12 @@ DEFAULTS: dict = {
     "dsd_trunking": True,
     "dsd_channel_map": "",
     "dsd_group_list": "",
+    # Shared receiver/waterfall settings saved on the server (see receiver_settings()).
+    "spectrum_fft": 1024,
+    "sample_rate": 0,
+    "bandwidth_by_mode": {},
+    "spectrum_avg": 2,
+    "spectrum_flatten": True,
 }
 
 
@@ -140,6 +146,63 @@ except (TypeError, ValueError):
 DSD_TRUNKING = _parse_bool(_get("SDRSCAN_DSD_TRUNKING", "dsd_trunking"), True)
 DSD_CHANNEL_MAP = str(_get("SDRSCAN_DSD_CHANNEL_MAP", "dsd_channel_map") or "").strip()
 DSD_GROUP_LIST = str(_get("SDRSCAN_DSD_GROUP_LIST", "dsd_group_list") or "").strip()
+
+
+def _as_int(raw, default: int) -> int:
+    try:
+        return int(float(raw))
+    except (TypeError, ValueError):
+        return default
+
+
+def receiver_settings() -> dict:
+    """Saved shared receiver/waterfall settings, sanitised."""
+    fft = _as_int(_config.get("spectrum_fft"), 1024)
+    if fft < 128 or fft > 4096 or (fft & (fft - 1)) != 0:
+        fft = 1024
+    sample_rate = _as_int(_config.get("sample_rate"), 0)
+    if sample_rate and not (240_000 <= sample_rate <= 3_200_000):
+        sample_rate = 0
+    raw_bw = _config.get("bandwidth_by_mode")
+    bandwidths: dict[str, int] = {}
+    if isinstance(raw_bw, dict):
+        for key, value in raw_bw.items():
+            hz = _as_int(value, 0)
+            if isinstance(key, str) and key.strip() and 500 <= hz <= 250_000:
+                bandwidths[key.strip().lower()] = hz
+    avg = _as_int(_config.get("spectrum_avg"), 2)
+    avg = max(1, min(8, avg))
+    flatten = _parse_bool(_config.get("spectrum_flatten", True), True)
+    return {
+        "fft": fft,
+        "sample_rate": sample_rate,
+        "bandwidth_by_mode": bandwidths,
+        "avg": avg,
+        "flatten": flatten,
+    }
+
+
+def save_receiver_settings(patch: dict) -> None:
+    """Persist shared receiver/waterfall settings into config.json."""
+    global NOISE_GATE
+    if not patch:
+        return
+    try:
+        data: dict = {}
+        if CONFIG_PATH.exists():
+            raw = json.loads(CONFIG_PATH.read_text("utf-8"))
+            if isinstance(raw, dict):
+                data = raw
+        data.update(patch)
+        _config.update(patch)
+        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = CONFIG_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", "utf-8")
+        os.replace(tmp, CONFIG_PATH)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[config] cannot save receiver settings to {CONFIG_PATH}: {exc}")
+    if "noise_gate" in patch:
+        NOISE_GATE = _parse_bool(patch["noise_gate"], NOISE_GATE)
 
 _data_dir = _get("SDRSCAN_DATA", "data_dir")
 DATA_DIR = (

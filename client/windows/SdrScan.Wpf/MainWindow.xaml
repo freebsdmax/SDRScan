@@ -589,8 +589,10 @@
                         </StackPanel>
 
                         <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-                            <TextBlock Text="Поріг, дБ" Style="{StaticResource Label}"/>
-                            <TextBox x:Name="SquelchBox" Width="70" Margin="8,0,20,0" Text="6"/>
+                            <TextBlock Text="Поріг SNR, дБ" Style="{StaticResource Label}"
+                                       ToolTip="Перевищення сигналу над шумовою доріжкою в дБ (не абсолютна потужність). Можна тягнути жовту лінію порогу на вкладці «Спектр»"/>
+                            <TextBox x:Name="SquelchBox" Width="70" Margin="8,0,20,0" Text="6"
+                                     ToolTip="Сигнал вважається знайденим, коли його рівень у смузі каналу перевищує оцінений шум на цю кількість дБ (0…60). Вище — менше хибних записів, але можна пропустити слабкі сигнали."/>
                             <TextBlock Text="Мін. сигнал, мс" Style="{StaticResource Label}"/>
                             <TextBox x:Name="MinBox" Width="80" Margin="8,0,20,0" Text="400"/>
                             <TextBlock Text="Утримання, мс" Style="{StaticResource Label}"/>
@@ -756,11 +758,16 @@
                                       StrokeDashArray="4 3" Visibility="Collapsed"/>
                                 <Line x:Name="SpecBwRight" Stroke="#FFB020" StrokeThickness="1.5"
                                       StrokeDashArray="4 3" Visibility="Collapsed"/>
+                                <Line x:Name="SpecThresholdLine" Stroke="#FFD166" StrokeThickness="1.3"
+                                      StrokeDashArray="6 3" Visibility="Collapsed"/>
+                                <TextBlock x:Name="SpecThresholdLabel" Text="" Foreground="#FFD166"
+                                           FontSize="10" FontWeight="SemiBold" Visibility="Collapsed"
+                                           IsHitTestVisible="False"/>
                             </Canvas>
-                            <TextBlock Text="0 дБ" Foreground="#B8C7D6" FontSize="10" Margin="8,4,0,0"
+                            <TextBlock x:Name="SpecDbHigh" Text="+30 дБ" Foreground="#B8C7D6" FontSize="10" Margin="8,4,0,0"
                                        HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False"/>
-                            <TextBlock x:Name="SpecDbLow" Text="−120…0 дБ" Foreground="#B8C7D6" FontSize="10"
-                                       Margin="8,0,0,24" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                            <TextBlock x:Name="SpecDbLow" Text="−10…+30 дБ над шумом" Foreground="#B8C7D6" FontSize="10"
+                                       Margin="8,20,0,0" HorizontalAlignment="Left" VerticalAlignment="Top"
                                        IsHitTestVisible="False"/>
                             <TextBlock x:Name="SpecCenterText" Text="" Foreground="#B8C7D6" FontSize="10"
                                        Margin="0,0,0,24" HorizontalAlignment="Center" VerticalAlignment="Bottom"
@@ -826,7 +833,7 @@
                                    Text="очікування даних…"/>
                         <TextBlock Margin="0,3,0,0" Foreground="{StaticResource Muted}" FontSize="10"
                                    TextWrapping="Wrap"
-                                   Text="Клік по спектру/водоспаду — налаштування на цю частоту (біла лінія та смуга каналу), панорама не зсувається. Затисніть мишку на спектрі/водоспаді й потягніть — частота під курсором рухається разом із курсором і залишається там, де відпустили (панорама зсувається на нову смугу). Помаранчеві лінії смуги тягнуться мишкою, роздільник між спектром і водоспадом — перетягується. Enter у полі «Частота» застосовує значення; ↑/↓ або кнопки ▲/▼ — крок підстройки (спільний зі вкладкою «Сканер»)."/>
+                                   Text="Клік по спектру/водоспаду — налаштування на цю частоту (біла лінія та смуга каналу), панорама не зсувається. Затисніть мишку на спектрі/водоспаді й потягніть — частота під курсором рухається разом із курсором і залишається там, де відпустили (панорама зсувається на нову смугу). Помаранчеві лінії смуги тягнуться мишкою, роздільник між спектром і водоспадом — перетягується. Жовта пунктирна лінія на спектрі — поріг SNR (squelch) у дБ над шумом: тягніть її вгору/вниз, і значення одразу зберігається в профілі сканування. Шкала спектра — відносна: 0 дБ = шумова доріжка. Enter у полі «Частота» застосовує значення; ↑/↓ або кнопки ▲/▼ — крок підстройки (спільний зі вкладкою «Сканер»)."/>
                     </StackPanel>
 
                     <Border Grid.Row="0" Grid.RowSpan="5" Grid.Column="1" Width="112" Margin="10,0,0,0"
@@ -891,12 +898,29 @@
                                                HorizontalAlignment="Center" Margin="0,2,0,0"/>
                                 </StackPanel>
 
-                                <Button Content="Скинути" Click="DisplayReset_Click" Margin="0,8,0,0"
+                                <StackPanel Orientation="Vertical" HorizontalAlignment="Center" Margin="0,6,0,0">
+                                    <TextBlock Text="Усередн." Foreground="{StaticResource Muted}" FontSize="10"
+                                               HorizontalAlignment="Center"/>
+                                    <ComboBox x:Name="SpecAvgBox" Width="84" Margin="0,2,0,0"
+                                              SelectionChanged="SpecAvg_Changed"
+                                              ToolTip="Усереднення кадрів спектра (1…8): більше — чистіша водоспад-картинка, менше — швидша реакція"/>
+                                </StackPanel>
+
+                                <CheckBox x:Name="SpecFlattenCheck" Content="Рівний шум" FontSize="10"
+                                          Foreground="{StaticResource Text}" HorizontalAlignment="Center"
+                                          Margin="0,6,0,0"
+                                          Checked="SpecFlatten_Changed" Unchecked="SpecFlatten_Changed"
+                                          ToolTip="Вирівнювати шумову доріжку по кожному біну (прибирає нахил/гірки АЧХ тракту)"/>
+
+                                <Button Content="Авто" Click="DisplayAuto_Click" Margin="0,6,0,0"
+                                        FontSize="10" Padding="4,4"
+                                        ToolTip="Автоматично підібрати контраст і зсув під поточний шум і найсильніший сигнал"/>
+                                <Button Content="Скинути" Click="DisplayReset_Click" Margin="0,4,0,0"
                                         FontSize="10" Padding="4,4"
                                         ToolTip="Скинути зум, контраст і зсув до типових значень"/>
                                 <TextBlock Margin="0,6,0,0" Foreground="{StaticResource Muted}" FontSize="10"
                                            TextWrapping="Wrap" TextAlignment="Center"
-                                           Text="Зум, контраст, зсув — вигляд. RF gain — донгл."/>
+                                           Text="Зум, контраст, зсув — вигляд. RF gain — донгл. Поріг сканування — жовта лінія на спектрі."/>
                             </StackPanel>
                         </ScrollViewer>
                     </Border>
