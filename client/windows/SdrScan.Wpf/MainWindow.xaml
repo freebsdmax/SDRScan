@@ -319,12 +319,16 @@
         <TabControl x:Name="MainTabs" Margin="6" Background="{StaticResource Bg}"
                     BorderBrush="{StaticResource Line}">
             <TabItem Header="  Сканер  ">
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                      Padding="14">
-            <StackPanel>
+        <Grid Margin="14">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
 
                 <!-- status card -->
-                <Border Style="{StaticResource CardBorder}">
+                <Border Grid.Row="0" Style="{StaticResource CardBorder}">
                     <StackPanel>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Border Background="{StaticResource Card2}" CornerRadius="10" Padding="9,3"
@@ -338,24 +342,26 @@
                                        Foreground="{StaticResource Muted}" VerticalAlignment="Bottom"/>
                         </StackPanel>
 
-                        <Grid Margin="0,14,0,0">
+                        <Grid Margin="0,8,0,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="205"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
                             <Grid.RowDefinitions>
-                                <RowDefinition Height="26"/>
-                                <RowDefinition Height="14"/>
-                                <RowDefinition Height="26"/>
+                                <RowDefinition Height="18"/>
+                                <RowDefinition Height="10"/>
+                                <RowDefinition Height="20"/>
                             </Grid.RowDefinitions>
 
-                            <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal">
+                            <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal"
+                                        VerticalAlignment="Bottom">
                                 <TextBlock Text="Сила сигналу" Style="{StaticResource Label}" Width="88"/>
                                 <TextBlock x:Name="RssiText" Text="—" VerticalAlignment="Center"
                                            Foreground="#39D98A" FontWeight="SemiBold"/>
                             </StackPanel>
                             <ProgressBar x:Name="RssiBar" Grid.Row="0" Grid.Column="1"
-                                         Minimum="-120" Maximum="0" VerticalAlignment="Center"/>
+                                         Minimum="-120" Maximum="0" VerticalAlignment="Bottom"
+                                         Margin="0,0,0,1"/>
 
                             <!-- Horizontal dBFS scale: -120 dB (left) ... 0 dB (right) -->
                             <Grid Grid.Row="1" Grid.Column="1" Margin="2,0,2,0">
@@ -369,19 +375,19 @@
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Text="-120 dB" Foreground="{StaticResource Muted}"
-                                           FontSize="8" HorizontalAlignment="Left"/>
+                                           FontSize="8" HorizontalAlignment="Left" VerticalAlignment="Top"/>
                                 <TextBlock Grid.Column="1" Text="-100" Foreground="{StaticResource Muted}"
-                                           FontSize="8" HorizontalAlignment="Center"/>
+                                           FontSize="8" HorizontalAlignment="Center" VerticalAlignment="Top"/>
                                 <TextBlock Grid.Column="2" Text="-80" Foreground="{StaticResource Muted}"
-                                           FontSize="8" HorizontalAlignment="Center"/>
+                                           FontSize="8" HorizontalAlignment="Center" VerticalAlignment="Top"/>
                                 <TextBlock Grid.Column="3" Text="-60" Foreground="{StaticResource Muted}"
-                                           FontSize="8" HorizontalAlignment="Center"/>
+                                           FontSize="8" HorizontalAlignment="Center" VerticalAlignment="Top"/>
                                 <TextBlock Grid.Column="4" Text="-40" Foreground="{StaticResource Muted}"
-                                           FontSize="8" HorizontalAlignment="Center"/>
+                                           FontSize="8" HorizontalAlignment="Center" VerticalAlignment="Top"/>
                                 <TextBlock Grid.Column="5" Text="-20" Foreground="{StaticResource Muted}"
-                                           FontSize="8" HorizontalAlignment="Center"/>
+                                           FontSize="8" HorizontalAlignment="Center" VerticalAlignment="Top"/>
                                 <TextBlock Grid.Column="6" Text="0 dB" Foreground="{StaticResource Muted}"
-                                           FontSize="8" HorizontalAlignment="Right"/>
+                                           FontSize="8" HorizontalAlignment="Right" VerticalAlignment="Top"/>
                             </Grid>
 
                             <StackPanel Grid.Row="2" Grid.Column="0" Orientation="Horizontal">
@@ -393,53 +399,54 @@
                                          Maximum="30" VerticalAlignment="Center"/>
                         </Grid>
 
-                        <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                        <!-- scan controls and tuning controls share one row -->
+                        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
                             <Button x:Name="StartBtn" Content="▶  Сканувати" Click="Start_Click"
                                     Background="#2AA76B" BorderBrush="#2AA76B" Foreground="#04110A"
-                                    FontWeight="SemiBold" Padding="16,8"/>
-                            <Button x:Name="StopBtn" Content="■  Стоп" Click="Stop_Click" Margin="8,0,0,0"/>
+                                    FontWeight="SemiBold" Padding="12,5"/>
+                            <Button x:Name="StopBtn" Content="■  Стоп" Click="Stop_Click" Margin="6,0,0,0" Padding="10,5"/>
                             <Button x:Name="LiveBtn" Content="🔇  Live" Click="Live_Click"
-                                    Margin="8,0,0,0"/>
-                        </StackPanel>
-
-                        <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
-                            <TextBlock Text="Ручна частота" Style="{StaticResource Label}"/>
-                            <TextBox x:Name="TuneFreq" Width="110" Margin="10,0,0,0" Text="145.500"
+                                    Margin="6,0,0,0" Padding="10,5"/>
+                            <TextBlock Text="Ручна частота" Style="{StaticResource Label}" Margin="14,0,0,0"/>
+                            <TextBox x:Name="TuneFreq" Width="92" Margin="6,0,0,0" Text="145.500" Padding="5,4"
+                                     VerticalAlignment="Center"
                                      PreviewKeyDown="TuneFreq_PreviewKeyDown"
                                      ToolTip="Введіть частоту і натисніть Enter; стрілки ↑/↓ — крок підстройки"/>
-                            <TextBlock Text="MHz" Style="{StaticResource Label}" Margin="6,0,0,0"/>
+                            <TextBlock Text="MHz" Style="{StaticResource Label}" Margin="4,0,0,0"/>
                             <Button x:Name="TuneUpBtn" Content="▲" Click="TuneUp_Click"
-                                    Width="30" Margin="10,0,0,0" Padding="0" ToolTip="На крок вгору (↑)"/>
+                                    Width="28" Margin="6,0,0,0" Padding="0" ToolTip="На крок вгору (↑)"/>
                             <Button x:Name="TuneDownBtn" Content="▼" Click="TuneDown_Click"
-                                    Width="30" Margin="3,0,0,0" Padding="0" ToolTip="На крок вниз (↓)"/>
-                            <TextBlock Text="Крок" Style="{StaticResource Label}" Margin="10,0,0,0"/>
-                            <TextBox x:Name="StepBox" Width="56" Margin="5,0,0,0" Text="5.0"
+                                    Width="28" Margin="3,0,0,0" Padding="0" ToolTip="На крок вниз (↓)"/>
+                            <TextBlock Text="Крок" Style="{StaticResource Label}" Margin="8,0,0,0"/>
+                            <TextBox x:Name="StepBox" Width="46" Margin="4,0,0,0" Text="5.0" Padding="5,4"
+                                     VerticalAlignment="Center"
                                      TextChanged="StepBox_TextChanged"
                                      ToolTip="Крок підстройки, кГц (спільний для обох вкладок)"/>
-                            <TextBlock Text="кГц" Style="{StaticResource Label}" Margin="5,0,0,0"/>
-                            <TextBlock Text="Режим" Style="{StaticResource Label}" Margin="12,0,0,0"/>
-                            <ComboBox x:Name="TuneMode" Width="90" Margin="6,0,0,0"
+                            <TextBlock Text="кГц" Style="{StaticResource Label}" Margin="4,0,0,0"/>
+                            <TextBlock Text="Режим" Style="{StaticResource Label}" Margin="8,0,0,0"/>
+                            <ComboBox x:Name="TuneMode" Width="76" Margin="4,0,0,0"
                                       ItemsSource="{StaticResource Modes}" SelectedIndex="0"
                                       SelectionChanged="TuneMode_Changed"/>
-                            <Button Content="Налаштувати" Click="Tune_Click" Margin="10,0,0,0"/>
+                            <Button Content="Налаштувати" Click="Tune_Click" Margin="8,0,0,0" Padding="10,5"/>
                             <Button x:Name="RecordBtn" Content="●  Запис" Click="Record_Click"
-                                    Margin="8,0,0,0" Background="#2A1414"
+                                    Margin="6,0,0,0" Padding="10,5" Background="#2A1414"
                                     BorderBrush="#FF5D5D" Foreground="#FF5D5D"/>
                         </StackPanel>
 
                         <!-- DSD-FME decoder / trunking status (digital modes only) -->
-                        <TextBlock x:Name="DecoderText" Text="" Margin="0,10,0,0"
+                        <TextBlock x:Name="DecoderText" Text="" Margin="0,6,0,0"
                                    FontSize="11" Foreground="{StaticResource Muted}"
                                    TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
 
                 <!-- collapsible frequency settings -->
-                <Button x:Name="SettingsToggle" Content="▸  Налаштування частот"
-                        Click="SettingsToggle_Click" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+                <Button Grid.Row="1" x:Name="SettingsToggle" Content="▸  Налаштування частот"
+                        Click="SettingsToggle_Click" HorizontalAlignment="Left" Margin="0,8,0,0"/>
 
-                <Border x:Name="SettingsPanel" Style="{StaticResource CardBorder}"
-                        Margin="0,8,0,0" Visibility="Collapsed">
+                <Border Grid.Row="2" x:Name="SettingsPanel" Style="{StaticResource CardBorder}"
+                        Margin="0,6,0,0" Visibility="Collapsed">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="280">
                     <StackPanel>
                         <TextBlock Style="{StaticResource Section}" Text="ПРОФІЛЬ СКАНУВАННЯ"
                                    Margin="0,0,0,8"/>
@@ -611,10 +618,12 @@
                                        Margin="12,0,0,0"/>
                         </StackPanel>
                     </StackPanel>
+                    </ScrollViewer>
                 </Border>
 
-                <!-- recordings: server + local, visible on the main page -->
-                <Grid Margin="0,10,0,0">
+                <!-- recordings: server + local, fill the remaining window height so
+                     playback buttons are always visible without scrolling -->
+                <Grid Grid.Row="3" Margin="0,8,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="12"/>
@@ -622,10 +631,15 @@
                     </Grid.ColumnDefinitions>
 
                     <Border Grid.Column="0" Style="{StaticResource CardBorder}">
-                        <StackPanel>
-                            <TextBlock Style="{StaticResource Section}" Text="ЗАПИСИ (СЕРВЕР)"
-                                       Margin="0,0,0,8"/>
-                            <ListBox x:Name="SignalsList" Height="250"
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <TextBlock Grid.Row="0" Style="{StaticResource Section}" Text="ЗАПИСИ (СЕРВЕР)"
+                                       Margin="0,0,0,6"/>
+                            <ListBox Grid.Row="1" x:Name="SignalsList" MinHeight="60"
                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                                 <ListBox.ItemTemplate>
                                     <DataTemplate>
@@ -633,31 +647,39 @@
                                     </DataTemplate>
                                 </ListBox.ItemTemplate>
                             </ListBox>
-                            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                            <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,8,0,0">
                                 <Button Content="▶  Відтворити" Click="PlaySignal_Click"
                                         ToolTip="Прослухати вибраний запис із сервера"/>
                                 <Button Content="⬇  Зберегти як…" Click="SaveSignal_Click"
                                         Margin="8,0,0,0"
                                         ToolTip="Завантажити вибраний запис із сервера у файл"/>
                             </StackPanel>
-                        </StackPanel>
+                        </Grid>
                     </Border>
 
                     <Border Grid.Column="2" Style="{StaticResource CardBorder}">
-                        <StackPanel>
-                            <Grid Margin="0,0,0,8">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <Grid Grid.Row="0" Margin="0,0,0,6">
                                 <TextBlock Style="{StaticResource Section}" Text="ЛОКАЛЬНІ ЗАПИСИ"
                                            VerticalAlignment="Center"/>
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                     <Button Content="⟳  Синхронізувати" Click="Sync_Click"/>
                                 </StackPanel>
                             </Grid>
-                            <TextBlock x:Name="SyncStatus" Foreground="{StaticResource Muted}"
+                            <TextBlock Grid.Row="1" x:Name="SyncStatus" Foreground="{StaticResource Muted}"
                                        FontSize="11" Margin="0,0,0,4"/>
-                            <CheckBox x:Name="DeleteAfterSyncCheck"
+                            <CheckBox Grid.Row="2" x:Name="DeleteAfterSyncCheck"
                                       Content="Видаляти з сервера після синхронізації"
                                       IsChecked="False" FontSize="11" Margin="0,0,0,6"/>
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                            <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,0,0,6">
                                 <TextBlock Text="Тека:" Foreground="{StaticResource Muted}"
                                            FontSize="11" VerticalAlignment="Center"/>
                                 <TextBlock x:Name="FolderLabel" MaxWidth="300"
@@ -667,7 +689,7 @@
                                 <Button Content="📂 Змінити" Click="ChooseFolder_Click"
                                         FontSize="11" Padding="8,4"/>
                             </StackPanel>
-                            <ListBox x:Name="LocalList" Height="170"
+                            <ListBox Grid.Row="4" x:Name="LocalList" MinHeight="50"
                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                                 <ListBox.ItemTemplate>
                                     <DataTemplate>
@@ -675,18 +697,17 @@
                                     </DataTemplate>
                                 </ListBox.ItemTemplate>
                             </ListBox>
-                            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                            <StackPanel Grid.Row="5" Orientation="Horizontal" Margin="0,8,0,0">
                                 <Button Content="▶  Відтворити" Click="PlayLocal_Click"/>
                                 <Button Content="📂  Тека" Click="OpenFolder_Click" Margin="8,0,0,0"/>
                                 <Button Content="✕  Видалити" Click="DeleteLocal_Click" Margin="8,0,0,0"/>
                                 <Button Content="🗑  Очистити" Click="ClearLocal_Click" Margin="8,0,0,0"/>
                             </StackPanel>
-                        </StackPanel>
+                        </Grid>
                     </Border>
                 </Grid>
 
-            </StackPanel>
-        </ScrollViewer>
+            </Grid>
             </TabItem>
 
             <!-- ============================ spectrum + waterfall ============================ -->
@@ -885,8 +906,13 @@
                                 </StackPanel>
 
                                 <StackPanel Orientation="Vertical" HorizontalAlignment="Center" Margin="0,5,0,0">
-                                    <TextBlock x:Name="RfGainValue" Text="авто" Foreground="{StaticResource Accent}"
-                                               FontSize="10" HorizontalAlignment="Center"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                        <TextBlock x:Name="RfGainValue" Text="авто" Foreground="{StaticResource Accent}"
+                                                   FontSize="10" VerticalAlignment="Center"/>
+                                        <Button x:Name="RfGainAutoBtn" Content="Авто" Click="RfGainAuto_Click"
+                                                FontSize="9" Padding="4,1" Margin="4,0,0,0"
+                                                ToolTip="Скинути RF gain на автоматичний (AGC донгла)"/>
+                                    </StackPanel>
                                     <Slider x:Name="RfGainSlider" Orientation="Vertical" Width="24" Height="80"
                                             Minimum="0" Maximum="50" Value="0"
                                             SmallChange="0.5" LargeChange="5" Margin="0,2,0,0"

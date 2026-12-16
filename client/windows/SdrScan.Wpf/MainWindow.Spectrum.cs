@@ -564,6 +564,17 @@ public partial class MainWindow
             _ = SendSafe(new { type = "gain", db = _pendingGainDb });
     }
 
+    private void RfGainAuto_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_spectrumReady) return;
+        _gainSendTimer?.Stop();
+        _pendingGainDb = 0;
+        ApplyServerGain(null);
+        if (_client.Connected)
+            _ = SendSafe(new { type = "gain", db = "auto" });
+        SetStatus("RF gain: авто (AGC донгла)");
+    }
+
     private void ApplyDisplayValues(double zoom, double contrast, double offset)
     {
         if (!_spectrumReady) return;
