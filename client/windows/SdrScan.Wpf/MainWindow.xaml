@@ -336,29 +336,65 @@
 
                         <Grid Margin="0,14,0,0">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="170"/>
                                 <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="26"/>
-                                <RowDefinition Height="26"/>
-                            </Grid.RowDefinitions>
-
-                            <StackPanel Grid.Column="0" Orientation="Horizontal">
-                                <TextBlock Text="Сигнал" Style="{StaticResource Label}" Width="52"/>
-                                <TextBlock x:Name="RssiText" Text="—" VerticalAlignment="Center"
-                                           Foreground="{StaticResource Text}"/>
+                            <StackPanel Grid.Column="0">
+                                <StackPanel Orientation="Horizontal" Height="26">
+                                    <TextBlock Text="Сила сигналу" Style="{StaticResource Label}" Width="88"/>
+                                    <TextBlock x:Name="RssiText" Text="—" VerticalAlignment="Center"
+                                               Foreground="#39D98A" FontWeight="SemiBold"/>
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Height="26">
+                                    <TextBlock Text="SNR" Style="{StaticResource Label}" Width="88"/>
+                                    <TextBlock x:Name="SnrText" Text="—" VerticalAlignment="Center"
+                                               Foreground="{StaticResource Text}"/>
+                                    <ProgressBar x:Name="SnrBar" Width="120" Minimum="0" Maximum="30"
+                                                 Margin="12,0,0,0" VerticalAlignment="Center"/>
+                                </StackPanel>
                             </StackPanel>
-                            <ProgressBar x:Name="RssiBar" Grid.Column="1" Minimum="-80" Maximum="0"
-                                         VerticalAlignment="Center"/>
 
-                            <StackPanel Grid.Row="1" Grid.Column="0" Orientation="Horizontal">
-                                <TextBlock Text="SNR" Style="{StaticResource Label}" Width="42"/>
-                                <TextBlock x:Name="SnrText" Grid.Row="1" Text="—" VerticalAlignment="Center"
-                                           Foreground="{StaticResource Text}"/>
-                            </StackPanel>
-                            <ProgressBar x:Name="SnrBar" Grid.Row="1" Grid.Column="1" Minimum="0"
-                                         Maximum="30" VerticalAlignment="Center"/>
+                            <!-- Signal strength meter: 0 dB at the top, -120 dB at the bottom -->
+                            <Grid Grid.Column="1" Margin="18,0,2,0" Height="86" Width="58"
+                                  VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="16"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Width="10" Height="86" CornerRadius="5"
+                                        Background="#1B2532" HorizontalAlignment="Center"
+                                        VerticalAlignment="Top" ClipToBounds="True">
+                                    <Grid>
+                                        <Rectangle x:Name="RssiFill" Fill="#39D98A" Height="0"
+                                                   VerticalAlignment="Bottom" RadiusX="5" RadiusY="5"/>
+                                    </Grid>
+                                </Border>
+                                <Grid Grid.Column="1" Height="86" Margin="5,0,0,0" VerticalAlignment="Top">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="*"/>
+                                        <RowDefinition Height="*"/>
+                                        <RowDefinition Height="*"/>
+                                        <RowDefinition Height="*"/>
+                                        <RowDefinition Height="*"/>
+                                        <RowDefinition Height="*"/>
+                                        <RowDefinition Height="*"/>
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.Row="0" Text="0" Foreground="{StaticResource Muted}"
+                                               FontSize="8" VerticalAlignment="Top"/>
+                                    <TextBlock Grid.Row="1" Text="-20" Foreground="{StaticResource Muted}"
+                                               FontSize="8" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Row="2" Text="-40" Foreground="{StaticResource Muted}"
+                                               FontSize="8" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Row="3" Text="-60" Foreground="{StaticResource Muted}"
+                                               FontSize="8" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Row="4" Text="-80" Foreground="{StaticResource Muted}"
+                                               FontSize="8" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Row="5" Text="-100" Foreground="{StaticResource Muted}"
+                                               FontSize="8" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Row="6" Text="-120 dB" Foreground="{StaticResource Muted}"
+                                               FontSize="8" VerticalAlignment="Bottom"/>
+                                </Grid>
+                            </Grid>
                         </Grid>
 
                         <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
@@ -735,8 +771,8 @@
                                 <TextBlock x:Name="SpecSignalText" Text="Сигнал: —" Foreground="#39D98A"
                                            FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right"
                                            Margin="0,2,0,0"/>
-                                <ProgressBar x:Name="SpecSignalBar" Width="170" Height="6" Minimum="-80" Maximum="0"
-                                             Value="-80" HorizontalAlignment="Right" Margin="0,3,0,0"/>
+                                <ProgressBar x:Name="SpecSignalBar" Width="170" Height="6" Minimum="-120" Maximum="0"
+                                             Value="-120" HorizontalAlignment="Right" Margin="0,3,0,0"/>
                             </StackPanel>
                             <Canvas x:Name="SpecScaleCanvas" Height="22" VerticalAlignment="Bottom"
                                     Background="#CC0B1016" IsHitTestVisible="False"/>

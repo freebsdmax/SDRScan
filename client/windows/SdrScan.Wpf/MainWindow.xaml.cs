@@ -464,12 +464,16 @@ public partial class MainWindow : Window
             FreqText.Text = state.Freq > 0 ? $"{state.Freq / 1e6:0.0000} MHz" : "—";
             ModeText.Text = state.Mode.ToUpperInvariant();
 
-            RssiBar.Value = Math.Clamp(state.Rssi, RssiBar.Minimum, RssiBar.Maximum);
-            RssiText.Text = $"{state.Rssi:0.0} dBFS";
-
-            var snr = state.State == "idle" ? 0.0 : state.Snr;
+            var idleState = state.State is "idle" or "error";
+            var snr = idleState ? 0.0 : state.Snr;
+            RssiText.Text = idleState ? "—" : $"{state.Rssi:0.0} dBFS";
+            if (RssiFill != null)
+            {
+                var fraction = Math.Clamp((state.Rssi + 120.0) / 120.0, 0.0, 1.0);
+                RssiFill.Height = idleState ? 0.0 : 86.0 * fraction;
+            }
             SnrBar.Value = Math.Clamp(snr, SnrBar.Minimum, SnrBar.Maximum);
-            SnrText.Text = $"{snr:0.0} dB";
+            SnrText.Text = idleState ? "—" : $"{snr:0.0} dB";
             UpdateSpectrumSignal(state.Rssi, snr, state.State);
 
             if (state.ManualRecord != _manualRecording)

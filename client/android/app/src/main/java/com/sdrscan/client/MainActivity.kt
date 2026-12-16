@@ -292,7 +292,7 @@ fun ScannerTab(status: Status, signals: List<Recording>) {
         }
 
         Text(
-            "Сигнал ${"%.1f".format(status.rssi)} dBFS    SNR ${"%.1f".format(status.snr)} дБ",
+            "Сила сигналу: ${"%.1f".format(status.rssi)} dBFS    SNR ${"%.1f".format(status.snr)} дБ",
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             color = Color(0xFF39D98A),
