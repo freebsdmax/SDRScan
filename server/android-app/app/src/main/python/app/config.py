@@ -35,7 +35,7 @@ DEFAULT_PORT = 47391
 DEFAULTS: dict = {
     "host": "0.0.0.0",
     "port": DEFAULT_PORT,
-    "backend": "auto",
+    "backend": "rtltcp",
     "rtl_tcp_host": "127.0.0.1",
     "rtl_tcp_port": 1234,
     "rtl_sample_rate": 240000,
@@ -44,15 +44,15 @@ DEFAULTS: dict = {
     "noise_flatness": 0.50,
     "data_dir": "",
     "retention_hours": 72,
-    "max_record_seconds": 30,
+    "max_record_seconds": 300,
     "dsd_trunking": True,
     "dsd_channel_map": "",
     "dsd_group_list": "",
     # Shared receiver/waterfall settings saved on the server (see receiver_settings()).
     "spectrum_fft": 1024,
-    "sample_rate": 0,
-    "bandwidth_by_mode": {},
-    "spectrum_avg": 2,
+    "sample_rate": 2400000,
+    "bandwidth_by_mode": {"wfm": 200000, "dmr": 12500, "nxdn": 8000, "nxdn96": 12500},
+    "spectrum_avg": 8,
     "spectrum_flatten": True,
 }
 
@@ -229,19 +229,33 @@ def save_last_tune(lo: int, offset: float, mode: str) -> None:
         print(f"[config] cannot save last tune to {LAST_TUNE_PATH}: {exc}")
 
 
+# Fresh-install default tune (103.9 MHz WFM, centre).  Replaced by the saved
+# data/last_tune.json on the first tune; clear_last_tune() writes a zero marker
+# so "Scan" after a restart does not jump back to this frequency.
+DEFAULT_LAST_TUNE = {"lo": 103_900_000, "offset": 0.0, "mode": "wfm"}
+
+
 def load_last_tune() -> dict | None:
     try:
         if not LAST_TUNE_PATH.exists():
-            return None
+            return dict(DEFAULT_LAST_TUNE)
         raw = json.loads(LAST_TUNE_PATH.read_text("utf-8"))
-        return raw if isinstance(raw, dict) else None
+        if not isinstance(raw, dict):
+            return None
+        try:
+            if int(raw.get("lo", 0) or 0) <= 0:
+                return None
+        except (TypeError, ValueError):
+            return None
+        return raw
     except Exception:  # noqa: BLE001
-        return None
+        return dict(DEFAULT_LAST_TUNE)
 
 
 def clear_last_tune() -> None:
     try:
-        LAST_TUNE_PATH.unlink(missing_ok=True)
+        LAST_TUNE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        LAST_TUNE_PATH.write_text('{"lo": 0, "offset": 0.0, "mode": "wfm"}', "utf-8")
     except Exception:  # noqa: BLE001
         pass
 

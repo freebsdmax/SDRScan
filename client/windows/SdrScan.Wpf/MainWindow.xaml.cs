@@ -244,7 +244,7 @@ public partial class MainWindow : Window
             }
             ApplyAnalysisSettings(settings.AnalysisZoom, settings.AnalysisContrast,
                 settings.AnalysisOffset, settings.AnalysisVolume, settings.AnalysisFft);
-            var lastFreq = settings.LastFreqMhz > 0 ? settings.LastFreqMhz : 145.5;
+            var lastFreq = settings.LastFreqMhz > 0 ? settings.LastFreqMhz : 103.8856;
             var lastFreqText = lastFreq.ToString("0.0000", CultureInfo.InvariantCulture);
             TuneFreq.Text = lastFreqText;
             if (SpecFreqBox != null) SpecFreqBox.Text = lastFreqText;
@@ -995,7 +995,7 @@ public partial class MainWindow : Window
         {
             Name = "default",
             Entries = Entries.Select(entry => entry.ToDto()).ToList(),
-            SquelchDb = TryParseDouble(SquelchBox.Text, out var squelch) ? squelch : 6,
+            SquelchDb = TryParseDouble(SquelchBox.Text, out var squelch) ? squelch : 8.5,
             MinSignalMs = TryParseDouble(MinBox.Text, out var min) ? (int)min : 400,
             HangMs = TryParseDouble(HangBox.Text, out var hang) ? (int)hang : 1200,
             MaxRecordSeconds = TryParseDouble(MaxRecordBox.Text, out var maxRec) ? (int)maxRec : 0,

@@ -223,7 +223,7 @@
                                             </StackPanel>
                                         </Grid>
 
-                                        <CheckBox x:Name="AutoRtlCheck" Margin="0,12,0,0"
+                                        <CheckBox x:Name="AutoRtlCheck" Margin="0,12,0,0" IsChecked="True"
                                                   Content="Запускати rtl_tcp автоматично"
                                                   Checked="ModeChanged" Unchecked="ModeChanged"/>
                                         <TextBlock Text="Донгл підключений до цього ПК; потрібен драйвер WinUSB (Zadig)."
@@ -276,7 +276,7 @@
                                 <Border Style="{StaticResource CardBorder}">
                                     <StackPanel>
                                         <TextBlock Style="{StaticResource Section}" Text="АВТОЗАПУСК"/>
-                                        <CheckBox x:Name="AutoStartCheck"
+                                        <CheckBox x:Name="AutoStartCheck" IsChecked="True"
                                                   Content="Запускати сервер при відкритті вікна"/>
                                         <TextBlock Text="Корисно, якщо вікно відкривається вручну."
                                                    Foreground="{StaticResource Muted}" FontSize="10"

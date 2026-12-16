@@ -38,7 +38,7 @@ class ScanProfile(BaseModel):
     name: str = "default"
     entries: list[ScanEntry] = Field(default_factory=list)
     # squelch is expressed in dB above the tracked noise floor
-    squelch_db: float = Field(default=6.0, ge=0.0, le=60.0)
+    squelch_db: float = Field(default=8.5, ge=0.0, le=60.0)
     min_signal_ms: int = Field(default=400, ge=0, le=60_000)
     hang_ms: int = Field(default=1200, ge=0, le=60_000)
     settle_ms: int = Field(default=60, ge=0, le=5_000)
@@ -85,14 +85,38 @@ def public_recording(rec: RecordingInfo) -> dict:
 
 
 def default_profile() -> ScanProfile:
-    """A small demo profile so a fresh install has something to scan."""
+    """Factory profile preconfigured from the current user setup."""
     return ScanProfile(
-        name="demo",
+        name="default",
+        squelch_db=8.5,
         entries=[
-            ScanEntry(kind="freq", freq=145_500_000, mode="nfm", name="VHF call"),
-            ScanEntry(kind="range", start=433_050_000, end=433_550_000, step=25_000,
-                      mode="nfm", name="PMR446"),
-            ScanEntry(kind="range", start=446_006_250, end=446_193_750, step=12_500,
-                      mode="nfm", name="dPMR"),
+            ScanEntry(kind='freq', freq=112300000, mode='am', name='MP Marina 02.12.26', enabled=True),
+            ScanEntry(kind='freq', freq=118900000, mode='am', name='pp 15K 1', enabled=True),
+            ScanEntry(kind='freq', freq=120250000, mode='am', name='pp 15K 2', enabled=True),
+            ScanEntry(kind='freq', freq=120150000, mode='am', name='3 NORD 12.12.26', enabled=True),
+            ScanEntry(kind='freq', freq=127550000, mode='am', name='15-K 13.12.26', enabled=True),
+            ScanEntry(kind='freq', freq=124000000, mode='am', name='124.0 Zagalna', enabled=True),
+            ScanEntry(kind='freq', freq=124925000, mode='am', name='Voron Start 06.12.26', enabled=True),
+            ScanEntry(kind='freq', freq=125450000, mode='am', name='pp 15K 3', enabled=True),
+            ScanEntry(kind='freq', freq=126550000, mode='am', name='Temp 10.12.26', enabled=True),
+            ScanEntry(kind='freq', freq=126650000, mode='am', name='126.650 - Boris 07.10.26', enabled=True),
+            ScanEntry(kind='freq', freq=127100000, mode='am', name='127.100 vzaem 35', enabled=True),
+            ScanEntry(kind='freq', freq=128325000, mode='am', name='Morozovsk Start', enabled=True),
+            ScanEntry(kind='freq', freq=128500000, mode='am', name='128.5 CK', enabled=True),
+            ScanEntry(kind='freq', freq=128900000, mode='am', name='Tihorezk Start', enabled=True),
+            ScanEntry(kind='freq', freq=129950000, mode='am', name='Borisoglebsk', enabled=True),
+            ScanEntry(kind='freq', freq=131450000, mode='am', name='Lipetsk Start 06.12.26', enabled=True),
+            ScanEntry(kind='freq', freq=132750000, mode='am', name='Marinovka Start', enabled=True),
+            ScanEntry(kind='freq', freq=132850000, mode='am', name='3-K SHiD 07.12.26', enabled=True),
+            ScanEntry(kind='freq', freq=134450000, mode='am', name='Temp 10.12.26', enabled=True),
+            ScanEntry(kind='freq', freq=135550000, mode='am', name='11-K 04.12.26', enabled=True),
+            ScanEntry(kind='freq', freq=136000000, mode='am', name='DA vzaem 10.12.26', enabled=True),
+            ScanEntry(kind='freq', freq=136250000, mode='am', name='DA 10.12.26', enabled=True),
+            ScanEntry(kind='freq', freq=136200000, mode='am', name='Rajzan 10.12.26', enabled=True),
+            ScanEntry(kind='freq', freq=137100000, mode='nfm', name='vzaemod 27.11.26', enabled=True),
+            ScanEntry(kind='freq', freq=266000000, mode='am', name='vzaem 24.10.26', enabled=True),
+            ScanEntry(kind='freq', freq=267000000, mode='am', name='Krisha rezerv 10.12.26', enabled=True),
+            ScanEntry(kind='freq', freq=257500000, mode='am', name='16-K 11.12.26', enabled=True),
+            ScanEntry(kind='freq', freq=320200000, mode='am', name='vzaemod 10.12.26', enabled=True),
         ],
     )

@@ -77,7 +77,7 @@ public sealed class ScanProfile
 {
     public string Name { get; set; } = "default";
     public List<ScanEntry> Entries { get; set; } = new();
-    public double SquelchDb { get; set; } = 6;
+    public double SquelchDb { get; set; } = 8.5;
     public int MinSignalMs { get; set; } = 400;
     public int HangMs { get; set; } = 1200;
     public int SettleMs { get; set; } = 60;
@@ -181,23 +181,29 @@ public sealed class Settings
     public int Port { get; set; } = DefaultPort;
     public string? RecordingsDir { get; set; }
     public string? ServerUrl { get; set; }
-    public double SpectrumHeight { get; set; } = 220;
+    public double SpectrumHeight { get; set; } = 175;
     public double DisplayZoom { get; set; } = 1.0;
-    public double DisplayContrast { get; set; } = 1.0;
-    public double DisplayOffset { get; set; }
+    public double DisplayContrast { get; set; } = 2.3428571428571434;
+    public double DisplayOffset { get; set; } = 0.2857142857142859;
     public int SpectrumSpanHz { get; set; } = 2_400_000;
     public int SpectrumFft { get; set; } = 1024;
-    public string SpectrumMode { get; set; } = "nfm";
-    public double SpectrumBandwidthKhz { get; set; } = 12.5;
-    public Dictionary<string, double>? BandwidthByMode { get; set; }
+    public string SpectrumMode { get; set; } = "wfm";
+    public double SpectrumBandwidthKhz { get; set; } = 200;
+    public Dictionary<string, double>? BandwidthByMode { get; set; } = new()
+    {
+        ["wfm"] = 200,
+        ["dmr"] = 12.5,
+        ["nxdn"] = 8,
+        ["nxdn96"] = 12.5,
+    };
     public double StepKhz { get; set; } = 5.0;
-    public double LastFreqMhz { get; set; } = 145.5;
+    public double LastFreqMhz { get; set; } = 103.8856;
     public double AnalysisZoom { get; set; } = 1.0;
-    public double AnalysisContrast { get; set; } = 1.0;
-    public double AnalysisOffset { get; set; }
+    public double AnalysisContrast { get; set; } = 3.218840579710143;
+    public double AnalysisOffset { get; set; } = 0.4707246376811602;
     public double AnalysisVolume { get; set; } = 1.0;
-    public int AnalysisFft { get; set; } = 1024;
-    public int WaterfallAvg { get; set; } = 2;
+    public int AnalysisFft { get; set; } = 512;
+    public int WaterfallAvg { get; set; } = 8;
     public bool WaterfallFlatten { get; set; } = true;
 }
 

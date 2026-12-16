@@ -38,6 +38,7 @@ public partial class MainWindow : Window
     private string? _lastEngineState;
     private DateTime _rtlUnhealthySince = DateTime.MinValue;
     private DateTime _lastRtlRestartUtc = DateTime.MinValue;
+    private ServerConfig _loadedConfig = new();
 
     public MainWindow(bool autoStart)
     {
@@ -178,6 +179,7 @@ public partial class MainWindow : Window
             config = new ServerConfig();
         }
 
+        _loadedConfig = config;
         HostBox.Text = config.Host;
         PortBox.Text = config.Port.ToString();
         RtlHostBox.Text = config.RtlTcpHost;
@@ -295,6 +297,16 @@ public partial class MainWindow : Window
         config.RetentionHours = retention;
         config.MaxRecordSeconds = maxRecord;
         config.DataDir = DataDirBox.Text.Trim();
+        config.RtlSampleRate = _loadedConfig.RtlSampleRate;
+        config.SpectrumFft = _loadedConfig.SpectrumFft;
+        config.SampleRate = _loadedConfig.SampleRate;
+        config.BandwidthByMode = _loadedConfig.BandwidthByMode;
+        config.SpectrumAvg = _loadedConfig.SpectrumAvg;
+        config.SpectrumFlatten = _loadedConfig.SpectrumFlatten;
+        config.NoiseGate = _loadedConfig.NoiseGate;
+        config.DsdTrunking = _loadedConfig.DsdTrunking;
+        config.DsdChannelMap = _loadedConfig.DsdChannelMap;
+        config.DsdGroupList = _loadedConfig.DsdGroupList;
         return true;
     }
 

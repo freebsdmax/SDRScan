@@ -38,8 +38,10 @@ public partial class MainWindow
 
     // display controls for the recording analysis tab
     private double _analysisZoom = 1.0;
-    private double _analysisContrast = 1.0;
-    private double _analysisOffset;
+    private const double DefaultAnalysisContrast = 3.218840579710143;
+    private const double DefaultAnalysisOffset = 0.4707246376811602;
+    private double _analysisContrast = DefaultAnalysisContrast;
+    private double _analysisOffset = DefaultAnalysisOffset;
     private double _analysisVolume = 1.0;
     private double _analysisViewStart;
     private double _analysisPeakDb;
@@ -71,8 +73,7 @@ public partial class MainWindow
             SaveSettings();
         };
         _analysisReady = true;
-        BuildAnalysisLut();
-        UpdateAnalysisLabels();
+        ApplyAnalysisSettings(_analysisZoom, _analysisContrast, _analysisOffset, _analysisVolume, 512);
         Loaded += (_, _) => UpdateAnalysisCursors();
     }
 
@@ -162,7 +163,7 @@ public partial class MainWindow
 
     private void AnalysisReset_Click(object sender, RoutedEventArgs e)
     {
-        ApplyAnalysisSettings(1.0, 1.0, 0.0, 1.0);
+        ApplyAnalysisSettings(1.0, DefaultAnalysisContrast, DefaultAnalysisOffset, 1.0, 512);
         _analysisViewStart = 0;
         if (_analysisSamples != null)
         {

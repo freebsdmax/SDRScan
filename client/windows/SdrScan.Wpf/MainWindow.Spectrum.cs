@@ -66,12 +66,16 @@ public partial class MainWindow
     private long _spectrumFreq;       // hardware centre (waterfall centre, LO)
     private long _tunedFreq;          // software VFO (what the demodulator listens to)
     private double _offsetHz;         // VFO offset from LO
+    private const double DefaultDisplayContrast = 2.3428571428571434;
+    private const double DefaultDisplayOffset = 0.2857142857142859;
+    private const int DefaultWaterfallAvg = 8;
+
     private double _spectrumSpan = 240_000;
     private double _spectrumLo = -10;
     private double _spectrumHi = 30;
     private int _spectrumBins;
-    private double _squelchDb = 6.0;
-    private int _waterfallAvg = 2;
+    private double _squelchDb = 8.5;
+    private int _waterfallAvg = DefaultWaterfallAvg;
     private bool _waterfallFlatten = true;
     private bool _syncingWaterfall;
     private bool _applyingServerSettings;
@@ -91,8 +95,8 @@ public partial class MainWindow
 
     // display gain controls: horizontal zoom, contrast and offset (black level)
     private double _displayZoom = 1.0;
-    private double _displayContrast = 1.0;
-    private double _displayOffset;
+    private double _displayContrast = DefaultDisplayContrast;
+    private double _displayOffset = DefaultDisplayOffset;
     private bool _syncingDisplay;
     private DispatcherTimer? _displaySaveTimer;
     private readonly byte[] _displayLut = new byte[256];
@@ -128,7 +132,7 @@ public partial class MainWindow
     private byte[]? _panBaseWaterfall;
 
     // resizable spectrum / waterfall panes
-    private double _savedSpectrumHeight = 220;
+    private double _savedSpectrumHeight = 175;
 
     // Channel bandwidth choices (kHz) and defaults per demodulation mode.
     private static readonly Dictionary<string, double[]> BandwidthChoices = new()
@@ -210,6 +214,7 @@ public partial class MainWindow
             _syncingWaterfall = false;
         }
         _spectrumReady = true;
+        ApplyDisplayValues(_displayZoom, _displayContrast, _displayOffset);
         var mode = (SpecModeBox.SelectedItem as string) ?? "nfm";
         ApplyModeBandwidth(mode);
         UpdateSpanChoices(_preferredSpanHz);
@@ -512,7 +517,7 @@ public partial class MainWindow
 
     private void DisplayReset_Click(object sender, RoutedEventArgs e)
     {
-        ApplyDisplayValues(1.0, 1.0, 0.0);
+        ApplyDisplayValues(1.0, DefaultDisplayContrast, DefaultDisplayOffset);
         SaveSettings();
     }
 

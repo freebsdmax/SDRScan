@@ -408,7 +408,7 @@
                             <Button x:Name="LiveBtn" Content="🔇  Live" Click="Live_Click"
                                     Margin="6,0,0,0" Padding="10,5"/>
                             <TextBlock Text="Ручна частота" Style="{StaticResource Label}" Margin="14,0,0,0"/>
-                            <TextBox x:Name="TuneFreq" Width="92" Margin="6,0,0,0" Text="145.500" Padding="5,4"
+                            <TextBox x:Name="TuneFreq" Width="92" Margin="6,0,0,0" Text="103.8856" Padding="5,4"
                                      VerticalAlignment="Center"
                                      PreviewKeyDown="TuneFreq_PreviewKeyDown"
                                      ToolTip="Введіть частоту і натисніть Enter; стрілки ↑/↓ — крок підстройки"/>
@@ -425,7 +425,7 @@
                             <TextBlock Text="кГц" Style="{StaticResource Label}" Margin="4,0,0,0"/>
                             <TextBlock Text="Режим" Style="{StaticResource Label}" Margin="8,0,0,0"/>
                             <ComboBox x:Name="TuneMode" Width="76" Margin="4,0,0,0"
-                                      ItemsSource="{StaticResource Modes}" SelectedIndex="0"
+                                      ItemsSource="{StaticResource Modes}" SelectedIndex="1"
                                       SelectionChanged="TuneMode_Changed"/>
                             <Button Content="Налаштувати" Click="Tune_Click" Margin="8,0,0,0" Padding="10,5"/>
                             <Button x:Name="RecordBtn" Content="●  Запис" Click="Record_Click"
@@ -598,7 +598,7 @@
                         <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                             <TextBlock Text="Поріг SNR, дБ" Style="{StaticResource Label}"
                                        ToolTip="Перевищення сигналу над шумовою доріжкою в дБ (не абсолютна потужність). Можна тягнути жовту лінію порогу на вкладці «Спектр»"/>
-                            <TextBox x:Name="SquelchBox" Width="70" Margin="8,0,20,0" Text="6"
+                            <TextBox x:Name="SquelchBox" Width="70" Margin="8,0,20,0" Text="8.5"
                                      ToolTip="Сигнал вважається знайденим, коли його рівень у смузі каналу перевищує оцінений шум на цю кількість дБ (0…60). Вище — менше хибних записів, але можна пропустити слабкі сигнали."/>
                             <TextBlock Text="Мін. сигнал, мс" Style="{StaticResource Label}"/>
                             <TextBox x:Name="MinBox" Width="80" Margin="8,0,20,0" Text="400"/>
@@ -715,7 +715,7 @@
                 <Grid Margin="8">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
-                        <RowDefinition x:Name="SpectrumRow" Height="220" MinHeight="70"/>
+                        <RowDefinition x:Name="SpectrumRow" Height="175" MinHeight="70"/>
                         <RowDefinition Height="6"/>
                         <RowDefinition x:Name="WaterfallRow" Height="*" MinHeight="90"/>
                         <RowDefinition Height="Auto"/>
@@ -727,7 +727,7 @@
 
                     <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Margin="2,2,2,8" VerticalAlignment="Center">
                         <TextBlock Text="Частота" Style="{StaticResource Label}"/>
-                        <TextBox x:Name="SpecFreqBox" Width="100" Margin="8,0,0,0" Text="145.500"
+                        <TextBox x:Name="SpecFreqBox" Width="100" Margin="8,0,0,0" Text="103.8856"
                                  PreviewKeyDown="SpecFreq_PreviewKeyDown"
                                  ToolTip="Центральна частота панорами, MHz (Enter — застосувати, ↑/↓ — крок підстройки)"/>
                         <TextBlock Text="MHz" Style="{StaticResource Label}" Margin="6,0,0,0"/>
@@ -742,7 +742,7 @@
                         <TextBlock Text="кГц" Style="{StaticResource Label}" Margin="5,0,0,0"/>
                         <TextBlock Text="Режим" Style="{StaticResource Label}" Margin="14,0,0,0"/>
                         <ComboBox x:Name="SpecModeBox" Width="90" Margin="6,0,0,0"
-                                  ItemsSource="{StaticResource Modes}" SelectedIndex="0"
+                                  ItemsSource="{StaticResource Modes}" SelectedIndex="1"
                                   SelectionChanged="SpecMode_Changed"/>
                         <TextBlock Text="Смуга" Style="{StaticResource Label}" Margin="14,0,0,0"/>
                         <ComboBox x:Name="SpecBwBox" Width="82" Margin="6,0,0,0"
@@ -1013,7 +1013,7 @@
                         <TextBlock x:Name="AnalysisTime" Style="{StaticResource Label}" Margin="14,0,0,0"
                                    Text="0:00.0 / 0:00.0"/>
                         <TextBlock Text="FFT" Style="{StaticResource Label}" Margin="14,0,6,0"/>
-                        <ComboBox x:Name="AnalysisFftBox" Width="86" SelectedIndex="2"
+                        <ComboBox x:Name="AnalysisFftBox" Width="86" SelectedIndex="1"
                                   SelectionChanged="AnalysisFft_Changed" ItemsSource="{StaticResource FftSizes}"/>
                     </StackPanel>
 

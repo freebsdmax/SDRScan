@@ -8,7 +8,7 @@ public sealed class ServerConfig
 {
     public string Host { get; set; } = "0.0.0.0";
     public int Port { get; set; } = 47391;
-    public string Backend { get; set; } = "auto";
+    public string Backend { get; set; } = "rtltcp";
     public string RtlTcpHost { get; set; } = "127.0.0.1";
     public int RtlTcpPort { get; set; } = 1234;
     public int RtlSampleRate { get; set; } = 240000;
@@ -16,13 +16,30 @@ public sealed class ServerConfig
     public string DataDir { get; set; } = "";
     public int RetentionHours { get; set; } = 72;
     public int MaxRecordSeconds { get; set; } = 300;
+    // Receiver/waterfall settings owned by the server core; the GUI only
+    // round-trips them so saving its own fields never wipes them.
+    public int SpectrumFft { get; set; } = 1024;
+    public int SampleRate { get; set; } = 2400000;
+    public Dictionary<string, int> BandwidthByMode { get; set; } = new()
+    {
+        ["wfm"] = 200000,
+        ["dmr"] = 12500,
+        ["nxdn"] = 8000,
+        ["nxdn96"] = 12500,
+    };
+    public int SpectrumAvg { get; set; } = 8;
+    public bool SpectrumFlatten { get; set; } = true;
+    public bool NoiseGate { get; set; } = true;
+    public bool DsdTrunking { get; set; } = true;
+    public string DsdChannelMap { get; set; } = "";
+    public string DsdGroupList { get; set; } = "";
 }
 
 public sealed class GuiSettings
 {
     public bool Mock { get; set; }
-    public bool AutoStart { get; set; }
-    public bool AutoRtl { get; set; }
+    public bool AutoStart { get; set; } = true;
+    public bool AutoRtl { get; set; } = true;
     /// <summary>"tray" / "exit" / null (ask on every close).</summary>
     public string? CloseAction { get; set; }
 }
