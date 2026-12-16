@@ -231,11 +231,11 @@ class RtltcpDevice(SdrDevice):
         self._avg_psd = None
 
     def set_waterfall_config(self, avg: int | None = None, flatten: bool | None = None) -> None:
-        """Temporal averaging frames (1..8) and per-bin noise-floor flattening."""
+        """Temporal averaging frames (1..12) and per-bin noise-floor flattening."""
         changed = False
         if avg is not None:
             try:
-                value = max(1, min(8, int(avg)))
+                value = max(1, min(12, int(avg)))
             except (TypeError, ValueError):
                 value = None
             if value is not None and value != self.waterfall_avg:
@@ -531,16 +531,15 @@ class RtltcpDevice(SdrDevice):
         if self.waterfall_flatten:
             # Stateless baseline (morphological opening): removes tuner slope
             # and ripple without ever learning steady signals as noise.  The
-            # scalar bias puts the 0 dB reference at the mean noise density.
+            # displayed PSD is already temporally averaged, so centring on its
+            # median keeps the noise row brightness stable (no horizontal
+            # banding between waterfall rows).
             base = _flatten_baseline(db)
-            if noise_bin_db is not None:
-                bias = noise_bin_db - float(np.median(base))
-            else:
-                bias = 0.0
-            rel = db - (base + bias)
+            rel = db - base
+            rel = rel - float(np.median(rel))
         else:
-            ref = noise_bin_db if noise_bin_db is not None else float(np.percentile(db, 10.0))
-            rel = db - ref
+            # Relative to the median noise density of the displayed frame.
+            rel = db - float(np.median(db))
 
         scaled = (rel - SPECTRUM_LO_DB) / (SPECTRUM_HI_DB - SPECTRUM_LO_DB)
         panorama = np.clip(scaled * 255.0, 0.0, 255.0).astype(np.uint8).tobytes()

@@ -171,7 +171,7 @@ def receiver_settings() -> dict:
             if isinstance(key, str) and key.strip() and 500 <= hz <= 250_000:
                 bandwidths[key.strip().lower()] = hz
     avg = _as_int(_config.get("spectrum_avg"), 2)
-    avg = max(1, min(8, avg))
+    avg = max(1, min(12, avg))
     flatten = _parse_bool(_config.get("spectrum_flatten", True), True)
     return {
         "fft": fft,

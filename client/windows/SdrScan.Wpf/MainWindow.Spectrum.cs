@@ -201,11 +201,7 @@ public partial class MainWindow
         _syncingWaterfall = true;
         try
         {
-            if (SpecAvgBox != null)
-            {
-                SpecAvgBox.ItemsSource = new[] { "1", "2", "4", "8" };
-                SpecAvgBox.SelectedItem = _waterfallAvg.ToString(CultureInfo.InvariantCulture);
-            }
+            SetSpecAvgChoices(_waterfallAvg);
             if (SpecFlattenCheck != null)
                 SpecFlattenCheck.IsChecked = _waterfallFlatten;
         }
@@ -1003,10 +999,9 @@ public partial class MainWindow
             _syncingWaterfall = true;
             try
             {
-                _waterfallAvg = Math.Clamp(state.SpectrumAvg is int avg && avg > 0 ? avg : 2, 1, 8);
+                _waterfallAvg = Math.Clamp(state.SpectrumAvg is int avg && avg > 0 ? avg : 2, 1, 12);
                 _waterfallFlatten = state.SpectrumFlatten ?? true;
-                if (SpecAvgBox != null)
-                    SpecAvgBox.SelectedItem = _waterfallAvg.ToString(CultureInfo.InvariantCulture);
+                SetSpecAvgChoices(_waterfallAvg);
                 if (SpecFlattenCheck != null)
                     SpecFlattenCheck.IsChecked = _waterfallFlatten;
             }
@@ -1029,11 +1024,22 @@ public partial class MainWindow
         }
     }
 
+    private void SetSpecAvgChoices(int current)
+    {
+        if (SpecAvgBox == null) return;
+        current = Math.Clamp(current, 1, 12);
+        var values = new SortedSet<int> { 1, 2, 3, 4, 6, 8, 10, 12 };
+        values.Add(current);
+        SpecAvgBox.ItemsSource = values
+            .Select(v => v.ToString(CultureInfo.InvariantCulture)).ToList();
+        SpecAvgBox.SelectedItem = current.ToString(CultureInfo.InvariantCulture);
+    }
+
     private void SpecAvg_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (!_spectrumReady || _syncingWaterfall || _applyingServerSettings) return;
         if (SpecAvgBox?.SelectedItem is not string text || !int.TryParse(text, out var avg)) return;
-        _waterfallAvg = Math.Clamp(avg, 1, 8);
+        _waterfallAvg = Math.Clamp(avg, 1, 12);
         SaveSettings();
         _ = SendSpectrumConfigAsync();
     }

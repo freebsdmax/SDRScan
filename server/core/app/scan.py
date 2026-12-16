@@ -272,11 +272,11 @@ class ScanEngine:
         return True
 
     def set_waterfall_config(self, avg: object = None, flatten: object = None) -> None:
-        """Temporal averaging frames (1..8) and per-bin noise-floor flattening."""
+        """Temporal averaging frames (1..12) and per-bin noise-floor flattening."""
         changed = False
         if avg is not None:
             try:
-                value = max(1, min(8, int(float(avg))))
+                value = max(1, min(12, int(float(avg))))
             except (TypeError, ValueError):
                 value = None
             if value is not None and value != self.spectrum_avg:

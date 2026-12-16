@@ -75,7 +75,7 @@ class MockDevice(SdrDevice):
 
     def set_waterfall_config(self, avg: int | None = None, flatten: bool | None = None) -> None:
         if avg is not None:
-            self.waterfall_avg = max(1, min(8, int(avg)))
+            self.waterfall_avg = max(1, min(12, int(avg)))
         if flatten is not None:
             self.waterfall_flatten = bool(flatten)
 

@@ -229,13 +229,12 @@ public partial class MainWindow : Window
                 var fftText = (settings.SpectrumFft > 0 ? settings.SpectrumFft : 1024).ToString();
                 if (SpecFftBox.Items.Contains(fftText)) SpecFftBox.SelectedItem = fftText;
             }
-            _waterfallAvg = settings.WaterfallAvg is >= 1 and <= 8 ? settings.WaterfallAvg : 2;
+            _waterfallAvg = settings.WaterfallAvg is >= 1 and <= 12 ? settings.WaterfallAvg : 2;
             _waterfallFlatten = settings.WaterfallFlatten;
             _syncingWaterfall = true;
             try
             {
-                if (SpecAvgBox != null)
-                    SpecAvgBox.SelectedItem = _waterfallAvg.ToString(CultureInfo.InvariantCulture);
+                SetSpecAvgChoices(_waterfallAvg);
                 if (SpecFlattenCheck != null)
                     SpecFlattenCheck.IsChecked = _waterfallFlatten;
             }
