@@ -501,6 +501,7 @@ public partial class MainWindow
         _displayOffset = Math.Clamp(OffsetSlider.Value, -0.5, 0.9);
         BuildDisplayLut();
         UpdateDisplayLabels();
+        UpdateThresholdOverlay();
         if (_lastSpectrumMsg != null)
             RenderSpectrum(_lastSpectrumMsg, advanceWaterfall: false);
         _displaySaveTimer?.Stop();
@@ -590,6 +591,7 @@ public partial class MainWindow
         }
         BuildDisplayLut();
         UpdateDisplayLabels();
+        UpdateThresholdOverlay();
         if (_lastSpectrumMsg != null)
             RenderSpectrum(_lastSpectrumMsg, advanceWaterfall: false);
     }
@@ -886,14 +888,23 @@ public partial class MainWindow
     // The spectrum is in dB above the mean noise density.  A modulated signal
     // that fills the demod channel with SNR = S dB raises its bins by about S
     // dB above the noise, so the yellow threshold line sits exactly at
-    // squelch_db and dragging it maps 1:1 to the scanner threshold.
+    // squelch_db.  Because contrast/offset transform the plotted trace via
+    // _displayLut, the line is positioned through the same LUT and dragging
+    // converts the pointer position back through its inverse.
     private double ThresholdRelDb => _squelchDb;
 
-    private double ThresholdYFraction()
+    private double ThresholdRawFraction()
     {
         var range = _spectrumHi - _spectrumLo;
         if (range <= 0) return 0.0;
         return Math.Clamp((ThresholdRelDb - _spectrumLo) / range, 0.0, 1.0);
+    }
+
+    private double ThresholdYFraction()
+    {
+        var raw = ThresholdRawFraction();
+        var idx = Math.Clamp((int)Math.Round(raw * 255.0), 0, 255);
+        return _displayLut[idx] / 255.0;
     }
 
     private void UpdateThresholdOverlay()
@@ -939,8 +950,11 @@ public partial class MainWindow
     private void SetSquelchFromY(double y, double height, bool commit)
     {
         if (height <= 1 || _spectrumHi <= _spectrumLo) return;
-        var frac = Math.Clamp(1.0 - y / height, 0.0, 1.0);
-        var rel = _spectrumLo + frac * (_spectrumHi - _spectrumLo);
+        var displayFrac = Math.Clamp(1.0 - y / height, 0.0, 1.0);
+        // invert the display LUT: displayFrac = clamp((rawFrac - offset) * contrast, 0, 1)
+        var rawFrac = _displayOffset + displayFrac / Math.Max(0.01, _displayContrast);
+        rawFrac = Math.Clamp(rawFrac, 0.0, 1.0);
+        var rel = _spectrumLo + rawFrac * (_spectrumHi - _spectrumLo);
         _squelchDb = Math.Round(Math.Clamp(rel, 0.0, 60.0) * 2.0) / 2.0;
         UpdateThresholdOverlay();
         if (commit) CommitThreshold();

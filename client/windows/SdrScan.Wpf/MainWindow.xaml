@@ -830,7 +830,7 @@
                                    MouseMove="SpectrumPointerMove" MouseLeave="Spectrum_MouseLeave"
                                    LostMouseCapture="SpectrumPointerLost"
                                    SizeChanged="SpectrumImage_SizeChanged"
-                                   RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+                                   RenderOptions.BitmapScalingMode="Linear"/>
                             <Canvas IsHitTestVisible="False">
                                 <Line x:Name="WfVfoLine" Stroke="#F2F6FA" StrokeThickness="1.2"
                                       Visibility="Collapsed"/>
@@ -857,9 +857,10 @@
                                    Text="Клік по спектру/водоспаду — налаштування на цю частоту (біла лінія та смуга каналу), панорама не зсувається. Затисніть мишку на спектрі/водоспаді й потягніть — частота під курсором рухається разом із курсором і залишається там, де відпустили (панорама зсувається на нову смугу). Помаранчеві лінії смуги тягнуться мишкою, роздільник між спектром і водоспадом — перетягується. Жовта пунктирна лінія на спектрі — поріг SNR (squelch) у дБ над шумом: тягніть її вгору/вниз, і значення одразу зберігається в профілі сканування. Шкала спектра — відносна: 0 дБ = шумова доріжка. Enter у полі «Частота» застосовує значення; ↑/↓ або кнопки ▲/▼ — крок підстройки (спільний зі вкладкою «Сканер»)."/>
                     </StackPanel>
 
-                    <Border Grid.Row="0" Grid.RowSpan="5" Grid.Column="1" Width="126" Margin="8,0,0,0"
-                            Style="{StaticResource CardBorder}" VerticalAlignment="Stretch">
-                        <StackPanel>
+                    <Border Grid.Row="0" Grid.RowSpan="5" Grid.Column="1" Width="100" Margin="6,0,0,0"
+                            Padding="6,8" Style="{StaticResource CardBorder}"
+                            VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
+                        <StackPanel VerticalAlignment="Stretch">
                             <TextBlock Style="{StaticResource Section}" Text="ВИГЛЯД" HorizontalAlignment="Center"
                                        Margin="0,0,0,2"/>
 
@@ -924,10 +925,10 @@
                                            HorizontalAlignment="Center"/>
                             </StackPanel>
 
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,6,0,0">
-                                <TextBlock Text="Усередн." Foreground="{StaticResource Muted}" FontSize="10"
-                                           VerticalAlignment="Center"/>
-                                <ComboBox x:Name="SpecAvgBox" Width="54" Margin="4,0,0,0"
+                            <StackPanel Orientation="Vertical" HorizontalAlignment="Center" Margin="0,6,0,0">
+                                <TextBlock Text="Усередн." Foreground="{StaticResource Muted}" FontSize="9"
+                                           HorizontalAlignment="Center"/>
+                                <ComboBox x:Name="SpecAvgBox" Width="62" Margin="0,2,0,0"
                                           SelectionChanged="SpecAvg_Changed"
                                           ToolTip="Усереднення кадрів спектра (1…12): більше — чистіша картинка й плавніше згасання шуму, менше — швидша реакція"/>
                             </StackPanel>
@@ -939,10 +940,10 @@
                                       ToolTip="Вирівнювати шумову доріжку по кожному біну (прибирає нахил/гірки АЧХ тракту)"/>
 
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,6,0,0">
-                                <Button Content="Авто" Click="DisplayAuto_Click" FontSize="9" Padding="5,3"
+                                <Button Content="Авто" Click="DisplayAuto_Click" FontSize="9" Padding="4,2"
                                         ToolTip="Автоматично підібрати контраст і зсув під поточний шум і найсильніший сигнал"/>
-                                <Button Content="Скинути" Click="DisplayReset_Click" Margin="4,0,0,0"
-                                        FontSize="9" Padding="5,3"
+                                <Button Content="Скинути" Click="DisplayReset_Click" Margin="3,0,0,0"
+                                        FontSize="9" Padding="4,2"
                                         ToolTip="Скинути зум, контраст і зсув до типових значень"/>
                             </StackPanel>
                         </StackPanel>
