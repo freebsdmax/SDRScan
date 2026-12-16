@@ -10,9 +10,14 @@ from __future__ import annotations
 import numpy as np
 
 SILENCE_RMS = 45.0
-NOISE_FLATNESS = 0.50
+# Band-limited demodulated noise often has flatness ~0.4-0.5; keep voice
+# below it so static does not open the squelch (and does not keep a recording
+# alive).  Morse/CW carriers are narrow tones, so accept a lower peak ratio
+# than before to catch keyed tones with pauses.
+NOISE_FLATNESS = 0.42
+VOICE_TONALITY = 0.15
 TONE_FLATNESS = 0.25
-TONE_RATIO = 0.30
+TONE_RATIO = 0.18
 
 
 def features(pcm: bytes, max_samples: int = 4096) -> tuple[float, float, float, float]:
@@ -54,7 +59,9 @@ def classify(pcm: bytes) -> str:
         return "silence"
     if tonality >= TONE_RATIO and flatness <= TONE_FLATNESS:
         return "tone"
-    if flatness >= NOISE_FLATNESS:
+    if flatness >= NOISE_FLATNESS or tonality < VOICE_TONALITY:
+        # Band-limited static can have low flatness but no dominant
+        # harmonic peak; it must not be treated as voice.
         return "noise"
     return "voice"
 

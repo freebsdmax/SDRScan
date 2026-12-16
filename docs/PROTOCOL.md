@@ -21,7 +21,7 @@ ws://<host>:<port>/ws
 {
   "type": "hello",
   "server": "sdrscan",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "device": {
     "id": "rtl0", "name": "RTL-SDR @ 127.0.0.1:1234", "driver": "rtltcp",
     "min_freq": 24000000, "max_freq": 1766000000, "sample_rate": 240000,
@@ -131,7 +131,7 @@ ws://<host>:<port>/ws
 ### `GET /api/health`
 
 ```json
-{"ok": true, "version": "0.2.0", "uptime_s": 120, "backend": "rtltcp",
+{"ok": true, "version": "0.2.1", "uptime_s": 120, "backend": "rtltcp",
  "device": {...}, "clients": 2, "recordings": 42, "engine": "scanning"}
 ```
 

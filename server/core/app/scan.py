@@ -441,7 +441,10 @@ class ScanEngine:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 - keep the engine alive
-                    log.exception("scan loop error")
+                    if isinstance(exc, (ConnectionError, OSError, asyncio.IncompleteReadError)):
+                        log.warning("SDR connection lost (%s); reconnecting", exc)
+                    else:
+                        log.exception("scan loop error")
                     self.state = "error"
                     await self.publish_json({"type": "error", "message": str(exc)})
                     await self._safe_close()
@@ -471,6 +474,13 @@ class ScanEngine:
                     freq += entry.step
         return plan
 
+    def _chunk_snr(self, chunk: AudioChunk) -> tuple[float, float | None]:
+        """Signal-to-noise estimate and optional noise floor for a block."""
+        if chunk.noise_db is not None and math.isfinite(chunk.noise_db):
+            noise = max(-130.0, min(-20.0, float(chunk.noise_db)))
+            return max(0.0, chunk.rssi - noise), noise
+        return chunk.rssi - self.noise_floor, None
+
     async def _channel(self, freq: int, mode: str, name: str | None) -> None:
         self.current_freq = freq
         self.lo_freq = freq
@@ -488,21 +498,33 @@ class ScanEngine:
         peak = -120.0
         chunks = 0
         signal_chunks = 0
+        noise_values: list[float] = []
         while time.time() < deadline and not self._stop.is_set():
             chunk = await self.device.read()
             if not chunk.pcm:
                 continue
             self._pre.append((chunk.ts, chunk.pcm, chunk.rssi))
-            self._update_floor(chunk.rssi)
             self.rssi = chunk.rssi
             peak = max(peak, chunk.rssi)
+            snr_chunk, noise_est = self._chunk_snr(chunk)
+            if noise_est is not None:
+                noise_values.append(noise_est)
+            else:
+                self._update_floor(chunk.rssi)
+            # Keep the waterfall/spectrum alive while scanning: every step
+            # sends its own spectrum frame so the client shows the band being
+            # measured instead of a frozen picture.
+            await self._emit_spectrum(chunk)
 
             chunks += 1
-            if config.NOISE_GATE and chunk.rssi >= self.noise_floor:
-                if analysis.is_signal(analysis.classify(chunk.pcm)):
+            if snr_chunk >= self.profile.squelch_db:
+                if not config.NOISE_GATE or analysis.is_signal(analysis.classify(chunk.pcm)):
                     signal_chunks += 1
 
-        self.snr = peak - self.noise_floor
+        if noise_values:
+            self.noise_floor = sum(noise_values) / len(noise_values)
+            self._floor_init = True
+        self.snr = max(0.0, peak - self.noise_floor)
         await self._emit_state()
 
         wanted = self.snr >= self.profile.squelch_db
@@ -510,6 +532,37 @@ class ScanEngine:
             # At least a third of the measured blocks must look like a real
             # signal; a single noise burst is not enough to start a recording.
             if signal_chunks * 3 < max(1, chunks):
+                wanted = False
+
+        if wanted and config.NOISE_GATE:
+            # Confirm a suspicious channel with a short second look so a
+            # random noise burst does not stop the scan on static.  Voice and
+            # Morse (tone) stay present; noise is rejected.
+            confirm_until = time.time() + max(0.15, self.profile.measure_ms / 1000.0)
+            confirm_total = 0
+            confirm_signal = 0
+            while (time.time() < confirm_until and not self._stop.is_set()
+                   and self._manual is None):
+                chunk = await self.device.read()
+                if not chunk.pcm:
+                    continue
+                self._pre.append((chunk.ts, chunk.pcm, chunk.rssi))
+                self.rssi = chunk.rssi
+                peak = max(peak, chunk.rssi)
+                snr_chunk, noise_est = self._chunk_snr(chunk)
+                if noise_est is not None:
+                    noise_values.append(noise_est)
+                else:
+                    self._update_floor(chunk.rssi)
+                await self._emit_spectrum(chunk)
+                confirm_total += 1
+                if snr_chunk >= self.profile.squelch_db and analysis.is_signal(
+                        analysis.classify(chunk.pcm)):
+                    confirm_signal += 1
+            if noise_values:
+                self.noise_floor = sum(noise_values) / len(noise_values)
+                self.snr = max(0.0, peak - self.noise_floor)
+            if confirm_total == 0 or confirm_signal * 2 < confirm_total:
                 wanted = False
 
         if wanted:
@@ -559,6 +612,9 @@ class ScanEngine:
                 continue
 
             self.rssi = chunk.rssi
+            if chunk.noise_db is not None and math.isfinite(chunk.noise_db):
+                noise = max(-130.0, min(-20.0, float(chunk.noise_db)))
+                self.noise_floor = self.noise_floor * 0.88 + noise * 0.12
             self.snr = chunk.rssi - self.noise_floor
             is_signal = self.snr >= self.profile.squelch_db
             if is_signal and config.NOISE_GATE:

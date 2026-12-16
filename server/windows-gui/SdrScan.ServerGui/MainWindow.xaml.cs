@@ -34,6 +34,10 @@ public partial class MainWindow : Window
     private const string RunValue = "SdrScanServer";
     private readonly DispatcherTimer _stateTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _addressTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+    private readonly DispatcherTimer _rtlWatchdogTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+    private string? _lastEngineState;
+    private DateTime _rtlUnhealthySince = DateTime.MinValue;
+    private DateTime _lastRtlRestartUtc = DateTime.MinValue;
 
     public MainWindow(bool autoStart)
     {
@@ -53,6 +57,9 @@ public partial class MainWindow : Window
 
         _addressTimer.Tick += (_, _) => UpdateAddress();
         _addressTimer.Start();
+
+        _rtlWatchdogTimer.Tick += (_, _) => CheckRtlWatchdog();
+        _rtlWatchdogTimer.Start();
 
         Loaded += (_, _) =>
         {
@@ -400,6 +407,7 @@ public partial class MainWindow : Window
             var root = doc.RootElement;
 
             var state = root.TryGetProperty("state", out var s) ? s.GetString() : "?";
+            _lastEngineState = state;
             var freq = root.TryGetProperty("freq", out var f) ? f.GetInt64() : 0;
             var snr = root.TryGetProperty("snr", out var n) ? n.GetDouble() : 0;
             ScanStateText.Text = freq > 0
@@ -474,6 +482,8 @@ public partial class MainWindow : Window
         if (_process is { HasExited: false }) return;
 
         _rtlFastFailures = 0;
+        _lastEngineState = null;
+        _rtlUnhealthySince = DateTime.MinValue;
         SaveConfig();
         SaveGuiSettings();
 
@@ -546,9 +556,45 @@ public partial class MainWindow : Window
     private void OnProcessExited()
     {
         _process = null;
+        _lastEngineState = null;
+        _rtlUnhealthySince = DateTime.MinValue;
         StopRtlTcp();
         SetStatus("зупинено", false);
         UpdateControls();
+    }
+
+    /// <summary>Restart rtl_tcp when it stays alive but the server cannot get
+    /// samples from it (e.g. the dongle was unplugged and the USB handle is
+    /// stuck).  Fresh rtl_tcp then picks the dongle up after re-plug.</summary>
+    private void CheckRtlWatchdog()
+    {
+        if (_process is not { HasExited: false } || MockCheck.IsChecked == true ||
+            AutoRtlCheck.IsChecked != true)
+        {
+            _rtlUnhealthySince = DateTime.MinValue;
+            return;
+        }
+        if (_rtlProcess is null)
+            return;
+        if (!string.Equals(_lastEngineState, "error", StringComparison.OrdinalIgnoreCase))
+        {
+            _rtlUnhealthySince = DateTime.MinValue;
+            return;
+        }
+        var now = DateTime.UtcNow;
+        if (_rtlUnhealthySince == DateTime.MinValue)
+        {
+            _rtlUnhealthySince = now;
+            return;
+        }
+        if ((now - _rtlUnhealthySince).TotalSeconds < 12 ||
+            (now - _lastRtlRestartUtc).TotalSeconds < 6)
+            return;
+        _rtlUnhealthySince = DateTime.MinValue;
+        _lastRtlRestartUtc = now;
+        var port = int.TryParse(RtlPortBox.Text.Trim(), out var value) ? value : 1234;
+        AppendLog("[rtl_tcp] сервер не отримує даних від донгла — перезапуск rtl_tcp");
+        StartRtlTcp(port);
     }
 
     private bool StartRtlTcp(int port)
