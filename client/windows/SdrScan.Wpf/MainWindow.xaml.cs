@@ -467,11 +467,8 @@ public partial class MainWindow : Window
             var idleState = state.State is "idle" or "error";
             var snr = idleState ? 0.0 : state.Snr;
             RssiText.Text = idleState ? "—" : $"{state.Rssi:0.0} dBFS";
-            if (RssiFill != null)
-            {
-                var fraction = Math.Clamp((state.Rssi + 120.0) / 120.0, 0.0, 1.0);
-                RssiFill.Height = idleState ? 0.0 : 86.0 * fraction;
-            }
+            RssiBar.Value = idleState ? RssiBar.Minimum
+                : Math.Clamp(state.Rssi, RssiBar.Minimum, RssiBar.Maximum);
             SnrBar.Value = Math.Clamp(snr, SnrBar.Minimum, SnrBar.Maximum);
             SnrText.Text = idleState ? "—" : $"{snr:0.0} dB";
             UpdateSpectrumSignal(state.Rssi, snr, state.State);
