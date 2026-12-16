@@ -380,7 +380,7 @@ class ScanEngine:
         warned = False
         while not self._stop.is_set():
             try:
-                await self.device.open()
+                await asyncio.wait_for(self.device.open(), timeout=5.0)
                 self._opened = True
                 if warned:
                     log.info("SDR connection restored")
@@ -716,7 +716,13 @@ class ScanEngine:
             try:
                 chunk: AudioChunk = await self.device.read()
                 errors = 0
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:  # noqa: BLE001
+                # Dead TCP stream / stalled rtl_tcp: close and reconnect right
+                # away instead of retrying a broken socket five times.
+                if isinstance(exc, (ConnectionError, OSError, asyncio.IncompleteReadError)):
+                    raise
                 errors += 1
                 if errors > 5:
                     raise

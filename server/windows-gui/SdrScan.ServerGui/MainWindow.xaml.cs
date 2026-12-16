@@ -588,8 +588,6 @@ public partial class MainWindow : Window
             _rtlUnhealthySince = DateTime.MinValue;
             return;
         }
-        if (_rtlProcess is null)
-            return;
         if (!string.Equals(_lastEngineState, "error", StringComparison.OrdinalIgnoreCase))
         {
             _rtlUnhealthySince = DateTime.MinValue;

@@ -119,33 +119,47 @@ class RtltcpDevice(SdrDevice):
     async def open(self) -> None:
         if self._writer is not None:
             return
-        self._reader, self._writer = await asyncio.open_connection(self.host, self.port)
-        header = await self._reader.readexactly(12)
-        if header[:4] != b"RTL0":
-            raise RuntimeError(f"not an rtl_tcp server (header={header!r})")
-        tuner_id = struct.unpack(">I", header[4:8])[0]
-        name, max_rate = _TUNERS.get(tuner_id, ("", 1_200_000))
-        self.tuner_name = name
-        self.max_sample_rate = min(_MAX_SAMPLE_RATE, max_rate)
-        self.info.tuner = name
-        self.info.max_sample_rate = self.max_sample_rate
-        await self._cmd(self.CMD_SET_SAMPLE_RATE, self.sample_rate)
-        if self.gain is not None:
-            await self._cmd(self.CMD_SET_GAIN_MODE, 1)
-            await self._cmd(self.CMD_SET_GAIN, self.gain)
-        else:
-            await self._cmd(self.CMD_SET_GAIN_MODE, 0)
-        if self.ppm:
-            await self._cmd(self.CMD_SET_PPM, self.ppm)
-        await asyncio.sleep(0.05)
+        try:
+            self._reader, self._writer = await asyncio.wait_for(
+                asyncio.open_connection(self.host, self.port), timeout=3.0)
+            # rtl_tcp can accept a TCP connection while its worker is dead and
+            # never send the greeting; never block the reconnect loop forever.
+            header = await asyncio.wait_for(self._reader.readexactly(12), timeout=3.0)
+            if header[:4] != b"RTL0":
+                raise RuntimeError(f"not an rtl_tcp server (header={header!r})")
+            tuner_id = struct.unpack(">I", header[4:8])[0]
+            name, max_rate = _TUNERS.get(tuner_id, ("", 1_200_000))
+            self.tuner_name = name
+            self.max_sample_rate = min(_MAX_SAMPLE_RATE, max_rate)
+            self.info.tuner = name
+            self.info.max_sample_rate = self.max_sample_rate
+            await self._cmd(self.CMD_SET_SAMPLE_RATE, self.sample_rate)
+            if self.gain is not None:
+                await self._cmd(self.CMD_SET_GAIN_MODE, 1)
+                await self._cmd(self.CMD_SET_GAIN, self.gain)
+            else:
+                await self._cmd(self.CMD_SET_GAIN_MODE, 0)
+            if self.ppm:
+                await self._cmd(self.CMD_SET_PPM, self.ppm)
+            await asyncio.sleep(0.05)
+        except Exception:
+            await self.close()
+            raise
 
     async def close(self) -> None:
         writer, self._writer = self._writer, None
         self._reader = None
+        # A fresh rtl_tcp connection starts at its own default frequency; make
+        # sure the next tune() actually sends SET_FREQ again.
+        self._freq = 0
+        self._offset_hz = 0.0
+        self._mix_phase = 0.0
+        self._iq_tail = np.zeros(0, dtype=np.complex64)
+        self._decim_tail = np.zeros(0, dtype=np.complex64)
         if writer is not None:
             writer.close()
             try:
-                await writer.wait_closed()
+                await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
             except Exception:  # noqa: BLE001
                 pass
 
@@ -153,7 +167,7 @@ class RtltcpDevice(SdrDevice):
         if self._writer is None:
             raise RuntimeError("device is not open")
         self._writer.write(struct.pack(">BI", cmd, param & 0xFFFFFFFF))
-        await self._writer.drain()
+        await asyncio.wait_for(self._writer.drain(), timeout=2.0)
 
     # -- tuning ---------------------------------------------------------
     async def tune(self, freq: int, mode: str) -> None:
@@ -374,7 +388,12 @@ class RtltcpDevice(SdrDevice):
     async def read(self) -> AudioChunk:
         if self._reader is None:
             raise RuntimeError("device is not open")
-        raw = await self._reader.readexactly(self._block)
+        try:
+            # One block is ~68 ms of IQ; if the stream stalls for a second the
+            # rtl_tcp/USB side is dead and the engine must reconnect.
+            raw = await asyncio.wait_for(self._reader.readexactly(self._block), timeout=1.0)
+        except asyncio.TimeoutError as exc:
+            raise ConnectionError("rtl_tcp stream timeout") from exc
         return self._demod(raw)
 
     def _spectrum(self, iq: np.ndarray) -> tuple[bytes, float | None]:
