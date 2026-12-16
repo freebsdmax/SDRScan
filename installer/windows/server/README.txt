@@ -29,3 +29,16 @@ SDR Scan Server
 
 Записи та база: %LOCALAPPDATA%\SdrScan\data
 Порт за замовчуванням: 47391
+
+Цифровий голос P25 / DMR / NXDN і транкинг:
+  У теці dsd-fme поряд з sdrscan-server.exe лежить відкритий декодер
+  DSD-FME (DSD-FME + mbelib). У клієнті виберіть режим p25, dmr, nxdn
+  або nxdn96. Під час ручного прийому (кнопка Live) увімкнений транкинг:
+  DSD-FME стежить за контролем каналу і сам переводить VFO на голосові
+  канали (P25, DMR TIII/Cap+/Con+, NXDN). Для DMR/NXDN за потреби
+  вкажіть у config.json:
+    "dsd_trunking": true,
+    "dsd_channel_map": "C:\\шлях\\channel_map.csv",
+    "dsd_group_list": "C:\\шлях\\group.csv"
+  Сканер також декодує цифрові частоти з профілю (без транкингу).
+  На Android-сервері DSD-FME відсутній.

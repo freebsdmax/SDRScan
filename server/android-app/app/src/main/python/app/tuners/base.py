@@ -11,6 +11,9 @@ SPECTRUM_BINS = 1024
 SPECTRUM_LO_DB = -120.0
 SPECTRUM_HI_DB = 0.0
 
+# Digital voice modes handled by the external DSD-FME decoder (see app/decoder.py).
+DIGITAL_MODES = ("p25", "dmr", "nxdn", "nxdn96")
+
 # Demodulator channel bandwidth (Hz) used when the client has not chosen one.
 DEFAULT_BANDWIDTHS = {
     "nfm": 12_500,
@@ -18,6 +21,10 @@ DEFAULT_BANDWIDTHS = {
     "usb": 3_000,
     "lsb": 3_000,
     "wfm": 200_000,
+    "p25": 12_500,
+    "dmr": 12_500,
+    "nxdn": 8_000,
+    "nxdn96": 12_500,
 }
 
 
@@ -36,6 +43,10 @@ class AudioChunk:
     # Estimated noise power (dBFS) in the demodulator channel bandwidth;
     # used for a meaningful SNR while listening to a steady signal.
     noise_db: float | None = None
+    # Digital modes: 48 kHz discriminator PCM16LE (not final audio).  The scan
+    # engine feeds it to the DSD-FME decoder and gets decoded voice back.
+    digital_pcm: bytes | None = None
+    digital_mode: str | None = None
 
 
 class SdrDevice(ABC):

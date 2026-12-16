@@ -106,6 +106,21 @@ public sealed class RecordingInfo
         Names.Display(StartedAt, Freq, Name, Mode, DurationMs);
 }
 
+public sealed class DecoderInfo
+{
+    public bool Available { get; set; }
+    public bool Running { get; set; }
+    public string Mode { get; set; } = "";
+    public bool Trunking { get; set; }
+    public bool Sync { get; set; }
+    public int? Tg { get; set; }
+    public int? Src { get; set; }
+    public string? Nac { get; set; }
+    public int? Ran { get; set; }
+    public int? Cc { get; set; }
+    public int? Slot { get; set; }
+}
+
 public sealed class StateMsg
 {
     public string Sdr { get; set; } = "";
@@ -119,6 +134,7 @@ public sealed class StateMsg
     public bool ManualRecord { get; set; }
     public long LoFreq { get; set; }
     public double OffsetHz { get; set; }
+    public DecoderInfo? Decoder { get; set; }
 }
 
 public sealed class HelloMsg

@@ -25,7 +25,11 @@ Android слухають ефір, керують сервером і збері
 ## Можливості
 
 - Сканування профілю: окремі частоти й діапазони з кроком, режими `nfm`, `wfm`,
-  `am`, `usb`, `lsb`, увімкнення/вимкнення точок.
+  `am`, `usb`, `lsb`, а також цифрові `p25`, `dmr`, `nxdn`, `nxdn96`, увімкнення/вимкнення точок.
+- **Цифровий голос (P25 Phase 1/2, DMR, NXDN48/96)** через вбудований у Windows-сервер
+  декодер DSD-FME: спектр, водоспад і сканер працюють разом із декодуванням. У ручному
+  режимі (Live) працює **транкинг**: DSD-FME стежить за контрольним каналом і перемикає
+  VFO на голосові канали (P25, DMR TIII/Cap+/Con+, NXDN), а клієнт показує TG/SRC/NAC.
 - Розумний запис: поріг відносно шумової дорожки, pre-roll, `hang_ms`,
   `min_signal_ms`, стеля тривалості; **фільтр шуму** за спектральною пласкістю.
 - Ручна частота, крокові кнопки ▲ / ▼ (і клавіші ↑ / ↓), Live-прослуховування, ручний запис.
@@ -73,6 +77,7 @@ shared/                спільний C# код (ProScanList.cs, UpdateChecker
 android-usb/           нативні джерела USB-стріму для Android (librtlsdr + libusb + Termux-патч)
 installer/windows/     Inno Setup скрипти інсталяторів
 vendor/windows-rtlsdr/ сторонні Windows-бінарники (rtl_tcp, librtlsdr, libusb, Zadig)
+vendor/windows-dsd-fme/ декодер DSD-FME для цифрових режимів P25/DMR/NXDN (Windows x64)
 tools/                 скрипти збірки (Windows, документація, дистрибутив, версія)
 docs/                  ARCHITECTURE.md, PROTOCOL.md, help/src (джерела PDF/CHM)
 .github/workflows/     CI: збірка інсталяторів, APK, документації, GitHub Release

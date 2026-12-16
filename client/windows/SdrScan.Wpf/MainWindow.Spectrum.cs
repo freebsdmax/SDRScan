@@ -132,6 +132,10 @@ public partial class MainWindow
         ["usb"] = new[] { 2.4, 3.0, 4.0 },
         ["lsb"] = new[] { 2.4, 3.0, 4.0 },
         ["wfm"] = new[] { 120.0, 150.0, 200.0 },
+        ["p25"] = new[] { 6.25, 8.0, 10.0, 12.5, 15.0 },
+        ["dmr"] = new[] { 6.25, 8.0, 10.0, 12.5, 15.0 },
+        ["nxdn"] = new[] { 5.0, 6.25, 8.0, 10.0 },
+        ["nxdn96"] = new[] { 8.0, 10.0, 12.5, 15.0 },
     };
 
     private static readonly Dictionary<string, double> DefaultBandwidth = new()
@@ -141,7 +145,15 @@ public partial class MainWindow
         ["usb"] = 3.0,
         ["lsb"] = 3.0,
         ["wfm"] = 200.0,
+        ["p25"] = 12.5,
+        ["dmr"] = 12.5,
+        ["nxdn"] = 8.0,
+        ["nxdn96"] = 12.5,
     };
+
+    private static bool IsKnownMode(string mode) =>
+        mode is "nfm" or "am" or "usb" or "lsb" or "wfm"
+            or "p25" or "dmr" or "nxdn" or "nxdn96";
 
     private void InitSpectrum()
     {
@@ -895,7 +907,7 @@ public partial class MainWindow
     {
         if (state.Freq <= 0) return;
         if (!force && (TuneFreq.IsKeyboardFocusWithin || SpecFreqBox.IsKeyboardFocusWithin)) return;
-        var mode = state.Mode is "nfm" or "am" or "usb" or "lsb" or "wfm" ? state.Mode : "nfm";
+        var mode = IsKnownMode(state.Mode) ? state.Mode : "nfm";
         var text = (state.Freq / 1e6).ToString("0.0000", CultureInfo.InvariantCulture);
         _tunedFreq = state.Freq;
         _offsetHz = state.OffsetHz;

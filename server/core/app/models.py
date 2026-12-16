@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-Mode = Literal["nfm", "am", "usb", "lsb", "wfm"]
+Mode = Literal["nfm", "am", "usb", "lsb", "wfm", "p25", "dmr", "nxdn", "nxdn96"]
 
 
 class ScanEntry(BaseModel):

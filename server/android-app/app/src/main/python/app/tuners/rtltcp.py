@@ -17,6 +17,7 @@ import numpy as np
 from ..models import SdrInfo
 from .base import (
     DEFAULT_BANDWIDTHS,
+    DIGITAL_MODES,
     SPECTRUM_BINS,
     SPECTRUM_HI_DB,
     SPECTRUM_LO_DB,
@@ -477,6 +478,25 @@ class RtltcpDevice(SdrDevice):
         power = float(np.mean(np.abs(iq) ** 2)) if len(iq) else 0.0
         rssi = 10.0 * np.log10(power + 1e-12)
 
+        if self._mode in DIGITAL_MODES:
+            # Digital modes need the FM discriminator waveform, not voice.
+            try:
+                disc = self._discriminator_pcm(iq, work_rate)
+            except Exception:  # noqa: BLE001 - never break audio on DSP errors
+                log.exception("discriminator failed")
+                disc = b""
+            return AudioChunk(
+                pcm=b"",
+                rssi=float(rssi),
+                ts=time.time(),
+                spectrum=spectrum or None,
+                spectrum_bins=len(spectrum),
+                spectrum_span_hz=sr,
+                noise_db=noise_db,
+                digital_pcm=disc,
+                digital_mode=self._mode,
+            )
+
         if self._mode == "wfm":
             # Wideband FM: instantaneous frequency, scaled to +-1 for 75 kHz.
             d = iq[1:] * np.conj(iq[:-1])
@@ -523,3 +543,33 @@ class RtltcpDevice(SdrDevice):
             spectrum_span_hz=sr,
             noise_db=noise_db,
         )
+
+    # Discriminator output scaling: roughly +-3000 for DMR outer symbols and
+    # +-8100 for P25 (DSD-FME's adaptive slicer handles either, but this keeps
+    # the quantisation noise low without clipping).
+    _DISC_GAIN = 1.5
+
+    def _discriminator_pcm(self, iq: np.ndarray, work_rate: float) -> bytes:
+        """FM discriminator audio at 48 kHz PCM16LE (16 kHz base upsampled x3)."""
+        n = len(iq)
+        if n < 2:
+            return b""
+        d = iq[1:] * np.conj(iq[:-1])
+        inst = np.angle(d).astype(np.float32)           # radians at work_rate
+        n16 = max(1, int(round(n * 16000.0 / work_rate)))  # keep block duration
+        src_n = len(inst)
+        if src_n < 1:
+            return bytes(n16 * 6)
+        if src_n != n16:
+            positions = np.arange(n16, dtype=np.float64) * (src_n / float(n16))
+            positions = np.minimum(positions, src_n - 1.0)
+            inst16 = np.interp(positions, np.arange(src_n, dtype=np.float64), inst)
+        else:
+            inst16 = inst
+        # Hz -> int16 units: f = inst * work_rate / (2*pi)
+        freqs = (inst16.astype(np.float64) * (work_rate / (2.0 * math.pi)) * self._DISC_GAIN)
+        n48 = n16 * 3
+        # 16 kHz -> 48 kHz with linear interpolation (voice/discriminator < 8 kHz).
+        x48 = np.interp(np.arange(n48, dtype=np.float64) / 3.0,
+                        np.arange(n16, dtype=np.float64), freqs)
+        return np.clip(x48, -32767.0, 32767.0).astype("<i2").tobytes()

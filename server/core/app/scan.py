@@ -18,15 +18,24 @@ import re
 import time
 import uuid
 from collections import deque
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Awaitable, Callable
 
 from . import analysis, config
+from .decoder import DsdFmeDecoder, find_dsd_fme
 from .models import RecordingInfo, ScanProfile, public_recording
 from .recorder import WavWriter
 from .storage import Storage
-from .tuners.base import SPECTRUM_BINS, SPECTRUM_HI_DB, SPECTRUM_LO_DB, AudioChunk, SdrDevice
+from .tuners.base import (
+    DIGITAL_MODES,
+    SPECTRUM_BINS,
+    SPECTRUM_HI_DB,
+    SPECTRUM_LO_DB,
+    AudioChunk,
+    SdrDevice,
+)
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +86,140 @@ class ScanEngine:
         self._tune_save_handle: asyncio.TimerHandle | None = None
         self._last_tune_payload: tuple[int, float, str] | None = None
         self._listen_started_at = 0.0
+        # Digital voice decoder (DSD-FME) is started lazily on the first
+        # digital-mode chunk and restarted when the mode changes.
+        self._decoder: DsdFmeDecoder | None = None
+        self._decoder_key: tuple[str, bool] | None = None
+        self._decoder_checked = False
+        self._decoder_available = False
+        self._decoder_warned: set[str] = set()
+        self._listen_active = False
+
+    # -- digital decoder ------------------------------------------------
+    def _decoder_snapshot(self) -> dict:
+        if self._decoder is not None:
+            return self._decoder.info()
+        if not self._decoder_checked:
+            self._decoder_available = bool(find_dsd_fme())
+            self._decoder_checked = True
+        return {
+            "available": self._decoder_available,
+            "running": False,
+            "mode": "",
+            "trunking": False,
+            "sync": False,
+            "tg": None,
+            "src": None,
+            "nac": None,
+            "ran": None,
+            "cc": None,
+            "slot": None,
+        }
+
+    async def _ensure_decoder(self, mode: str, trunking: bool) -> bool:
+        if mode not in DIGITAL_MODES:
+            return False
+        want_trunk = bool(trunking and config.DSD_TRUNKING)
+        key = (mode, want_trunk)
+        decoder = self._decoder
+        if decoder is not None and self._decoder_key == key and decoder.alive:
+            return True
+        await self._stop_decoder()
+        self._decoder_checked = True
+        if not find_dsd_fme():
+            self._decoder_available = False
+            if mode not in self._decoder_warned:
+                self._decoder_warned.add(mode)
+                await self.publish_json({
+                    "type": "warn",
+                    "message": f"DSD-FME decoder not found: mode {mode.upper()} unavailable",
+                })
+            return False
+        self._decoder_available = True
+        decoder = DsdFmeDecoder(
+            mode,
+            trunking=want_trunk,
+            on_tune=self._on_decoder_tune,
+            get_freq=lambda: self.current_freq,
+        )
+        try:
+            await decoder.start()
+        except Exception as exc:  # noqa: BLE001
+            log.warning("cannot start DSD-FME decoder (%s): %s", mode, exc)
+            with contextlib.suppress(Exception):
+                await decoder.stop()
+            if mode not in self._decoder_warned:
+                self._decoder_warned.add(mode)
+                await self.publish_json({
+                    "type": "warn",
+                    "message": f"DSD-FME decoder failed: {exc}",
+                })
+            return False
+        self._decoder = decoder
+        self._decoder_key = key
+        return True
+
+    async def _stop_decoder(self) -> None:
+        decoder, self._decoder = self._decoder, None
+        self._decoder_key = None
+        if decoder is not None:
+            with contextlib.suppress(Exception):
+                await decoder.stop()
+
+    async def _on_decoder_tune(self, freq: int) -> bool:
+        """RIGCTL request from DSD-FME trunking: move VFO to a voice channel."""
+        if self._manual is None or not self._listen_active:
+            return False
+        mode = self._manual[1]
+        if mode not in DIGITAL_MODES:
+            return False
+        if freq < 100_000 or freq > 2_000_000_000:
+            return False
+        info = self.device.info
+        if freq < int(getattr(info, "min_freq", 0) or 0):
+            return False
+        max_freq = int(getattr(info, "max_freq", 2_000_000_000) or 2_000_000_000)
+        if freq > max_freq:
+            return False
+        limit = int(getattr(self.device, "sample_rate", 240_000) or 240_000) * 0.47
+        lo = self.lo_freq or self.current_freq
+        if lo and abs(freq - lo) <= limit:
+            setter = getattr(self.device, "set_offset", None)
+            if not callable(setter) or not setter(freq - lo):
+                return False
+            self._offset_hz = freq - lo
+        else:
+            try:
+                await self.device.tune(freq, mode)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("trunking retune to %s failed: %s", freq, exc)
+                return False
+            setter = getattr(self.device, "set_offset", None)
+            if callable(setter):
+                setter(0)
+            self.lo_freq = freq
+            self._offset_hz = 0
+        self.current_freq = freq
+        log.info("trunking: VFO -> %.4f MHz", freq / 1e6)
+        await self._emit_state()
+        return True
+
+    async def _read(self) -> AudioChunk:
+        """Read one block; digital modes are decoded to 16 kHz voice here."""
+        chunk = await self.device.read()
+        if chunk.digital_pcm is None:
+            return chunk
+        mode = chunk.digital_mode or self.current_mode
+        target = len(chunk.digital_pcm) // 3
+        target -= target % 2
+        pcm = bytes(target)
+        if mode in DIGITAL_MODES:
+            if await self._ensure_decoder(mode, self._manual is not None):
+                decoder = self._decoder
+                if decoder is not None:
+                    decoder.feed(chunk.digital_pcm)
+                    pcm = await decoder.read_pcm16(target)
+        return replace(chunk, pcm=pcm, digital_pcm=None, digital_mode=None)
 
     # -- public control -------------------------------------------------
     def snapshot(self) -> dict:
@@ -95,6 +238,7 @@ class ScanEngine:
             "bandwidth_hz": self.bandwidth_hz or 0,
             "lo_freq": self.lo_freq,
             "offset_hz": self._offset_hz,
+            "decoder": self._decoder_snapshot(),
         }
 
     def set_spectrum_bins(self, bins: int) -> bool:
@@ -217,7 +361,7 @@ class ScanEngine:
             return False
         if offset < -3_200_000 or offset > 3_200_000:
             offset = 0.0
-        if mode not in ("nfm", "am", "usb", "lsb", "wfm"):
+        if mode not in ("nfm", "am", "usb", "lsb", "wfm", *DIGITAL_MODES):
             mode = "nfm"
         self._manual = (lo, mode)
         self._offset_hz = offset
@@ -404,6 +548,7 @@ class ScanEngine:
 
     async def _safe_close(self) -> None:
         self._opened = False
+        await self._stop_decoder()
         with contextlib.suppress(Exception):
             await self.device.close()
 
@@ -487,12 +632,15 @@ class ScanEngine:
         self._offset_hz = 0
         self.current_mode = mode
         self._pre.clear()
+        digital = mode in DIGITAL_MODES
+        if digital:
+            await self._ensure_decoder(mode, False)
 
         await self.device.tune(freq, mode)
         await asyncio.sleep(self.profile.settle_ms / 1000.0)
         # throw away one block that may still belong to the previous frequency
         with contextlib.suppress(Exception):
-            await self.device.read()
+            await self._read()
 
         deadline = time.time() + self.profile.measure_ms / 1000.0
         peak = -120.0
@@ -500,7 +648,7 @@ class ScanEngine:
         signal_chunks = 0
         noise_values: list[float] = []
         while time.time() < deadline and not self._stop.is_set():
-            chunk = await self.device.read()
+            chunk = await self._read()
             if not chunk.pcm:
                 continue
             self._pre.append((chunk.ts, chunk.pcm, chunk.rssi))
@@ -518,7 +666,8 @@ class ScanEngine:
 
             chunks += 1
             if snr_chunk >= self.profile.squelch_db:
-                if not config.NOISE_GATE or analysis.is_signal(analysis.classify(chunk.pcm)):
+                if (digital or not config.NOISE_GATE
+                        or analysis.is_signal(analysis.classify(chunk.pcm))):
                     signal_chunks += 1
 
         if noise_values:
@@ -528,7 +677,7 @@ class ScanEngine:
         await self._emit_state()
 
         wanted = self.snr >= self.profile.squelch_db
-        if wanted and config.NOISE_GATE:
+        if wanted and config.NOISE_GATE and not digital:
             # At least a third of the measured blocks must look like a real
             # signal; a single noise burst is not enough to start a recording.
             if signal_chunks * 3 < max(1, chunks):
@@ -539,6 +688,7 @@ class ScanEngine:
 
     # -- recording ------------------------------------------------------
     async def _record(self, freq: int, mode: str, name: str | None, peak: float) -> None:
+        digital = mode in DIGITAL_MODES
         rec_id = uuid.uuid4().hex[:16]
         started = datetime.now(timezone.utc)
         path = self._path_for(started, rec_id, freq, name)
@@ -568,7 +718,7 @@ class ScanEngine:
         for _, pcm, _ in pre[start_idx:]:
             wav.write(pcm)
         initial_tone = False
-        if config.NOISE_GATE:
+        if config.NOISE_GATE and not digital:
             for _, pcm, rssi in pre[start_idx:]:
                 if rssi >= threshold and analysis.classify(pcm) == "tone":
                     initial_tone = True
@@ -584,7 +734,7 @@ class ScanEngine:
         candidate_noise = 0
         while (time.time() < candidate_until and not self._stop.is_set()
                and self._manual is None):
-            chunk = await self.device.read()
+            chunk = await self._read()
             if not chunk.pcm:
                 continue
             self.rssi = chunk.rssi
@@ -594,18 +744,20 @@ class ScanEngine:
                 self.noise_floor = self.noise_floor * 0.88 + noise * 0.12
             self.snr = max(0.0, chunk.rssi - self.noise_floor)
             kind = "voice"
-            if config.NOISE_GATE:
+            if config.NOISE_GATE and not digital:
                 kind = analysis.classify(chunk.pcm)
                 if kind == "noise":
                     candidate_noise += 1
             if self.snr >= self.profile.squelch_db and (
-                    not config.NOISE_GATE or analysis.is_signal(kind)):
+                    digital or not config.NOISE_GATE or analysis.is_signal(kind)):
                 candidate_signal += 1
             wav.write(chunk.pcm)
             await self._emit_spectrum(chunk)
             candidate_total += 1
 
-        if config.NOISE_GATE:
+        if digital:
+            accept = candidate_signal >= 1
+        elif config.NOISE_GATE:
             accept = (candidate_signal >= 1 or
                       (initial_tone and candidate_noise < candidate_total))
         else:
@@ -625,7 +777,7 @@ class ScanEngine:
         seq = 0
         recent: deque[bool] = deque(maxlen=16)
         while not self._stop.is_set() and self._manual is None:
-            chunk = await self.device.read()
+            chunk = await self._read()
             if not chunk.pcm:
                 continue
 
@@ -635,7 +787,7 @@ class ScanEngine:
                 self.noise_floor = self.noise_floor * 0.88 + noise * 0.12
             self.snr = chunk.rssi - self.noise_floor
             is_signal = self.snr >= self.profile.squelch_db
-            if is_signal and config.NOISE_GATE:
+            if is_signal and config.NOISE_GATE and not digital:
                 is_signal = analysis.is_signal(analysis.classify(chunk.pcm))
             recent.append(is_signal)
             # Keep the recording alive only while the signal is reasonably
@@ -683,6 +835,9 @@ class ScanEngine:
     # -- manual listening ----------------------------------------------
     async def _listen(self, freq: int, mode: str) -> None:
         await self._ensure_open()
+        digital = mode in DIGITAL_MODES
+        if digital:
+            await self._ensure_decoder(mode, True)
         self.lo_freq = freq
         self.current_mode = mode
         self._pre.clear()
@@ -712,75 +867,79 @@ class ScanEngine:
         errors = 0
         seq = 0
         last_emit = 0.0
-        while self._manual == (freq, mode) and not self._stop.is_set():
-            try:
-                chunk: AudioChunk = await self.device.read()
-                errors = 0
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                # Dead TCP stream / stalled rtl_tcp: close and reconnect right
-                # away instead of retrying a broken socket five times.
-                if isinstance(exc, (ConnectionError, OSError, asyncio.IncompleteReadError)):
+        self._listen_active = True
+        try:
+            while self._manual == (freq, mode) and not self._stop.is_set():
+                try:
+                    chunk: AudioChunk = await self._read()
+                    errors = 0
+                except asyncio.CancelledError:
                     raise
-                errors += 1
-                if errors > 5:
-                    raise
-                await self.publish_json({"type": "warn", "message": f"read failed: {exc}"})
-                await asyncio.sleep(0.5)
-                continue
+                except Exception as exc:  # noqa: BLE001
+                    # Dead TCP stream / stalled rtl_tcp: close and reconnect right
+                    # away instead of retrying a broken socket five times.
+                    if isinstance(exc, (ConnectionError, OSError, asyncio.IncompleteReadError)):
+                        raise
+                    errors += 1
+                    if errors > 5:
+                        raise
+                    await self.publish_json({"type": "warn", "message": f"read failed: {exc}"})
+                    await asyncio.sleep(0.5)
+                    continue
 
-            if not chunk.pcm:
-                continue
-            self.rssi = chunk.rssi
-            if chunk.noise_db is not None and math.isfinite(chunk.noise_db):
-                # Real noise-density estimate from the dongle's FFT (does not
-                # chase a steady signal up to its own level).
-                noise = max(-130.0, min(-20.0, float(chunk.noise_db)))
-                if not self._floor_init:
-                    self.noise_floor = noise
-                    self._floor_init = True
+                if not chunk.pcm:
+                    continue
+                self.rssi = chunk.rssi
+                if chunk.noise_db is not None and math.isfinite(chunk.noise_db):
+                    # Real noise-density estimate from the dongle's FFT (does not
+                    # chase a steady signal up to its own level).
+                    noise = max(-130.0, min(-20.0, float(chunk.noise_db)))
+                    if not self._floor_init:
+                        self.noise_floor = noise
+                        self._floor_init = True
+                    else:
+                        self.noise_floor = self.noise_floor * 0.88 + noise * 0.12
+                    self.snr = max(0.0, chunk.rssi - self.noise_floor)
                 else:
-                    self.noise_floor = self.noise_floor * 0.88 + noise * 0.12
-                self.snr = max(0.0, chunk.rssi - self.noise_floor)
-            else:
-                self._update_floor(chunk.rssi)
-                self.snr = chunk.rssi - self.noise_floor
-            audio_id = (
-                self._manual_info.id
-                if self._manual_record and self._manual_info is not None
-                else "live"
-            )
-            await self.publish_audio(
-                {
-                    "type": "audio",
-                    "rec_id": audio_id,
-                    "seq": seq,
-                    "sr": config.AUDIO_SR,
-                    "rssi": round(chunk.rssi, 1),
-                },
-                chunk.pcm,
-            )
-            await self._emit_spectrum(chunk)
-            seq += 1
+                    self._update_floor(chunk.rssi)
+                    self.snr = chunk.rssi - self.noise_floor
+                audio_id = (
+                    self._manual_info.id
+                    if self._manual_record and self._manual_info is not None
+                    else "live"
+                )
+                await self.publish_audio(
+                    {
+                        "type": "audio",
+                        "rec_id": audio_id,
+                        "seq": seq,
+                        "sr": config.AUDIO_SR,
+                        "rssi": round(chunk.rssi, 1),
+                    },
+                    chunk.pcm,
+                )
+                await self._emit_spectrum(chunk)
+                seq += 1
 
-            if self._manual_record and self._manual_wav is not None:
-                self._manual_wav.write(chunk.pcm)
-                self._manual_bytes += len(chunk.pcm)
-                limit = (
-                    self.profile.max_record_seconds or config.MAX_RECORD_SECONDS
-                ) * config.AUDIO_SR * 2
-                if self._manual_bytes >= limit:
-                    await self.set_manual_record(False)
+                if self._manual_record and self._manual_wav is not None:
+                    self._manual_wav.write(chunk.pcm)
+                    self._manual_bytes += len(chunk.pcm)
+                    limit = (
+                        self.profile.max_record_seconds or config.MAX_RECORD_SECONDS
+                    ) * config.AUDIO_SR * 2
+                    if self._manual_bytes >= limit:
+                        await self.set_manual_record(False)
 
-            now = time.time()
-            if now - last_emit > 0.5:
-                last_emit = now
-                await self._emit_state()
-
-        if self._manual_record:
-            self._manual_record = False
-            await self._close_manual_record()
+                now = time.time()
+                if now - last_emit > 0.5:
+                    last_emit = now
+                    await self._emit_state()
+        finally:
+            self._listen_active = False
+            if self._manual_record:
+                self._manual_record = False
+                with contextlib.suppress(Exception):
+                    await self._close_manual_record()
 
     # -- helpers --------------------------------------------------------
     def _update_floor(self, rssi: float) -> None:

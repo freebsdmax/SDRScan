@@ -1,4 +1,4 @@
-"""Data models shared by the API, scanner engine and client (pydantic v1)."""
+﻿"""Data models shared by the API, scanner engine and client (pydantic v1)."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, root_validator
 
-Mode = Literal["nfm", "am", "usb", "lsb", "wfm"]
+Mode = Literal["nfm", "am", "usb", "lsb", "wfm", "p25", "dmr", "nxdn", "nxdn96"]
 
 
 class CompatModel(BaseModel):

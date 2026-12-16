@@ -510,8 +510,8 @@ class ProfileEditor:
                 row.append(Gtk.Label(label="kHz"))
                 refs.update(start=start, end=end, step=step)
 
-            mode = Gtk.DropDown.new_from_strings(["nfm", "am", "usb", "lsb"])
-            modes = ["nfm", "am", "usb", "lsb"]
+            mode = Gtk.DropDown.new_from_strings(["nfm", "am", "usb", "lsb", "wfm", "p25", "dmr", "nxdn", "nxdn96"])
+            modes = ["nfm", "am", "usb", "lsb", "wfm", "p25", "dmr", "nxdn", "nxdn96"]
             mode.set_selected(modes.index(entry.get("mode", "nfm")) if entry.get("mode") in modes else 0)
             row.append(mode)
             refs["mode"] = mode
@@ -554,7 +554,7 @@ class ProfileEditor:
     def _collect(self) -> None:
         for entry, row in zip(self.entries, self.rows):
             entry["enabled"] = row["enabled"].get_active()
-            entry["mode"] = ["nfm", "am", "usb", "lsb"][row["mode"].get_selected()]
+            entry["mode"] = ["nfm", "am", "usb", "lsb", "wfm", "p25", "dmr", "nxdn", "nxdn96"][row["mode"].get_selected()]
             entry["name"] = row["name"].get_text().strip() or None
             if entry.get("kind") == "freq" and "freq" in row:
                 entry["freq"] = int(float(row["freq"].get_text() or 0) * 1e6)
@@ -755,7 +755,7 @@ class Window(Gtk.ApplicationWindow):
         self.tune_entry = Gtk.Entry()
         self.tune_entry.set_width_chars(10)
         self.tune_entry.set_text("145.500")
-        self.tune_mode = Gtk.DropDown.new_from_strings(["nfm", "am", "usb", "lsb"])
+        self.tune_mode = Gtk.DropDown.new_from_strings(["nfm", "am", "usb", "lsb", "wfm", "p25", "dmr", "nxdn", "nxdn96"])
         tune_button = Gtk.Button(label="Налаштувати")
         tune_button.connect("clicked", lambda *_: self._on_tune())
         tune_row.append(Gtk.Label(label="Ручна частота"))
@@ -976,7 +976,7 @@ class Window(Gtk.ApplicationWindow):
             hz = int(float(self.tune_entry.get_text()) * 1e6)
         except ValueError:
             return
-        mode = ["nfm", "am", "usb", "lsb"][self.tune_mode.get_selected()]
+        mode = ["nfm", "am", "usb", "lsb", "wfm", "p25", "dmr", "nxdn", "nxdn96"][self.tune_mode.get_selected()]
         self.backend.send({"type": "tune", "freq": hz, "mode": mode})
 
     def _apply_profile(self) -> None:

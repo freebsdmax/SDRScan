@@ -208,7 +208,7 @@ public partial class MainWindow : Window
                     if (pair.Value > 0) _bandwidthByMode[pair.Key] = pair.Value;
             }
             var savedMode = (settings.SpectrumMode ?? "nfm").ToLowerInvariant();
-            if (savedMode is not ("nfm" or "am" or "usb" or "lsb" or "wfm")) savedMode = "nfm";
+            if (!IsKnownMode(savedMode)) savedMode = "nfm";
             if (settings.SpectrumBandwidthKhz > 0)
                 _bandwidthByMode[savedMode] = settings.SpectrumBandwidthKhz;
 
@@ -471,6 +471,7 @@ public partial class MainWindow : Window
                 : Math.Clamp(state.Rssi, RssiBar.Minimum, RssiBar.Maximum);
             SnrBar.Value = Math.Clamp(snr, SnrBar.Minimum, SnrBar.Maximum);
             SnrText.Text = idleState ? "—" : $"{snr:0.0} dB";
+            DecoderText.Text = FormatDecoderStatus(state);
             UpdateSpectrumSignal(state.Rssi, snr, state.State);
 
             if (state.ManualRecord != _manualRecording)
@@ -490,6 +491,32 @@ public partial class MainWindow : Window
                 _serverWasListening = false;
             }
         }));
+    }
+
+    private static string FormatDecoderStatus(StateMsg state)
+    {
+        if (state.Mode is not ("p25" or "dmr" or "nxdn" or "nxdn96"))
+            return "";
+        var d = state.Decoder;
+        if (d is null)
+            return "Декодер: немає даних від сервера (потрібен оновлений сервер)";
+        var mode = state.Mode.ToUpperInvariant();
+        if (!d.Available)
+            return $"Декодер {mode}: DSD-FME не знайдено на сервері — цифровий звук недоступний";
+        if (!d.Running)
+            return $"Декодер {mode}: запуск…";
+        var parts = new List<string>
+        {
+            $"Декодер {mode}",
+            d.Sync ? "синхронізація ✓" : "очікування сигналу",
+        };
+        if (d.Trunking) parts.Add("транкинг");
+        if (!string.IsNullOrEmpty(d.Nac)) parts.Add($"NAC {d.Nac}");
+        if (d.Ran is int ran) parts.Add($"RAN {ran}");
+        if (d.Cc is int cc) parts.Add($"CC {cc}");
+        if (d.Tg is int tg) parts.Add($"TG {tg}");
+        if (d.Src is int src) parts.Add($"SRC {src}");
+        return string.Join(" · ", parts);
     }
 
     private void OnProfile(ScanProfile profile)

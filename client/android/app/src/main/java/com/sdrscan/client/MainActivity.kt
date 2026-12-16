@@ -250,7 +250,7 @@ fun ScannerTab(status: Status, signals: List<Recording>) {
     var mode by remember { mutableStateOf("nfm") }
     var stepKhz by remember { mutableStateOf("5.0") }
     var modeMenu by remember { mutableStateOf(false) }
-    val modes = listOf("nfm", "wfm", "am", "usb", "lsb")
+    val modes = listOf("nfm", "wfm", "am", "usb", "lsb", "p25", "dmr", "nxdn", "nxdn96")
 
     fun sendTune(mhz: Double) {
         if (mhz < 0.1 || mhz > 2000.0) return
@@ -298,6 +298,32 @@ fun ScannerTab(status: Status, signals: List<Recording>) {
             color = Color(0xFF39D98A),
             modifier = Modifier.padding(top = 6.dp),
         )
+
+        if (status.mode in listOf("p25", "dmr", "nxdn", "nxdn96")) {
+            val dec = status.decoder
+            val modeName = status.mode.uppercase()
+            val decoderLine = when {
+                dec == null -> "Декодер $modeName: немає даних від сервера"
+                !dec.available -> "Декодер $modeName: DSD-FME не знайдено на сервері"
+                !dec.running -> "Декодер $modeName: запуск…"
+                else -> buildList {
+                    add("Декодер $modeName")
+                    add(if (dec.sync) "синхронізація ✓" else "очікування сигналу")
+                    if (dec.trunking) add("транкинг")
+                    dec.nac?.let { add("NAC $it") }
+                    dec.ran?.let { add("RAN $it") }
+                    dec.cc?.let { add("CC $it") }
+                    dec.tg?.let { add("TG $it") }
+                    dec.src?.let { add("SRC $it") }
+                }.joinToString(" · ")
+            }
+            Text(
+                decoderLine,
+                fontSize = 11.sp,
+                color = Muted,
+                modifier = Modifier.padding(top = 3.dp),
+            )
+        }
 
         Row(
             Modifier.fillMaxWidth().padding(top = 10.dp),

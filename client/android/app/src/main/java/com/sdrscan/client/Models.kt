@@ -94,6 +94,39 @@ data class Profile(
     }
 }
 
+data class DecoderStatus(
+    val available: Boolean = false,
+    val running: Boolean = false,
+    val mode: String = "",
+    val trunking: Boolean = false,
+    val sync: Boolean = false,
+    val tg: Int? = null,
+    val src: Int? = null,
+    val nac: String? = null,
+    val ran: Int? = null,
+    val cc: Int? = null,
+) {
+    companion object {
+        fun fromJson(json: JSONObject?): DecoderStatus? {
+            if (json == null || json == JSONObject.NULL) return null
+            fun optIntOrNull(key: String): Int? =
+                if (json.has(key) && !json.isNull(key)) json.optInt(key) else null
+            return DecoderStatus(
+                available = json.optBoolean("available", false),
+                running = json.optBoolean("running", false),
+                mode = json.optString("mode", ""),
+                trunking = json.optBoolean("trunking", false),
+                sync = json.optBoolean("sync", false),
+                tg = optIntOrNull("tg"),
+                src = optIntOrNull("src"),
+                nac = if (json.has("nac") && !json.isNull("nac")) json.optString("nac", "") else null,
+                ran = optIntOrNull("ran"),
+                cc = optIntOrNull("cc"),
+            )
+        }
+    }
+}
+
 data class Status(
     val state: String = "idle",
     val freq: Long = 0,
@@ -102,6 +135,7 @@ data class Status(
     val snr: Double = 0.0,
     val noiseFloor: Double = -80.0,
     val manualRecord: Boolean = false,
+    val decoder: DecoderStatus? = null,
 ) {
     companion object {
         fun fromJson(json: JSONObject) = Status(
@@ -112,6 +146,7 @@ data class Status(
             snr = json.optDouble("snr", 0.0),
             noiseFloor = json.optDouble("noise_floor", -80.0),
             manualRecord = json.optBoolean("manual_record", false),
+            decoder = DecoderStatus.fromJson(json.optJSONObject("decoder")),
         )
     }
 }

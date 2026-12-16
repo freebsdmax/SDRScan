@@ -45,6 +45,9 @@ DEFAULTS: dict = {
     "data_dir": "",
     "retention_hours": 72,
     "max_record_seconds": 30,
+    "dsd_trunking": True,
+    "dsd_channel_map": "",
+    "dsd_group_list": "",
 }
 
 
@@ -132,6 +135,11 @@ try:
     NOISE_FLATNESS = float(_get("SDRSCAN_NOISE_FLATNESS", "noise_flatness"))
 except (TypeError, ValueError):
     NOISE_FLATNESS = 0.50
+
+# Digital voice decoder (DSD-FME) / trunking options.
+DSD_TRUNKING = _parse_bool(_get("SDRSCAN_DSD_TRUNKING", "dsd_trunking"), True)
+DSD_CHANNEL_MAP = str(_get("SDRSCAN_DSD_CHANNEL_MAP", "dsd_channel_map") or "").strip()
+DSD_GROUP_LIST = str(_get("SDRSCAN_DSD_GROUP_LIST", "dsd_group_list") or "").strip()
 
 _data_dir = _get("SDRSCAN_DATA", "data_dir")
 DATA_DIR = (

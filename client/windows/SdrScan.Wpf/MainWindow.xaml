@@ -20,6 +20,10 @@
             <sys:String>am</sys:String>
             <sys:String>usb</sys:String>
             <sys:String>lsb</sys:String>
+            <sys:String>p25</sys:String>
+            <sys:String>dmr</sys:String>
+            <sys:String>nxdn</sys:String>
+            <sys:String>nxdn96</sys:String>
         </x:Array>
         <x:Array x:Key="FftSizes" Type="{x:Type sys:String}">
             <sys:String>256</sys:String>
@@ -422,6 +426,11 @@
                                     Margin="8,0,0,0" Background="#2A1414"
                                     BorderBrush="#FF5D5D" Foreground="#FF5D5D"/>
                         </StackPanel>
+
+                        <!-- DSD-FME decoder / trunking status (digital modes only) -->
+                        <TextBlock x:Name="DecoderText" Text="" Margin="0,10,0,0"
+                                   FontSize="11" Foreground="{StaticResource Muted}"
+                                   TextWrapping="Wrap"/>
                     </StackPanel>
                 </Border>
 

@@ -27,6 +27,7 @@ UninstallDisplayIcon={app}\SdrScanServerGui.exe
 Source: "..\..\dist\windows\server-gui-build\SdrScanServerGui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\windows\build\sdrscan-server.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\vendor\windows-rtlsdr\*"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\vendor\windows-dsd-fme\*"; DestDir: "{app}\dsd-fme"; Flags: ignoreversion
 Source: "server\README.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
