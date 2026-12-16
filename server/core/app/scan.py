@@ -534,37 +534,6 @@ class ScanEngine:
             if signal_chunks * 3 < max(1, chunks):
                 wanted = False
 
-        if wanted and config.NOISE_GATE:
-            # Confirm a suspicious channel with a short second look so a
-            # random noise burst does not stop the scan on static.  Voice and
-            # Morse (tone) stay present; noise is rejected.
-            confirm_until = time.time() + max(0.15, self.profile.measure_ms / 1000.0)
-            confirm_total = 0
-            confirm_signal = 0
-            while (time.time() < confirm_until and not self._stop.is_set()
-                   and self._manual is None):
-                chunk = await self.device.read()
-                if not chunk.pcm:
-                    continue
-                self._pre.append((chunk.ts, chunk.pcm, chunk.rssi))
-                self.rssi = chunk.rssi
-                peak = max(peak, chunk.rssi)
-                snr_chunk, noise_est = self._chunk_snr(chunk)
-                if noise_est is not None:
-                    noise_values.append(noise_est)
-                else:
-                    self._update_floor(chunk.rssi)
-                await self._emit_spectrum(chunk)
-                confirm_total += 1
-                if snr_chunk >= self.profile.squelch_db and analysis.is_signal(
-                        analysis.classify(chunk.pcm)):
-                    confirm_signal += 1
-            if noise_values:
-                self.noise_floor = sum(noise_values) / len(noise_values)
-                self.snr = max(0.0, peak - self.noise_floor)
-            if confirm_total == 0 or confirm_signal * 2 < confirm_total:
-                wanted = False
-
         if wanted:
             await self._record(freq, mode, name, peak)
 
@@ -598,7 +567,56 @@ class ScanEngine:
                 break
         for _, pcm, _ in pre[start_idx:]:
             wav.write(pcm)
+        initial_tone = False
+        if config.NOISE_GATE:
+            for _, pcm, rssi in pre[start_idx:]:
+                if rssi >= threshold and analysis.classify(pcm) == "tone":
+                    initial_tone = True
+                    break
 
+        # Optimistic recording (variant A): write the candidate to the WAV
+        # file immediately, without announcing it, so no signal start is lost.
+        # After ~0.3 s decide: voice/Morse -> publish it; noise -> stop, delete
+        # the file and continue scanning.  Clients never see discarded noise.
+        candidate_until = time.time() + 0.30
+        candidate_total = 0
+        candidate_signal = 0
+        candidate_noise = 0
+        while (time.time() < candidate_until and not self._stop.is_set()
+               and self._manual is None):
+            chunk = await self.device.read()
+            if not chunk.pcm:
+                continue
+            self.rssi = chunk.rssi
+            peak = max(peak, chunk.rssi)
+            if chunk.noise_db is not None and math.isfinite(chunk.noise_db):
+                noise = max(-130.0, min(-20.0, float(chunk.noise_db)))
+                self.noise_floor = self.noise_floor * 0.88 + noise * 0.12
+            self.snr = max(0.0, chunk.rssi - self.noise_floor)
+            kind = "voice"
+            if config.NOISE_GATE:
+                kind = analysis.classify(chunk.pcm)
+                if kind == "noise":
+                    candidate_noise += 1
+            if self.snr >= self.profile.squelch_db and (
+                    not config.NOISE_GATE or analysis.is_signal(kind)):
+                candidate_signal += 1
+            wav.write(chunk.pcm)
+            await self._emit_spectrum(chunk)
+            candidate_total += 1
+
+        if config.NOISE_GATE:
+            accept = (candidate_signal >= 1 or
+                      (initial_tone and candidate_noise < candidate_total))
+        else:
+            accept = True
+        if not accept:
+            wav.close()
+            path.unlink(missing_ok=True)
+            return
+
+        info.peak_snr = round(max(0.0, peak - self.noise_floor), 1)
+        info.rssi = round(peak, 1)
         self.state = "recording"
         await self._emit_state()
         await self.publish_json({"type": "signal_start", "recording": public_recording(info)})
