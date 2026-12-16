@@ -470,6 +470,7 @@ public partial class MainWindow : Window
             var snr = state.State == "idle" ? 0.0 : state.Snr;
             SnrBar.Value = Math.Clamp(snr, SnrBar.Minimum, SnrBar.Maximum);
             SnrText.Text = $"{snr:0.0} dB";
+            UpdateSpectrumSignal(state.Rssi, snr, state.State);
 
             if (state.ManualRecord != _manualRecording)
             {

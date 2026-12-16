@@ -4,7 +4,7 @@
 шукає, демодулює й записує сигнали, а **нативні клієнти** для Windows, Linux і
 Android слухають ефір, керують сервером і зберігають записи.
 
-- Версія: `0.2.2` (файл [`VERSION`](VERSION))
+- Версія: `0.2.3` (файл [`VERSION`](VERSION))
 - Релізи та готові інсталятори: [GitHub Releases](../../releases/latest)
 - Документація: [`docs/help/src`](docs/help/src) (PDF/CHM збираються з неї)
 
@@ -107,7 +107,7 @@ Inno Setup 6 (Windows), JDK 17 + Android SDK (API 34) для APK.
 
 ```powershell
 # Версія (оновлює VERSION, csproj, __init__.py, app.py, .iss)
-python tools\set_version.py 0.2.2
+python tools\set_version.py 0.2.3
 
 # Windows: клієнт, сервер-GUI, PyInstaller-сервер, обидва інсталятори
 powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1

@@ -53,6 +53,18 @@
                                 <Button x:Name="StopBtn" Content="■  Зупинити" Click="Stop_Click" Margin="8,0,0,0"/>
                             </StackPanel>
 
+                            <Border Background="{StaticResource Card2}" CornerRadius="8" Padding="10,8"
+                                    Margin="0,0,0,14">
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource Section}" Text="СИГНАЛ ЗАРАЗ" Margin="0,0,0,4"/>
+                                    <TextBlock x:Name="ServerSignalState" Foreground="{StaticResource Text}"
+                                               FontSize="11" Text="сервер зупинено"/>
+                                    <TextBlock x:Name="ServerSignalText" Foreground="#39D98A"
+                                               FontSize="15" FontWeight="SemiBold" Margin="0,2,0,0"
+                                               Text="Сигнал: —"/>
+                                </StackPanel>
+                            </Border>
+
                             <TextBlock Style="{StaticResource Section}" Text="ПІДКЛЮЧЕНІ КЛІЄНТИ" Margin="0,0,0,6"/>
                             <TextBlock x:Name="ClientsText" FontFamily="Consolas" FontSize="12"
                                        Foreground="{StaticResource Muted}" Text="сервер зупинено"/>

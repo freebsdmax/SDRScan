@@ -268,6 +268,23 @@ public partial class MainWindow
 
     private double VisibleSpan => _spectrumSpan / Math.Max(0.1, _displayZoom);
 
+    /// <summary>Shows the live signal level (dBFS) and SNR on the Spectrum tab.</summary>
+    private void UpdateSpectrumSignal(double rssi, double snr, string? state)
+    {
+        if (SpecSignalText == null) return;
+        var idle = string.IsNullOrEmpty(state) || state is "idle" or "error";
+        if (idle)
+        {
+            SpecSignalText.Text = "Сигнал: —";
+            if (SpecSignalBar != null) SpecSignalBar.Value = SpecSignalBar.Minimum;
+            return;
+        }
+        SpecSignalText.Text = string.Format(CultureInfo.InvariantCulture,
+            "Сигнал: {0:0.0} dBFS · SNR {1:0.0} дБ", rssi, Math.Max(0.0, snr));
+        if (SpecSignalBar != null)
+            SpecSignalBar.Value = Math.Clamp(rssi, SpecSignalBar.Minimum, SpecSignalBar.Maximum);
+    }
+
     private void RenderSpectrum(SpectrumMsg msg, bool advanceWaterfall = true,
         double shiftPx = 0, long? centerOverride = null, double? offsetOverride = null)
     {

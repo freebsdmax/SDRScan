@@ -390,6 +390,8 @@ public partial class MainWindow : Window
             ClientsText.Text = "сервер зупинено";
             ScanStateText.Text = "сервер зупинено";
             ProfileText.Text = "";
+            ServerSignalState.Text = "сервер зупинено";
+            ServerSignalText.Text = "Сигнал: —";
             return;
         }
 
@@ -400,6 +402,8 @@ public partial class MainWindow : Window
                 ClientsText.Text = "очікування…";
                 ScanStateText.Text = "очікування…";
                 ProfileText.Text = "";
+                ServerSignalState.Text = "очікування…";
+                ServerSignalText.Text = "Сигнал: —";
                 return;
             }
 
@@ -410,9 +414,19 @@ public partial class MainWindow : Window
             _lastEngineState = state;
             var freq = root.TryGetProperty("freq", out var f) ? f.GetInt64() : 0;
             var snr = root.TryGetProperty("snr", out var n) ? n.GetDouble() : 0;
+            var rssi = root.TryGetProperty("rssi", out var rr) ? rr.GetDouble() : -100.0;
+            var currentMode = root.TryGetProperty("mode", out var md) ? md.GetString()?.ToUpperInvariant() : "";
             ScanStateText.Text = freq > 0
                 ? $"Стан: {state}   {freq / 1e6:0.0000} MHz   SNR {snr:0.0} dB"
                 : $"Стан: {state}";
+            ServerSignalState.Text = freq > 0
+                ? $"{state} · {freq / 1e6:0.0000} MHz {currentMode}"
+                : state ?? "—";
+            ServerSignalText.Text = state is "idle" or "error"
+                ? "Сигнал: —"
+                : string.Format(
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    "Сигнал: {0:0.0} dBFS · SNR {1:0.0} дБ", rssi, Math.Max(0.0, snr));
 
             var clients = root.TryGetProperty("clients", out var c) && c.ValueKind == JsonValueKind.Array
                 ? c
