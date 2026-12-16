@@ -19,6 +19,7 @@ class SdrClient(private val listener: Listener) {
         fun onSignalEnd(rec: Recording)
         fun onSignalDiscard(id: String)
         fun onAudio(recId: String, pcm: ByteArray)
+        fun onSpectrum(spec: SpectrumMsg)
         fun onError(message: String)
         fun onClosed()
     }
@@ -91,6 +92,7 @@ class SdrClient(private val listener: Listener) {
                 "signal_discard" -> listener.onSignalDiscard(json.optString("rec_id"))
 
                 "audio" -> pendingRecId = json.optString("rec_id")
+                "spectrum" -> listener.onSpectrum(SpectrumMsg.fromJson(json))
 
                 "error", "warn" -> listener.onError(json.optString("message", "error"))
             }

@@ -18,7 +18,7 @@ data class ScanEntry(
 data class Profile(
     val name: String = "default",
     val entries: List<ScanEntry> = emptyList(),
-    val squelchDb: Double = 6.0,
+    val squelchDb: Double = 8.5,
     val minSignalMs: Int = 400,
     val hangMs: Int = 1200,
     val settleMs: Int = 60,
@@ -84,7 +84,7 @@ data class Profile(
             return Profile(
                 name = json.optString("name", "default"),
                 entries = entries,
-                squelchDb = json.optDouble("squelch_db", 6.0),
+                squelchDb = json.optDouble("squelch_db", 8.5),
                 minSignalMs = json.optInt("min_signal_ms", 400),
                 hangMs = json.optInt("hang_ms", 1200),
                 settleMs = json.optInt("settle_ms", 60),
@@ -127,6 +127,41 @@ data class DecoderStatus(
     }
 }
 
+data class SpectrumMsg(
+    val freq: Long = 0,
+    val tuned: Long = 0,
+    val offset: Double = 0.0,
+    val mode: String = "nfm",
+    val sr: Double = 240000.0,
+    val bins: Int = 0,
+    val lo: Double = -10.0,
+    val hi: Double = 30.0,
+    val squelchDb: Double? = null,
+    val data: ByteArray = ByteArray(0),
+) {
+    companion object {
+        fun fromJson(json: JSONObject): SpectrumMsg {
+            val raw = try {
+                android.util.Base64.decode(json.optString("data", ""), android.util.Base64.DEFAULT)
+            } catch (_: Exception) {
+                ByteArray(0)
+            }
+            return SpectrumMsg(
+                freq = json.optLong("freq", 0),
+                tuned = json.optLong("tuned", 0),
+                offset = json.optDouble("offset", 0.0),
+                mode = json.optString("mode", "nfm"),
+                sr = json.optDouble("sr", 240000.0),
+                bins = json.optInt("bins", raw.size),
+                lo = json.optDouble("lo", -10.0),
+                hi = json.optDouble("hi", 30.0),
+                squelchDb = if (json.has("squelch_db") && !json.isNull("squelch_db")) json.optDouble("squelch_db") else null,
+                data = raw,
+            )
+        }
+    }
+}
+
 data class Status(
     val state: String = "idle",
     val freq: Long = 0,
@@ -136,18 +171,49 @@ data class Status(
     val noiseFloor: Double = -80.0,
     val manualRecord: Boolean = false,
     val decoder: DecoderStatus? = null,
+    val gainDb: Double? = null,
+    val fft: Int? = null,
+    val bandwidthHz: Int? = null,
+    val bandwidthByMode: Map<String, Int> = emptyMap(),
+    val sampleRate: Int? = null,
+    val spectrumAvg: Int? = null,
+    val spectrumFlatten: Boolean? = null,
+    val squelchDb: Double? = null,
+    val noiseGate: Boolean? = null,
 ) {
     companion object {
-        fun fromJson(json: JSONObject) = Status(
-            state = json.optString("state", "idle"),
-            freq = json.optLong("freq", 0),
-            mode = json.optString("mode", "nfm"),
-            rssi = json.optDouble("rssi", -100.0),
-            snr = json.optDouble("snr", 0.0),
-            noiseFloor = json.optDouble("noise_floor", -80.0),
-            manualRecord = json.optBoolean("manual_record", false),
-            decoder = DecoderStatus.fromJson(json.optJSONObject("decoder")),
-        )
+        fun fromJson(json: JSONObject): Status {
+            val device = json.optJSONObject("device")
+            val gain = if (device != null && device.has("gain_db") && !device.isNull("gain_db"))
+                device.optDouble("gain_db") else null
+            val bws = mutableMapOf<String, Int>()
+            json.optJSONObject("bandwidth_by_mode")?.let { obj ->
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    bws[key] = obj.optInt(key, 0)
+                }
+            }
+            return Status(
+                state = json.optString("state", "idle"),
+                freq = json.optLong("freq", 0),
+                mode = json.optString("mode", "nfm"),
+                rssi = json.optDouble("rssi", -100.0),
+                snr = json.optDouble("snr", 0.0),
+                noiseFloor = json.optDouble("noise_floor", -80.0),
+                manualRecord = json.optBoolean("manual_record", false),
+                decoder = DecoderStatus.fromJson(json.optJSONObject("decoder")),
+                gainDb = gain,
+                fft = if (json.has("fft")) json.optInt("fft", 1024) else null,
+                bandwidthHz = if (json.has("bandwidth_hz")) json.optInt("bandwidth_hz", 12500) else null,
+                bandwidthByMode = bws,
+                sampleRate = if (json.has("sample_rate")) json.optInt("sample_rate", 240000) else null,
+                spectrumAvg = if (json.has("spectrum_avg")) json.optInt("spectrum_avg", 8) else null,
+                spectrumFlatten = if (json.has("spectrum_flatten")) json.optBoolean("spectrum_flatten", true) else null,
+                squelchDb = if (json.has("squelch_db") && !json.isNull("squelch_db")) json.optDouble("squelch_db") else null,
+                noiseGate = if (json.has("noise_gate")) json.optBoolean("noise_gate", true) else null,
+            )
+        }
     }
 }
 

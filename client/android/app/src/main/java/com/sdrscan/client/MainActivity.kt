@@ -3,6 +3,7 @@ package com.sdrscan.client
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
@@ -10,23 +11,30 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -38,6 +46,7 @@ import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -55,15 +64,27 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private val Accent = Color(0xFF39D98A)
 private val Danger = Color(0xFFFF5D5D)
@@ -220,18 +241,19 @@ fun App(initialHost: String, initialPort: Int) {
         Spacer(Modifier.height(8.dp))
 
         TabRow(selectedTabIndex = tab) {
-            listOf("Сканер", "Профіль", "Записи").forEachIndexed { index, title ->
+            listOf("Сканер", "Спектр", "Профіль", "Записи").forEachIndexed { index, title ->
                 Tab(
                     selected = tab == index,
                     onClick = { tab = index },
-                    text = { Text(title) },
+                    text = { Text(title, fontSize = 12.sp) },
                 )
             }
         }
 
         when (tab) {
             0 -> ScannerTab(status, signals)
-            1 -> ProfileTab(profile)
+            1 -> SpectrumTab(status, profile)
+            2 -> ProfileTab(profile, status)
             else -> RecordingsTab(signals, local)
         }
     }
@@ -246,8 +268,8 @@ fun ScannerTab(status: Status, signals: List<Recording>) {
     val context = LocalContext.current
     val live by SdrState.live.collectAsState()
     val manualRecord by SdrState.manualRecord.collectAsState()
-    var tune by remember { mutableStateOf("145.500") }
-    var mode by remember { mutableStateOf("nfm") }
+    var tune by remember { mutableStateOf("103.8856") }
+    var mode by remember { mutableStateOf("wfm") }
     var stepKhz by remember { mutableStateOf("5.0") }
     var modeMenu by remember { mutableStateOf(false) }
     val modes = listOf("nfm", "wfm", "am", "usb", "lsb", "p25", "dmr", "nxdn", "nxdn96")
@@ -292,12 +314,42 @@ fun ScannerTab(status: Status, signals: List<Recording>) {
         }
 
         Text(
-            "Сила сигналу: ${"%.1f".format(status.rssi)} dBFS    SNR ${"%.1f".format(status.snr)} дБ",
-            fontSize = 13.sp,
+            "Сила сигналу: ${"%.1f".format(status.rssi)} dBFS",
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
-            color = Color(0xFF39D98A),
+            color = Accent,
             modifier = Modifier.padding(top = 6.dp),
         )
+        MeterBar(
+            fraction = ((status.rssi + 120.0) / 120.0).toFloat(),
+            color = Accent,
+            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+        )
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            listOf("-120 dB", "-100", "-80", "-60", "-40", "-20", "0 dB").forEach {
+                Text(it, color = Muted, fontSize = 8.sp)
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "SNR: ${"%.1f".format(status.snr)} дБ",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color(0xFFE6EDF3),
+                modifier = Modifier.width(104.dp),
+            )
+            MeterBar(
+                fraction = (status.snr / 30.0).toFloat(),
+                color = Accent,
+                modifier = Modifier.weight(1f),
+            )
+        }
 
         if (status.mode in listOf("p25", "dmr", "nxdn", "nxdn96")) {
             val dec = status.decoder
@@ -531,11 +583,411 @@ data class UiEntry(
 }
 
 @Composable
-fun ProfileTab(profile: Profile) {
+fun MeterBar(fraction: Float, color: Color, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .height(8.dp)
+            .background(Color(0xFF1B2532), RoundedCornerShape(4.dp)),
+    ) {
+        Box(
+            Modifier
+                .fillMaxHeight()
+                .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                .background(color, RoundedCornerShape(4.dp)),
+        )
+    }
+}
+
+@Composable
+fun CycleButton(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    OutlinedButton(
+        onClick = onClick,
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+    ) {
+        Text("$label: $value", fontSize = 10.sp, maxLines = 1)
+    }
+}
+
+@Composable
+fun SliderRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    valueText: String,
+    onChange: (Float) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = Muted, fontSize = 11.sp, modifier = Modifier.width(64.dp))
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = range,
+            modifier = Modifier.weight(1f),
+        )
+        Text(valueText, color = Color(0xFFE6EDF3), fontSize = 10.sp, modifier = Modifier.width(48.dp))
+    }
+}
+
+private const val WF_WIDTH = 256
+private const val WF_HEIGHT = 180
+
+private val SPECTRUM_PALETTE: IntArray = IntArray(256) { v ->
+    val stops = arrayOf(
+        Pair(0, intArrayOf(6, 10, 26)),
+        Pair(55, intArrayOf(14, 44, 116)),
+        Pair(105, intArrayOf(0, 132, 205)),
+        Pair(150, intArrayOf(30, 200, 160)),
+        Pair(190, intArrayOf(240, 220, 60)),
+        Pair(225, intArrayOf(255, 112, 22)),
+        Pair(248, intArrayOf(255, 255, 255)),
+        Pair(255, intArrayOf(255, 255, 255)),
+    )
+    var i = 1
+    while (i < stops.size - 1 && stops[i].first < v) i++
+    val a = stops[i - 1]
+    val b = stops[i]
+    val span = (b.first - a.first).coerceAtLeast(1)
+    val t = ((v - a.first).toFloat() / span).coerceIn(0f, 1f)
+    val r = (a.second[0] + (b.second[0] - a.second[0]) * t).roundToInt().coerceIn(0, 255)
+    val g = (a.second[1] + (b.second[1] - a.second[1]) * t).roundToInt().coerceIn(0, 255)
+    val bl = (a.second[2] + (b.second[2] - a.second[2]) * t).roundToInt().coerceIn(0, 255)
+    (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
+}
+
+private class WaterfallBuffer {
+    private val pixels = IntArray(WF_WIDTH * WF_HEIGHT) { 0xFF0A0F17.toInt() }
+    private val lut = IntArray(256)
+
+    fun buildLut(contrast: Float, offset: Float) {
+        for (i in 0..255) {
+            val x = ((i / 255f - offset) * contrast).coerceIn(0f, 1f)
+            lut[i] = (x * 255f).roundToInt().coerceIn(0, 255)
+        }
+    }
+
+    fun push(spec: SpectrumMsg) {
+        val bins = spec.data
+        if (bins.isEmpty()) return
+        System.arraycopy(pixels, 0, pixels, WF_WIDTH, (WF_HEIGHT - 1) * WF_WIDTH)
+        for (x in 0 until WF_WIDTH) {
+            val pos = if (WF_WIDTH > 1) x.toDouble() / (WF_WIDTH - 1) * (bins.size - 1) else 0.0
+            val i0 = pos.toInt().coerceIn(0, bins.size - 1)
+            val i1 = (i0 + 1).coerceAtMost(bins.size - 1)
+            val f = pos - i0
+            val raw = (((bins[i0].toInt() and 0xFF) * (1 - f)) + ((bins[i1].toInt() and 0xFF) * f))
+                .roundToInt().coerceIn(0, 255)
+            pixels[x] = SPECTRUM_PALETTE[lut[raw]]
+        }
+    }
+
+    fun toImage(): ImageBitmap {
+        val bmp = Bitmap.createBitmap(WF_WIDTH, WF_HEIGHT, Bitmap.Config.ARGB_8888)
+        bmp.setPixels(pixels, 0, WF_WIDTH, 0, 0, WF_WIDTH, WF_HEIGHT)
+        return bmp.asImageBitmap()
+    }
+}
+
+@Composable
+fun SpectrumTab(status: Status, profile: Profile) {
+    val context = LocalContext.current
+    val spec by SdrState.spectrum.collectAsState()
+
+    var fft by remember { mutableStateOf(status.fft ?: 1024) }
+    var span by remember { mutableStateOf(status.sampleRate ?: 2400000) }
+    var avg by remember { mutableStateOf(status.spectrumAvg ?: 8) }
+    var flatten by remember { mutableStateOf(status.spectrumFlatten ?: true) }
+    var contrast by remember { mutableStateOf(2.342857f) }
+    var offset by remember { mutableStateOf(0.285714f) }
+    var zoom by remember { mutableStateOf(1f) }
+    var squelch by remember { mutableStateOf(status.squelchDb ?: profile.squelchDb) }
+    var gain by remember { mutableStateOf(status.gainDb) }
+    var dragSquelch by remember { mutableStateOf<Double?>(null) }
+    var canvasHeight by remember { mutableStateOf(1) }
+    val waterfall = remember { WaterfallBuffer() }
+    var wfBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(status.fft, status.sampleRate, status.spectrumAvg, status.spectrumFlatten) {
+        status.fft?.let { fft = it }
+        status.sampleRate?.let { span = it }
+        status.spectrumAvg?.let { avg = it }
+        status.spectrumFlatten?.let { flatten = it }
+    }
+    LaunchedEffect(profile.squelchDb, status.squelchDb) {
+        squelch = status.squelchDb ?: profile.squelchDb
+    }
+    LaunchedEffect(status.gainDb) { gain = status.gainDb }
+    LaunchedEffect(spec) {
+        val current = spec ?: return@LaunchedEffect
+        if (current.data.isEmpty()) return@LaunchedEffect
+        waterfall.buildLut(contrast, offset)
+        waterfall.push(current)
+        wfBitmap = waterfall.toImage()
+    }
+
+    fun sendSpectrumConfig() {
+        SdrService.send(context, SdrService.ACTION_SPECTRUM_CONFIG) {
+            putExtra(SdrService.EXTRA_FFT, fft)
+            putExtra(SdrService.EXTRA_AVG, avg)
+            putExtra(SdrService.EXTRA_FLATTEN, flatten)
+        }
+    }
+
+    val lo = spec?.lo ?: -10.0
+    val hi = spec?.hi ?: 30.0
+    val showSquelch = dragSquelch ?: squelch
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 6.dp),
+    ) {
+        Text(
+            "Спектр · ${(spec?.mode ?: status.mode).uppercase()} · " +
+                String.format(Locale.US, "%.4f MHz", (spec?.freq ?: status.freq) / 1e6),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color(0xFFE6EDF3),
+        )
+        Text(
+            "Сигнал: ${"%.1f".format(status.rssi)} dBFS · SNR ${"%.1f".format(status.snr)} дБ · " +
+                "Поріг SNR: ${"%.1f".format(showSquelch)} дБ",
+            fontSize = 11.sp,
+            color = Accent,
+            modifier = Modifier.padding(top = 2.dp),
+        )
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(170.dp)
+                .padding(top = 4.dp)
+                .onSizeChanged { canvasHeight = it.height.coerceAtLeast(1) }
+                .pointerInput(contrast, offset, lo, hi, canvasHeight, squelch) {
+                    fun fromY(y: Float): Double {
+                        val displayFrac = (1f - y / canvasHeight.toFloat()).coerceIn(0f, 1f)
+                        val rawFrac = (offset + displayFrac / contrast.coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+                        return Math.round((lo + rawFrac * (hi - lo)) * 2.0) / 2.0
+                    }
+                    detectDragGestures(
+                        onDragStart = { pos -> dragSquelch = fromY(pos.y) },
+                        onDrag = { change, _ ->
+                            change.consume()
+                            dragSquelch = fromY(change.position.y)
+                        },
+                        onDragEnd = {
+                            val next = (dragSquelch ?: squelch).coerceIn(0.0, 60.0)
+                            dragSquelch = null
+                            squelch = next
+                            val updated = profile.copy(squelchDb = next)
+                            SdrService.send(context, SdrService.ACTION_PROFILE) {
+                                putExtra(SdrService.EXTRA_PROFILE, updated.toJson().toString())
+                            }
+                        },
+                        onDragCancel = { dragSquelch = null },
+                    )
+                },
+        ) {
+            drawRect(Color(0xFF0E151D))
+            for (gx in 1..3) {
+                drawLine(
+                    Color(0xFF1E2A3A),
+                    Offset(size.width * gx / 4f, 0f),
+                    Offset(size.width * gx / 4f, size.height),
+                    1f,
+                )
+            }
+            val lut = IntArray(256) { i ->
+                (((i / 255f - offset) * contrast).coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+            }
+            val current = spec
+            if (current != null && current.data.isNotEmpty()) {
+                val path = Path()
+                val n = current.data.size
+                val widthPx = size.width.roundToInt().coerceAtLeast(1)
+                val w = size.width
+                val h = size.height
+                for (px in 0 until widthPx) {
+                    val pos = if (widthPx <= 1) 0.0 else px.toDouble() / (widthPx - 1) * (n - 1)
+                    val i0 = pos.toInt().coerceIn(0, n - 1)
+                    val i1 = (i0 + 1).coerceAtMost(n - 1)
+                    val f = pos - i0
+                    val raw = (((current.data[i0].toInt() and 0xFF) * (1 - f)) +
+                        ((current.data[i1].toInt() and 0xFF) * f)).roundToInt().coerceIn(0, 255)
+                    val y = (1f - lut[raw] / 255f) * h
+                    if (px == 0) path.moveTo(0f, y) else path.lineTo(px.toFloat(), y)
+                }
+                drawPath(path, Accent, style = Stroke(width = 2f, cap = StrokeCap.Round))
+                if (hi > lo) {
+                    val rawFrac = ((showSquelch - lo) / (hi - lo)).coerceIn(0.0, 1.0)
+                    val idx = (rawFrac * 255.0).roundToInt().coerceIn(0, 255)
+                    val displayed = lut[idx] / 255f
+                    val ty = (1f - displayed) * h
+                    drawLine(
+                        Color(0xFFFFD166),
+                        Offset(0f, ty),
+                        Offset(w, ty),
+                        strokeWidth = 2f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f)),
+                    )
+                }
+            }
+            drawRect(Color(0xFF2A3A4F), style = Stroke(width = 1f))
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(210.dp)
+                .padding(top = 4.dp),
+        ) {
+            drawRect(Color(0xFF0E151D))
+            wfBitmap?.let { bmp ->
+                drawImage(
+                    image = bmp,
+                    dstSize = IntSize(
+                        size.width.roundToInt().coerceAtLeast(1),
+                        size.height.roundToInt().coerceAtLeast(1),
+                    ),
+                    filterQuality = FilterQuality.Low,
+                )
+            }
+            drawRect(Color(0xFF2A3A4F), style = Stroke(width = 1f))
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val fftOptions = listOf(256, 512, 1024, 2048)
+            CycleButton("FFT", fft.toString(), Modifier.weight(1f)) {
+                fft = fftOptions[(fftOptions.indexOf(fft).coerceAtLeast(0) + 1) % fftOptions.size]
+                sendSpectrumConfig()
+            }
+            val spanOptions = listOf(240000, 480000, 960000, 1200000, 2400000, 3200000)
+            CycleButton(
+                "Огляд",
+                if (span % 1000000 == 0) "${span / 1000000}М" else "${span / 1000}к",
+                Modifier.weight(1f),
+            ) {
+                span = spanOptions[(spanOptions.indexOf(span).coerceAtLeast(0) + 1) % spanOptions.size]
+                SdrService.send(context, SdrService.ACTION_SAMPLE_RATE) {
+                    putExtra(SdrService.EXTRA_HZ, span)
+                }
+            }
+            val avgOptions = listOf(1, 2, 3, 4, 6, 8, 10, 12)
+            CycleButton("Усередн.", avg.toString(), Modifier.weight(1f)) {
+                avg = avgOptions[(avgOptions.indexOf(avg).coerceAtLeast(0) + 1) % avgOptions.size]
+                sendSpectrumConfig()
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(top = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Рівний шум", color = Muted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+            Switch(
+                checked = flatten,
+                onCheckedChange = {
+                    flatten = it
+                    sendSpectrumConfig()
+                },
+            )
+        }
+
+        SliderRow(
+            "Контраст", contrast, 0.5f..4f,
+            String.format(Locale.US, "%.2f", contrast),
+        ) { contrast = it }
+        SliderRow(
+            "Зсув", offset, -0.5f..0.9f,
+            String.format(Locale.US, "%+.2f", offset),
+        ) { offset = it }
+        SliderRow(
+            "Зум", zoom, 1f..8f,
+            String.format(Locale.US, "×%.2f", zoom),
+        ) { zoom = it }
+
+        Row(
+            Modifier.fillMaxWidth().padding(top = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            OutlinedButton(
+                onClick = {
+                    val bins = spec?.data
+                    if (bins != null && bins.isNotEmpty()) {
+                        val sorted = bins.map { it.toInt() and 0xFF }.sorted()
+                        val noise = sorted[(sorted.size * 0.35).toInt().coerceIn(0, sorted.size - 1)] / 255.0
+                        val peak = sorted[((sorted.size - 1) * 0.995).toInt().coerceIn(0, sorted.size - 1)] / 255.0
+                        if (peak - noise > 0.02) {
+                            contrast = ((0.92 - 0.04) / (peak - noise)).toFloat().coerceIn(0.5f, 4f)
+                            offset = (noise - 0.04 / contrast).toFloat().coerceIn(-0.5f, 0.9f)
+                        }
+                    }
+                },
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+            ) { Text("Авто", fontSize = 11.sp) }
+            OutlinedButton(
+                onClick = {
+                    contrast = 2.342857f
+                    offset = 0.285714f
+                    zoom = 1f
+                },
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+            ) { Text("Скинути", fontSize = 11.sp) }
+        }
+
+        val gainValue = gain
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "RF gain: " + if (gainValue == null) "авто" else String.format(Locale.US, "%.1f дБ", gainValue),
+                color = Muted,
+                fontSize = 11.sp,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(
+                onClick = {
+                    gain = null
+                    SdrService.send(context, SdrService.ACTION_GAIN) {
+                        putExtra(SdrService.EXTRA_DB, Double.NaN)
+                    }
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+            ) { Text("Авто", fontSize = 11.sp) }
+        }
+        Slider(
+            value = (gainValue ?: 0.0).toFloat(),
+            onValueChange = { gain = it.toDouble() },
+            onValueChangeFinished = {
+                SdrService.send(context, SdrService.ACTION_GAIN) {
+                    putExtra(SdrService.EXTRA_DB, gain ?: 0.0)
+                }
+            },
+            valueRange = 0f..50f,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+fun ProfileTab(profile: Profile, status: Status) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val entries = remember { mutableStateListOf<UiEntry>() }
-    var squelch by remember { mutableStateOf("6") }
+    var squelch by remember { mutableStateOf("8.5") }
     var minSignal by remember { mutableStateOf("400") }
     var hang by remember { mutableStateOf("1200") }
 
@@ -566,17 +1018,65 @@ fun ProfileTab(profile: Profile) {
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            ParamField("поріг, дБ", squelch, Modifier.weight(1f)) { squelch = it }
+            ParamField("поріг SNR, дБ", squelch, Modifier.weight(1f)) { squelch = it }
             ParamField("мін. сигнал", minSignal, Modifier.weight(1f)) { minSignal = it }
             ParamField("утримання", hang, Modifier.weight(1f)) { hang = it }
         }
+
+        val gainFromServer = status.gainDb
+        var gainAuto by remember { mutableStateOf(true) }
+        var gainValue by remember { mutableStateOf(0f) }
+        LaunchedEffect(gainFromServer) {
+            if (gainFromServer == null) {
+                gainAuto = true
+            } else {
+                gainAuto = false
+                gainValue = gainFromServer.toFloat()
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("RF gain", color = Muted, fontSize = 12.sp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (gainAuto) "авто" else String.format(Locale.US, "%.1f дБ", gainValue),
+                fontSize = 12.sp,
+                color = Accent,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(
+                onClick = {
+                    gainAuto = true
+                    SdrService.send(context, SdrService.ACTION_GAIN) {
+                        putExtra(SdrService.EXTRA_DB, Double.NaN)
+                    }
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+            ) { Text("Авто", fontSize = 11.sp) }
+        }
+        Slider(
+            value = gainValue,
+            onValueChange = {
+                gainValue = it
+                gainAuto = false
+            },
+            onValueChangeFinished = {
+                SdrService.send(context, SdrService.ACTION_GAIN) {
+                    putExtra(SdrService.EXTRA_DB, gainValue.toDouble())
+                }
+            },
+            valueRange = 0f..50f,
+            modifier = Modifier.fillMaxWidth(),
+        )
 
         Button(
             onClick = {
                 val built = Profile(
                     name = "default",
                     entries = entries.mapNotNull { it.toEntry() },
-                    squelchDb = squelch.replace(',', '.').toDoubleOrNull() ?: 6.0,
+                    squelchDb = squelch.replace(',', '.').toDoubleOrNull() ?: 8.5,
                     minSignalMs = minSignal.toIntOrNull() ?: 400,
                     hangMs = hang.toIntOrNull() ?: 1200,
                 )

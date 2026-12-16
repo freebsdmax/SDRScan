@@ -40,6 +40,11 @@ class SdrService : Service(), SdrClient.Listener {
         const val ACTION_CLEAR = "com.sdrscan.CLEAR"
         const val ACTION_REFRESH = "com.sdrscan.REFRESH"
         const val ACTION_SET_STORAGE = "com.sdrscan.SET_STORAGE"
+        const val ACTION_GAIN = "com.sdrscan.GAIN"
+        const val ACTION_SPECTRUM_CONFIG = "com.sdrscan.SPECTRUM_CONFIG"
+        const val ACTION_SAMPLE_RATE = "com.sdrscan.SAMPLE_RATE"
+        const val ACTION_BANDWIDTH = "com.sdrscan.BANDWIDTH"
+        const val ACTION_OFFSET = "com.sdrscan.OFFSET"
 
         const val EXTRA_URL = "url"
         const val EXTRA_FREQ = "freq"
@@ -47,6 +52,11 @@ class SdrService : Service(), SdrClient.Listener {
         const val EXTRA_PROFILE = "profile"
         const val EXTRA_ID = "id"
         const val EXTRA_RECORD_ON = "record_on"
+        const val EXTRA_DB = "db"
+        const val EXTRA_FFT = "fft"
+        const val EXTRA_AVG = "avg"
+        const val EXTRA_FLATTEN = "flatten"
+        const val EXTRA_HZ = "hz"
 
         const val DEFAULT_PORT = 47391
 
@@ -157,6 +167,30 @@ class SdrService : Service(), SdrClient.Listener {
                 store = buildStore()
                 SdrState.local.value = store.all()
             }
+            ACTION_GAIN -> {
+                val dbValue = intent.getDoubleExtra(EXTRA_DB, Double.NaN)
+                val payload = JSONObject().put("type", "gain")
+                if (dbValue.isNaN()) payload.put("db", "auto") else payload.put("db", dbValue)
+                client.send(payload)
+            }
+            ACTION_SPECTRUM_CONFIG -> {
+                val payload = JSONObject().put("type", "spectrum_config")
+                if (intent.hasExtra(EXTRA_FFT)) payload.put("fft", intent.getIntExtra(EXTRA_FFT, 1024))
+                if (intent.hasExtra(EXTRA_AVG)) payload.put("avg", intent.getIntExtra(EXTRA_AVG, 8))
+                if (intent.hasExtra(EXTRA_FLATTEN)) payload.put("flatten", intent.getBooleanExtra(EXTRA_FLATTEN, true))
+                client.send(payload)
+            }
+            ACTION_SAMPLE_RATE -> client.send(
+                JSONObject().put("type", "sample_rate").put("hz", intent.getIntExtra(EXTRA_HZ, 2400000))
+            )
+            ACTION_BANDWIDTH -> client.send(
+                JSONObject().put("type", "bandwidth")
+                    .put("hz", intent.getIntExtra(EXTRA_HZ, 12500))
+                    .put("mode", intent.getStringExtra(EXTRA_MODE) ?: "nfm")
+            )
+            ACTION_OFFSET -> client.send(
+                JSONObject().put("type", "offset").put("hz", intent.getLongExtra(EXTRA_HZ, 0L))
+            )
         }
         return START_STICKY
     }
@@ -271,6 +305,10 @@ class SdrService : Service(), SdrClient.Listener {
                 audioTrack = null
             }
         }
+    }
+
+    override fun onSpectrum(spec: SpectrumMsg) {
+        SdrState.spectrum.value = spec
     }
 
     override fun onError(message: String) {
