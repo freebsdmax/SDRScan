@@ -21,10 +21,11 @@ ws://<host>:<port>/ws
 {
   "type": "hello",
   "server": "sdrscan",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "device": {
     "id": "rtl0", "name": "RTL-SDR @ 127.0.0.1:1234", "driver": "rtltcp",
-    "min_freq": 24000000, "max_freq": 1766000000, "sample_rate": 240000
+    "min_freq": 24000000, "max_freq": 1766000000, "sample_rate": 240000,
+    "tuner": "R820T", "max_sample_rate": 2400000, "gain_db": 15.0
   },
   "profile": {
     "name": "demo",
@@ -54,6 +55,11 @@ ws://<host>:<port>/ws
 | `tune` | `freq` (Гц), `mode` | ручне налаштування, стан `listening` |
 | `profile` | `profile` (об'єкт) | замінити профіль і зберегти на диск |
 | `status` | — | попросити поточний стан |
+| `spectrum_config` | `fft` (128…4096, степінь 2) | розмір FFT для RF-панорами (водоспаду); діє до зміни |
+| `bandwidth` | `hz` (500…250000) | ширина каналу демодулятора (ФНЧ на IQ); без вибору клієнта діють типові значення: nfm 12500, am 9000, usb/lsb 3000, wfm 200000 |
+| `sample_rate` | `hz` (240000…`max_sample_rate`) | частота дискретизації донгла = ширина панорами водоспаду (напр. 2400000 → ±1.2 МГц); демодулятор при цьому працює на 240 кГц після поліфазної децимації |
+| `offset` | `hz` (в межах ±0.47·`sample_rate`) | зсув програмного VFO відносно апаратного центру (LO) — перестройка кліком по водоспаду без зсуву панорами; `tune` скидає зсув у 0 |
+| `gain` | `db` (0…50 або `"auto"`/`null`) | RF gain донгла (rtl_tcp `SET_GAIN_MODE`/`SET_GAIN`, крок 0.1 дБ); сервер оновлює `device.gain_db` у стані й зберігає значення в `config.json` (`rtl_gain`) |
 
 Приклад:
 
@@ -72,6 +78,7 @@ ws://<host>:<port>/ws
 | `profile` | `profile` | після застосування профілю |
 | `signal_start` | `recording` | сигнал пробив squelch, запис почався |
 | `audio` | `rec_id`, `seq`, `sr`, `rssi` | перед кожним бінарним кадром |
+| `spectrum` | `freq` (центр LO), `tuned` (частота VFO), `offset` (Гц від LO), `mode`, `sr` (смуга, Гц), `bins`, `lo`, `hi` (дБ), `data` (base64) | RF-панорама навколо апаратного центру донгла під час ручного прослуховування або запису сигналу (~14 кадрів/с; 0 → `lo`, 255 → `hi`). VFO може бути зміщений у межах смуги (`offset`), панорама при цьому не зсувається |
 | `signal_end` | `recording` | запис завершено, файл збережено |
 | `signal_discard` | `rec_id` | сигнал коротший за `min_signal_ms`, файл видалено |
 | `warn` | `message` | некритична проблема |
@@ -124,7 +131,7 @@ ws://<host>:<port>/ws
 ### `GET /api/health`
 
 ```json
-{"ok": true, "version": "0.1.0", "uptime_s": 120, "backend": "rtltcp",
+{"ok": true, "version": "0.2.0", "uptime_s": 120, "backend": "rtltcp",
  "device": {...}, "clients": 2, "recordings": 42, "engine": "scanning"}
 ```
 

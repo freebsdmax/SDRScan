@@ -21,6 +21,12 @@
             <sys:String>usb</sys:String>
             <sys:String>lsb</sys:String>
         </x:Array>
+        <x:Array x:Key="FftSizes" Type="{x:Type sys:String}">
+            <sys:String>256</sys:String>
+            <sys:String>512</sys:String>
+            <sys:String>1024</sys:String>
+            <sys:String>2048</sys:String>
+        </x:Array>
 
         <!-- ============================ theme ============================ -->
         <Style TargetType="TextBox">
@@ -243,6 +249,33 @@
             <Setter Property="Foreground" Value="{StaticResource Muted}"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
         </Style>
+
+        <Style TargetType="TabItem">
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border x:Name="Bd" Background="Transparent" BorderBrush="{StaticResource Line}"
+                                BorderThickness="0,0,0,2" Padding="14,8" Margin="0,0,4,0" Cursor="Hand">
+                            <ContentPresenter ContentSource="Header" RecognizesAccessKey="True"
+                                              TextElement.Foreground="{TemplateBinding Foreground}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                <Setter Property="Foreground" Value="{StaticResource Text}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{StaticResource Text}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <DockPanel>
@@ -278,7 +311,10 @@
             <TextBlock x:Name="StatusText" Text="Готово" Foreground="{StaticResource Muted}"/>
         </Border>
 
-        <!-- ============================ page ============================ -->
+        <!-- ============================ tabs ============================ -->
+        <TabControl x:Name="MainTabs" Margin="6" Background="{StaticResource Bg}"
+                    BorderBrush="{StaticResource Line}">
+            <TabItem Header="  Сканер  ">
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                       Padding="14">
             <StackPanel>
@@ -336,18 +372,23 @@
 
                         <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
                             <TextBlock Text="Ручна частота" Style="{StaticResource Label}"/>
-                            <TextBox x:Name="TuneFreq" Width="110" Margin="10,0,0,0" Text="145.500"/>
+                            <TextBox x:Name="TuneFreq" Width="110" Margin="10,0,0,0" Text="145.500"
+                                     PreviewKeyDown="TuneFreq_PreviewKeyDown"
+                                     ToolTip="Введіть частоту і натисніть Enter; стрілки ↑/↓ — крок підстройки"/>
                             <TextBlock Text="MHz" Style="{StaticResource Label}" Margin="6,0,0,0"/>
+                            <Button x:Name="TuneUpBtn" Content="▲" Click="TuneUp_Click"
+                                    Width="30" Margin="10,0,0,0" Padding="0" ToolTip="На крок вгору (↑)"/>
+                            <Button x:Name="TuneDownBtn" Content="▼" Click="TuneDown_Click"
+                                    Width="30" Margin="3,0,0,0" Padding="0" ToolTip="На крок вниз (↓)"/>
+                            <TextBlock Text="Крок" Style="{StaticResource Label}" Margin="10,0,0,0"/>
+                            <TextBox x:Name="StepBox" Width="56" Margin="5,0,0,0" Text="5.0"
+                                     TextChanged="StepBox_TextChanged"
+                                     ToolTip="Крок підстройки, кГц (спільний для обох вкладок)"/>
+                            <TextBlock Text="кГц" Style="{StaticResource Label}" Margin="5,0,0,0"/>
                             <TextBlock Text="Режим" Style="{StaticResource Label}" Margin="12,0,0,0"/>
                             <ComboBox x:Name="TuneMode" Width="90" Margin="6,0,0,0"
-                                      ItemsSource="{StaticResource Modes}" SelectedIndex="0"/>
-                            <Button x:Name="TuneDownBtn" Content="◀" Click="TuneDown_Click"
-                                    Width="34" Margin="12,0,0,0" ToolTip="На крок вниз"/>
-                            <TextBox x:Name="StepBox" Width="62" Margin="6,0,0,0" Text="5.0"
-                                     ToolTip="Крок перестроювання, кГц"/>
-                            <TextBlock Text="кГц" Style="{StaticResource Label}" Margin="6,0,0,0"/>
-                            <Button x:Name="TuneUpBtn" Content="▶" Click="TuneUp_Click"
-                                    Width="34" Margin="6,0,0,0" ToolTip="На крок вгору"/>
+                                      ItemsSource="{StaticResource Modes}" SelectedIndex="0"
+                                      SelectionChanged="TuneMode_Changed"/>
                             <Button Content="Налаштувати" Click="Tune_Click" Margin="10,0,0,0"/>
                             <Button x:Name="RecordBtn" Content="●  Запис" Click="Record_Click"
                                     Margin="8,0,0,0" Background="#2A1414"
@@ -607,5 +648,356 @@
 
             </StackPanel>
         </ScrollViewer>
+            </TabItem>
+
+            <!-- ============================ spectrum + waterfall ============================ -->
+            <TabItem Header="  Спектр  ">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition x:Name="SpectrumRow" Height="220" MinHeight="70"/>
+                        <RowDefinition Height="6"/>
+                        <RowDefinition x:Name="WaterfallRow" Height="*" MinHeight="90"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Margin="2,2,2,8" VerticalAlignment="Center">
+                        <TextBlock Text="Частота" Style="{StaticResource Label}"/>
+                        <TextBox x:Name="SpecFreqBox" Width="100" Margin="8,0,0,0" Text="145.500"
+                                 PreviewKeyDown="SpecFreq_PreviewKeyDown"
+                                 ToolTip="Центральна частота панорами, MHz (Enter — застосувати, ↑/↓ — крок підстройки)"/>
+                        <TextBlock Text="MHz" Style="{StaticResource Label}" Margin="6,0,0,0"/>
+                        <Button x:Name="SpecTuneUpBtn" Content="▲" Click="SpecTuneUp_Click"
+                                Width="30" Margin="10,0,0,0" Padding="0" ToolTip="На крок вгору (↑)"/>
+                        <Button x:Name="SpecTuneDownBtn" Content="▼" Click="SpecTuneDown_Click"
+                                Width="30" Margin="3,0,0,0" Padding="0" ToolTip="На крок вниз (↓)"/>
+                        <TextBlock Text="Крок" Style="{StaticResource Label}" Margin="10,0,0,0"/>
+                        <TextBox x:Name="SpecStepBox" Width="52" Margin="5,0,0,0" Text="5.0"
+                                 TextChanged="StepBox_TextChanged"
+                                 ToolTip="Крок підстройки, кГц (спільний зі вкладкою «Сканер»)"/>
+                        <TextBlock Text="кГц" Style="{StaticResource Label}" Margin="5,0,0,0"/>
+                        <TextBlock Text="Режим" Style="{StaticResource Label}" Margin="14,0,0,0"/>
+                        <ComboBox x:Name="SpecModeBox" Width="90" Margin="6,0,0,0"
+                                  ItemsSource="{StaticResource Modes}" SelectedIndex="0"
+                                  SelectionChanged="SpecMode_Changed"/>
+                        <TextBlock Text="Смуга" Style="{StaticResource Label}" Margin="14,0,0,0"/>
+                        <ComboBox x:Name="SpecBwBox" Width="82" Margin="6,0,0,0"
+                                  SelectionChanged="SpecBw_Changed"
+                                  ToolTip="Ширина каналу демодулятора, кГц. Можна також тягнути помаранчеві лінії на графіку."/>
+                        <TextBlock Text="кГц" Style="{StaticResource Label}" Margin="5,0,0,0"/>
+                        <Button Content="Налаштувати" Click="SpecTune_Click" Margin="10,0,0,0"/>
+                        <Button x:Name="SpecLiveBtn" Content="🔇  Live" Click="Live_Click" Margin="8,0,0,0"
+                                ToolTip="Увімкнути / вимкнути прослуховування звуку"/>
+                        <TextBlock Text="FFT" Style="{StaticResource Label}" Margin="14,0,0,0"/>
+                        <ComboBox x:Name="SpecFftBox" Width="74" Margin="6,0,0,0"
+                                  ItemsSource="{StaticResource FftSizes}" SelectedIndex="2"
+                                  SelectionChanged="SpecFft_Changed"
+                                  ToolTip="Розмір FFT для спектра/водоспаду"/>
+                        <TextBlock Text="Огляд" Style="{StaticResource Label}" Margin="14,0,0,0"/>
+                        <ComboBox x:Name="SpecSpanBox" Width="124" Margin="6,0,0,0"
+                                  SelectionChanged="SpecSpan_Changed"
+                                  ToolTip="Ширина панорами водоспаду (частота дискретизації донгла)"/>
+                    </StackPanel>
+
+                    <Border Grid.Row="1" Grid.Column="0" Background="#0E151D" CornerRadius="10" ClipToBounds="True">
+                        <Grid>
+                            <Image x:Name="SpectrumImage" Stretch="Fill" Cursor="Cross"
+                                   MouseLeftButtonDown="SpectrumPointerDown"
+                                   MouseLeftButtonUp="SpectrumPointerUp"
+                                   MouseMove="SpectrumPointerMove" MouseLeave="Spectrum_MouseLeave"
+                                   LostMouseCapture="SpectrumPointerLost"
+                                   SizeChanged="SpectrumImage_SizeChanged"
+                                   RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+                            <Canvas IsHitTestVisible="False">
+                                <Line x:Name="SpecVfoLine" Stroke="#F2F6FA" StrokeThickness="1.2"
+                                      Visibility="Collapsed"/>
+                                <Line x:Name="SpecBwLeft" Stroke="#FFB020" StrokeThickness="1.5"
+                                      StrokeDashArray="4 3" Visibility="Collapsed"/>
+                                <Line x:Name="SpecBwRight" Stroke="#FFB020" StrokeThickness="1.5"
+                                      StrokeDashArray="4 3" Visibility="Collapsed"/>
+                            </Canvas>
+                            <TextBlock Text="0 дБ" Foreground="#B8C7D6" FontSize="10" Margin="8,4,0,0"
+                                       HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False"/>
+                            <TextBlock x:Name="SpecDbLow" Text="−120…0 дБ" Foreground="#B8C7D6" FontSize="10"
+                                       Margin="8,0,0,24" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                                       IsHitTestVisible="False"/>
+                            <TextBlock x:Name="SpecCenterText" Text="" Foreground="#B8C7D6" FontSize="10"
+                                       Margin="0,0,0,24" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                                       IsHitTestVisible="False"/>
+                            <TextBlock x:Name="SpecFreqLabel" Text="" Foreground="#B8C7D6" FontSize="10"
+                                       Margin="0,4,8,0" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                       IsHitTestVisible="False"/>
+                            <Canvas x:Name="SpecScaleCanvas" Height="22" VerticalAlignment="Bottom"
+                                    Background="#CC0B1016" IsHitTestVisible="False"/>
+                        </Grid>
+                    </Border>
+
+                    <GridSplitter Grid.Row="2" Grid.Column="0" Height="6" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                                  Background="Transparent" Cursor="SizeNS" ResizeDirection="Rows"
+                                  ResizeBehavior="PreviousAndNext" ShowsPreview="False"
+                                  DragCompleted="SpecSplitter_DragCompleted">
+                        <GridSplitter.Template>
+                            <ControlTemplate TargetType="GridSplitter">
+                                <Border Background="Transparent">
+                                    <Border Height="2" Margin="0,2,0,2" Background="{StaticResource Line}"
+                                            CornerRadius="1" VerticalAlignment="Center"/>
+                                </Border>
+                            </ControlTemplate>
+                        </GridSplitter.Template>
+                    </GridSplitter>
+
+                    <Border Grid.Row="3" Grid.Column="0" Background="#0E151D" CornerRadius="10" ClipToBounds="True">
+                        <Grid>
+                            <Image x:Name="WaterfallImage" Stretch="Fill" Cursor="Cross"
+                                   MouseLeftButtonDown="SpectrumPointerDown"
+                                   MouseLeftButtonUp="SpectrumPointerUp"
+                                   MouseMove="SpectrumPointerMove" MouseLeave="Spectrum_MouseLeave"
+                                   LostMouseCapture="SpectrumPointerLost"
+                                   SizeChanged="SpectrumImage_SizeChanged"
+                                   RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+                            <Canvas IsHitTestVisible="False">
+                                <Line x:Name="WfVfoLine" Stroke="#F2F6FA" StrokeThickness="1.2"
+                                      Visibility="Collapsed"/>
+                                <Line x:Name="WfBwLeft" Stroke="#FFB020" StrokeThickness="1.5"
+                                      StrokeDashArray="4 3" Visibility="Collapsed"/>
+                                <Line x:Name="WfBwRight" Stroke="#FFB020" StrokeThickness="1.5"
+                                      StrokeDashArray="4 3" Visibility="Collapsed"/>
+                            </Canvas>
+                            <TextBlock x:Name="SpecSpanText" Text="" Foreground="#B8C7D6" FontSize="10"
+                                       Margin="8,4,0,0" HorizontalAlignment="Left" VerticalAlignment="Top"
+                                       IsHitTestVisible="False"/>
+                            <TextBlock x:Name="SpecHover" Text="" Foreground="#39D98A" FontSize="11"
+                                       FontWeight="SemiBold" Margin="0,4,10,0"
+                                       HorizontalAlignment="Right" VerticalAlignment="Top"
+                                       IsHitTestVisible="False"/>
+                        </Grid>
+                    </Border>
+
+                    <StackPanel Grid.Row="4" Grid.Column="0" Margin="4,6,4,2">
+                        <TextBlock x:Name="SpecInfo" Foreground="{StaticResource Text}" FontSize="11"
+                                   Text="очікування даних…"/>
+                        <TextBlock Margin="0,3,0,0" Foreground="{StaticResource Muted}" FontSize="10"
+                                   TextWrapping="Wrap"
+                                   Text="Клік по спектру/водоспаду — налаштування на цю частоту (біла лінія та смуга каналу), панорама не зсувається. Затисніть мишку на спектрі/водоспаді й потягніть — частота під курсором рухається разом із курсором і залишається там, де відпустили (панорама зсувається на нову смугу). Помаранчеві лінії смуги тягнуться мишкою, роздільник між спектром і водоспадом — перетягується. Enter у полі «Частота» застосовує значення; ↑/↓ або кнопки ▲/▼ — крок підстройки (спільний зі вкладкою «Сканер»)."/>
+                    </StackPanel>
+
+                    <Border Grid.Row="0" Grid.RowSpan="5" Grid.Column="1" Width="112" Margin="10,0,0,0"
+                            Style="{StaticResource CardBorder}" VerticalAlignment="Stretch">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource Section}" Text="ВИГЛЯД" HorizontalAlignment="Center"/>
+
+                                <StackPanel Orientation="Vertical" HorizontalAlignment="Center" Margin="0,6,0,0">
+                                    <TextBlock x:Name="ZoomValue" Text="×1.0" Foreground="{StaticResource Accent}"
+                                               FontSize="10" HorizontalAlignment="Center"/>
+                                    <Slider x:Name="ZoomSlider" Orientation="Vertical" Width="24" Height="80"
+                                            Minimum="1" Maximum="8" Value="1"
+                                            SmallChange="0.25" LargeChange="1" Margin="0,2,0,0"
+                                            HorizontalAlignment="Center"
+                                            ValueChanged="DisplaySlider_Changed"
+                                            PreviewMouseLeftButtonUp="DisplaySlider_MouseUp"
+                                            ToolTip="Зум панорами навколо центру (1×…8×)"/>
+                                    <TextBlock Text="Зум" Foreground="{StaticResource Muted}" FontSize="10"
+                                               HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                                </StackPanel>
+
+                                <StackPanel Orientation="Vertical" HorizontalAlignment="Center" Margin="0,5,0,0">
+                                    <TextBlock x:Name="ContrastValue" Text="1.00" Foreground="{StaticResource Accent}"
+                                               FontSize="10" HorizontalAlignment="Center"/>
+                                    <Slider x:Name="ContrastSlider" Orientation="Vertical" Width="24" Height="80"
+                                            Minimum="0.5" Maximum="4" Value="1"
+                                            SmallChange="0.1" LargeChange="0.5" Margin="0,2,0,0"
+                                            HorizontalAlignment="Center"
+                                            ValueChanged="DisplaySlider_Changed"
+                                            PreviewMouseLeftButtonUp="DisplaySlider_MouseUp"
+                                            ToolTip="Контраст кольорів водоспаду та кривої спектра"/>
+                                    <TextBlock Text="Контраст" Foreground="{StaticResource Muted}" FontSize="10"
+                                               HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                                </StackPanel>
+
+                                <StackPanel Orientation="Vertical" HorizontalAlignment="Center" Margin="0,5,0,0">
+                                    <TextBlock x:Name="OffsetValue" Text="0.00" Foreground="{StaticResource Accent}"
+                                               FontSize="10" HorizontalAlignment="Center"/>
+                                    <Slider x:Name="OffsetSlider" Orientation="Vertical" Width="24" Height="80"
+                                            Minimum="-0.5" Maximum="0.9" Value="0"
+                                            SmallChange="0.05" LargeChange="0.2" Margin="0,2,0,0"
+                                            HorizontalAlignment="Center"
+                                            ValueChanged="DisplaySlider_Changed"
+                                            PreviewMouseLeftButtonUp="DisplaySlider_MouseUp"
+                                            ToolTip="Зміщення (offset) рівня кольорів: більше — темніше, менше — яскравіше"/>
+                                    <TextBlock Text="Зсув" Foreground="{StaticResource Muted}" FontSize="10"
+                                               HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                                </StackPanel>
+
+                                <StackPanel Orientation="Vertical" HorizontalAlignment="Center" Margin="0,5,0,0">
+                                    <TextBlock x:Name="RfGainValue" Text="авто" Foreground="{StaticResource Accent}"
+                                               FontSize="10" HorizontalAlignment="Center"/>
+                                    <Slider x:Name="RfGainSlider" Orientation="Vertical" Width="24" Height="80"
+                                            Minimum="0" Maximum="50" Value="0"
+                                            SmallChange="0.5" LargeChange="5" Margin="0,2,0,0"
+                                            HorizontalAlignment="Center"
+                                            ValueChanged="RfGainSlider_Changed"
+                                            PreviewMouseLeftButtonUp="RfGainSlider_MouseUp"
+                                            ToolTip="RF gain (підсилення донгла), дБ: 0…50. Більше — сильніший сигнал, менше — менше шуму"/>
+                                    <TextBlock Text="RF gain" Foreground="{StaticResource Muted}" FontSize="10"
+                                               HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                                </StackPanel>
+
+                                <Button Content="Скинути" Click="DisplayReset_Click" Margin="0,8,0,0"
+                                        FontSize="10" Padding="4,4"
+                                        ToolTip="Скинути зум, контраст і зсув до типових значень"/>
+                                <TextBlock Margin="0,6,0,0" Foreground="{StaticResource Muted}" FontSize="10"
+                                           TextWrapping="Wrap" TextAlignment="Center"
+                                           Text="Зум, контраст, зсув — вигляд. RF gain — донгл."/>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Border>
+                </Grid>
+            </TabItem>
+
+            <!-- ============================ recording analysis ============================ -->
+            <TabItem Header="  Аналіз записів  ">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="120"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Margin="2,2,2,6" VerticalAlignment="Center">
+                        <Button Content="📂  Відкрити WAV…" Click="AnalysisOpen_Click"/>
+                        <TextBlock Text="або локальний запис" Style="{StaticResource Label}" Margin="14,0,6,0"/>
+                        <ComboBox x:Name="AnalysisCombo" Width="420" SelectionChanged="AnalysisCombo_Changed"/>
+                    </StackPanel>
+
+                    <TextBlock x:Name="AnalysisInfo" Grid.Row="1" Margin="2,0,2,6"
+                               Foreground="{StaticResource Muted}" FontSize="11"
+                               Text="Виберіть WAV-файл запису, щоб побачити осцилограму й спектрограму"/>
+
+                    <Border Grid.Row="2" Background="#0E151D" CornerRadius="10" ClipToBounds="True">
+                        <Grid x:Name="AnalysisWaveHost" SizeChanged="AnalysisHost_SizeChanged">
+                            <Image x:Name="WaveImage" Stretch="Fill" Cursor="Hand"
+                                   MouseLeftButtonDown="Analysis_MouseDown"
+                                   RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+                            <Canvas x:Name="WaveOverlay" IsHitTestVisible="False">
+                                <Line x:Name="WaveCursor" Stroke="#39D98A" StrokeThickness="1.5"
+                                      Visibility="Collapsed"/>
+                            </Canvas>
+                            <TextBlock Text="осцилограма" Foreground="#5B6B7C" FontSize="10" Margin="8,4,0,0"
+                                       HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False"/>
+                        </Grid>
+                    </Border>
+
+                    <Border Grid.Row="3" Background="#0E151D" CornerRadius="10" Margin="0,8,0,0" ClipToBounds="True">
+                        <Grid x:Name="AnalysisSpectrogramHost" SizeChanged="AnalysisHost_SizeChanged">
+                            <Image x:Name="SpecImage" Stretch="Fill" Cursor="Hand"
+                                   MouseLeftButtonDown="Analysis_MouseDown"
+                                   RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+                            <Canvas x:Name="SpecOverlay" IsHitTestVisible="False">
+                                <Line x:Name="SpecCursor" Stroke="#39D98A" StrokeThickness="1.5"
+                                      Visibility="Collapsed"/>
+                            </Canvas>
+                            <TextBlock Text="спектрограма" Foreground="#5B6B7C" FontSize="10" Margin="8,4,0,0"
+                                       HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False"/>
+                            <TextBlock x:Name="AnalysisPeak" Text="" Foreground="#B8C7D6" FontSize="10"
+                                       Margin="0,4,8,0" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                       IsHitTestVisible="False"/>
+                        </Grid>
+                    </Border>
+
+                    <StackPanel Grid.Row="4" Grid.Column="0" Orientation="Horizontal" Margin="2,8,2,2" VerticalAlignment="Center">
+                        <Button x:Name="AnalysisPlayBtn" Content="▶  Відтворити" Click="AnalysisPlay_Click"/>
+                        <Button Content="■  Стоп" Click="AnalysisStop_Click" Margin="8,0,0,0"/>
+                        <TextBlock x:Name="AnalysisTime" Style="{StaticResource Label}" Margin="14,0,0,0"
+                                   Text="0:00.0 / 0:00.0"/>
+                        <TextBlock Text="FFT" Style="{StaticResource Label}" Margin="14,0,6,0"/>
+                        <ComboBox x:Name="AnalysisFftBox" Width="86" SelectedIndex="2"
+                                  SelectionChanged="AnalysisFft_Changed" ItemsSource="{StaticResource FftSizes}"/>
+                    </StackPanel>
+
+                    <Border Grid.Row="0" Grid.RowSpan="5" Grid.Column="1" Width="112" Margin="10,0,0,0"
+                            Style="{StaticResource CardBorder}" VerticalAlignment="Stretch">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel>
+                                <TextBlock Style="{StaticResource Section}" Text="ВИГЛЯД" HorizontalAlignment="Center"/>
+
+                                <StackPanel Orientation="Vertical" HorizontalAlignment="Center" Margin="0,6,0,0">
+                                    <TextBlock x:Name="AnalysisZoomValue" Text="×1.0" Foreground="{StaticResource Accent}"
+                                               FontSize="10" HorizontalAlignment="Center"/>
+                                    <Slider x:Name="AnalysisZoomSlider" Orientation="Vertical" Width="24" Height="80"
+                                            Minimum="1" Maximum="8" Value="1"
+                                            SmallChange="0.25" LargeChange="1" Margin="0,2,0,0"
+                                            HorizontalAlignment="Center"
+                                            ValueChanged="AnalysisSlider_Changed"
+                                            PreviewMouseLeftButtonUp="AnalysisSlider_MouseUp"
+                                            ToolTip="Зум по часу: звужує видимий фрагмент запису (1×…8×)"/>
+                                    <TextBlock Text="Зум" Foreground="{StaticResource Muted}" FontSize="10"
+                                               HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                                </StackPanel>
+
+                                <StackPanel Orientation="Vertical" HorizontalAlignment="Center" Margin="0,5,0,0">
+                                    <TextBlock x:Name="AnalysisContrastValue" Text="1.00" Foreground="{StaticResource Accent}"
+                                               FontSize="10" HorizontalAlignment="Center"/>
+                                    <Slider x:Name="AnalysisContrastSlider" Orientation="Vertical" Width="24" Height="80"
+                                            Minimum="0.5" Maximum="4" Value="1"
+                                            SmallChange="0.1" LargeChange="0.5" Margin="0,2,0,0"
+                                            HorizontalAlignment="Center"
+                                            ValueChanged="AnalysisSlider_Changed"
+                                            PreviewMouseLeftButtonUp="AnalysisSlider_MouseUp"
+                                            ToolTip="Контраст кольорів спектрограми"/>
+                                    <TextBlock Text="Контраст" Foreground="{StaticResource Muted}" FontSize="10"
+                                               HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                                </StackPanel>
+
+                                <StackPanel Orientation="Vertical" HorizontalAlignment="Center" Margin="0,5,0,0">
+                                    <TextBlock x:Name="AnalysisOffsetValue" Text="0.00" Foreground="{StaticResource Accent}"
+                                               FontSize="10" HorizontalAlignment="Center"/>
+                                    <Slider x:Name="AnalysisOffsetSlider" Orientation="Vertical" Width="24" Height="80"
+                                            Minimum="-0.5" Maximum="0.9" Value="0"
+                                            SmallChange="0.05" LargeChange="0.2" Margin="0,2,0,0"
+                                            HorizontalAlignment="Center"
+                                            ValueChanged="AnalysisSlider_Changed"
+                                            PreviewMouseLeftButtonUp="AnalysisSlider_MouseUp"
+                                            ToolTip="Зміщення (offset) рівня кольорів спектрограми"/>
+                                    <TextBlock Text="Зсув" Foreground="{StaticResource Muted}" FontSize="10"
+                                               HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                                </StackPanel>
+
+                                <StackPanel Orientation="Vertical" HorizontalAlignment="Center" Margin="0,5,0,0">
+                                    <TextBlock x:Name="AnalysisVolumeValue" Text="100%" Foreground="{StaticResource Accent}"
+                                               FontSize="10" HorizontalAlignment="Center"/>
+                                    <Slider x:Name="AnalysisVolumeSlider" Orientation="Vertical" Width="24" Height="80"
+                                            Minimum="0" Maximum="1" Value="1"
+                                            SmallChange="0.05" LargeChange="0.2" Margin="0,2,0,0"
+                                            HorizontalAlignment="Center"
+                                            ValueChanged="AnalysisSlider_Changed"
+                                            PreviewMouseLeftButtonUp="AnalysisSlider_MouseUp"
+                                            ToolTip="Гучність відтворення запису (0…100%)"/>
+                                    <TextBlock Text="Гучність" Foreground="{StaticResource Muted}" FontSize="10"
+                                               HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                                </StackPanel>
+
+                                <Button Content="Скинути" Click="AnalysisReset_Click" Margin="0,8,0,0"
+                                        FontSize="10" Padding="4,4"
+                                        ToolTip="Скинути зум, контраст, зсув і гучність до типових значень"/>
+                                <TextBlock Margin="0,6,0,0" Foreground="{StaticResource Muted}" FontSize="10"
+                                           TextWrapping="Wrap" TextAlignment="Center"
+                                           Text="Зум — час; контраст і зсув — спектрограма; гучність — звук."/>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Border>
+                </Grid>
+            </TabItem>
+        </TabControl>
     </DockPanel>
 </Window>

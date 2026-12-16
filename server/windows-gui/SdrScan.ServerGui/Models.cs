@@ -23,6 +23,8 @@ public sealed class GuiSettings
     public bool Mock { get; set; }
     public bool AutoStart { get; set; }
     public bool AutoRtl { get; set; }
+    /// <summary>"tray" / "exit" / null (ask on every close).</summary>
+    public string? CloseAction { get; set; }
 }
 
 public sealed class ClientInfo

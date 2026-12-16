@@ -77,6 +77,10 @@ class SdrInfo(CompatModel):
     max_freq: int
     sample_rate: int
     connected: bool = True
+    tuner: str = ""
+    max_sample_rate: int = 2_400_000
+    # current RF gain in dB; None means the dongle's automatic gain control
+    gain_db: float | None = None
 
 
 class RecordingInfo(CompatModel):

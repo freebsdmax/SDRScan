@@ -27,7 +27,7 @@ from gi.repository import Gio, GLib, Gst, Gtk  # noqa: E402
 import websockets  # noqa: E402
 
 APP_ID = "org.sdrscan.Client"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 UPDATE_REPO = "freebsdmax/SDRScan"
 UPDATE_ASSET = "sdrscan-client-linux.tar.gz"
 

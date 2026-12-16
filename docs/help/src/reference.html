@@ -42,6 +42,14 @@
       <td>Ручна частота; стан <code>listening</code>.</td></tr>
   <tr><td><code>record</code></td><td><code>on</code> (true/false)</td>
       <td>Ручний запис поточної частоти (спершу <code>tune</code>).</td></tr>
+  <tr><td><code>spectrum_config</code></td><td><code>fft</code> (128…4096)</td>
+      <td>Розмір FFT панорами (водоспаду), степінь двійки.</td></tr>
+  <tr><td><code>bandwidth</code></td><td><code>hz</code> (500…250000)</td>
+      <td>Ширина каналу демодулятора (ФНЧ на IQ).</td></tr>
+  <tr><td><code>sample_rate</code></td><td><code>hz</code> (240000…<code>max_sample_rate</code>)</td>
+      <td>Частота дискретизації донгла = ширина панорами; <code>device</code> у <code>hello</code>/<code>state</code> містить <code>tuner</code> і <code>max_sample_rate</code>.</td></tr>
+  <tr><td><code>offset</code></td><td><code>hz</code></td>
+      <td>Зсув програмного VFO відносно апаратного центру (LO); <code>tune</code> скидає зсув. Повідомлення <code>spectrum</code> містить <code>freq</code> (LO), <code>tuned</code> (VFO) та <code>offset</code>.</td></tr>
   <tr><td><code>profile</code></td><td><code>profile</code> (об'єкт)</td>
       <td>Замінити профіль, зберегти на диск, розіслати всім.</td></tr>
   <tr><td><code>status</code></td><td>—</td><td>Попросити поточний стан (<code>state</code>).</td></tr>

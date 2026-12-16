@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     private bool _loadingSettings;
     private UpdateInfo? _updateInfo;
     private bool _checkingUpdate;
+    private string? _closeAction;
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunValue = "SdrScanServer";
     private readonly DispatcherTimer _stateTimer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -38,6 +39,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         _autoStart = autoStart;
+        InitTray();
 
         LoadSettings();
         UpdateMode();
@@ -189,6 +191,7 @@ public partial class MainWindow : Window
                     MockCheck.IsChecked = gui.Mock;
                     AutoStartCheck.IsChecked = gui.AutoStart;
                     AutoRtlCheck.IsChecked = gui.AutoRtl;
+                    _closeAction = gui.CloseAction;
                     hasGuiSettings = true;
                 }
             }
@@ -252,6 +255,7 @@ public partial class MainWindow : Window
                 Mock = MockCheck.IsChecked == true,
                 AutoStart = AutoStartCheck.IsChecked == true,
                 AutoRtl = AutoRtlCheck.IsChecked == true,
+                CloseAction = _closeAction,
             }, AppPaths.Json));
         }
         catch { /* ignore */ }
@@ -589,24 +593,23 @@ public partial class MainWindow : Window
                 if ((DateTime.Now - _rtlStartedAt).TotalSeconds < 3)
                 {
                     _rtlFastFailures++;
-                    if (_rtlFastFailures >= 3)
-                    {
-                        AppendLog("[rtl_tcp] не запускається — перевірте донгл і драйвер");
-                        return;
-                    }
-                    AppendLog("[rtl_tcp] завершився одразу — повторний запуск через 3 с");
+                    if (_rtlFastFailures <= 3 || _rtlFastFailures % 20 == 0)
+                        AppendLog("[rtl_tcp] завершився одразу — чекаю підключення донгла, повтор через 3 с");
                 }
                 else
                 {
                     _rtlFastFailures = 0;
+                    AppendLog("[rtl_tcp] перезапуск через 3 с");
                 }
 
+                // Never give up: when the dongle is unplugged rtl_tcp exits
+                // immediately, so keep probing until the dongle comes back.
                 var restartPort = int.TryParse(RtlPortBox.Text.Trim(), out var value) ? value : 1234;
                 var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
                 timer.Tick += (_, _) =>
                 {
                     timer.Stop();
-                    if (_process is { HasExited: false })
+                    if (_process is { HasExited: false } && AutoRtlCheck.IsChecked == true)
                     {
                         AppendLog("[rtl_tcp] перезапуск…");
                         StartRtlTcp(restartPort);

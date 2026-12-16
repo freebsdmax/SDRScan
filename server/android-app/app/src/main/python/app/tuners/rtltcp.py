@@ -8,19 +8,53 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import struct
 import time
 
 import numpy as np
 
 from ..models import SdrInfo
-from .base import AudioChunk, SdrDevice
+from .base import (
+    DEFAULT_BANDWIDTHS,
+    SPECTRUM_BINS,
+    SPECTRUM_HI_DB,
+    SPECTRUM_LO_DB,
+    AudioChunk,
+    SdrDevice,
+)
 
 log = logging.getLogger(__name__)
 
 OUT_SR = 16000
+DEMOD_SR = 240_000            # the demodulator always works at this IQ rate
 WFM_DEVIATION = 75_000.0      # broadcast FM deviation, Hz
 DEEMPH_TAU = 50e-6            # 50 us de-emphasis (Europe/Ukraine)
+
+# rtl_tcp sends the tuner type in its 12-byte greeting (librtlsdr enum).
+_TUNERS: dict[int, tuple[str, int]] = {
+    1: ("E4000", 2_400_000),
+    2: ("FC0012", 1_200_000),
+    3: ("FC0013", 1_200_000),
+    4: ("FC2580", 1_200_000),
+    5: ("R820T", 3_200_000),
+    6: ("R828D", 3_200_000),
+}
+_MAX_SAMPLE_RATE = 3_200_000
+_DECIM_TAPS_PER_PHASE = 48    # anti-alias decimator: R * 48 taps total
+
+_SPECTRUM_SEGMENTS = 8        # Welch averaging: up to 8 segments per block
+_SPECTRUM_WINDOWS: dict[int, tuple[np.ndarray, float]] = {}
+_FIR_TAPS = 257               # channel filter length (Odd -> linear phase)
+
+
+def _spectrum_window(n: int) -> tuple[np.ndarray, float]:
+    cached = _SPECTRUM_WINDOWS.get(n)
+    if cached is None:
+        window = np.hanning(n).astype(np.float32)
+        cached = (window, float(np.mean(window)) or 0.5)
+        _SPECTRUM_WINDOWS[n] = cached
+    return cached
 
 
 class RtltcpDevice(SdrDevice):
@@ -53,15 +87,33 @@ class RtltcpDevice(SdrDevice):
             min_freq=24_000_000,
             max_freq=1_766_000_000,
             sample_rate=sample_rate,
+            gain_db=round(gain / 10.0, 1) if gain is not None else None,
         )
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._mode = "nfm"
         self._freq = 0
         self._deemph = 0.0
-        self._decim = max(1, round(sample_rate / OUT_SR))
-        # 32 KiB of IQ = 16 k complex samples (~68 ms at 240 kS/s)
-        self._block = 32_768
+        self._decim = max(1, round(DEMOD_SR / OUT_SR))
+        # ~68 ms of IQ per block, so the audio/spectrum frame rate stays ~14.6/s
+        # no matter which sample rate the dongle runs at.
+        self._block = self._block_bytes(sample_rate)
+        self.spectrum_bins = SPECTRUM_BINS
+        # None -> use DEFAULT_BANDWIDTHS[mode]; set from the client.
+        self.bandwidth_hz: int | None = None
+        self._iq_tail = np.zeros(0, dtype=np.complex64)
+        self._filter_cache: dict[tuple[int, int], np.ndarray] = {}
+        self._decim_tail = np.zeros(0, dtype=np.complex64)
+        self._decim_cache: dict[int, list[np.ndarray]] = {}
+        self.max_sample_rate = min(_MAX_SAMPLE_RATE, max(sample_rate, _MAX_SAMPLE_RATE))
+        self.tuner_name = ""
+        self._offset_hz = 0.0
+        self._mix_phase = 0.0
+
+    @staticmethod
+    def _block_bytes(sample_rate: int) -> int:
+        # bytes = samples * 2 (I/Q 8-bit), even number, at least 32 KiB
+        return max(32_768, int(round(sample_rate * 0.068)) * 2)
 
     # -- lifecycle ------------------------------------------------------
     async def open(self) -> None:
@@ -71,6 +123,12 @@ class RtltcpDevice(SdrDevice):
         header = await self._reader.readexactly(12)
         if header[:4] != b"RTL0":
             raise RuntimeError(f"not an rtl_tcp server (header={header!r})")
+        tuner_id = struct.unpack(">I", header[4:8])[0]
+        name, max_rate = _TUNERS.get(tuner_id, ("", 1_200_000))
+        self.tuner_name = name
+        self.max_sample_rate = min(_MAX_SAMPLE_RATE, max_rate)
+        self.info.tuner = name
+        self.info.max_sample_rate = self.max_sample_rate
         await self._cmd(self.CMD_SET_SAMPLE_RATE, self.sample_rate)
         if self.gain is not None:
             await self._cmd(self.CMD_SET_GAIN_MODE, 1)
@@ -102,10 +160,215 @@ class RtltcpDevice(SdrDevice):
         if mode != self._mode:
             self._deemph = 0.0
             self._mode = mode
-        if freq == self._freq and self._freq:
+        changed = freq != self._freq or not self._freq
+        if not changed and self._offset_hz == 0.0:
             return
         self._freq = freq
-        await self._cmd(self.CMD_SET_FREQ, freq)
+        self._offset_hz = 0.0
+        self._mix_phase = 0.0
+        self._iq_tail = np.zeros(0, dtype=np.complex64)
+        self._decim_tail = np.zeros(0, dtype=np.complex64)
+        if changed:
+            await self._cmd(self.CMD_SET_FREQ, freq)
+
+    # -- waterfall / channel settings ----------------------------------
+    def set_spectrum_bins(self, bins: int) -> None:
+        bins = int(bins)
+        if 128 <= bins <= 4096 and (bins & (bins - 1)) == 0:
+            self.spectrum_bins = bins
+
+    def set_bandwidth(self, hz: int) -> None:
+        hz = int(hz)
+        if 500 <= hz <= 250_000:
+            self.bandwidth_hz = hz
+            self._iq_tail = np.zeros(0, dtype=np.complex64)
+
+    async def set_gain(self, db: float | None) -> bool:
+        """Set RF gain in dB (or None for automatic gain)."""
+        if db is None:
+            tenths = None
+        else:
+            try:
+                value = float(db)
+            except (TypeError, ValueError):
+                return False
+            if not math.isfinite(value):
+                return False
+            value = max(0.0, min(50.0, value))
+            tenths = int(round(value * 10.0))
+        self.gain = tenths
+        self.info.gain_db = round(tenths / 10.0, 1) if tenths is not None else None
+        if self._writer is None:
+            return True
+        if tenths is None:
+            await self._cmd(self.CMD_SET_GAIN_MODE, 0)
+        else:
+            await self._cmd(self.CMD_SET_GAIN_MODE, 1)
+            await self._cmd(self.CMD_SET_GAIN, tenths)
+        return True
+
+    async def set_sample_rate(self, hz: int) -> bool:
+        """Change the dongle IQ rate (waterfall width), e.g. 2.4 MS/s -> +-1.2 MHz."""
+        hz = int(hz)
+        if hz < 240_000 or hz > int(getattr(self.info, "max_sample_rate", _MAX_SAMPLE_RATE) or _MAX_SAMPLE_RATE):
+            return False
+        await self._cmd(self.CMD_SET_SAMPLE_RATE, hz)
+        self.sample_rate = hz
+        self.info.sample_rate = hz
+        self._block = self._block_bytes(hz)
+        self._iq_tail = np.zeros(0, dtype=np.complex64)
+        self._decim_tail = np.zeros(0, dtype=np.complex64)
+        self._filter_cache.clear()
+        self._deemph = 0.0
+        await asyncio.sleep(0.03)
+        return True
+
+    def set_offset(self, hz: float) -> bool:
+        """Software VFO offset (Hz) relative to the hardware centre frequency."""
+        try:
+            value = float(hz)
+        except (TypeError, ValueError):
+            return False
+        limit = self.sample_rate * 0.47
+        value = max(-limit, min(limit, value))
+        self._offset_hz = value
+        self._mix_phase = 0.0
+        self._iq_tail = np.zeros(0, dtype=np.complex64)
+        self._decim_tail = np.zeros(0, dtype=np.complex64)
+        return True
+
+    async def skip(self) -> None:
+        """Read and discard one IQ block (keeps the stream fresh while idle)."""
+        if self._reader is None:
+            raise RuntimeError("device is not open")
+        await self._reader.readexactly(self._block)
+
+    async def drain(self, quiet: float = 0.02, budget: float = 0.08) -> int:
+        """Drop stale IQ that piled up while nobody was reading the stream.
+
+        rtl_tcp streams continuously, so the drain is bounded by a short time
+        budget; waiting for a "quiet" socket would stall every retune for the
+        whole budget (which made panning/step tuning feel frozen).
+        """
+        reader = self._reader
+        if reader is None:
+            return 0
+        discarded = 0
+        buf = getattr(reader, "_buffer", None)
+        if buf:
+            discarded += len(buf)
+            try:
+                buf.clear()
+            except Exception:  # noqa: BLE001
+                pass
+        deadline = time.monotonic() + budget
+        while time.monotonic() < deadline:
+            try:
+                data = await asyncio.wait_for(reader.read(65536), timeout=quiet)
+            except asyncio.TimeoutError:
+                break
+            except Exception:  # noqa: BLE001
+                break
+            if not data:
+                break
+            discarded += len(data)
+        if discarded:
+            self._iq_tail = np.zeros(0, dtype=np.complex64)
+            self._decim_tail = np.zeros(0, dtype=np.complex64)
+            self._mix_phase = 0.0
+        return discarded
+
+    def _effective_bandwidth(self) -> int:
+        if self.bandwidth_hz:
+            return self.bandwidth_hz
+        return int(DEFAULT_BANDWIDTHS.get(self._mode, 12_500))
+
+    def _filter_taps(self, cutoff_hz: float, rate: float) -> np.ndarray:
+        cutoff = max(500.0, min(float(cutoff_hz), rate * 0.45))
+        key = (int(round(cutoff / 50.0)), int(round(rate)))
+        taps = self._filter_cache.get(key)
+        if taps is None:
+            fc = key[0] * 50.0 / rate
+            n = np.arange(_FIR_TAPS) - (_FIR_TAPS - 1) / 2.0
+            taps = 2.0 * fc * np.sinc(2.0 * fc * n) * np.hamming(_FIR_TAPS)
+            taps = (taps / taps.sum()).astype(np.float32)
+            if len(self._filter_cache) > 64:
+                self._filter_cache.clear()
+            self._filter_cache[key] = taps
+        return taps
+
+    def _filter_iq(self, iq: np.ndarray, rate: float) -> np.ndarray:
+        """Channel (IF) low-pass around the tuned frequency, stateful."""
+        bandwidth = self._effective_bandwidth()
+        cutoff = bandwidth / 2.0
+        if cutoff >= rate * 0.44:
+            return iq
+        taps = self._filter_taps(cutoff, rate)
+        tail = self._iq_tail
+        if len(tail) != len(taps) - 1:
+            tail = np.zeros(len(taps) - 1, dtype=np.complex64)
+        buf = np.concatenate([tail, iq.astype(np.complex64, copy=False)])
+        self._iq_tail = buf[-(len(taps) - 1):].copy()
+        return np.convolve(buf, taps, mode="valid")
+
+    def _decimate_iq(self, iq: np.ndarray) -> tuple[np.ndarray, float]:
+        """Polyphase anti-alias decimator: dongle rate -> ~240 kS/s demod rate."""
+        sr = float(self.sample_rate)
+        ratio = max(1, int(round(sr / DEMOD_SR)))
+        if ratio <= 1:
+            return iq, sr
+        # Prefer a ratio whose decimated rate is an exact multiple of the
+        # 16 kHz audio rate (e.g. 3.2 MS/s -> 320 kHz, /20 = 16 kHz), so the
+        # audio speed/pitch stays exact for non-240k-multiple rates.
+        base_ratio = ratio
+        best_ratio = None
+        best_distance = None
+        for candidate in range(max(1, base_ratio - 3), base_ratio + 4):
+            work = sr / candidate
+            if not (200_000.0 <= work <= 400_000.0):
+                continue
+            steps = round(work / OUT_SR)
+            if steps < 1 or abs(work / steps - OUT_SR) >= 1e-3:
+                continue
+            distance = abs(candidate - base_ratio)
+            if best_distance is None or distance < best_distance:
+                best_distance = distance
+                best_ratio = candidate
+        if best_ratio is not None:
+            ratio = best_ratio
+
+        phases = self._decim_cache.get(ratio)
+        if phases is None:
+            cutoff = min(105_000.0, (sr / ratio) * 0.45)
+            fc = cutoff / sr
+            length = ratio * _DECIM_TAPS_PER_PHASE
+            n = np.arange(length) - (length - 1) / 2.0
+            h = 2.0 * fc * np.sinc(2.0 * fc * n) * np.hamming(length)
+            h = (h / h.sum()).astype(np.float32)
+            phases = [h[p::ratio].copy() for p in range(ratio)]
+            self._decim_cache[ratio] = phases
+
+        taps_per_phase = max(len(p) for p in phases)
+        total_taps = ratio * taps_per_phase
+        tail = self._decim_tail
+        if len(tail) != total_taps - 1:
+            tail = np.zeros(total_taps - 1, dtype=np.complex64)
+        buf = np.concatenate([tail, iq.astype(np.complex64, copy=False)])
+        out_len = len(iq) // ratio
+        if out_len <= 0:
+            self._decim_tail = buf[-(total_taps - 1):].copy()
+            return np.zeros(0, dtype=np.complex64), sr / ratio
+
+        result = None
+        for p, hp in enumerate(phases):
+            phase = buf[p::ratio]
+            need = out_len + len(hp) - 1
+            if len(phase) < need:
+                phase = np.concatenate([phase, np.zeros(need - len(phase), dtype=phase.dtype)])
+            part = np.convolve(phase, hp, mode="valid")[:out_len]
+            result = part if result is None else result + part
+        self._decim_tail = buf[-(total_taps - 1):].copy()
+        return result, sr / ratio
 
     # -- audio ----------------------------------------------------------
     async def read(self) -> AudioChunk:
@@ -114,31 +377,107 @@ class RtltcpDevice(SdrDevice):
         raw = await self._reader.readexactly(self._block)
         return self._demod(raw)
 
+    def _spectrum(self, iq: np.ndarray) -> tuple[bytes, float | None]:
+        """RF panorama around the tuned frequency (fftshift'ed, N bins).
+
+        The IQ block is split into segments, each windowed and FFT'ed, the
+        power spectra are averaged (Welch) and converted to dBFS relative to a
+        full-scale complex tone, then mapped to one byte per bin.  Also returns
+        an estimate of the noise power (dBFS) in the demodulator channel.
+        """
+        n = self.spectrum_bins
+        segments = len(iq) // n
+        if segments < 1:
+            return b"", None
+        segments = min(segments, _SPECTRUM_SEGMENTS)
+        window, coherent_gain = _spectrum_window(n)
+        data = iq[: segments * n].reshape(segments, n)
+        spec = np.fft.fftshift(np.fft.fft(data * window, axis=1), axes=1)
+        amp = np.abs(spec) / (n * coherent_gain)
+        psd = (amp * amp).mean(axis=0)
+        db = 10.0 * np.log10(psd + 1e-12)
+        scaled = (db - SPECTRUM_LO_DB) / (SPECTRUM_HI_DB - SPECTRUM_LO_DB)
+        panorama = np.clip(scaled * 255.0, 0.0, 255.0).astype(np.uint8).tobytes()
+
+        # Robust noise-density estimate: a low percentile of the bins ignores
+        # the signal itself (narrow or wideband) and measures the noise floor.
+        # Convert from per-bin PSD to the power inside the demod channel.
+        noise_db: float | None = None
+        try:
+            p10 = float(np.percentile(psd, 10.0))
+            noise_factor = float(np.mean(window * window)) / (coherent_gain * coherent_gain)
+            bandwidth = float(self._effective_bandwidth())
+            # The Welch PSD is averaged over `segments` FFTs, so each bin
+            # follows a chi-square distribution with df=2*segments degrees of
+            # freedom. Correct its 10th percentile up to the mean with the
+            # Wilson-Hilferty quantile approximation.
+            df = max(2.0, 2.0 * segments)
+            z10 = -1.2815515655446004
+            base = 1.0 - 2.0 / (9.0 * df) + z10 * math.sqrt(2.0 / (9.0 * df))
+            q10 = df * base * base * base
+            noise_mean_bin = p10 * (df / max(q10, 1e-9))
+            noise_power = noise_mean_bin * (bandwidth * n / float(self.sample_rate)) / max(noise_factor, 1e-9)
+            noise_db = float(10.0 * np.log10(noise_power + 1e-18))
+        except Exception:  # noqa: BLE001
+            noise_db = None
+        return panorama, noise_db
+
     def _demod(self, raw: bytes) -> AudioChunk:
         a = np.frombuffer(raw, dtype=np.uint8).astype(np.float32)
         a = (a - 127.5) / 127.5
         iq = a[0::2] + 1j * a[1::2]
-        power = float(np.mean(np.abs(iq) ** 2))
+        sr = float(self.sample_rate)
+        spectrum = b""
+        noise_db: float | None = None
+        try:
+            spectrum, noise_db = self._spectrum(iq)
+        except Exception:  # noqa: BLE001 - the waterfall must never break audio
+            spectrum = b""
+            noise_db = None
+        if self._offset_hz:
+            # Software VFO: mix the signal at +offset down to DC while the
+            # hardware (and therefore the waterfall) stays on the same centre.
+            try:
+                n = len(iq)
+                if n:
+                    delta = -2.0 * np.pi * self._offset_hz / sr
+                    phases = self._mix_phase + delta * np.arange(n, dtype=np.float32)
+                    iq = iq * np.exp(1j * phases).astype(np.complex64)
+                    self._mix_phase = float((self._mix_phase + delta * n) % (2.0 * np.pi))
+            except Exception:  # noqa: BLE001
+                pass
+        work_rate = sr
+        try:
+            iq_dec, work_rate = self._decimate_iq(iq)
+        except Exception:  # noqa: BLE001 - never break audio because of the decimator
+            iq_dec, work_rate = iq, sr
+        try:
+            iq = self._filter_iq(iq_dec, work_rate)
+        except Exception:  # noqa: BLE001 - never break audio because of the filter
+            iq = iq_dec
+        power = float(np.mean(np.abs(iq) ** 2)) if len(iq) else 0.0
         rssi = 10.0 * np.log10(power + 1e-12)
 
         if self._mode == "wfm":
             # Wideband FM: instantaneous frequency, scaled to +-1 for 75 kHz.
             d = iq[1:] * np.conj(iq[:-1])
             base = np.angle(d).astype(np.float32) * (
-                self.sample_rate / (2.0 * np.pi * WFM_DEVIATION)
+                work_rate / (2.0 * np.pi * WFM_DEVIATION)
             )
         elif self._mode == "am":
             base = np.abs(iq)
-            base = base - float(np.mean(base))
+            base = base - float(np.mean(base)) if len(base) else base
         else:
             d = iq[1:] * np.conj(iq[:-1])
             base = np.angle(d).astype(np.float32) / (np.pi / 2.0)
 
-        n = len(base) // self._decim
+        decim = max(1, int(round(work_rate / OUT_SR)))
+        n = len(base) // decim
         if n <= 0:
-            return AudioChunk(pcm=b"", rssi=float(rssi), ts=time.time())
+            return AudioChunk(pcm=b"", rssi=float(rssi), ts=time.time(), spectrum=spectrum or None,
+                              spectrum_bins=len(spectrum), spectrum_span_hz=sr, noise_db=noise_db)
 
-        audio = base[: n * self._decim].reshape(n, self._decim).mean(axis=1)
+        audio = base[: n * decim].reshape(n, decim).mean(axis=1)
         audio = audio - float(np.mean(audio))          # DC block
 
         if self._mode == "wfm":
@@ -156,4 +495,12 @@ class RtltcpDevice(SdrDevice):
             audio = np.clip(audio * 1.5, -1.0, 1.0)    # soft limiter
 
         pcm = (audio * 32767.0).astype(np.int16).tobytes()
-        return AudioChunk(pcm=pcm, rssi=float(rssi), ts=time.time())
+        return AudioChunk(
+            pcm=pcm,
+            rssi=float(rssi),
+            ts=time.time(),
+            spectrum=spectrum or None,
+            spectrum_bins=len(spectrum),
+            spectrum_span_hz=sr,
+            noise_db=noise_db,
+        )

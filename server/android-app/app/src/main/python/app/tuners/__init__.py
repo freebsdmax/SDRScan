@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 
 from .. import config
@@ -25,7 +26,10 @@ async def create_device(kind: str | None = None) -> SdrDevice:
 
     if kind == "mock":
         log.info("using mock SDR backend")
-        return MockDevice()
+        device = MockDevice()
+        if config.RTL_GAIN is not None:
+            await device.set_gain(config.RTL_GAIN)
+        return device
 
     gain = int(round(config.RTL_GAIN * 10)) if config.RTL_GAIN is not None else None
     device = RtltcpDevice(
@@ -36,8 +40,16 @@ async def create_device(kind: str | None = None) -> SdrDevice:
     )
 
     if kind == "rtltcp":
-        await device.open()
-        log.info("connected to rtl_tcp at %s:%s", config.RTL_TCP_HOST, config.RTL_TCP_PORT)
+        # Stay alive even when rtl_tcp / the dongle is not available yet:
+        # the scan engine reconnects in the background (_ensure_open), so the
+        # server waits for the dongle and resumes automatically.
+        try:
+            await device.open()
+            log.info("connected to rtl_tcp at %s:%s", config.RTL_TCP_HOST, config.RTL_TCP_PORT)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("rtl_tcp not available yet (%s); waiting for dongle", exc)
+            with contextlib.suppress(Exception):
+                await device.close()
         return device
 
     # auto

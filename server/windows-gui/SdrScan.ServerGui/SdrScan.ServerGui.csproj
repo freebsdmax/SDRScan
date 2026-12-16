@@ -6,17 +6,25 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>SdrScanServerGui</AssemblyName>
     <RootNamespace>SdrScan.ServerGui</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
     <Resource Include="app.ico" />
     <Compile Include="..\..\..\shared\ProScanList.cs" Link="ProScanList.cs" />
     <Compile Include="..\..\..\shared\UpdateChecker.cs" Link="UpdateChecker.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- WinForms is referenced only for the tray icon; keep its implicit usings
+         out of the WPF code to avoid ambiguous type names (Button, MessageBox...). -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
   </ItemGroup>
 
 </Project>

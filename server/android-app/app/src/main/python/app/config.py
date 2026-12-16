@@ -101,6 +101,23 @@ def _parse_gain(raw) -> float | None:
 RTL_GAIN = _parse_gain(_get("SDRSCAN_RTL_GAIN", "rtl_gain"))
 
 
+def save_gain(db: float | None) -> None:
+    """Persist the RF gain chosen from the client into config.json."""
+    try:
+        data: dict = {}
+        if CONFIG_PATH.exists():
+            raw = json.loads(CONFIG_PATH.read_text("utf-8"))
+            if isinstance(raw, dict):
+                data = raw
+        data["rtl_gain"] = "auto" if db is None else round(float(db), 1)
+        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = CONFIG_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", "utf-8")
+        os.replace(tmp, CONFIG_PATH)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[config] cannot save RF gain to {CONFIG_PATH}: {exc}")
+
+
 def _parse_bool(raw, default: bool) -> bool:
     text = str(raw).strip().lower()
     if text in ("1", "true", "yes", "on"):
@@ -126,6 +143,36 @@ AUDIO_DIR = DATA_DIR / "audio"
 DB_PATH = DATA_DIR / "sdrscan.sqlite3"
 PROFILE_PATH = DATA_DIR / "profile.json"
 STATE_PATH = Path(os.environ.get("SDRSCAN_STATE", BASE_DIR / "state.json")).expanduser()
+LAST_TUNE_PATH = DATA_DIR / "last_tune.json"
+
+
+def save_last_tune(lo: int, offset: float, mode: str) -> None:
+    """Remember the last manual tuning so a restart resumes it."""
+    try:
+        LAST_TUNE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"lo": int(lo), "offset": float(offset), "mode": str(mode)}
+        tmp = LAST_TUNE_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload), "utf-8")
+        os.replace(tmp, LAST_TUNE_PATH)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[config] cannot save last tune to {LAST_TUNE_PATH}: {exc}")
+
+
+def load_last_tune() -> dict | None:
+    try:
+        if not LAST_TUNE_PATH.exists():
+            return None
+        raw = json.loads(LAST_TUNE_PATH.read_text("utf-8"))
+        return raw if isinstance(raw, dict) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def clear_last_tune() -> None:
+    try:
+        LAST_TUNE_PATH.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
+        pass
 
 AUDIO_SR = 16000
 AUDIO_CODEC = "pcm_s16le"

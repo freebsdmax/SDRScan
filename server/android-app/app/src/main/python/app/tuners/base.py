@@ -6,6 +6,20 @@ from dataclasses import dataclass
 
 from ..models import SdrInfo
 
+# RF panorama (waterfall) parameters shared by the devices and the scan engine.
+SPECTRUM_BINS = 1024
+SPECTRUM_LO_DB = -120.0
+SPECTRUM_HI_DB = 0.0
+
+# Demodulator channel bandwidth (Hz) used when the client has not chosen one.
+DEFAULT_BANDWIDTHS = {
+    "nfm": 12_500,
+    "am": 9_000,
+    "usb": 3_000,
+    "lsb": 3_000,
+    "wfm": 200_000,
+}
+
 
 @dataclass
 class AudioChunk:
@@ -14,6 +28,14 @@ class AudioChunk:
     pcm: bytes
     rssi: float      # dBFS of the raw IQ / audio block
     ts: float        # unix timestamp
+    # Optional RF panorama around the tuned frequency: one uint8 per bin,
+    # 0 -> SPECTRUM_LO_DB, 255 -> SPECTRUM_HI_DB (see tuners.rtltcp).
+    spectrum: bytes | None = None
+    spectrum_bins: int = 0
+    spectrum_span_hz: float = 0.0
+    # Estimated noise power (dBFS) in the demodulator channel bandwidth;
+    # used for a meaningful SNR while listening to a steady signal.
+    noise_db: float | None = None
 
 
 class SdrDevice(ABC):

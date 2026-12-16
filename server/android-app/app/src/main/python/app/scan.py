@@ -9,8 +9,11 @@ disconnects.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import inspect
 import logging
+import math
 import re
 import time
 import uuid
@@ -23,7 +26,7 @@ from . import analysis, config
 from .models import RecordingInfo, ScanProfile, public_recording
 from .recorder import WavWriter
 from .storage import Storage
-from .tuners.base import AudioChunk, SdrDevice
+from .tuners.base import SPECTRUM_BINS, SPECTRUM_HI_DB, SPECTRUM_LO_DB, AudioChunk, SdrDevice
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +67,16 @@ class ScanEngine:
         self._manual_info: RecordingInfo | None = None
         self._manual_path: Path | None = None
         self._manual_bytes = 0
+        # client-tunable waterfall and demodulator settings
+        self.spectrum_bins = SPECTRUM_BINS
+        self.bandwidth_hz: int | None = None
+        # hardware centre (waterfall centre) and software VFO offset
+        self.lo_freq = 0
+        self._offset_hz = 0
+        self._gain_save_handle: asyncio.TimerHandle | None = None
+        self._tune_save_handle: asyncio.TimerHandle | None = None
+        self._last_tune_payload: tuple[int, float, str] | None = None
+        self._listen_started_at = 0.0
 
     # -- public control -------------------------------------------------
     def snapshot(self) -> dict:
@@ -78,21 +91,189 @@ class ScanEngine:
             "profile": self.profile.name,
             "device": self.device.info.model_dump(),
             "manual_record": self._manual_record,
+            "fft": self.spectrum_bins,
+            "bandwidth_hz": self.bandwidth_hz or 0,
+            "lo_freq": self.lo_freq,
+            "offset_hz": self._offset_hz,
         }
+
+    def set_spectrum_bins(self, bins: int) -> bool:
+        """Waterfall FFT size requested by the client (power of two)."""
+        try:
+            value = int(bins)
+        except (TypeError, ValueError):
+            return False
+        if value < 128 or value > 4096 or (value & (value - 1)) != 0:
+            return False
+        self.spectrum_bins = value
+        setter = getattr(self.device, "set_spectrum_bins", None)
+        if callable(setter):
+            setter(value)
+        return True
+
+    def set_bandwidth(self, hz: int) -> bool:
+        """Demodulator channel bandwidth requested by the client (Hz)."""
+        try:
+            value = int(hz)
+        except (TypeError, ValueError):
+            return False
+        if value < 500 or value > 250_000:
+            return False
+        self.bandwidth_hz = value
+        setter = getattr(self.device, "set_bandwidth", None)
+        if callable(setter):
+            setter(value)
+        return True
+
+    async def set_sample_rate(self, hz: int) -> bool:
+        """Dongle IQ sample rate requested by the client (waterfall span)."""
+        try:
+            value = int(hz)
+        except (TypeError, ValueError):
+            return False
+        if value < 240_000 or value > 3_200_000:
+            return False
+        setter = getattr(self.device, "set_sample_rate", None)
+        if not callable(setter):
+            return False
+        result = setter(value)
+        if inspect.isawaitable(result):
+            result = await result
+        return bool(result)
+
+    async def set_offset(self, hz: int) -> bool:
+        """Move the software VFO inside the visible panorama.
+
+        The dongle centre (and therefore the waterfall) stays where it is; only
+        the demodulator / pass-band marker moves to the clicked frequency.
+        """
+        try:
+            value = int(hz)
+        except (TypeError, ValueError):
+            return False
+        setter = getattr(self.device, "set_offset", None)
+        if not callable(setter):
+            return False
+        limit = int(getattr(self.device.info, "sample_rate", 240_000) * 0.47)
+        value = max(-limit, min(limit, value))
+        if not setter(value):
+            return False
+        self._offset_hz = value
+        if self._manual is None:
+            lo = self.lo_freq or self.current_freq or 145_500_000
+            self.lo_freq = lo
+            self._manual = (lo, self.current_mode)
+            self.current_freq = int(round(lo + value))
+        else:
+            self.lo_freq = self._manual[0]
+            self.current_freq = int(round(self._manual[0] + value))
+            await self._emit_state()
+        self._schedule_tune_save()
+        return True
+
+    async def set_gain(self, db: float | None) -> bool:
+        """Set RF gain of the dongle in dB (None = automatic gain)."""
+        if db is None or (isinstance(db, str) and db.strip().lower() in ("", "auto")):
+            value: float | None = None
+        else:
+            try:
+                value = float(db)
+            except (TypeError, ValueError):
+                return False
+            if not math.isfinite(value):
+                return False
+            value = max(0.0, min(50.0, value))
+        setter = getattr(self.device, "set_gain", None)
+        if not callable(setter):
+            return False
+        result = setter(value)
+        if inspect.isawaitable(result):
+            result = await result
+        if not result:
+            return False
+        # Persist the chosen gain into config.json after the slider settles.
+        if self._gain_save_handle is not None:
+            self._gain_save_handle.cancel()
+        loop = asyncio.get_running_loop()
+        self._gain_save_handle = loop.call_later(0.6, config.save_gain, value)
+        return True
 
     def set_profile(self, profile: ScanProfile) -> None:
         self.profile = profile
         self._reload = True
 
-    async def start(self) -> None:
+    def restore_last_tune(self) -> bool:
+        """Restore the manual tuning saved before the last shutdown."""
+        data = config.load_last_tune()
+        if not data:
+            return False
+        try:
+            lo = int(data.get("lo", 0))
+            offset = float(data.get("offset", 0.0))
+            mode = str(data.get("mode", "nfm"))
+        except (TypeError, ValueError):
+            return False
+        if lo < 100_000 or lo > 2_000_000_000:
+            return False
+        if offset < -3_200_000 or offset > 3_200_000:
+            offset = 0.0
+        if mode not in ("nfm", "am", "usb", "lsb", "wfm"):
+            mode = "nfm"
+        self._manual = (lo, mode)
+        self._offset_hz = offset
+        self.lo_freq = lo
+        self.current_freq = int(round(lo + offset))
+        self.current_mode = mode
+        self._reload = False
+        log.info("restoring last tune: %.4f MHz %s", self.current_freq / 1e6, mode.upper())
+        return True
+
+    def _schedule_tune_save(self) -> None:
+        if self._manual is None:
+            return
+        payload = (int(self._manual[0]), float(self._offset_hz), str(self._manual[1]))
+        self._last_tune_payload = payload
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            config.save_last_tune(*payload)
+            return
+        if self._tune_save_handle is not None:
+            self._tune_save_handle.cancel()
+        self._tune_save_handle = loop.call_later(0.35, self._write_last_tune)
+
+    def _write_last_tune(self) -> None:
+        payload = self._last_tune_payload
+        if payload is not None:
+            config.save_last_tune(*payload)
+
+    def _flush_last_tune(self) -> None:
+        if self._tune_save_handle is not None:
+            self._tune_save_handle.cancel()
+            self._tune_save_handle = None
+        self._write_last_tune()
+
+    async def start(self, clear_manual: bool = True) -> None:
+        if clear_manual:
+            # "Scan" must leave manual listening even though the engine task
+            # itself is already running for the whole server lifetime.
+            self._manual = None
+            self._last_tune_payload = None
+            if self._tune_save_handle is not None:
+                self._tune_save_handle.cancel()
+                self._tune_save_handle = None
+            config.clear_last_tune()
         if self._task is not None and not self._task.done():
             return
-        self._manual = None
         self._stop = asyncio.Event()
         self._task = asyncio.create_task(self._run(), name=f"scan-{self.device.info.id}")
 
     async def stop(self) -> None:
         self._stop.set()
+        if self._tune_save_handle is not None:
+            self._tune_save_handle.cancel()
+            self._tune_save_handle = None
+        self._write_last_tune()
         self._manual = None
         task, self._task = self._task, None
         if task is not None:
@@ -108,8 +289,21 @@ class ScanEngine:
 
     async def tune(self, freq: int, mode: str = "nfm") -> None:
         if self._task is None or self._task.done():
-            await self.start()
+            await self.start(clear_manual=False)
+        was_same = self._manual == (freq, mode)
+        self._offset_hz = 0
         self._manual = (freq, mode)
+        self.lo_freq = freq
+        self.current_freq = freq
+        self.current_mode = mode
+        self._schedule_tune_save()
+        if was_same and self.state == "listening":
+            # Already listening on this LO/mode: reset a software VFO offset
+            # in place instead of waiting for the listen loop to restart.
+            setter = getattr(self.device, "set_offset", None)
+            if callable(setter):
+                setter(0)
+            await self._emit_state()
 
     async def set_manual_record(self, on: bool) -> None:
         """Start/stop recording the manually tuned frequency."""
@@ -131,7 +325,8 @@ class ScanEngine:
         await self._emit_state()
 
     async def _open_manual_record(self) -> None:
-        freq, mode = self._manual or (self.current_freq, self.current_mode)
+        mode = self._manual[1] if self._manual else self.current_mode
+        freq = self.current_freq or (self._manual[0] if self._manual else 0)
         rec_id = uuid.uuid4().hex[:16]
         started = datetime.now(timezone.utc)
         path = self._path_for(started, rec_id, freq, None)
@@ -224,16 +419,23 @@ class ScanEngine:
 
                     plan = self._build_plan()
                     if not plan:
-                        self.state = "idle"
-                        await self._emit_state()
-                        await asyncio.sleep(0.5)
+                        # Clear the reload flag here too: set_profile() sets it
+                        # at startup, and with an empty profile it must not make
+                        # the idle loop spin without yielding.
+                        self._reload = False
+                        if self.state != "idle":
+                            self.state = "idle"
+                            await self._emit_state()
+                        await self._idle_keepalive()
                         continue
 
                     self._reload = False
                     self.state = "scanning"
                     await self._emit_state()
                     for freq, mode, name in plan:
-                        if self._stop.is_set() or self._reload:
+                        # A manual tune (or the waterfall click) must interrupt
+                        # the sweep right away, not after the whole plan.
+                        if self._stop.is_set() or self._reload or self._manual is not None:
                             break
                         await self._channel(freq, mode, name)
                 except asyncio.CancelledError:
@@ -271,6 +473,8 @@ class ScanEngine:
 
     async def _channel(self, freq: int, mode: str, name: str | None) -> None:
         self.current_freq = freq
+        self.lo_freq = freq
+        self._offset_hz = 0
         self.current_mode = mode
         self._pre.clear()
 
@@ -377,6 +581,7 @@ class ScanEngine:
                 },
                 chunk.pcm,
             )
+            await self._emit_spectrum(chunk)
             seq += 1
 
             if seq % 5 == 0:
@@ -404,12 +609,31 @@ class ScanEngine:
     # -- manual listening ----------------------------------------------
     async def _listen(self, freq: int, mode: str) -> None:
         await self._ensure_open()
-        self.current_freq = freq
+        self.lo_freq = freq
         self.current_mode = mode
         self._pre.clear()
         await self.device.tune(freq, mode)
+        setter = getattr(self.device, "set_offset", None)
+        if callable(setter) and self._offset_hz:
+            setter(self._offset_hz)
+        self.current_freq = int(round(freq + self._offset_hz))
         self.state = "listening"
         await self._emit_state()
+        # Throw away IQ that piled up while nobody was reading the dongle;
+        # otherwise the waterfall/audio gets flooded with stale frames.
+        # Skip it during rapid consecutive retunes (dragging the panorama,
+        # holding arrow keys): the stream was being read right until now, so
+        # there is no backlog and draining would only add latency.
+        now = time.monotonic()
+        drain = getattr(self.device, "drain", None)
+        if callable(drain) and now - self._listen_started_at > 0.25:
+            try:
+                result = drain()
+                if inspect.isawaitable(result):
+                    await result
+            except Exception:  # noqa: BLE001
+                pass
+        self._listen_started_at = now
 
         errors = 0
         seq = 0
@@ -429,8 +653,19 @@ class ScanEngine:
             if not chunk.pcm:
                 continue
             self.rssi = chunk.rssi
-            self._update_floor(chunk.rssi)
-            self.snr = chunk.rssi - self.noise_floor
+            if chunk.noise_db is not None and math.isfinite(chunk.noise_db):
+                # Real noise-density estimate from the dongle's FFT (does not
+                # chase a steady signal up to its own level).
+                noise = max(-130.0, min(-20.0, float(chunk.noise_db)))
+                if not self._floor_init:
+                    self.noise_floor = noise
+                    self._floor_init = True
+                else:
+                    self.noise_floor = self.noise_floor * 0.88 + noise * 0.12
+                self.snr = max(0.0, chunk.rssi - self.noise_floor)
+            else:
+                self._update_floor(chunk.rssi)
+                self.snr = chunk.rssi - self.noise_floor
             audio_id = (
                 self._manual_info.id
                 if self._manual_record and self._manual_info is not None
@@ -446,6 +681,7 @@ class ScanEngine:
                 },
                 chunk.pcm,
             )
+            await self._emit_spectrum(chunk)
             seq += 1
 
             if self._manual_record and self._manual_wav is not None:
@@ -474,12 +710,65 @@ class ScanEngine:
             return
         if rssi < self.noise_floor:
             self.noise_floor = self.noise_floor * 0.5 + rssi * 0.5
-        else:
+        elif rssi - self.noise_floor <= 3.0:
+            # Only let the floor creep up when the level is close to the
+            # floor (noise); a strong steady signal must not lift the floor
+            # to itself and collapse the SNR to 0 dB.
             self.noise_floor += 0.02
         self.noise_floor = max(-130.0, min(-20.0, self.noise_floor))
 
     async def _emit_state(self) -> None:
         await self.publish_json({"type": "state", **self.snapshot()})
+
+    async def _idle_keepalive(self) -> None:
+        """Consume and discard the IQ stream while nothing is tuned.
+
+        Without this the dongle keeps pushing samples into the socket while
+        the engine sleeps; when listening starts they are read as fast as
+        possible and flood the client with stale frames (laggy waterfall).
+        """
+        skipper = getattr(self.device, "skip", None)
+        if not callable(skipper):
+            await asyncio.sleep(0.1)
+            return
+        deadline = time.monotonic() + 0.5
+        consumed = False
+        while time.monotonic() < deadline:
+            if self._stop.is_set() or self._manual is not None or self._reload:
+                break
+            if self._build_plan():
+                break
+            try:
+                await asyncio.wait_for(skipper(), timeout=0.2)
+                consumed = True
+            except asyncio.TimeoutError:
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                break
+        if not consumed:
+            # Never return without yielding: the caller loops immediately.
+            await asyncio.sleep(0.02)
+
+    async def _emit_spectrum(self, chunk: AudioChunk) -> None:
+        """Broadcast the RF panorama around the hardware centre frequency."""
+        if not chunk.spectrum or chunk.spectrum_bins <= 0:
+            return
+        await self.publish_json(
+            {
+                "type": "spectrum",
+                "freq": self.lo_freq or self.current_freq,
+                "tuned": self.current_freq,
+                "offset": self._offset_hz,
+                "mode": self.current_mode,
+                "sr": round(float(chunk.spectrum_span_hz), 1),
+                "bins": chunk.spectrum_bins,
+                "lo": SPECTRUM_LO_DB,
+                "hi": SPECTRUM_HI_DB,
+                "data": base64.b64encode(chunk.spectrum).decode("ascii"),
+            }
+        )
 
     @staticmethod
     def _path_for(started: datetime, rec_id: str, freq: int, name: str | None) -> Path:

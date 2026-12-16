@@ -28,6 +28,7 @@ public sealed class SdrClient : IAsyncDisposable
     public event Action<RecordingInfo>? SignalEnded;
     public event Action<string>? SignalDiscarded;
     public event Action<AudioMeta, byte[]>? AudioReceived;
+    public event Action<SpectrumMsg>? SpectrumReceived;
     public event Action<string>? ErrorMessage;
     public event Action<bool>? ConnectionChanged;
 
@@ -134,6 +135,11 @@ public sealed class SdrClient : IAsyncDisposable
 
                 case "audio":
                     _pendingRecId = doc.RootElement.GetProperty("rec_id").GetString() ?? "";
+                    break;
+
+                case "spectrum":
+                    var spectrum = doc.RootElement.Deserialize<SpectrumMsg>(Json.Options);
+                    if (spectrum != null) SpectrumReceived?.Invoke(spectrum);
                     break;
 
                 case "error":

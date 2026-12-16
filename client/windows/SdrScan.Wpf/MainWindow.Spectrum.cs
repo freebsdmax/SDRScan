@@ -1,0 +1,1275 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+
+namespace SdrScan.Wpf;
+
+/// <summary>Shared colour map for the waterfall and the recording spectrogram.</summary>
+internal static class SpectrumPalette
+{
+    public static readonly byte[] R = new byte[256];
+    public static readonly byte[] G = new byte[256];
+    public static readonly byte[] B = new byte[256];
+
+    static SpectrumPalette()
+    {
+        // 0..255 -> dark blue, blue, cyan, green, yellow, red, white
+        (int pos, int r, int g, int b)[] stops =
+        {
+            (0, 6, 10, 26), (55, 14, 44, 116), (105, 0, 132, 205), (150, 30, 200, 160),
+            (190, 240, 220, 60), (225, 255, 112, 22), (248, 255, 255, 255), (255, 255, 255, 255),
+        };
+        for (var v = 0; v < 256; v++)
+        {
+            var i = 1;
+            while (i < stops.Length - 1 && stops[i].pos < v) i++;
+            var a = stops[i - 1];
+            var b = stops[i];
+            var span = Math.Max(1, b.pos - a.pos);
+            var t = Math.Clamp((v - a.pos) / (double)span, 0, 1);
+            R[v] = (byte)Math.Round(a.r + (b.r - a.r) * t);
+            G[v] = (byte)Math.Round(a.g + (b.g - a.g) * t);
+            B[v] = (byte)Math.Round(a.b + (b.b - a.b) * t);
+        }
+    }
+}
+
+public partial class MainWindow
+{
+    private const int SpectrumWidth = 1024;
+    private const int SpectrumPlotHeight = 220;
+    private const int WaterfallHeight = 220;
+    private const int TickCount = 8;
+
+    private WriteableBitmap? _spectrumBitmap;
+    private WriteableBitmap? _waterfallBitmap;
+    private byte[]? _spectrumPixels;
+    private byte[]? _waterfallPixels;
+    private byte[]? _spectrumBase;
+    private readonly int[] _spectrumYs = new int[SpectrumWidth];
+    private SpectrumMsg? _latestSpectrum;
+    private readonly object _spectrumLock = new();
+    private int _spectrumUiScheduled;
+
+    private long _spectrumFreq;       // hardware centre (waterfall centre, LO)
+    private long _tunedFreq;          // software VFO (what the demodulator listens to)
+    private double _offsetHz;         // VFO offset from LO
+    private double _spectrumSpan = 240_000;
+    private double _spectrumLo = -120;
+    private double _spectrumHi;
+    private int _spectrumBins;
+
+    private bool _spectrumReady;
+    private bool _syncingMode;
+    private bool _syncingSpan;
+    private int _bandwidthHz = 12_500;
+    private int _spanHz = 240_000;
+    private readonly List<(int Hz, string Label)> _spanChoices = new();
+    private readonly Dictionary<string, double> _bandwidthByMode = new();
+
+    // frequency scale cache
+    private long _scaleFreq = -1;
+    private double _scaleSpan = -1;
+    private double _scaleWidth = -1;
+
+    // display gain controls: horizontal zoom, contrast and offset (black level)
+    private double _displayZoom = 1.0;
+    private double _displayContrast = 1.0;
+    private double _displayOffset;
+    private bool _syncingDisplay;
+    private DispatcherTimer? _displaySaveTimer;
+    private readonly byte[] _displayLut = new byte[256];
+
+    // RF gain (dongle hardware gain) slider state
+    private bool _syncingRfGain;
+    private double _pendingGainDb;
+    private DispatcherTimer? _gainSendTimer;
+    private SpectrumMsg? _lastSpectrumMsg;
+    private byte[] _lastSpectrumBins = Array.Empty<byte>();
+
+    // pointer handling: bandwidth edge drag / click-to-tune / panorama pan
+    private const int PointerNone = 0;
+    private const int PointerBandwidth = 1;
+    private const int PointerClickPending = 2;
+    private const int PointerPan = 3;
+    private int _pointerMode;
+    private int _dragEdge;
+    private long _lastBwSendMs;
+    private double _pointerStartX;
+    private long _panStartLo;
+    private long _panTargetLo;
+    private double _panBaseOffset;
+    private double _panTargetOffset;
+    private double _clickFraction;
+    private long _lastPanSendMs;
+    // local "grab the panorama" preview while dragging
+    private bool _panVisualActive;
+    private bool _panReleased;
+    private long _panReleaseMs;
+    private double _panShiftPx;
+    private byte[]? _panBaseWaterfall;
+
+    // resizable spectrum / waterfall panes
+    private double _savedSpectrumHeight = 220;
+
+    // Channel bandwidth choices (kHz) and defaults per demodulation mode.
+    private static readonly Dictionary<string, double[]> BandwidthChoices = new()
+    {
+        ["nfm"] = new[] { 6.25, 10.0, 12.5, 15.0, 25.0 },
+        ["am"] = new[] { 4.0, 6.0, 9.0, 12.0 },
+        ["usb"] = new[] { 2.4, 3.0, 4.0 },
+        ["lsb"] = new[] { 2.4, 3.0, 4.0 },
+        ["wfm"] = new[] { 120.0, 150.0, 200.0 },
+    };
+
+    private static readonly Dictionary<string, double> DefaultBandwidth = new()
+    {
+        ["nfm"] = 12.5,
+        ["am"] = 9.0,
+        ["usb"] = 3.0,
+        ["lsb"] = 3.0,
+        ["wfm"] = 200.0,
+    };
+
+    private void InitSpectrum()
+    {
+        _spectrumBitmap = new WriteableBitmap(SpectrumWidth, SpectrumPlotHeight, 96, 96, PixelFormats.Bgra32, null);
+        _waterfallBitmap = new WriteableBitmap(SpectrumWidth, WaterfallHeight, 96, 96, PixelFormats.Bgra32, null);
+        _spectrumPixels = new byte[SpectrumWidth * SpectrumPlotHeight * 4];
+        _waterfallPixels = new byte[SpectrumWidth * WaterfallHeight * 4];
+        SpectrumImage.Source = _spectrumBitmap;
+        WaterfallImage.Source = _waterfallBitmap;
+
+        // static background with the dB / frequency grid is built once
+        _spectrumBase = new byte[SpectrumWidth * SpectrumPlotHeight * 4];
+        FillBackground(_spectrumBase, SpectrumWidth, SpectrumPlotHeight, 14, 21, 29);
+        for (var y = 0; y < SpectrumPlotHeight; y += SpectrumPlotHeight / 4)
+            DrawHLine(_spectrumBase, SpectrumWidth, SpectrumPlotHeight, y, 30, 44, 60);
+        for (var x = 0; x < SpectrumWidth; x += SpectrumWidth / TickCount)
+            DrawVLine(_spectrumBase, SpectrumWidth, SpectrumPlotHeight, x, 0, SpectrumPlotHeight - 1, 26, 38, 52);
+        Array.Copy(_spectrumBase, _spectrumPixels, _spectrumPixels.Length);
+        FillBackground(_waterfallPixels, SpectrumWidth, WaterfallHeight, 10, 15, 23);
+        PushBitmap(_spectrumBitmap, _spectrumPixels, SpectrumWidth, SpectrumPlotHeight);
+        PushBitmap(_waterfallBitmap, _waterfallPixels, SpectrumWidth, WaterfallHeight);
+
+        _displaySaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        _displaySaveTimer.Tick += (_, _) =>
+        {
+            _displaySaveTimer?.Stop();
+            SaveSettings();
+        };
+        _gainSendTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
+        _gainSendTimer.Tick += (_, _) =>
+        {
+            _gainSendTimer?.Stop();
+            if (_client.Connected)
+                _ = SendSafe(new { type = "gain", db = _pendingGainDb });
+        };
+        BuildDisplayLut();
+        UpdateDisplayLabels();
+        ApplyServerGain(null);
+        _spectrumReady = true;
+        var mode = (SpecModeBox.SelectedItem as string) ?? "nfm";
+        ApplyModeBandwidth(mode);
+        UpdateSpanChoices(_preferredSpanHz);
+        ApplySpectrumHeight(_savedSpectrumHeight);
+        _client.SpectrumReceived += OnSpectrumReceived;
+    }
+
+    private void ApplySpectrumHeight(double height)
+    {
+        _savedSpectrumHeight = Math.Clamp(height, 70, 2000);
+        if (IsInitialized && SpectrumRow != null)
+            SpectrumRow.Height = new GridLength(_savedSpectrumHeight, GridUnitType.Pixel);
+    }
+
+    private void SpecSplitter_DragCompleted(object sender, DragCompletedEventArgs e)
+    {
+        if (SpectrumRow == null) return;
+        _savedSpectrumHeight = Math.Clamp(SpectrumRow.ActualHeight, 70, 2000);
+        SaveSettings();
+    }
+
+    private static void FillBackground(byte[] buffer, int width, int height, byte r, byte g, byte b)
+    {
+        for (var i = 0; i < width * height; i++)
+        {
+            var o = i * 4;
+            buffer[o] = b;
+            buffer[o + 1] = g;
+            buffer[o + 2] = r;
+            buffer[o + 3] = 255;
+        }
+    }
+
+    private void PushBitmap(WriteableBitmap bitmap, byte[] buffer, int width, int height)
+    {
+        bitmap.WritePixels(new Int32Rect(0, 0, width, height), buffer, width * 4, 0);
+    }
+
+    private void OnSpectrumReceived(SpectrumMsg msg)
+    {
+        lock (_spectrumLock) _latestSpectrum = msg;
+        if (Interlocked.Exchange(ref _spectrumUiScheduled, 1) == 1) return;
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            SpectrumMsg? frame;
+            lock (_spectrumLock)
+            {
+                frame = _latestSpectrum;
+                _latestSpectrum = null;
+            }
+            Interlocked.Exchange(ref _spectrumUiScheduled, 0);
+            // Do not waste CPU drawing a hidden tab.
+            if (frame == null || MainTabs.SelectedIndex != 1) return;
+            if (_panVisualActive)
+            {
+                // While dragging we render a local shifted preview; keep it
+                // frozen after release until the server confirms the final
+                // centre/offset, otherwise the picture snaps back for a moment.
+                var matched = Math.Abs(frame.Freq - _panTargetLo) <= 600 &&
+                              Math.Abs(frame.Offset - _panTargetOffset) <= 400;
+                var timedOut = _panReleased &&
+                               Environment.TickCount64 - _panReleaseMs >= 2000;
+                if (!_panReleased || (!matched && !timedOut)) return;
+                EndPanVisual();
+            }
+            RenderSpectrum(frame);
+        }));
+    }
+
+    private static byte[] DecodeSpectrum(string? data, out int count)
+    {
+        count = 0;
+        if (string.IsNullOrEmpty(data)) return Array.Empty<byte>();
+        try
+        {
+            var bytes = Convert.FromBase64String(data);
+            count = bytes.Length;
+            return bytes;
+        }
+        catch
+        {
+            return Array.Empty<byte>();
+        }
+    }
+
+    private double VisibleSpan => _spectrumSpan / Math.Max(0.1, _displayZoom);
+
+    private void RenderSpectrum(SpectrumMsg msg, bool advanceWaterfall = true,
+        double shiftPx = 0, long? centerOverride = null, double? offsetOverride = null)
+    {
+        if (_spectrumBitmap == null || _waterfallBitmap == null ||
+            _spectrumPixels == null || _waterfallPixels == null || _spectrumBase == null)
+            return;
+
+        var bins = DecodeSpectrum(msg.Data, out var count);
+        if (count <= 0) return;
+
+        _lastSpectrumMsg = msg;
+        _lastSpectrumBins = bins;
+        var center = centerOverride ?? msg.Freq;
+        var offset = offsetOverride ?? msg.Offset;
+        _spectrumFreq = center;
+        _spectrumSpan = msg.Sr > 1 ? msg.Sr : 240_000;
+        _offsetHz = Math.Clamp(offset, -_spectrumSpan / 2.0, _spectrumSpan / 2.0);
+        _tunedFreq = centerOverride.HasValue
+            ? (long)Math.Round(center + _offsetHz)
+            : (msg.Tuned > 0 ? msg.Tuned : center);
+        _spectrumLo = msg.Lo;
+        _spectrumHi = msg.Hi > msg.Lo ? msg.Hi : 0;
+        _spectrumBins = count;
+        var range = _spectrumHi - _spectrumLo;
+        var span = _spectrumSpan;
+        var visible = VisibleSpan;
+        var lo = _spectrumLo;
+        var invRange = 1.0 / range;
+        var scaleY = SpectrumPlotHeight - 1;
+        var zoom = Math.Max(0.1, _displayZoom);
+        var halfWidth = (count - 1) / 2.0;
+        var lut = _displayLut;
+
+        // ---------------------------------------------------------- spectrum plot
+        var sp = _spectrumPixels;
+        Buffer.BlockCopy(_spectrumBase, 0, sp, 0, sp.Length);
+        var ys = _spectrumYs;
+        var hasShift = Math.Abs(shiftPx) > 0.01;
+        for (var x = 0; x < SpectrumWidth; x++)
+        {
+            byte raw = 0;
+            var sx = x - shiftPx;
+            if ((!hasShift || (sx >= 0 && sx <= SpectrumWidth - 1)))
+            {
+                var frac = 0.5 + (sx / (double)(SpectrumWidth - 1) - 0.5) / zoom;
+                var pos = frac * (count - 1);
+                if (pos >= 0 && pos <= count - 1)
+                    raw = SampleBins(bins, count, pos);
+            }
+            var v = lut[raw];
+            var db = lo + v / 255.0 * range;
+            var y = scaleY - (int)Math.Round((db - lo) * invRange * scaleY);
+            ys[x] = y < 1 ? 1 : (y > scaleY ? scaleY : y);
+        }
+
+        const int stride = SpectrumWidth * 4;
+        // filled area under the trace
+        for (var x = 0; x < SpectrumWidth; x++)
+        {
+            var o = ys[x] * stride + x * 4;
+            for (var yy = ys[x]; yy < SpectrumPlotHeight; yy++, o += stride)
+            {
+                sp[o] = 48;
+                sp[o + 1] = 62;
+                sp[o + 2] = 16;
+                sp[o + 3] = 255;
+            }
+        }
+        // trace itself (bridging gaps between adjacent columns)
+        var previousY = scaleY;
+        for (var x = 0; x < SpectrumWidth; x++)
+        {
+            var y = ys[x];
+            var y0 = Math.Min(previousY, y);
+            var y1 = Math.Max(previousY, y);
+            var o = y0 * stride + x * 4;
+            for (var yy = y0; yy <= y1; yy++, o += stride)
+            {
+                sp[o] = 138;
+                sp[o + 1] = 217;
+                sp[o + 2] = 57;
+                sp[o + 3] = 255;
+            }
+            if (y > 1)
+            {
+                var oh = (y - 1) * stride + x * 4;
+                sp[oh] = 190;
+                sp[oh + 1] = 255;
+                sp[oh + 2] = 120;
+                sp[oh + 3] = 255;
+            }
+            previousY = y;
+        }
+        // centre marker (dashed)
+        for (var y = 0; y < SpectrumPlotHeight; y += 8)
+            DrawVLine(sp, SpectrumWidth, SpectrumPlotHeight, SpectrumWidth / 2, y,
+                Math.Min(y + 3, SpectrumPlotHeight - 1), 190, 200, 210);
+
+        // ---------------------------------------------------------- waterfall
+        var wf = _waterfallPixels;
+        if (advanceWaterfall)
+        {
+            Buffer.BlockCopy(wf, 0, wf, stride, (WaterfallHeight - 1) * stride);
+            var palR = SpectrumPalette.R;
+            var palG = SpectrumPalette.G;
+            var palB = SpectrumPalette.B;
+            for (var x = 0; x < SpectrumWidth; x++)
+            {
+                var frac = 0.5 + (x / (double)(SpectrumWidth - 1) - 0.5) / zoom;
+                var pos = frac * (count - 1);
+                var v = lut[SampleBins(bins, count, pos)];
+                var o = x * 4;
+                wf[o] = palB[v];
+                wf[o + 1] = palG[v];
+                wf[o + 2] = palR[v];
+                wf[o + 3] = 255;
+            }
+            PushBitmap(_waterfallBitmap, wf, SpectrumWidth, WaterfallHeight);
+        }
+
+        PushBitmap(_spectrumBitmap, sp, SpectrumWidth, SpectrumPlotHeight);
+
+        var spanKhz = span / 1000.0;
+        var visibleKhz = visible / 1000.0;
+        var zoomSuffix = _displayZoom > 1.001
+            ? string.Format(CultureInfo.InvariantCulture, " · зум ×{0:0.##}", _displayZoom)
+            : "";
+        SpecInfo.Text = string.Format(CultureInfo.InvariantCulture,
+            "VFO {0:0.0000} МГц · LO {1:0.0000} · ±{2:0.#} кГц{3} · {4} FFT · {5:0.##} кГц · {6}",
+            _tunedFreq / 1e6, _spectrumFreq / 1e6, visibleKhz / 2, zoomSuffix, count,
+            _bandwidthHz / 1000.0, (msg.Mode ?? "").ToUpperInvariant());
+        SpecCenterText.Text = string.Format(CultureInfo.InvariantCulture, "центр (LO) {0:0.0000} МГц", _spectrumFreq / 1e6);
+        SpecSpanText.Text = string.Format(CultureInfo.InvariantCulture,
+            "−{0:0.#} кГц  …  +{0:0.#} кГц{1}", visibleKhz / 2, zoomSuffix);
+        SpecFreqLabel.Text = string.Format(CultureInfo.InvariantCulture,
+            "смуга огляду {0:0.#} кГц{1}", spanKhz, zoomSuffix);
+        SpecDbLow.Text = "−120…0 дБ";
+        UpdateBandwidthOverlay();
+        UpdateFrequencyScale();
+    }
+
+    private static byte SampleBins(byte[] bins, int count, double pos)
+    {
+        if (count <= 1) return count == 1 ? bins[0] : (byte)0;
+        if (pos <= 0) return bins[0];
+        if (pos >= count - 1) return bins[count - 1];
+        var i0 = (int)pos;
+        var f = pos - i0;
+        var v = (int)Math.Round(bins[i0] * (1.0 - f) + bins[i0 + 1] * f);
+        return (byte)(v < 0 ? 0 : (v > 255 ? 255 : v));
+    }
+
+    /* ------------------------------------------------------ display gain */
+
+    private void BuildDisplayLut()
+    {
+        for (var i = 0; i < 256; i++)
+        {
+            var v = i / 255.0;
+            var x = (v - _displayOffset) * _displayContrast;
+            x = Math.Clamp(x, 0.0, 1.0);
+            _displayLut[i] = (byte)Math.Round(x * 255.0);
+        }
+    }
+
+    private void UpdateDisplayLabels()
+    {
+        if (ZoomValue != null)
+            ZoomValue.Text = string.Format(CultureInfo.InvariantCulture, "×{0:0.##}", _displayZoom);
+        if (ContrastValue != null)
+            ContrastValue.Text = string.Format(CultureInfo.InvariantCulture, "{0:0.00}", _displayContrast);
+        if (OffsetValue != null)
+            OffsetValue.Text = string.Format(CultureInfo.InvariantCulture, "{0:+0.00;-0.00;0.00}", _displayOffset);
+    }
+
+    private void DisplaySlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!_spectrumReady || _syncingDisplay || ZoomSlider == null || ContrastSlider == null || OffsetSlider == null)
+            return;
+        _displayZoom = Math.Clamp(ZoomSlider.Value, 1.0, 8.0);
+        _displayContrast = Math.Clamp(ContrastSlider.Value, 0.5, 4.0);
+        _displayOffset = Math.Clamp(OffsetSlider.Value, -0.5, 0.9);
+        BuildDisplayLut();
+        UpdateDisplayLabels();
+        if (_lastSpectrumMsg != null)
+            RenderSpectrum(_lastSpectrumMsg, advanceWaterfall: false);
+        _displaySaveTimer?.Stop();
+        _displaySaveTimer?.Start();
+    }
+
+    private void DisplaySlider_MouseUp(object sender, MouseButtonEventArgs e) => SaveSettings();
+
+    private void DisplayReset_Click(object sender, RoutedEventArgs e)
+    {
+        ApplyDisplayValues(1.0, 1.0, 0.0);
+        SaveSettings();
+    }
+
+    /* -------------------------------------------------------- RF gain */
+
+    private void ApplyServerGain(double? gainDb)
+    {
+        if (RfGainSlider == null || RfGainValue == null) return;
+        _syncingRfGain = true;
+        try
+        {
+            if (gainDb.HasValue && double.IsFinite(gainDb.Value))
+            {
+                var value = Math.Clamp(gainDb.Value, RfGainSlider.Minimum, RfGainSlider.Maximum);
+                RfGainSlider.Value = value;
+                RfGainValue.Text = string.Format(CultureInfo.InvariantCulture, "{0:0.0} дБ", value);
+            }
+            else
+            {
+                RfGainSlider.Value = 0;
+                RfGainValue.Text = "авто";
+            }
+        }
+        finally
+        {
+            _syncingRfGain = false;
+        }
+    }
+
+    private void RfGainSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_syncingRfGain || !_spectrumReady || RfGainSlider == null || RfGainValue == null) return;
+        var db = Math.Clamp(RfGainSlider.Value, RfGainSlider.Minimum, RfGainSlider.Maximum);
+        RfGainValue.Text = string.Format(CultureInfo.InvariantCulture, "{0:0.0} дБ", db);
+        _pendingGainDb = db;
+        if (_gainSendTimer != null && !_gainSendTimer.IsEnabled)
+            _gainSendTimer.Start();
+    }
+
+    private void RfGainSlider_MouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_spectrumReady || RfGainSlider == null) return;
+        _gainSendTimer?.Stop();
+        _pendingGainDb = RfGainSlider.Value;
+        if (_client.Connected)
+            _ = SendSafe(new { type = "gain", db = _pendingGainDb });
+    }
+
+    private void ApplyDisplayValues(double zoom, double contrast, double offset)
+    {
+        if (!_spectrumReady) return;
+        _syncingDisplay = true;
+        try
+        {
+            _displayZoom = Math.Clamp(double.IsFinite(zoom) ? zoom : 1.0, 1.0, 8.0);
+            _displayContrast = Math.Clamp(double.IsFinite(contrast) ? contrast : 1.0, 0.5, 4.0);
+            _displayOffset = Math.Clamp(double.IsFinite(offset) ? offset : 0.0, -0.5, 0.9);
+            if (ZoomSlider != null) ZoomSlider.Value = _displayZoom;
+            if (ContrastSlider != null) ContrastSlider.Value = _displayContrast;
+            if (OffsetSlider != null) OffsetSlider.Value = _displayOffset;
+        }
+        finally
+        {
+            _syncingDisplay = false;
+        }
+        BuildDisplayLut();
+        UpdateDisplayLabels();
+        if (_lastSpectrumMsg != null)
+            RenderSpectrum(_lastSpectrumMsg, advanceWaterfall: false);
+    }
+
+    private static void SetPixel(byte[] buffer, int width, int height, int x, int y, byte r, byte g, byte b)
+    {
+        if (x < 0 || x >= width || y < 0 || y >= height) return;
+        var o = (y * width + x) * 4;
+        buffer[o] = b;
+        buffer[o + 1] = g;
+        buffer[o + 2] = r;
+        buffer[o + 3] = 255;
+    }
+
+    private static void DrawVLine(byte[] buffer, int width, int height, int x, int y0, int y1, byte r, byte g, byte b)
+    {
+        if (x < 0 || x >= width) return;
+        if (y0 > y1) (y0, y1) = (y1, y0);
+        y0 = Math.Max(0, y0);
+        y1 = Math.Min(height - 1, y1);
+        for (var y = y0; y <= y1; y++)
+        {
+            var o = (y * width + x) * 4;
+            buffer[o] = b;
+            buffer[o + 1] = g;
+            buffer[o + 2] = r;
+            buffer[o + 3] = 255;
+        }
+    }
+
+    private static void DrawHLine(byte[] buffer, int width, int height, int y, byte r, byte g, byte b)
+    {
+        if (y < 0 || y >= height) return;
+        for (var x = 0; x < width; x++)
+        {
+            var o = (y * width + x) * 4;
+            buffer[o] = b;
+            buffer[o + 1] = g;
+            buffer[o + 2] = r;
+            buffer[o + 3] = 255;
+        }
+    }
+
+    /* --------------------------------------------------------- frequency axis */
+
+    private void UpdateFrequencyScale()
+    {
+        if (!IsInitialized || SpecScaleCanvas == null) return;
+        var width = SpecScaleCanvas.ActualWidth;
+        if (width <= 40 || _spectrumFreq <= 0 || _spectrumSpan <= 0) return;
+        var visible = VisibleSpan;
+        if (_scaleFreq == _spectrumFreq && Math.Abs(_scaleSpan - visible) < 1 &&
+            Math.Abs(_scaleWidth - width) < 0.5 && SpecScaleCanvas.Children.Count > 0)
+            return;
+        _scaleFreq = _spectrumFreq;
+        _scaleSpan = visible;
+        _scaleWidth = width;
+
+        SpecScaleCanvas.Children.Clear();
+        var tickBrush = new SolidColorBrush(Color.FromRgb(0x5B, 0x6B, 0x7C));
+        var textBrush = new SolidColorBrush(Color.FromRgb(0xA9, 0xB8, 0xC8));
+        var decimals = visible >= 1_000_000 ? 3 : (visible >= 100_000 ? 4 : 5);
+        var format = "F" + decimals;
+
+        for (var i = 0; i <= TickCount; i++)
+        {
+            var fraction = i / (double)TickCount;
+            var x = fraction * width;
+            var tick = new Line
+            {
+                X1 = x, X2 = x, Y1 = 0, Y2 = 5,
+                Stroke = tickBrush, StrokeThickness = 1,
+            };
+            SpecScaleCanvas.Children.Add(tick);
+
+            var mhz = (_spectrumFreq + (fraction - 0.5) * visible) / 1e6;
+            var label = new TextBlock
+            {
+                Text = mhz.ToString(format, CultureInfo.InvariantCulture),
+                FontSize = 9,
+                Foreground = textBrush,
+            };
+            label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            var labelWidth = label.DesiredSize.Width;
+            var left = x - labelWidth / 2;
+            if (i == 0) left = 4;
+            if (i == TickCount) left = width - labelWidth - 4;
+            Canvas.SetLeft(label, left);
+            Canvas.SetTop(label, 4);
+            SpecScaleCanvas.Children.Add(label);
+        }
+
+    }
+
+    /* ------------------------------------------------------- channel width */
+
+    private void ApplyModeBandwidth(string mode)
+    {
+        if (!_spectrumReady || SpecBwBox == null) return;
+        if (!BandwidthChoices.TryGetValue(mode, out var choices)) choices = BandwidthChoices["nfm"];
+        var defaultKhz = DefaultBandwidth.TryGetValue(mode, out var value) ? value : choices[choices.Length / 2];
+        var wanted = _bandwidthByMode.TryGetValue(mode, out var remembered) ? remembered : defaultKhz;
+
+        var list = choices.ToList();
+        if (!list.Any(c => Math.Abs(c - wanted) < 0.005)) list.Add(wanted);
+        list.Sort();
+
+        var previous = _syncingMode;
+        _syncingMode = true;
+        try
+        {
+            SpecBwBox.ItemsSource = list
+                .Select(v => v.ToString("0.##", CultureInfo.InvariantCulture))
+                .ToList();
+            var index = list.FindIndex(c => Math.Abs(c - wanted) < 0.005);
+            if (index < 0) index = list.FindIndex(c => Math.Abs(c - defaultKhz) < 0.005);
+            SpecBwBox.SelectedIndex = index >= 0 ? index : 0;
+            var khz = list[SpecBwBox.SelectedIndex];
+            _bandwidthHz = (int)Math.Round(khz * 1000.0);
+            _bandwidthByMode[mode] = khz;
+        }
+        finally
+        {
+            _syncingMode = previous;
+        }
+        UpdateBandwidthOverlay();
+    }
+
+    private async void SpecMode_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_spectrumReady || _syncingMode) return;
+        var mode = (SpecModeBox.SelectedItem as string) ?? "nfm";
+        ApplyModeBandwidth(mode);
+        TuneMode.SelectedItem = mode;
+        SaveSettings();
+        await SendBandwidthAsync();
+    }
+
+    private async void TuneMode_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_spectrumReady || _syncingMode) return;
+        var mode = (TuneMode.SelectedItem as string) ?? "nfm";
+        ApplyModeBandwidth(mode);
+        SpecModeBox.SelectedItem = mode;
+        SaveSettings();
+        await SendBandwidthAsync();
+    }
+
+    private async void SpecBw_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_spectrumReady || _syncingMode) return;
+        if (SpecBwBox.SelectedItem is not string text) return;
+        if (!TryParseDouble(text, out var khz) || khz <= 0) return;
+        var mode = (SpecModeBox.SelectedItem as string) ?? "nfm";
+        _bandwidthByMode[mode] = khz;
+        _bandwidthHz = (int)Math.Round(khz * 1000.0);
+        UpdateBandwidthOverlay();
+        SaveSettings();
+        await SendBandwidthAsync();
+    }
+
+    private async void SpecFft_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_spectrumReady) return;
+        SaveSettings();
+        await SendSpectrumConfigAsync();
+    }
+
+    /* ----------------------------------------------------- panorama span */
+
+    private void UpdateSpanChoices(int? currentHz = null)
+    {
+        if (!_spectrumReady || SpecSpanBox == null) return;
+        var maxRate = _client.Hello?.Device.MaxSampleRate ?? 2_400_000;
+        if (maxRate < 240_000) maxRate = 240_000;
+        var rates = new[] { 240_000, 480_000, 960_000, 1_200_000, 2_400_000, 3_200_000 }
+            .Where(r => r <= maxRate)
+            .ToList();
+        _spanChoices.Clear();
+        foreach (var rate in rates)
+        {
+            var label = rate < 1_000_000
+                ? string.Format(CultureInfo.InvariantCulture, "{0} кГц ±{1:0.#}", rate / 1000, rate / 2000.0)
+                : string.Format(CultureInfo.InvariantCulture, "{0:0.#} МГц ±{1:0.#}", rate / 1e6, rate / 2e6);
+            _spanChoices.Add((rate, label));
+        }
+        var target = currentHz ?? _preferredSpanHz;
+        if (target < 240_000) target = 240_000;
+        var index = _spanChoices.FindIndex(c => c.Hz == target);
+        if (index < 0)
+            index = _spanChoices.FindLastIndex(c => c.Hz <= target);
+        if (index < 0) index = 0;
+        _syncingSpan = true;
+        try
+        {
+            SpecSpanBox.ItemsSource = _spanChoices.Select(c => c.Label).ToList();
+            SpecSpanBox.SelectedIndex = index;
+            _spanHz = _spanChoices[index].Hz;
+        }
+        finally
+        {
+            _syncingSpan = false;
+        }
+    }
+
+    private async void SpecSpan_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_spectrumReady || _syncingSpan) return;
+        if (SpecSpanBox.SelectedIndex < 0 || SpecSpanBox.SelectedIndex >= _spanChoices.Count) return;
+        var hz = _spanChoices[SpecSpanBox.SelectedIndex].Hz;
+        _spanHz = hz;
+        _preferredSpanHz = hz;
+        _spectrumSpan = hz; // optimistic: next spectrum frame carries the real sr
+        UpdateBandwidthOverlay();
+        SaveSettings();
+        if (_client.Connected)
+            await SendSafe(new { type = "sample_rate", hz });
+    }
+
+    private int SelectedSpecFft()
+    {
+        if (SpecFftBox?.SelectedItem is string text && int.TryParse(text, out var size) && size >= 128)
+            return size;
+        return 1024;
+    }
+
+    private async Task SendBandwidthAsync()
+    {
+        if (!_client.Connected) return;
+        await SendSafe(new { type = "bandwidth", hz = _bandwidthHz });
+    }
+
+    private void ThrottledSendBandwidth()
+    {
+        if (!_client.Connected) return;
+        var now = Environment.TickCount64;
+        if (now - _lastBwSendMs < 70) return;
+        _lastBwSendMs = now;
+        _ = SendSafe(new { type = "bandwidth", hz = _bandwidthHz });
+    }
+
+    private async Task SendSpectrumConfigAsync()
+    {
+        if (!_client.Connected) return;
+        await SendSafe(new { type = "spectrum_config", fft = SelectedSpecFft() });
+    }
+
+    private async Task SendSpectrumSettingsAsync()
+    {
+        await SendSpectrumConfigAsync();
+        await SendBandwidthAsync();
+        if (_client.Connected && _spanHz >= 240_000)
+            await SendSafe(new { type = "sample_rate", hz = _spanHz });
+    }
+
+    private double VfoFraction()
+    {
+        var visible = VisibleSpan;
+        if (visible <= 1) return 0.5;
+        return Math.Clamp(0.5 + _offsetHz / visible, 0.01, 0.99);
+    }
+
+    private void UpdateBandwidthOverlay()
+    {
+        if (!IsInitialized) return;
+        if (_spectrumSpan <= 1 || _bandwidthHz <= 0)
+        {
+            SpecBwLeft.Visibility = SpecBwRight.Visibility = Visibility.Collapsed;
+            WfBwLeft.Visibility = WfBwRight.Visibility = Visibility.Collapsed;
+            SpecVfoLine.Visibility = WfVfoLine.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var vfo = VfoFraction();
+        var half = Math.Min(0.5, (_bandwidthHz / 2.0) / VisibleSpan);
+        var left = Math.Clamp(vfo - half, 0.0, 1.0);
+        var right = Math.Clamp(vfo + half, 0.0, 1.0);
+        PlaceOverlayLines(SpecBwLeft, SpecBwRight, SpectrumImage, left, right);
+        PlaceOverlayLines(WfBwLeft, WfBwRight, WaterfallImage, left, right);
+        PlaceOverlayLine(SpecVfoLine, SpectrumImage, vfo);
+        PlaceOverlayLine(WfVfoLine, WaterfallImage, vfo);
+    }
+
+    private static void PlaceOverlayLine(Line line, FrameworkElement host, double fraction)
+    {
+        var w = host.ActualWidth;
+        var h = host.ActualHeight;
+        if (w <= 0 || h <= 0)
+        {
+            line.Visibility = Visibility.Collapsed;
+            return;
+        }
+        line.Visibility = Visibility.Visible;
+        line.X1 = line.X2 = fraction * w;
+        line.Y1 = 0;
+        line.Y2 = h;
+    }
+
+    private static void PlaceOverlayLines(Line left, Line right,
+        FrameworkElement host, double f1, double f2)
+    {
+        var w = host.ActualWidth;
+        var h = host.ActualHeight;
+        if (w <= 0 || h <= 0)
+        {
+            left.Visibility = Visibility.Collapsed;
+            right.Visibility = Visibility.Collapsed;
+            return;
+        }
+        left.Visibility = Visibility.Visible;
+        right.Visibility = Visibility.Visible;
+        left.X1 = left.X2 = f1 * w;
+        right.X1 = right.X2 = f2 * w;
+        left.Y1 = right.Y1 = 0;
+        left.Y2 = right.Y2 = h;
+    }
+
+    private void SpectrumImage_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        UpdateBandwidthOverlay();
+        UpdateFrequencyScale();
+    }
+
+    /* -------------------------------------------------------------- tuning */
+
+    private async void SpecTune_Click(object sender, RoutedEventArgs e)
+    {
+        if (!TryParseDouble(SpecFreqBox.Text, out var mhz) || mhz <= 0)
+        {
+            SetStatus("Некоректна частота");
+            return;
+        }
+        var mode = SpecModeBox.SelectedItem as string ?? TuneMode.SelectedItem as string ?? "nfm";
+        await TuneManualAsync(mhz, mode);
+    }
+
+    private async void SpecTuneUp_Click(object sender, RoutedEventArgs e) =>
+        await StepTuneBoxAsync(SpecFreqBox, +1);
+
+    private async void SpecTuneDown_Click(object sender, RoutedEventArgs e) =>
+        await StepTuneBoxAsync(SpecFreqBox, -1);
+
+    /// <summary>Bring the frequency/mode controls in sync with the server
+    /// (used after connect and when the server resumes listening after a
+    /// restart or dongle reconnect).</summary>
+    private void SyncTuningFromState(StateMsg state, bool force = false, bool sendBandwidth = true)
+    {
+        if (state.Freq <= 0) return;
+        if (!force && (TuneFreq.IsKeyboardFocusWithin || SpecFreqBox.IsKeyboardFocusWithin)) return;
+        var mode = state.Mode is "nfm" or "am" or "usb" or "lsb" or "wfm" ? state.Mode : "nfm";
+        var text = (state.Freq / 1e6).ToString("0.0000", CultureInfo.InvariantCulture);
+        _tunedFreq = state.Freq;
+        _offsetHz = state.OffsetHz;
+        var lo = state.LoFreq > 0 ? state.LoFreq : (long)Math.Round(state.Freq - state.OffsetHz);
+        if (lo > 0) _spectrumFreq = lo;
+        TuneFreq.Text = text;
+        SpecFreqBox.Text = text;
+        var modeChanged = !string.Equals(SpecModeBox.SelectedItem as string, mode,
+            StringComparison.OrdinalIgnoreCase);
+        if (modeChanged)
+        {
+            _syncingMode = true;
+            try
+            {
+                TuneMode.SelectedItem = mode;
+                SpecModeBox.SelectedItem = mode;
+            }
+            finally
+            {
+                _syncingMode = false;
+            }
+            ApplyModeBandwidth(mode);
+            if (sendBandwidth && _client.Connected && _settingsLoaded)
+                _ = SendBandwidthAsync();
+        }
+        UpdateBandwidthOverlay();
+        UpdateFrequencyScale();
+    }
+
+    private async Task TuneManualAsync(double mhz, string mode)
+    {
+        if (mhz < 0.1) mhz = 0.1;
+        if (mhz > 2000.0) mhz = 2000.0;
+        var text = mhz.ToString("0.0000", CultureInfo.InvariantCulture);
+        _syncingMode = true;
+        try
+        {
+            TuneFreq.Text = text;
+            SpecFreqBox.Text = text;
+            TuneMode.SelectedItem = mode;
+            SpecModeBox.SelectedItem = mode;
+        }
+        finally
+        {
+            _syncingMode = false;
+        }
+        ApplyModeBandwidth(mode);
+        _offsetHz = 0;
+        _tunedFreq = (long)Math.Round(mhz * 1e6);
+        UpdateBandwidthOverlay();
+        _manualRecording = false;
+        ApplyRecordButton();
+        await SendSafe(new { type = "tune", freq = (long)Math.Round(mhz * 1e6), mode });
+        await SendBandwidthAsync();
+        SaveSettings();
+        SetStatus(string.Format(CultureInfo.InvariantCulture, "налаштовано {0:0.0000} МГц", mhz));
+    }
+
+    /// <summary>Click on the waterfall: move the software VFO (white line and
+    /// pass-band) to the clicked frequency; the panorama itself does not move.</summary>
+    private async Task TuneFromSpectrumAsync(double fraction)
+    {
+        fraction = Math.Clamp(fraction, 0, 1);
+        if (_spectrumFreq <= 0 || _spectrumSpan <= 0) return;
+        var visible = VisibleSpan;
+        var offset = (fraction - 0.5) * visible;
+        var limit = visible * 0.47;
+        offset = Math.Clamp(offset, -limit, limit);
+        var target = (long)Math.Round((_spectrumFreq + offset) / 100.0) * 100;
+        if (target < 100_000) target = 100_000;
+        var off = target - _spectrumFreq;
+        _offsetHz = off;
+        _tunedFreq = target;
+        UpdateBandwidthOverlay();
+        var text = (target / 1e6).ToString("0.0000", CultureInfo.InvariantCulture);
+        TuneFreq.Text = text;
+        SpecFreqBox.Text = text;
+        _manualRecording = false;
+        ApplyRecordButton();
+        await SendSafe(new { type = "offset", hz = off });
+        SaveSettings();
+        SetStatus(string.Format(CultureInfo.InvariantCulture, "налаштовано {0:0.0000} МГц", target / 1e6));
+    }
+
+    /* -------------------------------------------------- pointer / dragging */
+
+    private void SpectrumPointerDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement element || element.ActualWidth <= 0) return;
+        if (_spectrumFreq <= 0 || _spectrumSpan <= 0) return;
+        var x = e.GetPosition(element).X;
+        var width = element.ActualWidth;
+        var vfo = VfoFraction() * width;
+        var half = Math.Min(0.5, (_bandwidthHz / 2.0) / VisibleSpan) * width;
+        var leftX = vfo - half;
+        var rightX = vfo + half;
+        const double grab = 8.0;
+
+        // grab a pass-band edge -> drag the channel width
+        var leftDist = Math.Abs(x - leftX);
+        var rightDist = Math.Abs(x - rightX);
+        if (leftDist <= grab || rightDist <= grab)
+        {
+            _pointerMode = PointerBandwidth;
+            _dragEdge = leftDist <= rightDist ? -1 : +1;
+            element.CaptureMouse();
+            e.Handled = true;
+            return;
+        }
+
+        // otherwise: a click tunes the VFO on release, a drag grabs and moves
+        // the panorama with the mouse (the frequency under the cursor follows it)
+        EndPanVisual();
+        _pointerMode = PointerClickPending;
+        _dragEdge = 0;
+        _pointerStartX = x;
+        _panStartLo = _spectrumFreq;
+        _panTargetLo = _spectrumFreq;
+        _panBaseOffset = _offsetHz;
+        _panTargetOffset = _offsetHz;
+        _lastPanSendMs = 0;
+        _clickFraction = Math.Clamp(x / width, 0, 1);
+        element.CaptureMouse();
+    }
+
+    private void SpectrumPointerMove(object sender, MouseEventArgs e)
+    {
+        if (sender is not FrameworkElement element || element.ActualWidth <= 0) return;
+        var width = element.ActualWidth;
+        var x = e.GetPosition(element).X;
+        var fraction = Math.Clamp(x / width, 0, 1);
+
+        if (_pointerMode == PointerBandwidth)
+        {
+            var visible = VisibleSpan;
+            if (visible <= 0) return;
+            var offsetHz = Math.Abs(fraction - VfoFraction()) * visible;
+            var bandwidth = (int)Math.Round(offsetHz * 2.0 / 100.0) * 100;
+            var maxBandwidth = (int)Math.Min(250_000, visible * 0.98);
+            bandwidth = Math.Max(1000, Math.Min(maxBandwidth, bandwidth));
+            if (bandwidth != _bandwidthHz)
+            {
+                _bandwidthHz = bandwidth;
+                UpdateBandwidthOverlay();
+                ThrottledSendBandwidth();
+            }
+            return;
+        }
+
+        if (_pointerMode == PointerClickPending || _pointerMode == PointerPan)
+        {
+            var dx = x - _pointerStartX;
+            if (_pointerMode == PointerClickPending)
+            {
+                if (Math.Abs(dx) < 5.0) return;
+                _pointerMode = PointerPan;
+                BeginPanVisual();
+            }
+            element.Cursor = Cursors.SizeWE;
+            // Move the panorama in the same direction as the mouse: the
+            // frequency grabbed at the press point stays under the cursor.
+            UpdatePanPreview(dx, width);
+            var now = Environment.TickCount64;
+            if (now - _lastPanSendMs >= 100)
+            {
+                _lastPanSendMs = now;
+                SendPanTune(_panTargetLo, _panTargetOffset);
+            }
+            return;
+        }
+
+        var vfoPx = VfoFraction() * width;
+        var halfPx = Math.Min(0.5, (_bandwidthHz / 2.0) / Math.Max(1.0, VisibleSpan)) * width;
+        var nearEdge = Math.Abs(x - (vfoPx - halfPx)) <= 8.0 ||
+                       Math.Abs(x - (vfoPx + halfPx)) <= 8.0;
+        element.Cursor = nearEdge ? Cursors.SizeWE : Cursors.Cross;
+        UpdateHover(fraction);
+    }
+
+    private async void SpectrumPointerUp(object sender, MouseButtonEventArgs e)
+    {
+        var mode = _pointerMode;
+        _pointerMode = PointerNone;
+        _dragEdge = 0;
+        if (mode == PointerNone) return;
+        if (sender is FrameworkElement element)
+        {
+            if (element.IsMouseCaptured) element.ReleaseMouseCapture();
+            if (mode == PointerBandwidth || mode == PointerPan) element.Cursor = Cursors.Cross;
+        }
+        if (mode == PointerBandwidth)
+        {
+            CommitDraggedBandwidth();
+        }
+        else if (mode == PointerPan)
+        {
+            if (sender is FrameworkElement panElement && panElement.ActualWidth > 0)
+                UpdatePanPreview(e.GetPosition(panElement).X - _pointerStartX, panElement.ActualWidth);
+            _panReleased = true;
+            _panReleaseMs = Environment.TickCount64;
+            SendPanTune(_panTargetLo, _panTargetOffset);
+            SaveSettings();
+            SetStatus(string.Format(CultureInfo.InvariantCulture,
+                "панорама: центр {0:0.0000} МГц", _panTargetLo / 1e6));
+        }
+        else if (mode == PointerClickPending)
+        {
+            await TuneFromSpectrumAsync(_clickFraction);
+        }
+    }
+
+    private void SpectrumPointerLost(object sender, MouseEventArgs e)
+    {
+        var mode = _pointerMode;
+        if (mode == PointerNone) return;
+        _pointerMode = PointerNone;
+        _dragEdge = 0;
+        if (mode == PointerBandwidth) CommitDraggedBandwidth();
+        else if (mode == PointerPan)
+        {
+            _panReleased = true;
+            _panReleaseMs = Environment.TickCount64;
+            SendPanTune(_panTargetLo, _panTargetOffset);
+            SaveSettings();
+        }
+    }
+
+    /* ------------------------------------------------- grab-pan preview */
+
+    private void BeginPanVisual()
+    {
+        _panVisualActive = true;
+        _panReleased = false;
+        _panReleaseMs = 0;
+        _panShiftPx = 0;
+        _panBaseOffset = _offsetHz;
+        _panTargetOffset = _panBaseOffset;
+        _panTargetLo = _spectrumFreq;
+        _panBaseWaterfall = _waterfallPixels != null ? (byte[])_waterfallPixels.Clone() : null;
+    }
+
+    private void EndPanVisual()
+    {
+        _panVisualActive = false;
+        _panReleased = false;
+        _panReleaseMs = 0;
+        _panShiftPx = 0;
+        _panBaseWaterfall = null;
+    }
+
+    private void UpdatePanPreview(double dxPx, double width)
+    {
+        if (!_panVisualActive || width <= 0) return;
+        _panShiftPx = dxPx;
+        // Dragging right moves the panorama right -> the hardware centre (LO)
+        // moves to lower frequencies, so the grabbed frequency stays under
+        // the cursor and remains there after release.
+        var deltaHz = dxPx / width * VisibleSpan;
+        var target = (long)Math.Round((_panStartLo - deltaHz) / 100.0) * 100;
+        if (target < 100_000) target = 100_000;
+        _panTargetLo = target;
+        _panTargetOffset = _panBaseOffset;
+        var tuned = (long)Math.Round(target + _panTargetOffset);
+        _tunedFreq = tuned;
+        _offsetHz = _panTargetOffset;
+        var text = (tuned / 1e6).ToString("0.0000", CultureInfo.InvariantCulture);
+        TuneFreq.Text = text;
+        SpecFreqBox.Text = text;
+        if (_lastSpectrumMsg != null)
+        {
+            RenderSpectrum(_lastSpectrumMsg, advanceWaterfall: false, shiftPx: dxPx,
+                centerOverride: target, offsetOverride: _panTargetOffset);
+            RenderShiftedWaterfall((int)Math.Round(dxPx));
+        }
+    }
+
+    private void RenderShiftedWaterfall(int shiftPx)
+    {
+        if (_panBaseWaterfall == null || _waterfallPixels == null ||
+            _waterfallBitmap == null) return;
+        const int stride = SpectrumWidth * 4;
+        var wf = _waterfallPixels;
+        var src = _panBaseWaterfall;
+        FillBackground(wf, SpectrumWidth, WaterfallHeight, 10, 15, 23);
+        if (shiftPx >= 0)
+        {
+            if (shiftPx < SpectrumWidth)
+            {
+                var copyW = SpectrumWidth - shiftPx;
+                for (var y = 0; y < WaterfallHeight; y++)
+                    Buffer.BlockCopy(src, y * stride, wf, y * stride + shiftPx * 4, copyW * 4);
+            }
+        }
+        else
+        {
+            var s = -shiftPx;
+            if (s < SpectrumWidth)
+            {
+                var copyW = SpectrumWidth - s;
+                for (var y = 0; y < WaterfallHeight; y++)
+                    Buffer.BlockCopy(src, y * stride + s * 4, wf, y * stride, copyW * 4);
+            }
+        }
+        PushBitmap(_waterfallBitmap, wf, SpectrumWidth, WaterfallHeight);
+    }
+
+    private void SendPanTune(long centerHz, double offsetHz)
+    {
+        var mode = SpecModeBox.SelectedItem as string ?? TuneMode.SelectedItem as string ?? "nfm";
+        var off = (long)Math.Round(offsetHz / 100.0) * 100;
+        _offsetHz = off;
+        _tunedFreq = centerHz + off;
+        var text = (_tunedFreq / 1e6).ToString("0.0000", CultureInfo.InvariantCulture);
+        TuneFreq.Text = text;
+        SpecFreqBox.Text = text;
+        _manualRecording = false;
+        ApplyRecordButton();
+        if (_client.Connected)
+            _ = SendPanTuneAsync(centerHz, mode, off);
+    }
+
+    private async Task SendPanTuneAsync(long centerHz, string mode, long offsetHz)
+    {
+        await SendSafe(new { type = "tune", freq = centerHz, mode });
+        if (offsetHz != 0)
+            await SendSafe(new { type = "offset", hz = offsetHz });
+    }
+
+    private void CommitDraggedBandwidth()
+    {
+        var mode = (SpecModeBox.SelectedItem as string) ?? "nfm";
+        _bandwidthByMode[mode] = _bandwidthHz / 1000.0;
+        // rebuilds the combo list with the dragged value as a selectable entry
+        ApplyModeBandwidth(mode);
+        SaveSettings();
+        if (_client.Connected)
+            _ = SendSafe(new { type = "bandwidth", hz = _bandwidthHz });
+    }
+
+    /* ------------------------------------------------------------ keyboard */
+
+    private async void TuneFreq_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if ((e.Key is Key.Up or Key.Down) && e.KeyboardDevice.Modifiers == ModifierKeys.None)
+        {
+            e.Handled = true;
+            await StepTuneBoxAsync(TuneFreq, e.Key == Key.Up ? +1 : -1);
+            return;
+        }
+        if (e.Key != Key.Enter && e.Key != Key.Return) return;
+        e.Handled = true;
+        if (!TryParseDouble(TuneFreq.Text, out var mhz) || mhz <= 0)
+        {
+            SetStatus("Некоректна частота");
+            return;
+        }
+        var mode = TuneMode.SelectedItem as string ?? "nfm";
+        await TuneManualAsync(mhz, mode);
+    }
+
+    private async void SpecFreq_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if ((e.Key is Key.Up or Key.Down) && e.KeyboardDevice.Modifiers == ModifierKeys.None)
+        {
+            e.Handled = true;
+            await StepTuneBoxAsync(SpecFreqBox, e.Key == Key.Up ? +1 : -1);
+            return;
+        }
+        if (e.Key != Key.Enter && e.Key != Key.Return) return;
+        e.Handled = true;
+        if (!TryParseDouble(SpecFreqBox.Text, out var mhz) || mhz <= 0)
+        {
+            SetStatus("Некоректна частота");
+            return;
+        }
+        var mode = SpecModeBox.SelectedItem as string ?? TuneMode.SelectedItem as string ?? "nfm";
+        await TuneManualAsync(mhz, mode);
+    }
+
+    /* --------------------------------------------------------------- hover */
+
+    private void Spectrum_MouseLeave(object sender, MouseEventArgs e)
+    {
+        if (SpecHover != null) SpecHover.Text = "";
+    }
+
+    private void UpdateHover(double fraction)
+    {
+        if (_spectrumFreq <= 0 || SpecHover == null) return;
+        fraction = Math.Clamp(fraction, 0, 1);
+        var freq = _spectrumFreq + (fraction - 0.5) * VisibleSpan;
+        SpecHover.Text = string.Format(CultureInfo.InvariantCulture, "{0:0.0000} МГц", freq / 1e6);
+    }
+}

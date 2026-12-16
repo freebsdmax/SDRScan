@@ -131,7 +131,8 @@ async def lifespan(_: FastAPI):
         state.hub.publish_audio,
     )
     state.engine.set_profile(load_profile())
-    await state.engine.start()
+    state.engine.restore_last_tune()
+    await state.engine.start(clear_manual=False)
     state.purge_task = asyncio.create_task(_purge_loop(), name="purge")
     state.state_task = asyncio.create_task(_state_writer(), name="state-writer")
 
@@ -335,6 +336,18 @@ async def _handle_ws(msg: dict) -> None:
         await engine.tune(freq, mode)
     elif kind == "record":
         await engine.set_manual_record(bool(msg.get("on", True)))
+    elif kind == "spectrum_config":
+        if msg.get("fft") is not None:
+            engine.set_spectrum_bins(msg.get("fft"))
+    elif kind == "bandwidth":
+        engine.set_bandwidth(msg.get("hz"))
+    elif kind == "sample_rate":
+        await engine.set_sample_rate(msg.get("hz"))
+    elif kind == "offset":
+        await engine.set_offset(msg.get("hz"))
+    elif kind == "gain":
+        if await engine.set_gain(msg.get("db")):
+            await state.hub.publish_json({"type": "state", **engine.snapshot()})
     elif kind == "profile":
         try:
             profile = ScanProfile.model_validate(msg.get("profile"))

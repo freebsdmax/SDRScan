@@ -45,6 +45,10 @@ public partial class MainWindow : Window
     private bool _syncing;
     private bool _manualDisconnect;
     private bool _reconnecting;
+    private bool _syncingStep;
+    private bool _settingsLoaded;
+    private bool _serverWasListening;
+    private int _preferredSpanHz = 2_400_000;
     private UpdateInfo? _updateInfo;
     private bool _checkingUpdate;
 
@@ -57,6 +61,8 @@ public partial class MainWindow : Window
 
         SignalsList.ItemsSource = _signals;
         LocalList.ItemsSource = _local;
+        InitSpectrum();
+        InitAnalysis();
 
         _client.StateChanged += OnState;
         _client.ProfileChanged += OnProfile;
@@ -177,6 +183,58 @@ public partial class MainWindow : Window
             if (settings == null) return;
 
             _recordingsDir = settings.RecordingsDir;
+            if (settings.SpectrumHeight >= 70) ApplySpectrumHeight(settings.SpectrumHeight);
+            ApplyDisplayValues(settings.DisplayZoom, settings.DisplayContrast, settings.DisplayOffset);
+
+            // spectrum/step/mode/bandwidth/FFT and audio analysis parameters
+            if (settings.SpectrumSpanHz >= 240_000) _preferredSpanHz = settings.SpectrumSpanHz;
+            _syncingStep = true;
+            try
+            {
+                var stepText = (settings.StepKhz > 0 ? settings.StepKhz : 5.0)
+                    .ToString("0.###", CultureInfo.InvariantCulture);
+                StepBox.Text = stepText;
+                if (SpecStepBox != null) SpecStepBox.Text = stepText;
+            }
+            finally
+            {
+                _syncingStep = false;
+            }
+
+            if (settings.BandwidthByMode != null)
+            {
+                _bandwidthByMode.Clear();
+                foreach (var pair in settings.BandwidthByMode)
+                    if (pair.Value > 0) _bandwidthByMode[pair.Key] = pair.Value;
+            }
+            var savedMode = (settings.SpectrumMode ?? "nfm").ToLowerInvariant();
+            if (savedMode is not ("nfm" or "am" or "usb" or "lsb" or "wfm")) savedMode = "nfm";
+            if (settings.SpectrumBandwidthKhz > 0)
+                _bandwidthByMode[savedMode] = settings.SpectrumBandwidthKhz;
+
+            _syncingMode = true;
+            try
+            {
+                TuneMode.SelectedItem = savedMode;
+                SpecModeBox.SelectedItem = savedMode;
+            }
+            finally
+            {
+                _syncingMode = false;
+            }
+            ApplyModeBandwidth(savedMode);
+
+            if (SpecFftBox != null)
+            {
+                var fftText = (settings.SpectrumFft > 0 ? settings.SpectrumFft : 1024).ToString();
+                if (SpecFftBox.Items.Contains(fftText)) SpecFftBox.SelectedItem = fftText;
+            }
+            ApplyAnalysisSettings(settings.AnalysisZoom, settings.AnalysisContrast,
+                settings.AnalysisOffset, settings.AnalysisVolume, settings.AnalysisFft);
+            var lastFreq = settings.LastFreqMhz > 0 ? settings.LastFreqMhz : 145.5;
+            var lastFreqText = lastFreq.ToString("0.0000", CultureInfo.InvariantCulture);
+            TuneFreq.Text = lastFreqText;
+            if (SpecFreqBox != null) SpecFreqBox.Text = lastFreqText;
 
             // migrate the old single "server_url" setting
             if (!string.IsNullOrWhiteSpace(settings.ServerUrl))
@@ -196,13 +254,25 @@ public partial class MainWindow : Window
             PortBox.Text = settings.Port.ToString();
         }
         catch { /* first run */ }
+        finally
+        {
+            _settingsLoaded = true;
+        }
     }
 
     private void SaveSettings()
     {
+        if (!_settingsLoaded) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+            var step = StepBox != null && TryParseDouble(StepBox.Text, out var parsedStep) && parsedStep > 0
+                ? parsedStep
+                : 5.0;
+            var analysisFft = AnalysisFftBox?.SelectedItem is string fftText &&
+                              int.TryParse(fftText, out var parsedFft)
+                ? parsedFft
+                : 1024;
             File.WriteAllText(
                 SettingsPath,
                 JsonSerializer.Serialize(new Settings
@@ -210,6 +280,24 @@ public partial class MainWindow : Window
                     Host = HostBox.Text.Trim(),
                     Port = TryParsePort() ?? Settings.DefaultPort,
                     RecordingsDir = _recordingsDir,
+                    SpectrumHeight = _savedSpectrumHeight,
+                    DisplayZoom = _displayZoom,
+                    DisplayContrast = _displayContrast,
+                    DisplayOffset = _displayOffset,
+                    SpectrumSpanHz = _preferredSpanHz,
+                    SpectrumFft = SelectedSpecFft(),
+                    SpectrumMode = SpecModeBox?.SelectedItem as string ?? "nfm",
+                    SpectrumBandwidthKhz = _bandwidthHz / 1000.0,
+                    BandwidthByMode = new Dictionary<string, double>(_bandwidthByMode),
+                    StepKhz = step,
+                    LastFreqMhz = TryParseDouble(SpecFreqBox?.Text ?? "", out var lastFreq) && lastFreq > 0
+                        ? lastFreq
+                        : 145.5,
+                    AnalysisZoom = _analysisZoom,
+                    AnalysisContrast = _analysisContrast,
+                    AnalysisOffset = _analysisOffset,
+                    AnalysisVolume = _analysisVolume,
+                    AnalysisFft = analysisFft,
                 }, Json.Options));
         }
         catch { /* read-only profile */ }
@@ -260,8 +348,20 @@ public partial class MainWindow : Window
             await _client.ConnectAsync($"http://{host}:{port}");
             HostBox.Text = host;
             PortBox.Text = port.Value.ToString();
+            var initialState = _client.Hello?.State;
+            if (initialState != null && (initialState.State == "listening" || initialState.State == "recording"))
+                SyncTuningFromState(initialState, force: true, sendBandwidth: false);
+            _serverWasListening = initialState?.State == "listening";
             SaveSettings();
-            SetStatus($"Підключено до {_client.Hello?.Device.Name} ({_client.Hello?.Device.Driver})");
+            var device = _client.Hello?.Device;
+            var tunerInfo = device != null && !string.IsNullOrWhiteSpace(device.Tuner)
+                ? string.Format(CultureInfo.InvariantCulture, ", {0}, до {1:0.#} MS/s", device.Tuner,
+                    Math.Max(device.MaxSampleRate, device.SampleRate) / 1e6)
+                : "";
+            SetStatus($"Підключено до {device?.Name} ({device?.Driver}{tunerInfo})");
+            UpdateSpanChoices(_preferredSpanHz);
+            ApplyServerGain(device?.GainDb);
+            await SendSpectrumSettingsAsync();
             await LoadSignalsAsync();
             _ = SyncAsync(silent: true);
         }
@@ -375,6 +475,17 @@ public partial class MainWindow : Window
             {
                 _manualRecording = state.ManualRecord;
                 ApplyRecordButton();
+            }
+
+            if (state.State == "listening")
+            {
+                if (!_serverWasListening)
+                    SyncTuningFromState(state);
+                _serverWasListening = true;
+            }
+            else
+            {
+                _serverWasListening = false;
             }
         }));
     }
@@ -554,8 +665,15 @@ public partial class MainWindow : Window
         if (_live) _audio.StartLive();
         else _audio.StopLive();
 
-        LiveBtn.Content = _live ? "🔊  Live" : "🔇  Live";
-        LiveBtn.Background = _live ? Green : (Brush)FindResource("Card2");
+        var content = _live ? "🔊  Live" : "🔇  Live";
+        var background = _live ? Green : (Brush)FindResource("Card2");
+        LiveBtn.Content = content;
+        LiveBtn.Background = background;
+        if (SpecLiveBtn != null)
+        {
+            SpecLiveBtn.Content = content;
+            SpecLiveBtn.Background = background;
+        }
     }
 
     private async void Tune_Click(object sender, RoutedEventArgs e)
@@ -566,10 +684,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        _manualRecording = false;
-        ApplyRecordButton();
         var mode = TuneMode.SelectedItem as string ?? "nfm";
-        await SendSafe(new { type = "tune", freq = (long)Math.Round(mhz * 1e6), mode });
+        await TuneManualAsync(mhz, mode);
     }
 
     private async void Record_Click(object sender, RoutedEventArgs e)
@@ -585,37 +701,74 @@ public partial class MainWindow : Window
 
     private async void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Left && e.Key != Key.Right) return;
+        if (e.Key != Key.Left && e.Key != Key.Right && e.Key != Key.Up && e.Key != Key.Down) return;
         if (e.KeyboardDevice.Modifiers != ModifierKeys.None) return;
 
-        // Let text fields, the mode combo and lists keep their normal arrow
-        // behaviour; anywhere else the arrows tune the receiver.
+        // Let text fields, the mode combo, lists and sliders keep their normal
+        // arrow behaviour; anywhere else the arrows tune the receiver.
         var focused = Keyboard.FocusedElement;
-        if (focused is TextBox box && !ReferenceEquals(box, TuneFreq)) return;
-        if (focused is ComboBox or ListBox or ListView or DataGrid) return;
+        if (focused is TextBox box)
+        {
+            // Up/Down inside the frequency fields is handled by their own
+            // KeyDown handler (it knows which tab's frequency box has focus).
+            if (e.Key is Key.Up or Key.Down) return;
+            if (!ReferenceEquals(box, TuneFreq)) return;
+        }
+        if (focused is ComboBox or ListBox or ListView or DataGrid or Slider) return;
 
         e.Handled = true;
-        await StepTune(e.Key == Key.Right ? +1 : -1);
+        await StepTune(e.Key is Key.Right or Key.Up ? +1 : -1);
     }
 
-    private async Task StepTune(int direction)
+    private async Task StepTune(int direction) => await StepTuneBoxAsync(TuneFreq, direction);
+
+    private double CurrentStepKhz()
     {
-        if (!TryParseDouble(TuneFreq.Text, out var mhz) || mhz <= 0)
+        if (StepBox != null && TryParseDouble(StepBox.Text, out var step) && step > 0) return step;
+        if (SpecStepBox != null && TryParseDouble(SpecStepBox.Text, out step) && step > 0) return step;
+        return 5.0;
+    }
+
+    private async Task StepTuneBoxAsync(TextBox box, int direction)
+    {
+        if (!TryParseDouble(box.Text, out var mhz) || mhz <= 0)
         {
-            SetStatus("Некоректна частота");
-            return;
+            var other = ReferenceEquals(box, TuneFreq) ? SpecFreqBox : TuneFreq;
+            if (other == null || !TryParseDouble(other.Text, out mhz) || mhz <= 0)
+            {
+                SetStatus("Некоректна частота");
+                return;
+            }
         }
 
-        var stepKhz = TryParseDouble(StepBox.Text, out var step) && step > 0 ? step : 5.0;
+        var stepKhz = CurrentStepKhz();
         mhz += direction * stepKhz / 1000.0;
         if (mhz < 0.1) mhz = 0.1;
         if (mhz > 2000.0) mhz = 2000.0;
 
-        TuneFreq.Text = mhz.ToString("0.0000", CultureInfo.InvariantCulture);
-        _manualRecording = false;
-        ApplyRecordButton();
-        var mode = TuneMode.SelectedItem as string ?? "nfm";
-        await SendSafe(new { type = "tune", freq = (long)Math.Round(mhz * 1e6), mode });
+        var onSpectrum = ReferenceEquals(box, SpecFreqBox);
+        var mode = onSpectrum
+            ? (SpecModeBox.SelectedItem as string ?? TuneMode.SelectedItem as string ?? "nfm")
+            : (TuneMode.SelectedItem as string ?? "nfm");
+        await TuneManualAsync(mhz, mode);
+    }
+
+    private void StepBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_syncingStep || StepBox == null || SpecStepBox == null) return;
+        if (sender is not TextBox source) return;
+        var target = ReferenceEquals(source, StepBox) ? SpecStepBox : StepBox;
+        if (ReferenceEquals(target, source) || target.Text == source.Text) return;
+        _syncingStep = true;
+        try
+        {
+            target.Text = source.Text;
+        }
+        finally
+        {
+            _syncingStep = false;
+        }
+        if (TryParseDouble(source.Text, out var step) && step > 0) SaveSettings();
     }
 
     private void ApplyRecordButton()
@@ -1070,6 +1223,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        CleanupAnalysis();
         _audio.Dispose();
         _ = _client.DisposeAsync().AsTask();
         base.OnClosed(e);

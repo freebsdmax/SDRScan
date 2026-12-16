@@ -56,6 +56,9 @@ public sealed class SdrDevice
     public long MinFreq { get; set; }
     public long MaxFreq { get; set; }
     public int SampleRate { get; set; }
+    public string Tuner { get; set; } = "";
+    public int MaxSampleRate { get; set; } = 2_400_000;
+    public double? GainDb { get; set; }
 }
 
 public sealed class ScanEntry
@@ -114,6 +117,8 @@ public sealed class StateMsg
     public double NoiseFloor { get; set; } = -80;
     public string Profile { get; set; } = "default";
     public bool ManualRecord { get; set; }
+    public long LoFreq { get; set; }
+    public double OffsetHz { get; set; }
 }
 
 public sealed class HelloMsg
@@ -131,6 +136,19 @@ public sealed class AudioMeta
     public string RecId { get; set; } = "";
 }
 
+public sealed class SpectrumMsg
+{
+    public long Freq { get; set; }
+    public long Tuned { get; set; }
+    public double Offset { get; set; }
+    public string Mode { get; set; } = "nfm";
+    public double Sr { get; set; }
+    public int Bins { get; set; }
+    public double Lo { get; set; } = -120;
+    public double Hi { get; set; }
+    public string Data { get; set; } = "";
+}
+
 public sealed class Settings
 {
     public const int DefaultPort = 47391;
@@ -139,6 +157,22 @@ public sealed class Settings
     public int Port { get; set; } = DefaultPort;
     public string? RecordingsDir { get; set; }
     public string? ServerUrl { get; set; }
+    public double SpectrumHeight { get; set; } = 220;
+    public double DisplayZoom { get; set; } = 1.0;
+    public double DisplayContrast { get; set; } = 1.0;
+    public double DisplayOffset { get; set; }
+    public int SpectrumSpanHz { get; set; } = 2_400_000;
+    public int SpectrumFft { get; set; } = 1024;
+    public string SpectrumMode { get; set; } = "nfm";
+    public double SpectrumBandwidthKhz { get; set; } = 12.5;
+    public Dictionary<string, double>? BandwidthByMode { get; set; }
+    public double StepKhz { get; set; } = 5.0;
+    public double LastFreqMhz { get; set; } = 145.5;
+    public double AnalysisZoom { get; set; } = 1.0;
+    public double AnalysisContrast { get; set; } = 1.0;
+    public double AnalysisOffset { get; set; }
+    public double AnalysisVolume { get; set; } = 1.0;
+    public int AnalysisFft { get; set; } = 1024;
 }
 
 public sealed class SignalRow
