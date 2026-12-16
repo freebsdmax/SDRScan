@@ -26,15 +26,15 @@ Android слухають ефір, керують сервером і збері
 
 | Сканер | Спектр і водоспад |
 |---|---|
-| ![Сканер (Android)](docs/screenshots/client-android-scanner.png) | ![Спектр і водоспад (Android)](docs/screenshots/client-android-spectrum.png) |
+| [<img src="docs/screenshots/client-android-scanner.png" width="260" alt="Сканер (Android)">](docs/screenshots/client-android-scanner.png) | [<img src="docs/screenshots/client-android-spectrum.png" width="260" alt="Спектр і водоспад (Android)">](docs/screenshots/client-android-spectrum.png) |
 
 | Профіль | Записи |
 |---|---|
-| ![Профіль (Android)](docs/screenshots/client-android-profile.png) | ![Записи (Android)](docs/screenshots/client-android-recordings.png) |
+| [<img src="docs/screenshots/client-android-profile.png" width="260" alt="Профіль (Android)">](docs/screenshots/client-android-profile.png) | [<img src="docs/screenshots/client-android-recordings.png" width="260" alt="Записи (Android)">](docs/screenshots/client-android-recordings.png) |
 
 ### Сервер (Android)
 
-![Сервер SDR Scan (Android)](docs/screenshots/server-android.png)
+[<img src="docs/screenshots/server-android.png" width="260" alt="Сервер SDR Scan (Android)">](docs/screenshots/server-android.png)
 
 ## Можливості
 
