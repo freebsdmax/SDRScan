@@ -983,52 +983,63 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
-                    <StackPanel Grid.Row="0" Grid.Column="0" Margin="2,2,2,6" VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal">
-                            <Button Content="📂  Відкрити WAV…" Click="AnalysisOpen_Click"/>
-                            <TextBlock Text="або локальний запис" Style="{StaticResource Label}" Margin="14,0,6,0"/>
-                            <ComboBox x:Name="AnalysisCombo" Width="420" SelectionChanged="AnalysisCombo_Changed"/>
+                    <StackPanel Grid.Row="0" Grid.Column="0" Margin="2,0,2,4" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                            <Button Content="📂  Відкрити WAV…" Click="AnalysisOpen_Click" Height="28" Padding="10,3"/>
+                            <TextBlock Text="або локальний запис" Style="{StaticResource Label}" Margin="12,0,6,0"
+                                       VerticalAlignment="Center"/>
+                            <ComboBox x:Name="AnalysisCombo" Width="400" Height="28" SelectionChanged="AnalysisCombo_Changed"/>
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0" VerticalAlignment="Center">
-                            <Button x:Name="IqOpenBtn" Content="📡  Відкрити IQ…" Click="IqOpen_Click"/>
-                            <TextBlock Text="або IQ-запис" Style="{StaticResource Label}" Margin="10,0,4,0"/>
-                            <ComboBox x:Name="IqCombo" Width="330" SelectionChanged="IqCombo_Changed"
+                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0" VerticalAlignment="Center">
+                            <Button x:Name="IqOpenBtn" Content="📡  Відкрити IQ…" Click="IqOpen_Click"
+                                    Height="28" Padding="10,3"/>
+                            <TextBlock Text="або IQ-запис" Style="{StaticResource Label}" Margin="10,0,6,0"
+                                       VerticalAlignment="Center"/>
+                            <ComboBox x:Name="IqCombo" Width="360" Height="28" SelectionChanged="IqCombo_Changed"
                                       DropDownOpened="IqCombo_DropDownOpened"/>
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0" VerticalAlignment="Center">
-                            <TextBlock Text="Формат" Style="{StaticResource Label}" Margin="0,0,4,0"/>
-                            <ComboBox x:Name="IqFormatBox" Width="66" SelectedIndex="0"
+                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="Формат" Style="{StaticResource Label}" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                            <ComboBox x:Name="IqFormatBox" Width="62" Height="28" SelectedIndex="0"
                                       ItemsSource="{StaticResource IqFormats}"/>
-                            <TextBlock Text="Fs, МГц" Style="{StaticResource Label}" Margin="10,0,4,0"/>
-                            <TextBox x:Name="IqRateBox" Width="54" Text="2.4" Padding="5,3"/>
-                            <TextBlock Text="Центр, МГц" Style="{StaticResource Label}" Margin="10,0,4,0"/>
-                            <TextBox x:Name="IqCenterBox" Width="76" Text="0" Padding="5,3"/>
+                            <TextBlock Text="Fs, МГц" Style="{StaticResource Label}" Margin="8,0,4,0" VerticalAlignment="Center"/>
+                            <TextBox x:Name="IqRateBox" Width="48" Height="28" Text="2.4" Padding="5,2"
+                                     VerticalContentAlignment="Center"/>
+                            <TextBlock Text="Центр, МГц" Style="{StaticResource Label}" Margin="8,0,4,0" VerticalAlignment="Center"/>
+                            <TextBox x:Name="IqCenterBox" Width="64" Height="28" Text="0" Padding="5,2"
+                                     VerticalContentAlignment="Center"/>
                             <Button x:Name="IqScanBtn" Content="🔍  Сканувати файл" Click="IqScan_Click"
-                                    IsEnabled="False" Margin="10,0,0,0"/>
-                            <ComboBox x:Name="IqScanCombo" Width="250" Margin="8,0,0,0" Visibility="Collapsed"
+                                    IsEnabled="False" Margin="8,0,0,0" Height="28" Padding="9,3"/>
+                            <ComboBox x:Name="IqScanCombo" Width="210" Height="28" Margin="6,0,0,0" Visibility="Collapsed"
                                       SelectionChanged="IqScanCombo_Changed"/>
+                            <StackPanel x:Name="IqDemodBar" Orientation="Horizontal" Margin="10,0,0,0"
+                                        Visibility="Collapsed" VerticalAlignment="Center">
+                                <Border Width="1" Height="18" Background="{StaticResource Line}" Margin="0,0,10,0"
+                                        VerticalAlignment="Center"/>
+                                <TextBlock Text="Демодуляція" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="IqModeBox" Width="70" Height="28" Margin="6,0,0,0" SelectedIndex="1"
+                                          ItemsSource="{StaticResource IqModes}"
+                                          SelectionChanged="IqMode_Changed"/>
+                                <TextBlock Text="Смуга, кГц" Style="{StaticResource Label}" Margin="8,0,4,0"
+                                           VerticalAlignment="Center"/>
+                                <TextBox x:Name="IqBwBox" Width="48" Height="28" Text="12.5" Padding="5,2"
+                                         VerticalContentAlignment="Center"
+                                         LostFocus="IqParam_LostFocus" KeyDown="IqParam_KeyDown"/>
+                                <TextBlock Text="VFO" Style="{StaticResource Label}" Margin="8,0,4,0"
+                                           VerticalAlignment="Center"/>
+                                <TextBox x:Name="IqVfoBox" Width="78" Height="28" Text="0.0" Padding="5,2"
+                                         VerticalContentAlignment="Center"
+                                         LostFocus="IqParam_LostFocus" KeyDown="IqParam_KeyDown"/>
+                                <TextBlock x:Name="IqVfoUnit" Text="кГц від центру" Style="{StaticResource Label}"
+                                           Margin="4,0,0,0" VerticalAlignment="Center"/>
+                            </StackPanel>
                         </StackPanel>
                     </StackPanel>
 
-                    <StackPanel Grid.Row="1" Grid.Column="0" Margin="2,0,2,6">
+                    <StackPanel Grid.Row="1" Grid.Column="0" Margin="2,0,2,4">
                         <TextBlock x:Name="AnalysisInfo"
                                    Foreground="{StaticResource Muted}" FontSize="11"
                                    Text="Виберіть WAV-файл запису або IQ-файл для аналізу"/>
-                        <StackPanel x:Name="IqDemodBar" Orientation="Horizontal" Margin="0,4,0,0"
-                                    Visibility="Collapsed" VerticalAlignment="Center">
-                            <TextBlock Text="Демодуляція" Style="{StaticResource Label}" VerticalAlignment="Center"/>
-                            <ComboBox x:Name="IqModeBox" Width="76" Margin="6,0,0,0" SelectedIndex="1"
-                                      ItemsSource="{StaticResource IqModes}"
-                                      SelectionChanged="IqMode_Changed"/>
-                            <TextBlock Text="Смуга, кГц" Style="{StaticResource Label}" Margin="12,0,4,0"/>
-                            <TextBox x:Name="IqBwBox" Width="58" Text="12.5" Padding="5,3"
-                                     LostFocus="IqParam_LostFocus" KeyDown="IqParam_KeyDown"/>
-                            <TextBlock Text="VFO" Style="{StaticResource Label}" Margin="12,0,4,0"/>
-                            <TextBox x:Name="IqVfoBox" Width="90" Text="0.0" Padding="5,3"
-                                     LostFocus="IqParam_LostFocus" KeyDown="IqParam_KeyDown"/>
-                            <TextBlock x:Name="IqVfoUnit" Text="кГц від центру" Style="{StaticResource Label}"
-                                       Margin="4,0,0,0"/>
-                        </StackPanel>
                     </StackPanel>
 
                     <Border Grid.Row="2" Background="#0E151D" CornerRadius="10" ClipToBounds="True">
