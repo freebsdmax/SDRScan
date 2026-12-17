@@ -203,6 +203,8 @@ public sealed class Settings
     public double AnalysisOffset { get; set; } = 0.4707246376811602;
     public double AnalysisVolume { get; set; } = 1.0;
     public int AnalysisFft { get; set; } = 512;
+    public int? AnalysisIqAvg { get; set; }
+    public bool? AnalysisIqFlatten { get; set; }
     public int WaterfallAvg { get; set; } = 8;
     public bool WaterfallFlatten { get; set; } = true;
 }

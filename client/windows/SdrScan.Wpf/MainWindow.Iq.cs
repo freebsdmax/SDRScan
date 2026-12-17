@@ -68,7 +68,7 @@ public sealed class IqSessionInfo
     public double BandwidthHz { get; set; }
     public int Fft { get; set; }
     public int Avg { get; set; }
-    public bool Flatten { get; set; } = true;
+    public bool? Flatten { get; set; }
     public long Samples { get; set; }
     public double DurationS { get; set; }
     public long SizeBytes { get; set; }
@@ -139,6 +139,10 @@ public partial class MainWindow
     private byte[]? _iqWfPixels;
     private byte[]? _iqPanoramaPixels;
     private int _iqWfValidRows;
+    private int _iqWfAvg = 8;
+    private bool _iqWfFlatten = true;
+    private bool _syncingIqWf;
+    private string? _iqSourceRecordingId;
     private bool _iqSpectrumBusy;
     private bool _iqSpectrumPending;
     private double _iqPendingSpectrumTime;
@@ -229,6 +233,7 @@ public partial class MainWindow
     private void OnIqConnectionChanged(bool online)
     {
         if (IqRecordBtn != null) IqRecordBtn.IsEnabled = online;
+        if (ManageIqBtn != null) ManageIqBtn.IsEnabled = online;
         if (!online)
         {
             _iqRecordingActive = false;
@@ -243,6 +248,120 @@ public partial class MainWindow
         }
         _ = SyncIqRecordStatusAsync();
         _ = RefreshIqRecordingsAsync();
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* IQ waterfall side-panel controls                                    */
+    /* ------------------------------------------------------------------ */
+    private void SyncIqWfControls()
+    {
+        _syncingIqWf = true;
+        try
+        {
+            _iqWfAvg = Math.Clamp(_iqWfAvg, 1, 12);
+            if (AnalysisAvgBox != null)
+            {
+                var values = new SortedSet<int> { 1, 2, 3, 4, 6, 8, 10, 12 };
+                values.Add(_iqWfAvg);
+                AnalysisAvgBox.ItemsSource = values
+                    .Select(v => v.ToString(CultureInfo.InvariantCulture)).ToList();
+                AnalysisAvgBox.SelectedItem = _iqWfAvg.ToString(CultureInfo.InvariantCulture);
+            }
+            if (AnalysisFlattenCheck != null)
+                AnalysisFlattenCheck.IsChecked = _iqWfFlatten;
+        }
+        finally
+        {
+            _syncingIqWf = false;
+        }
+    }
+
+    private async void AnalysisAvg_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_analysisReady || _syncingIqWf) return;
+        if (AnalysisAvgBox?.SelectedItem is not string text ||
+            !int.TryParse(text, out var avg)) return;
+        _iqWfAvg = Math.Clamp(avg, 1, 12);
+        SaveSettings();
+        await ReloadIqWaterfallAsync();
+    }
+
+    private async void AnalysisFlatten_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_analysisReady || _syncingIqWf) return;
+        _iqWfFlatten = AnalysisFlattenCheck?.IsChecked == true;
+        SaveSettings();
+        await ReloadIqWaterfallAsync();
+    }
+
+    private async Task ReloadIqWaterfallAsync()
+    {
+        if (_iqInfo == null) return;
+        await Task.WhenAll(
+            RequestIqWaterfallAsync(),
+            RequestIqSpectrumAsync(_analysisPosSeconds, appendRow: false));
+    }
+
+    private void AnalysisAuto_Click(object sender, RoutedEventArgs e)
+    {
+        if (_iqInfo == null || _iqSpecRaw == null || _iqSpecRaw.Length < 2) return;
+        var sorted = _iqSpecRaw.Select(b => (int)b).OrderBy(v => v).ToArray();
+        var noise = sorted[(int)(sorted.Length * 0.35)] / 255.0;
+        var peak = sorted[Math.Min(sorted.Length - 1, (int)(sorted.Length * 0.995))] / 255.0;
+        double contrast = 1.0, offset = 0.0;
+        if (peak - noise > 0.02)
+        {
+            const double targetLow = 0.04, targetHigh = 0.92;
+            contrast = Math.Clamp((targetHigh - targetLow) / (peak - noise), 0.5, 4.0);
+            offset = Math.Clamp(noise - targetLow / contrast, -0.5, 0.9);
+        }
+        ApplyAnalysisSettings(_analysisZoom, contrast, offset, _analysisVolume, null);
+        OnIqDisplayChanged(AnalysisContrastSlider);
+        SaveSettings();
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* saved IQ recordings manager                                         */
+    /* ------------------------------------------------------------------ */
+    private async void ManageIq_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl))
+        {
+            SetStatus("Спочатку підключіться до сервера");
+            return;
+        }
+        var list = await FetchIqRecordingsAsync(reportErrors: true);
+        if (list == null) return;
+        var dialog = new IqManageDialog(list) { Owner = this };
+        dialog.Resources[typeof(Button)] = FindResource(typeof(Button));
+        if (dialog.ShowDialog() != true) return;
+        var ids = dialog.Action == IqManageAction.DeleteAll
+            ? list.Select(r => r.Id).ToList()
+            : dialog.SelectedIds.ToList();
+        if (ids.Count == 0) return;
+        if (_iqSourceRecordingId != null && ids.Contains(_iqSourceRecordingId))
+            IqCloseActive();
+        var baseUrl = _client.BaseUrl.TrimEnd('/');
+        var removed = 0;
+        var failed = 0;
+        foreach (var id in ids)
+        {
+            try
+            {
+                using var resp = await IqHttp.DeleteAsync(
+                    $"{baseUrl}/api/iq/recordings/{Uri.EscapeDataString(id)}");
+                if (resp.IsSuccessStatusCode) removed++;
+                else failed++;
+            }
+            catch
+            {
+                failed++;
+            }
+        }
+        await RefreshIqRecordingsAsync();
+        SetStatus(failed > 0
+            ? $"Видалено IQ-записів: {removed}; не вдалося: {failed}"
+            : $"Видалено IQ-записів: {removed}");
     }
 
     private async Task SyncIqRecordStatusAsync()
@@ -261,28 +380,38 @@ public partial class MainWindow
         catch { /* older server without IQ recording API */ }
     }
 
-    private async Task RefreshIqRecordingsAsync(string? selectId = null)
+    private async Task<List<IqRecordingInfo>?> FetchIqRecordingsAsync(bool reportErrors)
     {
-        if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl) || IqCombo == null)
-            return;
+        if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl)) return null;
         try
         {
             var baseUrl = _client.BaseUrl.TrimEnd('/');
             var json = await IqHttp.GetStringAsync($"{baseUrl}/api/iq/recordings");
-            var list = JsonSerializer.Deserialize<List<IqRecordingInfo>>(json, Json.Options)
-                       ?? new List<IqRecordingInfo>();
-            var rows = list.Select(r => new IqRecordingRow { Rec = r }).ToList();
-            var keepId = selectId ?? (IqCombo.SelectedItem as IqRecordingRow)?.Rec.Id;
-            _iqComboBusy = true;
-            try
-            {
-                IqCombo.ItemsSource = rows;
-                if (!string.IsNullOrEmpty(keepId))
-                    IqCombo.SelectedItem = rows.FirstOrDefault(r => r.Rec.Id == keepId);
-            }
-            finally { _iqComboBusy = false; }
+            return JsonSerializer.Deserialize<List<IqRecordingInfo>>(json, Json.Options)
+                   ?? new List<IqRecordingInfo>();
         }
-        catch { /* list refresh is best-effort */ }
+        catch (Exception ex)
+        {
+            if (reportErrors) SetStatus("IQ записи: " + ex.Message);
+            return null;
+        }
+    }
+
+    private async Task RefreshIqRecordingsAsync(string? selectId = null)
+    {
+        if (IqCombo == null) return;
+        var list = await FetchIqRecordingsAsync(reportErrors: false);
+        if (list == null) return;
+        var rows = list.Select(r => new IqRecordingRow { Rec = r }).ToList();
+        var keepId = selectId ?? (IqCombo.SelectedItem as IqRecordingRow)?.Rec.Id;
+        _iqComboBusy = true;
+        try
+        {
+            IqCombo.ItemsSource = rows;
+            if (!string.IsNullOrEmpty(keepId))
+                IqCombo.SelectedItem = rows.FirstOrDefault(r => r.Rec.Id == keepId);
+        }
+        finally { _iqComboBusy = false; }
     }
 
     private void SetIqComboSelection(string recId)
@@ -343,6 +472,7 @@ public partial class MainWindow
             IqCloseActive();
             StopAnalysisPlayback(resetCursor: true);
             ApplyOpenedIq(info, info.Name, local: null);
+            _iqSourceRecordingId = recId;
             SetIqComboSelection(recId);
             await Task.WhenAll(
                 RequestIqWaterfallAsync(),
@@ -514,6 +644,7 @@ public partial class MainWindow
         _iqGeneration++;
         _iqLocalFile = local;
         _iqIsLocal = local != null;
+        _iqSourceRecordingId = null;
         _iqInfo = info;
         var mode = (info.Mode ?? "").Trim().ToLowerInvariant();
         if (mode is not ("am" or "nfm" or "wfm" or "usb" or "lsb")) mode = "nfm";
@@ -530,6 +661,9 @@ public partial class MainWindow
         _iqViewCenterHz = 0.0;
         _iqMode = mode;
         _iqBwKhz = bwKhz;
+        if (info.Avg is >= 1 and <= 16) _iqWfAvg = Math.Clamp(info.Avg, 1, 12);
+        if (info.Flatten.HasValue) _iqWfFlatten = info.Flatten.Value;
+        SyncIqWfControls();
         _iqSpecRaw = null;
         _iqSpecFft = 0;
         _iqPeakDb = null;
@@ -562,10 +696,11 @@ public partial class MainWindow
         }
         SetIqUiVisible(true);
         UpdateIqUnitAndVfoBox();
-        // Match the live panorama/waterfall look: same FFT size and same
-        // colour contrast/offset as the Spectrum tab.
-        ApplyAnalysisSettings(1.0, _displayContrast, _displayOffset, _analysisVolume,
-            SelectedSpecFft());
+        // Match the live panorama/waterfall look: same FFT size (recording
+        // metadata when available) and same colour contrast/offset as the
+        // Spectrum tab.
+        var iqFft = info.Fft > 0 ? info.Fft : SelectedSpecFft();
+        ApplyAnalysisSettings(1.0, _displayContrast, _displayOffset, _analysisVolume, iqFft);
         UpdateIqInfoText();
         UpdateIqOverlays();
         RenderIqPanorama();
@@ -586,6 +721,8 @@ public partial class MainWindow
             IqScanBtn.IsEnabled = on;
         if (IqScanCombo != null && !on)
             IqScanCombo.Visibility = Visibility.Collapsed;
+        if (AnalysisIqOpts != null) AnalysisIqOpts.IsEnabled = on;
+        if (AnalysisAutoBtn != null) AnalysisAutoBtn.IsEnabled = on;
         if (WaveModeText != null) WaveModeText.Text = on ? "панорама IQ" : "осцилограма";
         if (SpecModeText != null) SpecModeText.Text = on ? "водоспад IQ" : "спектрограма";
         if (AnalysisPeak != null) AnalysisPeak.Text = "";
@@ -621,6 +758,7 @@ public partial class MainWindow
         }
         StopIqPlayback(keepPosition: false);
         _iqGeneration++;
+        _iqSourceRecordingId = null;
         var wasLocal = _iqIsLocal;
         var local = _iqLocalFile;
         _iqLocalFile = null;
@@ -920,8 +1058,8 @@ public partial class MainWindow
         try
         {
             var fft = SelectedFftSize();
-            var avg = Math.Clamp(_waterfallAvg, 1, 16);
-            var flatten = _waterfallFlatten;
+            var avg = Math.Clamp(_iqWfAvg, 1, 12);
+            var flatten = _iqWfFlatten;
             var flattenText = flatten ? "true" : "false";
             byte[] raw;
             double peakDb;
@@ -984,8 +1122,8 @@ public partial class MainWindow
         try
         {
             var fft = SelectedFftSize();
-            var avg = Math.Clamp(_waterfallAvg, 1, 16);
-            var flatten = _waterfallFlatten;
+            var avg = Math.Clamp(_iqWfAvg, 1, 12);
+            var flatten = _iqWfFlatten;
             var flattenText = flatten ? "true" : "false";
             byte[] data;
             int rows;

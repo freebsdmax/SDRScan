@@ -72,6 +72,7 @@ public partial class MainWindow
             _analysisSaveTimer?.Stop();
             SaveSettings();
         };
+        SyncIqWfControls();
         _analysisReady = true;
         ApplyAnalysisSettings(_analysisZoom, _analysisContrast, _analysisOffset, _analysisVolume, 512);
         Loaded += (_, _) => UpdateAnalysisCursors();

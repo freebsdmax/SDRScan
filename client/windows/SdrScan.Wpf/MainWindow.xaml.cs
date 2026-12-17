@@ -233,6 +233,11 @@ public partial class MainWindow : Window
             }
             _waterfallAvg = settings.WaterfallAvg is >= 1 and <= 12 ? settings.WaterfallAvg : 2;
             _waterfallFlatten = settings.WaterfallFlatten;
+            _iqWfAvg = Math.Clamp(settings.AnalysisIqAvg is >= 1 and <= 12
+                ? settings.AnalysisIqAvg.Value
+                : _waterfallAvg, 1, 12);
+            _iqWfFlatten = settings.AnalysisIqFlatten ?? _waterfallFlatten;
+            SyncIqWfControls();
             _syncingWaterfall = true;
             try
             {
@@ -313,6 +318,8 @@ public partial class MainWindow : Window
                     AnalysisOffset = _analysisOffset,
                     AnalysisVolume = _analysisVolume,
                     AnalysisFft = analysisFft,
+                    AnalysisIqAvg = _iqWfAvg,
+                    AnalysisIqFlatten = _iqWfFlatten,
                     WaterfallAvg = _waterfallAvg,
                     WaterfallFlatten = _waterfallFlatten,
                 }, Json.Options));

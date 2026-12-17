@@ -1,0 +1,404 @@
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Shell;
+
+namespace SdrScan.Wpf;
+
+internal enum IqManageAction
+{
+    Cancel,
+    DeleteSelected,
+    DeleteAll,
+}
+
+/// <summary>Dark dialog for deleting selected (or all) saved IQ recordings.</summary>
+internal sealed class IqManageDialog : Window
+{
+    public IqManageAction Action { get; private set; } = IqManageAction.Cancel;
+    public List<string> SelectedIds { get; } = new();
+
+    private readonly IReadOnlyList<IqRecordingInfo> _items;
+    private readonly List<CheckBox> _checks = new();
+    private readonly Button _deleteSelected;
+    private readonly TextBlock _countText;
+    private readonly Border _confirmOverlay;
+    private readonly TextBlock _confirmTitle;
+    private List<string> _pendingIds = new();
+    private IqManageAction _pendingAction = IqManageAction.Cancel;
+    private bool _syncingChecks;
+
+    public IqManageDialog(IReadOnlyList<IqRecordingInfo> items)
+    {
+        _items = items;
+
+        Title = "Керування IQ-записами";
+        Width = 680;
+        Height = 500;
+        MinWidth = 560;
+        MinHeight = 380;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.CanResize;
+        ShowInTaskbar = false;
+        Background = new SolidColorBrush(Color.FromRgb(0x0B, 0x10, 0x16));
+        Foreground = new SolidColorBrush(Color.FromRgb(0xE6, 0xED, 0xF3));
+        FontFamily = new FontFamily("Segoe UI");
+        FontSize = 13;
+
+        WindowChrome.SetWindowChrome(this, new WindowChrome
+        {
+            CaptionHeight = 40,
+            ResizeBorderThickness = new Thickness(6),
+            GlassFrameThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(0),
+            UseAeroCaptionButtons = false,
+        });
+
+        var card = new SolidColorBrush(Color.FromRgb(0x14, 0x1C, 0x26));
+        var card2 = new SolidColorBrush(Color.FromRgb(0x1B, 0x25, 0x32));
+        var line = new SolidColorBrush(Color.FromRgb(0x24, 0x31, 0x3F));
+        var text = new SolidColorBrush(Color.FromRgb(0xE6, 0xED, 0xF3));
+        var muted = new SolidColorBrush(Color.FromRgb(0x8B, 0x98, 0xA5));
+        var danger = new SolidColorBrush(Color.FromRgb(0xFF, 0x5D, 0x5D));
+        var dangerBg = new SolidColorBrush(Color.FromRgb(0x2A, 0x14, 0x14));
+        var dangerLine = new SolidColorBrush(Color.FromRgb(0x7A, 0x2E, 0x38));
+
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(40) });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        // Dark custom title bar, consistent with the main window.
+        var titleBar = new Border
+        {
+            Background = card,
+            BorderBrush = line,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+        };
+        var titleGrid = new Grid();
+        titleGrid.Children.Add(new TextBlock
+        {
+            Text = "Керування IQ-записами",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = text,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(14, 0, 50, 0),
+        });
+        var titleClose = new Button
+        {
+            Content = "\uE8BB",
+            FontFamily = new FontFamily("Segoe MDL2 Assets"),
+            FontSize = 10,
+            Width = 30,
+            Height = 26,
+            Padding = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 7, 7, 0),
+            Focusable = false,
+            ToolTip = "Закрити",
+        };
+        AutomationProperties.SetAutomationId(titleClose, "IqManageTitleClose");
+        WindowChrome.SetIsHitTestVisibleInChrome(titleClose, true);
+        titleClose.Click += (_, _) => Close();
+        titleGrid.Children.Add(titleClose);
+        titleBar.Child = titleGrid;
+        Grid.SetRow(titleBar, 0);
+        root.Children.Add(titleBar);
+
+        var content = new Grid { Margin = new Thickness(14) };
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var topRow = new Grid();
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        topRow.Children.Add(new TextBlock
+        {
+            Text = "Виберіть IQ-записи для видалення:",
+            Foreground = muted,
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        var selectButtons = new StackPanel { Orientation = Orientation.Horizontal };
+        var selectAll = new Button
+        {
+            Content = "Вибрати всі",
+            FontSize = 10,
+            Padding = new Thickness(7, 2, 7, 2),
+            IsEnabled = _items.Count > 0,
+        };
+        AutomationProperties.SetAutomationId(selectAll, "IqManageSelectAll");
+        selectAll.Click += (_, _) => SetAllChecked(true);
+        var clearAll = new Button
+        {
+            Content = "Зняти вибір",
+            FontSize = 10,
+            Padding = new Thickness(7, 2, 7, 2),
+            Margin = new Thickness(5, 0, 0, 0),
+            IsEnabled = _items.Count > 0,
+        };
+        AutomationProperties.SetAutomationId(clearAll, "IqManageClearAll");
+        clearAll.Click += (_, _) => SetAllChecked(false);
+        selectButtons.Children.Add(selectAll);
+        selectButtons.Children.Add(clearAll);
+        Grid.SetColumn(selectButtons, 1);
+        topRow.Children.Add(selectButtons);
+        Grid.SetRow(topRow, 0);
+        content.Children.Add(topRow);
+
+        var listBorder = new Border
+        {
+            Background = card,
+            BorderBrush = line,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(8),
+            Margin = new Thickness(0, 10, 0, 10),
+        };
+        var listStack = new StackPanel();
+        if (_items.Count == 0)
+        {
+            listStack.Children.Add(new TextBlock
+            {
+                Text = "Збережених IQ-записів немає.",
+                Foreground = muted,
+                FontSize = 12,
+                Margin = new Thickness(10, 18, 10, 18),
+                HorizontalAlignment = HorizontalAlignment.Center,
+            });
+        }
+        else
+        {
+            for (var i = 0; i < _items.Count; i++)
+            {
+                var rec = _items[i];
+                var rowBorder = new Border
+                {
+                    Background = card2,
+                    CornerRadius = new CornerRadius(7),
+                    Padding = new Thickness(8, 6, 8, 6),
+                    Margin = new Thickness(0, 0, 0, 4),
+                };
+                var cb = new CheckBox
+                {
+                    Content = MainWindow.IqFormatRecording(rec),
+                    Foreground = text,
+                    Tag = rec.Id,
+                    ToolTip = rec.Name,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                AutomationProperties.SetAutomationId(cb, $"IqManageItem_{i}");
+                cb.Checked += (_, _) => UpdateSelectionState();
+                cb.Unchecked += (_, _) => UpdateSelectionState();
+                _checks.Add(cb);
+                rowBorder.Child = cb;
+                listStack.Children.Add(rowBorder);
+            }
+        }
+        var listScroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = listStack,
+        };
+        listBorder.Child = listScroll;
+        Grid.SetRow(listBorder, 1);
+        content.Children.Add(listBorder);
+
+        var bottom = new Grid();
+        bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _countText = new TextBlock
+        {
+            Foreground = muted,
+            FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        bottom.Children.Add(_countText);
+        var actionButtons = new StackPanel { Orientation = Orientation.Horizontal };
+        _deleteSelected = new Button
+        {
+            Content = "Видалити вибрані",
+            Foreground = danger,
+            BorderBrush = dangerLine,
+            Background = dangerBg,
+            FontSize = 11,
+            Height = 30,
+            Padding = new Thickness(10, 3, 10, 3),
+            IsEnabled = false,
+        };
+        AutomationProperties.SetAutomationId(_deleteSelected, "IqManageDeleteSelected");
+        _deleteSelected.Click += (_, _) => BeginDelete(IqManageAction.DeleteSelected);
+        var deleteAll = new Button
+        {
+            Content = "Видалити всі",
+            Foreground = danger,
+            BorderBrush = dangerLine,
+            Background = dangerBg,
+            FontSize = 11,
+            Height = 30,
+            Padding = new Thickness(10, 3, 10, 3),
+            Margin = new Thickness(6, 0, 0, 0),
+            IsEnabled = _items.Count > 0,
+        };
+        AutomationProperties.SetAutomationId(deleteAll, "IqManageDeleteAll");
+        deleteAll.Click += (_, _) => BeginDelete(IqManageAction.DeleteAll);
+        var close = new Button
+        {
+            Content = "Закрити",
+            FontSize = 11,
+            Height = 30,
+            Padding = new Thickness(10, 3, 10, 3),
+            Margin = new Thickness(6, 0, 0, 0),
+        };
+        AutomationProperties.SetAutomationId(close, "IqManageClose");
+        close.Click += (_, _) => Close();
+        actionButtons.Children.Add(_deleteSelected);
+        actionButtons.Children.Add(deleteAll);
+        actionButtons.Children.Add(close);
+        Grid.SetColumn(actionButtons, 1);
+        bottom.Children.Add(actionButtons);
+        Grid.SetRow(bottom, 2);
+        content.Children.Add(bottom);
+
+        Grid.SetRow(content, 1);
+        root.Children.Add(content);
+
+        // Inline dark confirmation overlay (avoids a white system MessageBox).
+        _confirmOverlay = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(0xCC, 0x0B, 0x10, 0x16)),
+            Visibility = Visibility.Collapsed,
+        };
+        var confirmBox = new Border
+        {
+            Background = card,
+            BorderBrush = line,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(18),
+            Width = 420,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var confirmPanel = new StackPanel();
+        _confirmTitle = new TextBlock
+        {
+            Foreground = text,
+            FontSize = 15,
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+        };
+        confirmPanel.Children.Add(_confirmTitle);
+        confirmPanel.Children.Add(new TextBlock
+        {
+            Text = "Файли буде стерто з диска без можливості відновлення.",
+            Foreground = muted,
+            FontSize = 11,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 6, 0, 14),
+        });
+        var confirmButtons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        var confirmCancel = new Button
+        {
+            Content = "Скасувати",
+            FontSize = 11,
+            Padding = new Thickness(10, 4, 10, 4),
+        };
+        AutomationProperties.SetAutomationId(confirmCancel, "IqManageConfirmCancel");
+        confirmCancel.Click += (_, _) =>
+        {
+            _confirmOverlay.Visibility = Visibility.Collapsed;
+            _pendingIds.Clear();
+            _pendingAction = IqManageAction.Cancel;
+        };
+        var confirmDelete = new Button
+        {
+            Content = "Видалити",
+            Foreground = danger,
+            BorderBrush = dangerLine,
+            Background = dangerBg,
+            FontSize = 11,
+            Padding = new Thickness(10, 4, 10, 4),
+            Margin = new Thickness(8, 0, 0, 0),
+        };
+        AutomationProperties.SetAutomationId(confirmDelete, "IqManageConfirmDelete");
+        confirmDelete.Click += (_, _) =>
+        {
+            SelectedIds.Clear();
+            SelectedIds.AddRange(_pendingIds);
+            Action = _pendingAction;
+            DialogResult = true;
+        };
+        confirmButtons.Children.Add(confirmCancel);
+        confirmButtons.Children.Add(confirmDelete);
+        confirmPanel.Children.Add(confirmButtons);
+        confirmBox.Child = confirmPanel;
+        _confirmOverlay.Child = confirmBox;
+        Grid.SetRow(_confirmOverlay, 1);
+        root.Children.Add(_confirmOverlay);
+
+        Content = root;
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != System.Windows.Input.Key.Escape) return;
+            if (_confirmOverlay.Visibility == Visibility.Visible)
+            {
+                _confirmOverlay.Visibility = Visibility.Collapsed;
+                _pendingIds.Clear();
+                _pendingAction = IqManageAction.Cancel;
+            }
+            else
+            {
+                Close();
+            }
+            e.Handled = true;
+        };
+
+        UpdateSelectionState();
+    }
+
+    private void SetAllChecked(bool value)
+    {
+        _syncingChecks = true;
+        try
+        {
+            foreach (var cb in _checks) cb.IsChecked = value;
+        }
+        finally
+        {
+            _syncingChecks = false;
+        }
+        UpdateSelectionState();
+    }
+
+    private void UpdateSelectionState()
+    {
+        if (_syncingChecks) return;
+        var count = _checks.Count(cb => cb.IsChecked == true);
+        if (_countText != null)
+            _countText.Text = $"Вибрано: {count} з {_items.Count}";
+        if (_deleteSelected != null) _deleteSelected.IsEnabled = count > 0;
+    }
+
+    private void BeginDelete(IqManageAction action)
+    {
+        _pendingAction = action;
+        _pendingIds = action == IqManageAction.DeleteAll
+            ? _items.Select(r => r.Id).ToList()
+            : _checks.Where(cb => cb.IsChecked == true).Select(cb => (string)cb.Tag).ToList();
+        if (_pendingIds.Count == 0) return;
+        _confirmTitle.Text = action == IqManageAction.DeleteAll
+            ? $"Видалити ВСІ IQ-записи ({_pendingIds.Count})?"
+            : $"Видалити вибрані IQ-записи ({_pendingIds.Count})?";
+        _confirmOverlay.Visibility = Visibility.Visible;
+    }
+}
