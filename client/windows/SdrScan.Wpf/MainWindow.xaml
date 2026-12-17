@@ -766,6 +766,9 @@
                         <Button Content="Налаштувати" Click="SpecTune_Click" Margin="10,0,0,0"/>
                         <Button x:Name="SpecLiveBtn" Content="🔇  Live" Click="Live_Click" Margin="8,0,0,0"
                                 ToolTip="Увімкнути / вимкнути прослуховування звуку"/>
+                        <Button x:Name="IqRecordBtn" Content="⏺  Записати IQ" Click="IqRecord_Click"
+                                Margin="8,0,0,0"
+                                ToolTip="Записати сирий IQ-потік із донгла (cu8) для аналізу"/>
                         <TextBlock Text="FFT" Style="{StaticResource Label}" Margin="14,0,0,0"/>
                         <ComboBox x:Name="SpecFftBox" Width="74" Margin="6,0,0,0"
                                   ItemsSource="{StaticResource FftSizes}" SelectedIndex="2"
@@ -991,9 +994,6 @@
                             <TextBlock Text="або IQ-запис" Style="{StaticResource Label}" Margin="10,0,4,0"/>
                             <ComboBox x:Name="IqCombo" Width="330" SelectionChanged="IqCombo_Changed"
                                       DropDownOpened="IqCombo_DropDownOpened"/>
-                            <Button x:Name="IqRecordBtn" Content="⏺  Записати IQ" Click="IqRecord_Click"
-                                    Margin="8,0,0,0"
-                                    ToolTip="Записати сирий IQ-потік із донгла (cu8) для аналізу"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,6,0,0" VerticalAlignment="Center">
                             <TextBlock Text="Формат" Style="{StaticResource Label}" Margin="0,0,4,0"/>
