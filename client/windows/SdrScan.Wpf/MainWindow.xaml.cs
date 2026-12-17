@@ -92,11 +92,7 @@ public partial class MainWindow : Window
 
         Activated += (_, _) => RefreshLocal();
         Loaded += (_, _) => UpdateMaximizeButton();
-        Loaded += (_, _) =>
-        {
-            UpdateScannerLayout();
-            UpdatePauseButtons();
-        };
+        Loaded += (_, _) => UpdatePauseButtons();
         Loaded += async (_, _) => await ToggleConnectionAsync(interactive: false);
         Loaded += async (_, _) => await CheckUpdatesAsync(silent: true);
     }
@@ -1093,25 +1089,9 @@ public partial class MainWindow : Window
     {
         var show = SettingsPanel.Visibility != Visibility.Visible;
         SettingsPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (RecordingsPanel != null)
+            RecordingsPanel.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
         SettingsToggle.Content = show ? "▾  Налаштування частот" : "▸  Налаштування частот";
-        UpdateScannerLayout();
-    }
-
-    private void ScannerLayout_SizeChanged(object sender, SizeChangedEventArgs e) =>
-        UpdateScannerLayout();
-
-    private void UpdateScannerLayout()
-    {
-        if (ScannerLayout == null || SettingsPanel == null || StatusCard == null ||
-            SettingsToggle == null) return;
-        var height = ScannerLayout.ActualHeight;
-        if (height <= 0) return;
-        var statusRow = StatusCard.ActualHeight + StatusCard.Margin.Top + StatusCard.Margin.Bottom;
-        var toggleRow = SettingsToggle.ActualHeight + SettingsToggle.Margin.Top + SettingsToggle.Margin.Bottom;
-        const double recordingsMin = 220.0;
-        var margins = SettingsPanel.Margin.Top + SettingsPanel.Margin.Bottom;
-        var available = height - statusRow - toggleRow - recordingsMin - margins;
-        SettingsPanel.MaxHeight = Math.Max(36.0, available);
     }
 
     /* ------------------------------------------------------------------ */
