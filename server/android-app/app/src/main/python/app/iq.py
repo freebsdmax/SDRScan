@@ -29,6 +29,9 @@ import numpy as np
 
 SPECTRUM_LO_DB = -10.0
 SPECTRUM_HI_DB = 30.0
+SPECTRUM_SEGMENTS = 8
+LIVE_BLOCK_SECONDS = 0.068
+DEFAULT_WATERFALL_AVG = 8
 OUTPUT_SR = 16000
 ANALOG_MODES = ("am", "nfm", "wfm", "usb", "lsb")
 RAW_FORMATS = ("cu8", "cs16", "cf32")
@@ -54,13 +57,14 @@ class IqFile:
     bytes_per_iq: int
     size_bytes: int
     persistent: bool = False
+    meta: dict | None = None
 
     @property
     def duration_s(self) -> float:
         return self.total_samples / self.sample_rate if self.sample_rate > 0 else 0.0
 
     def to_json(self) -> dict:
-        return {
+        data = {
             "iq_id": self.id,
             "name": self.name,
             "format": self.format,
@@ -71,6 +75,11 @@ class IqFile:
             "size_bytes": self.size_bytes,
             "modes": list(ANALOG_MODES),
         }
+        if self.meta:
+            for key in ("mode", "offset_hz", "bandwidth_hz", "fft", "avg", "flatten"):
+                if self.meta.get(key) is not None:
+                    data[key] = self.meta[key]
+        return data
 
 
 def _iq_dir(base_dir: Path) -> Path:
@@ -250,7 +259,9 @@ class IqRecorder:
     """Writes incoming raw cu8 IQ blocks to a persistent recording."""
 
     def __init__(self, base_dir: Path, sample_rate: float, center_freq: float,
-                 mode: str = "nfm") -> None:
+                 mode: str = "nfm", *, offset_hz: float = 0.0,
+                 bandwidth_hz: float = 0.0, fft: int = 1024, avg: int = 8,
+                 flatten: bool = True) -> None:
         if sample_rate <= 0:
             raise ValueError("некоректна частота дискретизації для запису IQ")
         self.base_dir = Path(base_dir)
@@ -258,6 +269,11 @@ class IqRecorder:
         self.sample_rate = float(sample_rate)
         self.center_freq = float(center_freq or 0.0)
         self.mode = str(mode or "")
+        self.offset_hz = float(offset_hz or 0.0)
+        self.bandwidth_hz = float(bandwidth_hz or 0.0)
+        self.fft = int(fft or 1024)
+        self.avg = max(1, min(16, int(avg or DEFAULT_WATERFALL_AVG)))
+        self.flatten = bool(flatten)
         self.started_at = datetime.now(timezone.utc)
         local = self.started_at.astimezone()
         stamp = local.strftime("%Y-%m-%d_%H-%M-%S")
@@ -289,6 +305,11 @@ class IqRecorder:
             "sample_rate": self.sample_rate,
             "center_freq": self.center_freq,
             "mode": self.mode,
+            "offset_hz": self.offset_hz,
+            "bandwidth_hz": self.bandwidth_hz,
+            "fft": self.fft,
+            "avg": self.avg,
+            "flatten": self.flatten,
             "samples": self.samples,
             "duration_s": self.duration_s,
             "size_bytes": self.bytes_written,
@@ -402,6 +423,7 @@ def open_recording(base_dir: Path, rec_id: str) -> IqFile:
         bytes_per_iq=2,
         size_bytes=int(size),
         persistent=True,
+        meta=meta,
     )
     with _lock:
         _sessions[token] = sess
@@ -476,28 +498,99 @@ def _power_of_two(value: int, low: int = 128, high: int = 8192) -> int:
     return 1 << max(0, exp)
 
 
-def spectrum_frame(sess: IqFile, time_s: float, fft: int = 1024) -> dict:
-    n = _power_of_two(fft)
-    segments = 4
-    total = n * segments
-    sr = sess.sample_rate
-    center = int(round(max(0.0, float(time_s)) * sr))
-    if sess.total_samples >= total:
-        start = max(0, min(sess.total_samples - total, center - total // 2))
+def _hann(n: int) -> np.ndarray:
+    if n <= 1:
+        return np.ones(max(1, n), dtype=np.float32)
+    return np.hanning(n).astype(np.float32)
+
+
+def _rolling_min(values: np.ndarray, window: int) -> np.ndarray:
+    if window <= 1:
+        return values.copy()
+    pad = window // 2
+    padded = np.pad(values, (pad, pad), mode="edge")
+    return np.lib.stride_tricks.sliding_window_view(padded, window).min(axis=1)
+
+
+def _rolling_max(values: np.ndarray, window: int) -> np.ndarray:
+    if window <= 1:
+        return values.copy()
+    pad = window // 2
+    padded = np.pad(values, (pad, pad), mode="edge")
+    return np.lib.stride_tricks.sliding_window_view(padded, window).max(axis=1)
+
+
+def _flatten_baseline(db: np.ndarray) -> np.ndarray:
+    """Same morphological noise floor as the live receiver waterfall."""
+    n = len(db)
+    if n < 8:
+        return db.copy()
+    window = max(5, (n // 8) | 1)
+    window = min(window, n if n % 2 == 1 else n - 1)
+    if window < 3:
+        return db.copy()
+    low = _rolling_min(db, window)
+    return _rolling_max(low, window)
+
+
+def _relative_db(db: np.ndarray, flatten: bool) -> np.ndarray:
+    values = np.asarray(db, dtype=np.float64)
+    if flatten:
+        rel = values - _flatten_baseline(values)
     else:
-        start = 0
+        rel = values - float(np.median(values))
+    return rel - float(np.median(rel))
+
+
+def _live_block_params(sess: IqFile, n: int) -> tuple[float, int, int]:
+    sr = float(sess.sample_rate)
+    block_samples = max(1, int(round(sr * LIVE_BLOCK_SECONDS)))
+    if block_samples >= n:
+        segments = min(SPECTRUM_SEGMENTS, max(1, block_samples // n))
+    else:
+        segments = 1
+    return sr, block_samples, segments
+
+
+def _welch_psd(sess: IqFile, start: int, n: int, segments: int,
+               window: np.ndarray, coherent_gain: float) -> np.ndarray | None:
+    total = n * segments
     iq = _read_iq(sess, start, total)
     if len(iq) == 0:
-        raise ValueError("файл не містить даних")
+        return None
     if len(iq) < total:
         iq = np.pad(iq, (0, total - len(iq)))
-    window = np.hanning(n).astype(np.float32)
-    chunks = iq.reshape(segments, n) * window
+    chunks = iq[:total].reshape(segments, n) * window
     spec = np.fft.fftshift(np.fft.fft(chunks, axis=1), axes=1)
-    power = np.mean(np.abs(spec) ** 2, axis=0)
-    db = 10.0 * np.log10(power + 1e-15)
+    amp = np.abs(spec) / (n * max(coherent_gain, 1e-9))
+    return np.mean(amp * amp, axis=0).astype(np.float64)
+
+
+def spectrum_frame(sess: IqFile, time_s: float, fft: int = 1024,
+                   avg: int = DEFAULT_WATERFALL_AVG, flatten: bool = True) -> dict:
+    n = _power_of_two(fft)
+    sr, block_samples, segments = _live_block_params(sess, n)
+    window = _hann(n)
+    coherent_gain = float(np.mean(window)) or 0.5
+    avg = max(1, min(16, int(avg or 1)))
+    total_blocks = max(1, int(math.ceil(sess.total_samples / block_samples)))
+    frame = int(math.floor(max(0.0, float(time_s)) * sr / block_samples))
+    frame = max(0, min(total_blocks - 1, frame))
+    first = max(0, frame - avg + 1)
+    psd = np.zeros(n, dtype=np.float64)
+    used = 0
+    for idx in range(first, frame + 1):
+        current = _welch_psd(sess, idx * block_samples, n, segments, window, coherent_gain)
+        if current is None:
+            continue
+        psd += current
+        used += 1
+    if used == 0:
+        raise ValueError("файл не містить даних")
+    psd /= used
+    db = 10.0 * np.log10(psd + 1e-15)
     noise_db = float(np.median(db))
-    rel = db - noise_db
+    rel = _relative_db(db, flatten)
     scale = np.clip((rel - SPECTRUM_LO_DB) / (SPECTRUM_HI_DB - SPECTRUM_LO_DB), 0.0, 1.0)
     data = np.rint(scale * 255.0).astype(np.uint8).tobytes()
     peak_idx = int(np.argmax(rel))
@@ -519,34 +612,43 @@ def spectrum_frame(sess: IqFile, time_s: float, fft: int = 1024) -> dict:
     }
 
 
-def waterfall_frame(sess: IqFile, rows: int = 256, fft: int = 1024) -> dict:
-    """Whole-file time/frequency overview: ``rows`` spectra spread over duration."""
+def waterfall_frame(sess: IqFile, rows: int = 256, fft: int = 1024,
+                    avg: int = DEFAULT_WATERFALL_AVG, flatten: bool = True) -> dict:
+    """Whole-file time/frequency overview processed like the live waterfall."""
     rows = max(16, min(256, int(rows)))
     n = _power_of_two(fft, low=256, high=2048)
-    segments = 4
+    sr, block_samples, segments = _live_block_params(sess, n)
+    window = _hann(n)
+    coherent_gain = float(np.mean(window)) or 0.5
+    avg = max(1, min(16, int(avg or 1)))
     total = n * segments
-    sr = sess.sample_rate
-    window = np.hanning(n).astype(np.float32)
-    rows_db = np.empty((rows, n), dtype=np.float32)
+    duration = sess.total_samples / sr if sr > 0 else 0.0
+    if avg > 1 and duration > 0:
+        block_sec = block_samples / sr
+        tau = -block_sec / math.log(1.0 - 1.0 / avg)
+        row_dt = duration / rows
+        alpha = 1.0 - math.exp(-row_dt / tau) if tau > 0 else 1.0
+    else:
+        alpha = 1.0
+    alpha = float(np.clip(alpha, 0.0, 1.0))
     max_start = max(0, sess.total_samples - total)
+    out = np.empty((rows, n), dtype=np.uint8)
+    ema: np.ndarray | None = None
     for r in range(rows):
         frac = (r + 0.5) / rows
         center = int(frac * sess.total_samples)
-        start = max(0, min(max_start, center - total // 2))
-        iq = _read_iq(sess, start, total)
-        if len(iq) == 0:
-            rows_db[r, :] = -120.0
-            continue
-        if len(iq) < total:
-            iq = np.pad(iq, (0, total - len(iq)))
-        chunks = iq.reshape(segments, n) * window
-        spec = np.fft.fftshift(np.fft.fft(chunks, axis=1), axes=1)
-        power = np.mean(np.abs(spec) ** 2, axis=0)
-        rows_db[r, :] = 10.0 * np.log10(power + 1e-15)
-    noise_db = float(np.median(rows_db))
-    rel = rows_db - noise_db
-    scale = np.clip((rel - SPECTRUM_LO_DB) / (SPECTRUM_HI_DB - SPECTRUM_LO_DB), 0.0, 1.0)
-    data = np.rint(scale * 255.0).astype(np.uint8).tobytes()
+        start = 0 if sess.total_samples < total else max(0, min(max_start, center - total // 2))
+        current = _welch_psd(sess, start, n, segments, window, coherent_gain)
+        if current is None:
+            current = np.zeros(n, dtype=np.float64)
+        if ema is None:
+            ema = current.copy()
+        else:
+            ema += (current - ema) * alpha
+        db = 10.0 * np.log10(ema + 1e-15)
+        rel = _relative_db(db, flatten)
+        scale = np.clip((rel - SPECTRUM_LO_DB) / (SPECTRUM_HI_DB - SPECTRUM_LO_DB), 0.0, 1.0)
+        out[r, :] = np.rint(scale * 255.0).astype(np.uint8)
     return {
         "iq_id": sess.id,
         "rows": rows,
@@ -555,8 +657,8 @@ def waterfall_frame(sess: IqFile, rows: int = 256, fft: int = 1024) -> dict:
         "center_freq": sess.center_freq,
         "lo": SPECTRUM_LO_DB,
         "hi": SPECTRUM_HI_DB,
-        "noise_db": noise_db,
-        "data": base64.b64encode(data).decode("ascii"),
+        "noise_db": 0.0,
+        "data": base64.b64encode(out.tobytes()).decode("ascii"),
     }
 
 

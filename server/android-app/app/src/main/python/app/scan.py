@@ -539,8 +539,17 @@ class ScanEngine:
             getattr(self.device, "sample_rate", 0) or self.device.info.sample_rate or 0
         )
         center = float(self.lo_freq or self.current_freq or 0)
+        mode = self.current_mode or "nfm"
+        bandwidth = float(
+            self.bandwidth_hz or int(DEFAULT_BANDWIDTHS.get(mode, 12_500))
+        )
         rec = iq_engine.IqRecorder(
-            config.DATA_DIR, sample_rate, center, self.current_mode or "nfm"
+            config.DATA_DIR, sample_rate, center, mode,
+            offset_hz=float(self._offset_hz or 0.0),
+            bandwidth_hz=bandwidth,
+            fft=int(self.spectrum_bins or 1024),
+            avg=int(self.spectrum_avg or 8),
+            flatten=bool(self.spectrum_flatten),
         )
         self._iq_recorder = rec
         # Safety ceiling when a client disconnects without pressing Stop.

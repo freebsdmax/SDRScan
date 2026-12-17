@@ -281,38 +281,149 @@ internal sealed class LocalIqFile : IDisposable
         }
     }
 
-    public LocalSpectrumResult SpectrumFrame(double timeS, int fft)
+    private const int SpectrumSegments = 8;
+    private const double LiveBlockSeconds = 0.068;
+    private const int DefaultWaterfallAvg = 8;
+
+    private static double[] RollingExtreme(double[] values, int window, bool findMin)
+    {
+        var n = values.Length;
+        if (window <= 1) return (double[])values.Clone();
+        var pad = window / 2;
+        var padded = new double[n + 2 * pad];
+        for (var i = 0; i < padded.Length; i++)
+            padded[i] = values[Math.Clamp(i - pad, 0, n - 1)];
+        var result = new double[n];
+        var deque = new int[padded.Length];
+        var head = 0;
+        var tail = 0;
+        for (var i = 0; i < padded.Length; i++)
+        {
+            while (head < tail && deque[head] <= i - window) head++;
+            while (head < tail && (findMin
+                       ? padded[deque[tail - 1]] >= padded[i]
+                       : padded[deque[tail - 1]] <= padded[i]))
+                tail--;
+            deque[tail++] = i;
+            if (i >= window - 1) result[i - window + 1] = padded[deque[head]];
+        }
+        return result;
+    }
+
+    private static double[] FlattenBaseline(double[] db)
+    {
+        var n = db.Length;
+        if (n < 8) return (double[])db.Clone();
+        var window = Math.Max(5, (n / 8) | 1);
+        window = Math.Min(window, n % 2 == 1 ? n : n - 1);
+        if (window < 3) return (double[])db.Clone();
+        var low = RollingExtreme(db, window, findMin: true);
+        return RollingExtreme(low, window, findMin: false);
+    }
+
+    private static void MakeRelativeDb(double[] db, bool flatten, double[] rel)
+    {
+        var n = db.Length;
+        if (flatten)
+        {
+            var baseline = FlattenBaseline(db);
+            for (var j = 0; j < n; j++) rel[j] = db[j] - baseline[j];
+        }
+        else
+        {
+            var noise = MedianCopy(db);
+            for (var j = 0; j < n; j++) rel[j] = db[j] - noise;
+        }
+        var center = MedianCopy(rel);
+        for (var j = 0; j < n; j++) rel[j] -= center;
+    }
+
+    private void LiveBlockParams(int n, out double sr, out int blockSamples, out int segments)
+    {
+        sr = SampleRate;
+        blockSamples = Math.Max(1, (int)Math.Round(sr * LiveBlockSeconds));
+        segments = blockSamples >= n
+            ? Math.Min(SpectrumSegments, Math.Max(1, blockSamples / n))
+            : 1;
+    }
+
+    private double[]? WelchPsd(long start, int n, int segments, double[] window,
+        double coherentGain)
+    {
+        var total = checked(n * segments);
+        var have = ReadIq(start, total, out var re, out var im);
+        if (have <= 0) return null;
+        var power = new double[n];
+        var segRe = new double[n];
+        var segIm = new double[n];
+        var scale = 1.0 / (n * Math.Max(coherentGain, 1e-9));
+        var half = n / 2;
+        var invSeg = 1.0 / segments;
+        for (var seg = 0; seg < segments; seg++)
+        {
+            var baseIdx = seg * n;
+            for (var i = 0; i < n; i++)
+            {
+                var idx = baseIdx + i;
+                if (idx < have)
+                {
+                    segRe[i] = re[idx] * window[i];
+                    segIm[i] = im[idx] * window[i];
+                }
+                else
+                {
+                    segRe[i] = 0;
+                    segIm[i] = 0;
+                }
+            }
+            Fft.Transform(segRe, segIm);
+            for (var k = 0; k < n; k++)
+            {
+                var ar = segRe[k] * scale;
+                var ai = segIm[k] * scale;
+                var j = k + half;
+                if (j >= n) j -= n;
+                power[j] += (ar * ar + ai * ai) * invSeg;
+            }
+        }
+        return power;
+    }
+
+    public LocalSpectrumResult SpectrumFrame(double timeS, int fft,
+        int avg = DefaultWaterfallAvg, bool flatten = true)
     {
         var n = PowerOfTwoClamped(fft, 128, 8192);
-        const int segments = 4;
-        var total = n * segments;
-        var sr = SampleRate;
-        var center = (long)Math.Round(Math.Max(0.0, timeS) * sr);
-        long start = TotalSamples >= total
-            ? Math.Clamp(center - total / 2, 0, TotalSamples - total)
-            : 0;
-        var have = ReadIq(start, total, out var re, out var im);
-        if (have <= 0) throw new InvalidOperationException("файл не містить даних");
+        LiveBlockParams(n, out var sr, out var blockSamples, out var segments);
         var window = Hann(n);
+        var coherentGain = window.Length > 0 ? window.Average() : 0.5;
+        avg = Math.Clamp(avg, 1, 16);
+        var totalBlocks = Math.Max(1L, (long)Math.Ceiling(TotalSamples / (double)blockSamples));
+        var frame = (long)Math.Floor(Math.Max(0.0, timeS) * sr / blockSamples);
+        frame = Math.Clamp(frame, 0, totalBlocks - 1);
+        var first = Math.Max(0, frame - avg + 1);
         var power = new double[n];
-        for (var seg = 0; seg < segments; seg++)
-            AvgPowerFFT(re, im, seg * n, n, window, power);
-        var db = new double[n];
-        var inv = 1.0 / segments;
-        for (var j = 0; j < n; j++)
+        var used = 0;
+        for (var idx = first; idx <= frame; idx++)
         {
-            power[j] *= inv;
-            db[j] = 10.0 * Math.Log10(power[j] + 1e-15);
+            var current = WelchPsd(idx * blockSamples, n, segments, window, coherentGain);
+            if (current == null) continue;
+            for (var j = 0; j < n; j++) power[j] += current[j];
+            used++;
         }
-        var noise = MedianCopy(db);
+        if (used == 0) throw new InvalidOperationException("файл не містить даних");
+        var db = new double[n];
+        var invUsed = 1.0 / used;
+        for (var j = 0; j < n; j++) db[j] = 10.0 * Math.Log10(power[j] * invUsed + 1e-15);
+        var rel = new double[n];
+        MakeRelativeDb(db, flatten, rel);
         var raw = new byte[n];
         var maxRel = double.NegativeInfinity;
         var maxIdx = 0;
         for (var j = 0; j < n; j++)
         {
-            var rel = db[j] - noise;
-            if (rel > maxRel) { maxRel = rel; maxIdx = j; }
-            var scale = Math.Clamp((rel + 10.0) / 40.0, 0.0, 1.0);
+            var rv = rel[j];
+            if (rv > maxRel) { maxRel = rv; maxIdx = j; }
+            var scale = Math.Clamp((rv + 10.0) / 40.0, 0.0, 1.0);
             raw[j] = (byte)Math.Round(scale * 255.0);
         }
         return new LocalSpectrumResult
@@ -324,43 +435,56 @@ internal sealed class LocalIqFile : IDisposable
         };
     }
 
-    public byte[] WaterfallRows(int rows = 256, int fft = 1024)
+    public byte[] WaterfallRows(int rows = 256, int fft = 1024,
+        int avg = DefaultWaterfallAvg, bool flatten = true)
     {
         rows = Math.Clamp(rows, 16, 256);
         var n = PowerOfTwoClamped(fft, 256, 2048);
-        const int segments = 4;
-        var total = n * segments;
-        var sr = SampleRate;
+        LiveBlockParams(n, out var sr, out var blockSamples, out var segments);
         var window = Hann(n);
-        var allDb = new float[rows * n];
-        var power = new double[n];
-        long maxStart = Math.Max(0, TotalSamples - total);
+        var coherentGain = window.Length > 0 ? window.Average() : 0.5;
+        avg = Math.Clamp(avg, 1, 16);
+        var total = n * segments;
+        var duration = TotalSamples / sr;
+        var alpha = 1.0;
+        if (avg > 1 && duration > 0)
+        {
+            var blockSec = blockSamples / sr;
+            var tau = -blockSec / Math.Log(1.0 - 1.0 / avg);
+            var rowDt = duration / rows;
+            if (tau > 0 && rowDt > 0) alpha = 1.0 - Math.Exp(-rowDt / tau);
+        }
+        alpha = Math.Clamp(alpha, 0.0, 1.0);
+        var maxStart = Math.Max(0, TotalSamples - total);
+        var outBytes = new byte[rows * n];
+        var ema = new double[n];
+        var haveEma = false;
+        var db = new double[n];
+        var rel = new double[n];
         for (var r = 0; r < rows; r++)
         {
             var frac = (r + 0.5) / rows;
             var center = (long)(frac * TotalSamples);
-            var start = Math.Clamp(center - total / 2, 0, maxStart);
-            ReadIq(start, total, out var re, out var im);
-            Array.Clear(power, 0, power.Length);
-            if (re.Length > 0)
+            var start = TotalSamples < total ? 0 : Math.Clamp(center - total / 2, 0, maxStart);
+            var current = WelchPsd(start, n, segments, window, coherentGain);
+            if (!haveEma)
             {
-                for (var seg = 0; seg < segments; seg++)
-                    AvgPowerFFT(re, im, seg * n, n, window, power);
+                if (current == null) Array.Clear(ema, 0, ema.Length);
+                else Array.Copy(current, ema, n);
+                haveEma = true;
             }
+            else if (current != null)
+            {
+                for (var j = 0; j < n; j++) ema[j] += (current[j] - ema[j]) * alpha;
+            }
+            for (var j = 0; j < n; j++) db[j] = 10.0 * Math.Log10(ema[j] + 1e-15);
+            MakeRelativeDb(db, flatten, rel);
             var baseIdx = r * n;
             for (var j = 0; j < n; j++)
             {
-                var p = power[j] / segments;
-                allDb[baseIdx + j] = (float)(10.0 * Math.Log10(p + 1e-15));
+                var scale = Math.Clamp((rel[j] + 10.0) / 40.0, 0.0, 1.0);
+                outBytes[baseIdx + j] = (byte)Math.Round(scale * 255.0);
             }
-        }
-        var noise = MedianCopy(allDb);
-        var outBytes = new byte[rows * n];
-        for (var i = 0; i < outBytes.Length; i++)
-        {
-            var rel = allDb[i] - noise;
-            var scale = Math.Clamp((rel + 10.0) / 40.0, 0.0, 1.0);
-            outBytes[i] = (byte)Math.Round(scale * 255.0);
         }
         return outBytes;
     }

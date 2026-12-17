@@ -27,6 +27,11 @@ public sealed class IqRecordingInfo
     public double SampleRate { get; set; }
     public double CenterFreq { get; set; }
     public string Mode { get; set; } = "";
+    public double OffsetHz { get; set; }
+    public double BandwidthHz { get; set; }
+    public int Fft { get; set; }
+    public int Avg { get; set; }
+    public bool Flatten { get; set; } = true;
     public long Samples { get; set; }
     public double DurationS { get; set; }
     public long SizeBytes { get; set; }
@@ -58,6 +63,12 @@ public sealed class IqSessionInfo
     public string Format { get; set; } = "";
     public double SampleRate { get; set; }
     public double CenterFreq { get; set; }
+    public string Mode { get; set; } = "";
+    public double OffsetHz { get; set; }
+    public double BandwidthHz { get; set; }
+    public int Fft { get; set; }
+    public int Avg { get; set; }
+    public bool Flatten { get; set; } = true;
     public long Samples { get; set; }
     public double DurationS { get; set; }
     public long SizeBytes { get; set; }
@@ -504,10 +515,21 @@ public partial class MainWindow
         _iqLocalFile = local;
         _iqIsLocal = local != null;
         _iqInfo = info;
-        _iqVfoOffsetHz = 0.0;
+        var mode = (info.Mode ?? "").Trim().ToLowerInvariant();
+        if (mode is not ("am" or "nfm" or "wfm" or "usb" or "lsb")) mode = "nfm";
+        var offsetLimit = Math.Max(0.0, info.SampleRate * 0.48);
+        var offset = Math.Clamp(double.IsFinite(info.OffsetHz) ? info.OffsetHz : 0.0,
+            -offsetLimit, offsetLimit);
+        var bwKhz = info.BandwidthHz > 0
+            ? info.BandwidthHz / 1000.0
+            : (DefaultBandwidth.TryGetValue(mode, out var fallbackBw)
+                ? fallbackBw
+                : IqDefaultBandwidthKhz);
+        if (!(bwKhz > 0)) bwKhz = IqDefaultBandwidthKhz;
+        _iqVfoOffsetHz = offset;
         _iqViewCenterHz = 0.0;
-        _iqMode = "nfm";
-        _iqBwKhz = IqDefaultBandwidthKhz;
+        _iqMode = mode;
+        _iqBwKhz = bwKhz;
         _iqSpecRaw = null;
         _iqSpecFft = 0;
         _iqPeakDb = null;
@@ -540,7 +562,10 @@ public partial class MainWindow
         }
         SetIqUiVisible(true);
         UpdateIqUnitAndVfoBox();
-        ApplyAnalysisSettings(1.0, IqDefaultContrast, IqDefaultOffset, _analysisVolume, 1024);
+        // Match the live panorama/waterfall look: same FFT size and same
+        // colour contrast/offset as the Spectrum tab.
+        ApplyAnalysisSettings(1.0, _displayContrast, _displayOffset, _analysisVolume,
+            SelectedSpecFft());
         UpdateIqInfoText();
         UpdateIqOverlays();
         RenderIqPanorama();
@@ -895,12 +920,15 @@ public partial class MainWindow
         try
         {
             var fft = SelectedFftSize();
+            var avg = Math.Clamp(_waterfallAvg, 1, 16);
+            var flatten = _waterfallFlatten;
+            var flattenText = flatten ? "true" : "false";
             byte[] raw;
             double peakDb;
             if (isLocal)
             {
                 if (local == null) return;
-                var result = await Task.Run(() => local.SpectrumFrame(time, fft));
+                var result = await Task.Run(() => local.SpectrumFrame(time, fft, avg, flatten));
                 if (_iqInfo?.IqId != info.IqId || generation != _iqGeneration) return;
                 raw = result.Raw;
                 peakDb = result.PeakDb;
@@ -909,7 +937,8 @@ public partial class MainWindow
             {
                 var baseUrl = _client.BaseUrl.TrimEnd('/');
                 var url = $"{baseUrl}/api/iq/{Uri.EscapeDataString(info.IqId)}/spectrum" +
-                          $"?time={time.ToString("0.###", CultureInfo.InvariantCulture)}&fft={fft}";
+                          $"?time={time.ToString("0.###", CultureInfo.InvariantCulture)}&fft={fft}" +
+                          $"&avg={avg}&flatten={flattenText}";
                 var json = await IqHttp.GetStringAsync(url);
                 if (_iqInfo?.IqId != info.IqId || generation != _iqGeneration) return;
                 var resp = JsonSerializer.Deserialize<IqSpectrumResponse>(json, Json.Options);
@@ -955,6 +984,9 @@ public partial class MainWindow
         try
         {
             var fft = SelectedFftSize();
+            var avg = Math.Clamp(_waterfallAvg, 1, 16);
+            var flatten = _waterfallFlatten;
+            var flattenText = flatten ? "true" : "false";
             byte[] data;
             int rows;
             int cols;
@@ -962,7 +994,7 @@ public partial class MainWindow
             {
                 if (local == null) return;
                 rows = IqWfDisplayHeight;
-                data = await Task.Run(() => local.WaterfallRows(rows, fft));
+                data = await Task.Run(() => local.WaterfallRows(rows, fft, avg, flatten));
                 cols = rows > 0 ? data.Length / rows : 0;
                 if (cols <= 0 || data.Length < rows * cols) return;
                 if (_iqInfo?.IqId != info.IqId || generation != _iqGeneration) return;
@@ -971,7 +1003,7 @@ public partial class MainWindow
             {
                 var baseUrl = _client.BaseUrl.TrimEnd('/');
                 var url = $"{baseUrl}/api/iq/{Uri.EscapeDataString(info.IqId)}/waterfall" +
-                          $"?rows={IqWfDisplayHeight}&fft={fft}";
+                          $"?rows={IqWfDisplayHeight}&fft={fft}&avg={avg}&flatten={flattenText}";
                 var json = await IqHttp.GetStringAsync(url);
                 if (_iqInfo?.IqId != info.IqId || generation != _iqGeneration) return;
                 var resp = JsonSerializer.Deserialize<IqWaterfallResponse>(json, Json.Options);

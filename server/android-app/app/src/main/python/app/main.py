@@ -438,19 +438,35 @@ async def iq_close(iq_id: str) -> dict:
 
 
 @app.get("/api/iq/{iq_id}/spectrum")
-async def iq_spectrum(iq_id: str, time: float = 0.0, fft: int = 1024) -> dict:
+async def iq_spectrum(
+    iq_id: str,
+    time: float = 0.0,
+    fft: int = 1024,
+    avg: int = iq_engine.DEFAULT_WATERFALL_AVG,
+    flatten: bool = True,
+) -> dict:
     sess = _iq_session_or_404(iq_id)
     try:
-        return await asyncio.to_thread(iq_engine.spectrum_frame, sess, time, fft)
+        return await asyncio.to_thread(
+            iq_engine.spectrum_frame, sess, time, fft, avg, flatten
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/iq/{iq_id}/waterfall")
-async def iq_waterfall(iq_id: str, rows: int = 256, fft: int = 1024) -> dict:
+async def iq_waterfall(
+    iq_id: str,
+    rows: int = 256,
+    fft: int = 1024,
+    avg: int = iq_engine.DEFAULT_WATERFALL_AVG,
+    flatten: bool = True,
+) -> dict:
     sess = _iq_session_or_404(iq_id)
     try:
-        return await asyncio.to_thread(iq_engine.waterfall_frame, sess, rows, fft)
+        return await asyncio.to_thread(
+            iq_engine.waterfall_frame, sess, rows, fft, avg, flatten
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
