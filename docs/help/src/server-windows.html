@@ -150,3 +150,30 @@ X.Y.Z»</b> (клік відкриває завантаження у брауз�
 брандмауері Windows є вхідне правило для TCP 47391 для приватної мережі. Якщо
 мережа позначена як «Громадська», Windows може блокувати підключення — перемкніть
 її на «Приватна» або дозвольте правило для всіх профілів.</div>
+<h2>Оновлення 0.2.4: тека IQ, смуги, сканер</h2>
+<ul>
+  <li>У вкладці <b>«Налаштування»</b> є поле <b>«Тека IQ-записів»</b> (порожньо —
+      <code>%LOCALAPPDATA%\SdrScan\data\iq_recordings</code>). Значення зберігається в
+      <code>config.json</code> як <code>iq_recordings_dir</code> і використовується для
+      запису/списку IQ-файлів.</li>
+  <li>Смуги демодулятора за режимами зберігаються в <code>config.json</code>
+      (<code>bandwidth_by_mode</code>, Гц) і змінюються з клієнта (розділ «Смуги, кГц» у
+      налаштуваннях частот або поле «Смуга» на вкладці «Спектр»).</li>
+  <li>Сканер: автоматичне ущільнення кроку діапазону до половини смуги каналу, очищення
+      старого IQ після перестройки, вимірювання щонайменше двох блоків, утримання
+      <code>hang_ms</code> після зникнення сигналу (в т.ч. до підтвердження запису).</li>
+  <li>Вікно сервера має власний заголовок із вкладками <b>Сервер</b>, <b>Сканування</b>,
+      <b>Налаштування</b> поруч із кнопками керування вікном; закриття (×) питає:
+      згорнути в трей / закрити / скасувати (можна запам'ятати).</li>
+  <li>Сервер і <code>rtl_tcp</code> продовжують працювати у треї; після від'єднання донгла
+      сервер сам перезапускає <code>rtl_tcp</code> і відновлює роботу.</li>
+</ul>
+<h3>Додаткові поля config.json</h3>
+<table>
+  <tr><th style="width:32%">Поле</th><th>Опис</th></tr>
+  <tr><td><code>iq_recordings_dir</code></td><td>Тека IQ-записів; порожньо — <code>data/iq_recordings</code>.</td></tr>
+  <tr><td><code>bandwidth_by_mode</code></td><td>Смуги за режимами (Гц): wfm, nfm, am, usb, lsb, p25, dmr, nxdn, nxdn96.</td></tr>
+  <tr><td><code>spectrum_fft</code>, <code>sample_rate</code>, <code>spectrum_avg</code>, <code>spectrum_flatten</code></td><td>Спільні параметри панорами/водоспаду.</td></tr>
+  <tr><td><code>noise_gate</code>, <code>noise_flatness</code></td><td>Фільтр спектральної пласкості.</td></tr>
+  <tr><td><code>rtl_gain</code>, <code>dsd_trunking</code>, <code>dsd_channel_map</code>, <code>dsd_group_list</code></td><td>Підсилення та транкинг DSD-FME.</td></tr>
+</table>

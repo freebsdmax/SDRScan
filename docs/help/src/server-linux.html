@@ -80,3 +80,17 @@ journalctl -u sdrscan -f</code></pre>
 
 <div class="tip"><b>Перевірка.</b> <code>curl http://127.0.0.1:47391/api/health</code>
 має повернути JSON із <code>"ok": true</code> і полем <code>"backend"</code>.</div>
+<h2>Оновлення 0.2.4</h2>
+<ul>
+  <li>Спільне ядро сканера: автоматичне ущільнення кроку діапазону до половини смуги
+      режиму, очищення застарілого IQ після перестройки, вимірювання щонайменше двох
+      блоків, утримання <code>hang_ms</code> після зникнення сигналу (в т.ч. до
+      підтвердження запису).</li>
+  <li>Смуги за режимами: <code>bandwidth_by_mode</code> у <code>config.json</code>
+      (задаються з клієнта й застосовуються до активного режиму).</li>
+  <li>IQ-записи: <code>iq_recordings_dir</code> у <code>config.json</code> (порожньо —
+      <code>data/iq_recordings</code>), запис сирого IQ через кнопку «⏺ Записати IQ» у
+      клієнті, список/керування IQ, аналіз IQ-файлів.</li>
+  <li>Цифрові режими P25/DMR/NXDN: встановіть <code>dsd-fme</code> у <code>PATH</code>
+      (або задайте <code>SDRSCAN_DSD_FME</code>); у ручному режимі Live доступний транкинг.</li>
+</ul>

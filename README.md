@@ -2,21 +2,26 @@
 
 Система автоматичного сканування радіоефіру на RTL-SDR: **сервер** із донглом
 шукає, демодулює й записує сигнали, а **нативні клієнти** для Windows, Linux і
-Android слухають ефір, керують сервером і зберігають записи.
+Android слухають ефір, керують сервером, аналізують записи й зберігають архів.
 
-- Версія: `0.2.3` (файл [`VERSION`](VERSION))
+- Версія: `0.2.4` (файл [`VERSION`](VERSION))
 - Релізи та готові інсталятори: [GitHub Releases](../../releases/latest)
-- Документація: [`docs/help/src`](docs/help/src) (PDF/CHM збираються з неї)
+- **Повна вікі-довідка українською:** [`docs/wiki/Home.md`](docs/wiki/Home.md)
+- Офлайн-довідник (PDF/CHM у дистрибутиві): [`docs/help/src`](docs/help/src)
+- Протокол і архітектура: [`docs/PROTOCOL.md`](docs/PROTOCOL.md),
+  [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 
 ## Скріншоти
 
-### Клієнт (Windows)
+### Клієнт (Windows, реальний RTL-SDR R820T)
 
-| Сканер | Спектр і водоспад |
+| Сканер | Налаштування частот (частота + діапазон, смуги за режимами) |
 |---|---|
-| ![Сканер](docs/screenshots/client-windows-scanner.png) | ![Спектр і водоспад](docs/screenshots/client-windows-spectrum.png) |
+| ![Сканер](docs/screenshots/client-windows-scanner.png) | ![Налаштування частот](docs/screenshots/client-windows-scanner-settings.png) |
 
-![Аналіз записів](docs/screenshots/client-windows-analysis.png)
+| Спектр і водоспад | Аналіз записів |
+|---|---|
+| ![Спектр і водоспад](docs/screenshots/client-windows-spectrum.png) | ![Аналіз записів](docs/screenshots/client-windows-analysis.png) |
 
 ### Сервер (Windows)
 
@@ -36,141 +41,134 @@ Android слухають ефір, керують сервером і збері
 
 [<img src="docs/screenshots/server-android.png" width="260" alt="Сервер SDR Scan (Android)">](docs/screenshots/server-android.png)
 
-## Можливості
+## Що реалізовано
 
-- Сканування профілю: окремі частоти й діапазони з кроком, режими `nfm`, `wfm`,
-  `am`, `usb`, `lsb`, а також цифрові `p25`, `dmr`, `nxdn`, `nxdn96`, увімкнення/вимкнення точок.
-- **Цифровий голос (P25 Phase 1/2, DMR, NXDN48/96)** через вбудований декодер DSD-FME
-  (Windows/Linux, а в Android APK — нативно для arm64-v8a та x86_64): спектр, водоспад і
-  сканер працюють разом із декодуванням. У ручному
-  режимі (Live) працює **транкинг**: DSD-FME стежить за контрольним каналом і перемикає
-  VFO на голосові канали (P25, DMR TIII/Cap+/Con+, NXDN), а клієнт показує TG/SRC/NAC.
-- Розумний запис: поріг відносно шумової дорожки, pre-roll, `hang_ms`,
-  `min_signal_ms`, стеля тривалості; **фільтр шуму** за спектральною пласкістю.
-- Ручна частота, крокові кнопки ▲ / ▼ (і клавіші ↑ / ↓), Live-прослуховування, ручний запис.
-- **Водоспад у дБ над шумом**: спектр/водоспад у шкалі −10…+30 дБ над шумом, усереднення кадрів (1…8), вирівнювання шумової доріжки («Рівний шум»), кнопка «Авто» (контраст/зсув), а жовта лінія порогу на спектрі = `squelch_db` профілю (тягнеться мишею і зберігається). FFT, смуга огляду, смуги за режимами й поріг зберігаються на сервері та синхронізуються між клієнтами.
-- **Панорама спектра й водоспад** (Windows-клієнт): Огляд 240 кГц…3.2 МГц (типово
-  2.4 МГц), FFT 256–2048, програмний VFO, перетягування панорами й смуги каналу,
-  зум/контраст/зсув; **RF gain** 0…50 дБ із клієнта.
-- **Аналіз записів**: осцилограма, спектрограма, відтворення з курсором,
-  зум/контраст/зсув/гучність.
-- Збереження налаштувань і останньої ручної частоти; автоперепідключення донгла.
-- Записи WAV (16 кГц, моно, PCM16) + SQLite; сервер тримає буфер, клієнти
-  синхронізують записи й за бажанням видаляють копію з сервера.
-- Імпорт/експорт списків частот **ProScan** (CSV/HTML), імпорт додає без дублікатів.
-- Багатокористувацький доступ: кілька клієнтів на один сервер (WebSocket + REST).
-- Перевірка оновлень: кнопка «⟳ Оновлення» у застосунках (GitHub Releases).
-- Без веб-інтерфейсу — лише нативні клієнти.
+### Сканування й частоти
+
+- Профіль із окремими частотами й діапазонами (від/до, крок), увімкненням/вимкненням
+  точок, назвами та режимами `nfm`, `wfm`, `am`, `usb`, `lsb`, `p25`, `dmr`, `nxdn`,
+  `nxdn96`.
+- **Крок не пропускає частоти:** ефективний крок діапазону автоматично обмежується
+  половиною смуги каналу режиму (`min(крок, смуга/2)`, не менше 1000 Гц). Для AM 9 кГц
+  крок 50/100 кГц стає 4.5 кГц, для NFM 12.5 кГц — 6.25 кГц, для WFM 120 кГц крок
+  100 кГц — 60 кГц.
+- **Смуги під кожен режим** у «Налаштуваннях частот»: NFM, WFM, AM, USB, LSB, P25, DMR,
+  NXDN, NXDN96 (кГц). Зберігаються на сервері (`bandwidth_by_mode`) і синхронізуються з
+  клієнтами; активний фільтр змінюється лише для поточного режиму.
+- **Надійне виявлення:** після перестройки очищається застарілий IQ, вимірювання триває
+  щонайменше два блоки, потім блок підтвердження й фільтр шуму (спектральна пласкість).
+- **Утримання:** після зникнення знайденого сигналу сервер лишається на частоті ще
+  `hang_ms` (поле «Утримання, мс»), у т.ч. якщо сигнал зник до підтвердження запису, і
+  продовжує запис, коли сигнал повертається.
+- **Розумний запис:** відносний поріг SNR над шумовою дорожкою, pre-roll, мінімальна
+  тривалість, стеля тривалості, відкидання рівного шуму.
+- **Цифровий голос і транкинг:** P25 Phase 1/2, DMR, NXDN48/96 через DSD-FME; у ручному
+  режимі — перемикання VFO на голосові канали. На Android-сервері DSD-FME вбудований.
+- **ProScan:** імпорт/експорт CSV/HTML, дедуплікація, очищення списку.
+
+### Спектр, IQ і аналіз
+
+- **Спектр і водоспад:** відносна шкала дБ над шумом, усереднення 1–12, «Рівний шум»,
+  програмний VFO (клік/перетягування), панорама 240 кГц…3.2 МГц, FFT 256–2048,
+  зум/контраст/зсув, RF gain із «Авто», поріг SNR жовтою лінією, перетягування смуги й
+  роздільника.
+- Панель **«ВИГЛЯД»** на вкладці «Спектр» (де галочка «Рівний шум») має такий самий
+  розмір, відступи й повзунки, як панель на вкладці «Аналіз записів».
+- **IQ-записи:** запис сирого IQ-потоку з донгла (кнопка «⏺ Записати IQ»), список і
+  керування IQ-записами, налаштовувана тека IQ (сервер і клієнт).
+- **Аналіз записів:** WAV та IQ — осцилограма, спектрограма, відтворення, FFT,
+  перетягуваний роздільник, зум/контраст/зсув/гучність, частотна лінійка IQ,
+  демодуляція IQ, скан IQ-файлу, офлайн-аналіз локальних файлів без сервера.
+
+### Записи й клієнти
+
+- **WAV 16 кГц моно PCM16**; сервер пише завжди, навіть без клієнтів (shadow-режим);
+  клієнти довантажують пропущене через REST (з `Range`).
+- **Списки записів** фіксованої висоти з власною прокруткою: кнопки відтворення, паузи й
+  збереження завжди знизу.
+- **Пауза/продовження** відтворення для серверних і локальних записів (спільна кнопка
+  «⏸ Пауза» / «▶ Продовжити»).
+- Активний серверний запис показує живий час `● запис Xs` (оновлення кожні 0.5 с);
+  скасовані записи зникають зі списку.
+- **Сортування локальних записів** за реальним часом (UTC) — виправлено для Windows і
+  Android; записи з частотою 0 прибираються з індексу (аудіофайли не видаляються).
+- **Смуги й крок:** числові поля центровані, з достатньою шириною; підписи одиниць
+  узгоджені — **кГц** (Windows і Linux-клієнт).
+- **Кілька клієнтів** одночасно; повільні не гальмують сканер.
+- **Оновлення:** перевірка GitHub Releases кнопкою «⟳ Оновлення» (без автоустановки).
+- **Без веб-інтерфейсу:** сервер обслуговує лише нативні клієнти; IP і порт вводяться
+  окремими полями.
+
+## Швидкий старт
+
+1. **Донгл:** Windows — драйвер WinUSB через Zadig (меню Пуск → SDR Scan Server → Zadig);
+   Linux — `sudo apt install rtl-sdr`; Android — OTG-перехідник, драйвери не потрібні.
+2. **Сервер:** встановіть `Сервер\Windows\SDRScan-Server-Setup.exe` (або Linux tar.gz /
+   Android APK) і запустіть. Windows: вкладка «Сервер» → **▶ Запустити**.
+3. **Клієнт:** встановіть `Клієнт\Windows\SDRScan-Client-Setup.exe` (або Linux/Android),
+   введіть IP і порт `47391` → **Підключитись**.
+4. **Сканування:** «▸ Налаштування частот» → додайте **＋ Частота** / **＋ Діапазон**,
+   за потреби змініть **крок**, **смуги за режимами** й **утримання** → **Застосувати** →
+   **▶ Сканувати**.
+5. **Ручний прийом:** введіть частоту в MHz, виберіть режим (FM 88–108 — `wfm`) →
+   **Налаштувати** → **Live**.
+
+Детальні інструкції для кожної платформи та функції — у
+[вікі](docs/wiki/Home.md) та [`docs/help/src`](docs/help/src).
 
 ## Платформи
 
 | Компонент | Платформа | Технології |
 |---|---|---|
-| Сервер (ядро) | Windows / Linux / Android | Python 3.11+, FastAPI, uvicorn, numpy, SQLite |
-| Сервер · Windows | Windows 10/11 x64 | C# / WPF (.NET 8) + PyInstaller one-file |
-| Сервер · Linux | Linux | Python + `rtl_tcp`, systemd-юніт |
-| Сервер · Android | Android 8+ | Kotlin / Compose, Chaquopy, JNI → `librtlsdr`, OTG USB без root |
-| Клієнт · Windows | Windows 10/11 x64 | C# / WPF (.NET 8), NAudio |
-| Клієнт · Linux | Linux | Python, GTK4, GStreamer |
-| Клієнт · Android | Android 8+ | Kotlin / Jetpack Compose, AudioTrack, foreground service |
+| Сервер | Windows 10/11 x64 | Python core (PyInstaller), GUI C#/WPF, `rtl_tcp` |
+| Сервер | Linux | Python 3.10+, FastAPI/uvicorn, numpy, `rtl_tcp`, systemd |
+| Сервер | Android 8+ | Kotlin/Compose, Chaquopy, JNI `librtlsdr`, вбудований DSD-FME |
+| Клієнт | Windows 10/11 x64 | C#/WPF (.NET 8), NAudio |
+| Клієнт | Linux | Python, GTK4, GStreamer |
+| Клієнт | Android 8+ | Kotlin/Jetpack Compose, AudioTrack, foreground service |
 
 ## Структура репозиторію
 
 ```
 server/
-  core/app/            спільне Python-ядро сервера (REST /api/*, WebSocket /ws, сканер, демодулятори)
-  tools/run_server.py  точка входу для PyInstaller
-  windows/             sdrscan-server.spec, PowerShell-скрипти запуску
-  windows-gui/         вікно сервера C# / WPF
-  linux/               install.sh, run-rtl.sh, run-mock.sh, sdrscan.service
-  android-app/         APK-сервер (Kotlin + Chaquopy + jniLibs)
-  tests/               smoke-тести
+  core/app/            Python-ядро сервера (REST, WebSocket, сканер, IQ, DSD, записи)
+  windows-gui/         GUI сервера Windows (C#/WPF)
+  android-app/         Android-сервер (Kotlin + Chaquopy + JNI librtlsdr + DSD-FME)
+  linux/               скрипти встановлення/запуску/systemd
 client/
-  windows/SdrScan.Wpf/ нативний клієнт Windows
-  linux/sdrscan_gtk/   нативний клієнт Linux (GTK4)
-  android/             нативний клієнт Android (Compose)
-shared/                спільний C# код (ProScanList.cs, UpdateChecker.cs)
-android-usb/           нативні джерела USB-стріму для Android (librtlsdr + libusb + Termux-патч)
-android-dsd/           нативні джерела DSD-FME + mbelib для Android APK (arm64-v8a, x86_64)
-installer/windows/     Inno Setup скрипти інсталяторів
-vendor/windows-rtlsdr/ сторонні Windows-бінарники (rtl_tcp, librtlsdr, libusb, Zadig)
-vendor/windows-dsd-fme/ декодер DSD-FME для цифрових режимів P25/DMR/NXDN (Windows x64)
-tools/                 скрипти збірки (Windows, документація, дистрибутив, версія)
-docs/                  ARCHITECTURE.md, PROTOCOL.md, help/src (джерела PDF/CHM)
-.github/workflows/     CI: збірка інсталяторів, APK, документації, GitHub Release
+  windows/SdrScan.Wpf/ Windows-клієнт (C#/WPF + NAudio)
+  linux/sdrscan_gtk/   Linux-клієнт (Python/GTK4/GStreamer)
+  android/             Android-клієнт (Kotlin/Compose)
+shared/                спільні C#-бібліотеки (ProScanList, UpdateChecker)
+tools/                 збірка Windows, документації, дистрибутива, релізних notes
+docs/                  wiki/, help/src, PROTOCOL.md, ARCHITECTURE.md, screenshots/, releases/
+installer/windows/     Inno Setup інсталятори
 ```
-
-## Швидкий старт (для розробки)
-
-### Сервер без заліза (емулятор)
-
-```powershell
-cd server\windows
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-powershell -ExecutionPolicy Bypass -File .\run-mock.ps1
-```
-
-Сервер слухає `0.0.0.0:47391`. У клієнті введіть IP і порт окремими полями.
-
-### Сервер із реальним RTL-SDR
-
-- **Windows:** драйвер WinUSB через Zadig (див. `docs/help/src/server-windows.html`),
-  потім `run-rtl.ps1 -StartRtlTcp` або галочка «Запускати rtl_tcp автоматично» у
-  вікні сервера.
-- **Linux:** `sudo apt install rtl-sdr`, потім `rtl_tcp -a 127.0.0.1 -p 1234 &` і
-  `./run-rtl.sh`.
-- **Android:** APK `SdrScan-Server.apk`; донгл через OTG, вкладка «USB / RTL-SDR» →
-  режим **B** → «Запустити USB» → вкладка «Сервер» → «Запустити».
 
 ## Збірка
 
-Потрібні: .NET 8 SDK, Python 3.11+ (для Windows-збірки — 3.13), Node.js 22+,
-Inno Setup 6 (Windows), JDK 17 + Android SDK (API 34) для APK.
+Потрібні: .NET 8 SDK, Python 3.11+ (для Windows — 3.13), Node.js 22+, Inno Setup 6,
+JDK 17 + Android SDK (API 34) для APK, Edge для PDF, PyMuPDF для build_docs.
 
 ```powershell
-# Версія (оновлює VERSION, csproj, __init__.py, app.py, .iss)
-python tools\set_version.py 0.2.3
+# версія в усіх файлах
+python tools\set_version.py 0.2.4
 
-# Windows: клієнт, сервер-GUI, PyInstaller-сервер, обидва інсталятори
+# Windows: клієнт, сервер GUI, PyInstaller-сервер, інсталятори
 powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1
 
-# Документація (PDF + CHM) — Edge + chmkit + PyMuPDF
-npm ci --prefix tools\chmkit
-python -m pip install pymupdf
-python tools\build_docs.py
+# Android (release підписується через env KEYSTORE_FILE/KEYSTORE_PASSWORD/KEY_ALIAS/KEY_PASSWORD)
+cd client\android && .\gradlew.bat assembleRelease
+cd server\android-app && .\gradlew.bat assembleRelease
 
-# Android (debug; release підписується ключем із env KEYSTORE_FILE/KEYSTORE_PASSWORD/
-# KEY_ALIAS/KEY_PASSWORD)
-cd client\android && .\gradlew.bat assembleDebug
-cd server\android-app && .\gradlew.bat assembleDebug
-
-# Дистрибутив "Дистрибутив/" з усіма платформами, PDF/CHM і SHA256.txt
+# документація (PDF + CHM) і дистрибутив
 python tools\make_distrib.py
 ```
 
-Нативні бібліотеки для Android (`server/android-app/app/src/main/jniLibs/*.so`)
-вже лежать у репозиторії; перезібрати їх можна `tools\build_usb.ps1` (потрібен NDK 27).
-
-## CI та релізи
-
-Workflow [`.github/workflows/build.yml`](.github/workflows/build.yml) запускається на
-push у `main`, pull request, ручний запуск і на теги `v*`.
-
-- **windows**: `dotnet publish` (self-contained single-file) → PyInstaller →
-  Inno Setup → `SDRScan-Server-Setup.exe`, `SDRScan-Client-Setup.exe`; збірка PDF/CHM.
-- **linux**: `apt install python3-venv rtl-sdr` → `server/linux/install.sh` (venv +
-  залежності) → smoke-тест сервера в режимі `mock` (`/api/health`) → перевірка синтаксису
-  GTK-клієнта → пакування `sdrscan-server-linux.tar.gz` і `sdrscan-client-linux.tar.gz`.
-- **android**: `assembleRelease` для сервера й клієнта, підпис release-ключем із
-  GitHub Secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`).
-- **bundle**: складає `Дистрибутив/`, рахує `SHA256.txt`, пакує zip і (для тегу `v*`)
-  створює GitHub Release з усіма файлами.
-
-Щоб випустити версію: `python tools/set_version.py X.Y.Z`, закомітити, поставити тег
-`vX.Y.Z` і запушити тег — CI збере все й опублікує реліз. Застосунки перевіряють
-оновлення через `releases/latest` і відкривають сторінку завантаження в браузері.
+Release-нотатки для GitHub генеруються з [`docs/releases/v0.2.4.md`](docs/releases/v0.2.4.md)
+командою `tools/release_notes.py` (її викликає CI на тезі `v*`).
 
 ## Безпека
 
-Автентифікації немає: сервер призначений для довіреної локальної мережі. Для доступу
-через інтернет використовуйте VPN.
+Автентифікації й шифрування немає: сервер слухає `0.0.0.0:47391` і призначений для
+довіреної локальної мережі. Для доступу через інтернет використовуйте VPN.

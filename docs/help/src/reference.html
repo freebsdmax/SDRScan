@@ -132,3 +132,36 @@
   <tr><td><code>%LOCALAPPDATA%\SdrScan\index.json</code></td><td><code>~/.local/share/sdrscan/index.json</code></td><td>Індекс локальних записів клієнта</td></tr>
   <tr><td>—</td><td><code>~/.config/sdrscan/client.json</code></td><td>Налаштування Linux-клієнта</td></tr>
 </table>
+<h2>Оновлення API 0.2.4</h2>
+<h3>Додаткові REST-маршрути IQ</h3>
+<table>
+  <tr><th style="width:20%">Метод</th><th style="width:36%">Шлях</th><th>Опис</th></tr>
+  <tr><td>GET/POST</td><td><code>/api/iq/recordings_dir</code></td>
+      <td>Отримати/змінити теку IQ-записів (<code>path</code>, порожньо — типова); зберігається в <code>config.json</code> як <code>iq_recordings_dir</code>.</td></tr>
+  <tr><td>GET</td><td><code>/api/iq/recordings</code></td><td>Список збережених IQ-записів.</td></tr>
+  <tr><td>GET</td><td><code>/api/iq/record/status</code></td><td>Стан активного IQ-запису.</td></tr>
+  <tr><td>POST</td><td><code>/api/iq/record/start</code>, <code>/api/iq/record/stop</code></td><td>Почати/зупинити запис сирого IQ (лише rtltcp).</td></tr>
+  <tr><td>DELETE</td><td><code>/api/iq/recordings/{id}</code></td><td>Видалити IQ-запис.</td></tr>
+  <tr><td>POST</td><td><code>/api/iq/open</code></td><td>Завантажити IQ-файл у тілі запиту (<code>name</code>, <code>format</code>, <code>sample_rate</code>, <code>center_freq</code>) і відкрити сесію аналізу.</td></tr>
+  <tr><td>GET/DELETE</td><td><code>/api/iq/{id}</code></td><td>Метадані IQ-сесії / закрити сесію.</td></tr>
+  <tr><td>POST</td><td><code>/api/iq/recordings/{id}/open</code></td><td>Відкрити збережений IQ-запис як сесію аналізу.</td></tr>
+  <tr><td>GET</td><td><code>/api/iq/{id}/spectrum</code>, <code>/waterfall</code>, <code>/audio</code>, <code>/scan</code></td><td>Аналіз IQ-сесії: спектр, водоспад, демодуляція, скан.</td></tr>
+</table>
+<h3>Уточнення полів</h3>
+<ul>
+  <li><code>bandwidth</code> (WS): <code>hz</code> (500…250000), <code>mode</code> — смуга
+      зберігається в <code>bandwidth_by_mode[mode]</code>; активний фільтр демодулятора й
+      <code>state.bandwidth_hz</code> змінюються лише тоді, коли <code>mode</code>
+      збігається з поточним режимом сервера.</li>
+  <li><code>state</code>: <code>bandwidth_hz</code> — ефективна смуга поточного режиму;
+      <code>bandwidth_by_mode</code> — усі збережені смуги (Гц).</li>
+  <li>Ефективний крок діапазону в плані сканера:
+      <code>max(1000, min(step, bandwidth(mode) // 2))</code>.</li>
+  <li><code>config.json</code>: додано <code>iq_recordings_dir</code>,
+      <code>bandwidth_by_mode</code> (усі 9 режимів після збереження з клієнта),
+      <code>spectrum_fft</code>, <code>sample_rate</code>, <code>spectrum_avg</code>,
+      <code>spectrum_flatten</code>, <code>noise_gate</code>, <code>dsd_trunking</code>,
+      <code>dsd_channel_map</code>, <code>dsd_group_list</code>.</li>
+  <li>Записи: після синхронізації клієнт може видаляти серверну копію; сервер
+      зберігає записи <code>retention_hours</code> (типово 72 год).</li>
+</ul>

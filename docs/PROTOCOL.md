@@ -21,7 +21,7 @@ ws://<host>:<port>/ws
 {
   "type": "hello",
   "server": "sdrscan",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "device": {
     "id": "rtl0", "name": "RTL-SDR @ 127.0.0.1:1234", "driver": "rtltcp",
     "min_freq": 24000000, "max_freq": 1766000000, "sample_rate": 240000,
@@ -134,7 +134,7 @@ ws://<host>:<port>/ws
 ### `GET /api/health`
 
 ```json
-{"ok": true, "version": "0.2.3", "uptime_s": 120, "backend": "rtltcp",
+{"ok": true, "version": "0.2.4", "uptime_s": 120, "backend": "rtltcp",
  "device": {...}, "clients": 2, "recordings": 42, "engine": "scanning"}
 ```
 
@@ -192,9 +192,9 @@ Content-Range: bytes 0-43/140844
 3. Для кожного id, якого немає локально:
        GET /api/recordings/<id>/audio
        зберегти у локальне сховище
-4. Після успішного збереження:
+4. Якщо у клієнті увімкнено «Видаляти з сервера після синхронізації»:
        DELETE /api/recordings/<id>
-   (сервер — лише буфер; архів живе на клієнті)
+   (сервер — буфер; типово опція вимкнена, і копія лишається до retention_hours)
 5. last_sync_ms = max(started_at) із відповіді.
 6. Повторити, якщо відповідь була повною (limit досягнуто).
 ```
@@ -214,3 +214,33 @@ Content-Range: bytes 0-43/140844
 
 Протокол версійований полем `version` у `hello`. Нові поля додаються без
 зміни наявних; клієнти мають ігнорувати невідомі `type` та поля.
+
+## IQ API (0.2.4)
+
+Живий запис IQ доступний лише для backend `rtltcp`:
+
+| Метод | Шлях | Опис |
+|---|---|---|
+| GET | `/api/iq/record/status` | `active`, `recording`, `remaining_s` (за наявності), `error` |
+| POST | `/api/iq/record/start?seconds=<с>` | почати запис сирого IQ (cu8) |
+| POST | `/api/iq/record/stop` | зупинити й зберегти IQ-запис |
+| GET | `/api/iq/recordings` | список збережених IQ-записів (метадані) |
+| GET/POST | `/api/iq/recordings_dir` | отримати/змінити теку IQ (`path`; порожньо — типова) |
+| DELETE | `/api/iq/recordings/{id}` | видалити IQ-запис |
+| POST | `/api/iq/open` | завантажити IQ-файл у тілі запиту (`name`, `format`, `sample_rate`, `center_freq`) і відкрити сесію аналізу |
+| GET | `/api/iq/{id}` | метадані IQ-сесії |
+| DELETE | `/api/iq/{id}` | закрити IQ-сесію |
+| POST | `/api/iq/recordings/{id}/open` | відкрити збережений IQ-запис як сесію аналізу |
+| GET | `/api/iq/{id}/spectrum` | спектр IQ-файлу |
+| GET | `/api/iq/{id}/waterfall` | водоспад IQ-файлу |
+| GET | `/api/iq/{id}/audio` | демодульоване аудіо IQ-файлу |
+| GET | `/api/iq/{id}/scan` | пошук сигналів у IQ-файлі (`fft`, `threshold_db`) |
+
+Назви полів IQ-метаданих: `id`, `name`, `path`, `format`, `sample_rate`, `center_hz`,
+`vfo_offset_hz`, `mode`, `bandwidth_hz`, `fft`, `avg`, `flatten`, `duration_s`,
+`size_bytes`, `created_at`.
+
+`bandwidth_by_mode` у `config.json` зберігає смуги за режимами (Гц). Повідомлення
+WebSocket `bandwidth` з полем `mode` оновлює активний фільтр лише тоді, коли цей режим
+збігається з поточним `current_mode`; для інших режимів значення лише запам'ятовується.
+`iq_recordings_dir` у `config.json` задає теку IQ-записів.
