@@ -147,6 +147,53 @@ public partial class MainWindow
     private double _iqNextFeedSeconds;
     private bool _iqComboBusy;
     private bool _iqRecordingActive;
+    private LocalIqFile? _iqLocalFile;
+    private bool _iqIsLocal;
+
+    /* ------------------------------------------------------------------ */
+    /* local offline IQ file                                               */
+    /* ------------------------------------------------------------------ */
+    private async Task IqOpenLocalAsync(string path, string fmt, double rateHz, double centerHz)
+    {
+        if (IqOpenBtn != null) IqOpenBtn.IsEnabled = false;
+        if (IqScanBtn != null) IqScanBtn.IsEnabled = false;
+        LocalIqFile? local = null;
+        try
+        {
+            AnalysisInfo.Text = "Читання IQ-файлу локально…";
+            SetStatus("Читання IQ: " + Path.GetFileName(path));
+            local = await Task.Run(() => LocalIqFile.Open(path, fmt, rateHz, centerHz));
+            var info = new IqSessionInfo
+            {
+                IqId = "local-" + Guid.NewGuid().ToString("N"),
+                Name = local.Name,
+                Format = local.Format,
+                SampleRate = local.SampleRate,
+                CenterFreq = local.CenterFreq,
+                Samples = local.TotalSamples,
+                DurationS = local.DurationS,
+                SizeBytes = local.SizeBytes,
+            };
+            IqCloseActive();
+            StopAnalysisPlayback(resetCursor: true);
+            ApplyOpenedIq(info, path, local);
+            await Task.WhenAll(
+                RequestIqWaterfallAsync(),
+                RequestIqSpectrumAsync(0.0, appendRow: false));
+            SetStatus("IQ-файл відкрито локально: " + local.Name);
+        }
+        catch (Exception ex)
+        {
+            local?.Dispose();
+            AnalysisInfo.Text = "Не вдалося відкрити IQ: " + ex.Message;
+            SetStatus("IQ: " + ex.Message);
+        }
+        finally
+        {
+            if (IqOpenBtn != null) IqOpenBtn.IsEnabled = true;
+            if (IqScanBtn != null) IqScanBtn.IsEnabled = _iqInfo != null;
+        }
+    }
 
     /* ------------------------------------------------------------------ */
     /* saved IQ recordings: list / open / record from live receiver        */
@@ -284,7 +331,7 @@ public partial class MainWindow
                 throw new InvalidOperationException("сервер не повернув iq_id");
             IqCloseActive();
             StopAnalysisPlayback(resetCursor: true);
-            ApplyOpenedIq(info, info.Name);
+            ApplyOpenedIq(info, info.Name, local: null);
             SetIqComboSelection(recId);
             await Task.WhenAll(
                 RequestIqWaterfallAsync(),
@@ -364,11 +411,6 @@ public partial class MainWindow
     /* ------------------------------------------------------------------ */
     private async void IqOpen_Click(object sender, RoutedEventArgs e)
     {
-        if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl))
-        {
-            SetStatus("Спочатку підключіться до сервера");
-            return;
-        }
         var rate = ParseIqRateHz();
         if (rate == null)
         {
@@ -387,10 +429,11 @@ public partial class MainWindow
             Title = "Відкрити IQ-файл",
             Filter = "IQ-файли (*.wav;*.cu8;*.cs16;*.cf32;*.raw;*.iq;*.bin)|*.wav;*.cu8;*.cs16;*.cf32;*.raw;*.iq;*.bin|Усі файли (*.*)|*.*",
         };
-        if (!string.IsNullOrWhiteSpace(_iqInfo?.Name))
-            dlg.InitialDirectory = "";
         if (dlg.ShowDialog(this) != true) return;
-        await IqUploadAndOpenAsync(dlg.FileName, fmt, rate.Value, center.Value);
+        if (_client.Connected && !string.IsNullOrWhiteSpace(_client.BaseUrl))
+            await IqUploadAndOpenAsync(dlg.FileName, fmt, rate.Value, center.Value);
+        else
+            await IqOpenLocalAsync(dlg.FileName, fmt, rate.Value, center.Value);
     }
 
     private async Task IqUploadAndOpenAsync(string path, string fmt, double rateHz, double centerHz)
@@ -436,7 +479,7 @@ public partial class MainWindow
                 var info = JsonSerializer.Deserialize<IqSessionInfo>(body, Json.Options);
                 if (info == null || string.IsNullOrWhiteSpace(info.IqId))
                     throw new InvalidOperationException("сервер не повернув iq_id");
-                ApplyOpenedIq(info, path);
+                ApplyOpenedIq(info, path, local: null);
             }
             await Task.WhenAll(
                 RequestIqWaterfallAsync(),
@@ -455,9 +498,11 @@ public partial class MainWindow
         }
     }
 
-    private void ApplyOpenedIq(IqSessionInfo info, string path)
+    private void ApplyOpenedIq(IqSessionInfo info, string path, LocalIqFile? local)
     {
         _iqGeneration++;
+        _iqLocalFile = local;
+        _iqIsLocal = local != null;
         _iqInfo = info;
         _iqVfoOffsetHz = 0.0;
         _iqViewCenterHz = 0.0;
@@ -551,6 +596,11 @@ public partial class MainWindow
         }
         StopIqPlayback(keepPosition: false);
         _iqGeneration++;
+        var wasLocal = _iqIsLocal;
+        var local = _iqLocalFile;
+        _iqLocalFile = null;
+        _iqIsLocal = false;
+        try { local?.Dispose(); } catch { /* ignore */ }
         _iqInfo = null;
         _iqSpecRaw = null;
         _iqSpecFft = 0;
@@ -562,7 +612,7 @@ public partial class MainWindow
             IqScanCombo.ItemsSource = null;
             IqScanCombo.Visibility = Visibility.Collapsed;
         }
-        if (deleteRemote && _client.Connected && !string.IsNullOrWhiteSpace(_client.BaseUrl))
+        if (deleteRemote && !wasLocal && _client.Connected && !string.IsNullOrWhiteSpace(_client.BaseUrl))
         {
             var baseUrl = _client.BaseUrl.TrimEnd('/');
             _ = Task.Run(async () =>
@@ -584,7 +634,12 @@ public partial class MainWindow
         _iqGeneration++;
         _iqSpectrumDebounce?.Stop();
         StopIqPlayback(keepPosition: false);
-        if (_iqInfo != null && _client.Connected && !string.IsNullOrWhiteSpace(_client.BaseUrl))
+        var local = _iqLocalFile;
+        var wasLocal = _iqIsLocal;
+        _iqLocalFile = null;
+        _iqIsLocal = false;
+        try { local?.Dispose(); } catch { /* ignore */ }
+        if (!wasLocal && _iqInfo != null && _client.Connected && !string.IsNullOrWhiteSpace(_client.BaseUrl))
         {
             var baseUrl = _client.BaseUrl.TrimEnd('/');
             var id = _iqInfo.IqId;
@@ -829,7 +884,9 @@ public partial class MainWindow
         }
         var info = _iqInfo;
         var generation = _iqGeneration;
-        if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl))
+        var isLocal = _iqIsLocal;
+        var local = _iqLocalFile;
+        if (!isLocal && (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl)))
         {
             SetStatus("Сервер відключено");
             return;
@@ -837,19 +894,33 @@ public partial class MainWindow
         _iqSpectrumBusy = true;
         try
         {
-            var baseUrl = _client.BaseUrl.TrimEnd('/');
             var fft = SelectedFftSize();
-            var url = $"{baseUrl}/api/iq/{Uri.EscapeDataString(info.IqId)}/spectrum" +
-                      $"?time={time.ToString("0.###", CultureInfo.InvariantCulture)}&fft={fft}";
-            var json = await IqHttp.GetStringAsync(url);
-            if (_iqInfo?.IqId != info.IqId || generation != _iqGeneration) return;
-            var resp = JsonSerializer.Deserialize<IqSpectrumResponse>(json, Json.Options);
-            if (resp == null || string.IsNullOrEmpty(resp.Data)) return;
-            var raw = Convert.FromBase64String(resp.Data);
+            byte[] raw;
+            double peakDb;
+            if (isLocal)
+            {
+                if (local == null) return;
+                var result = await Task.Run(() => local.SpectrumFrame(time, fft));
+                if (_iqInfo?.IqId != info.IqId || generation != _iqGeneration) return;
+                raw = result.Raw;
+                peakDb = result.PeakDb;
+            }
+            else
+            {
+                var baseUrl = _client.BaseUrl.TrimEnd('/');
+                var url = $"{baseUrl}/api/iq/{Uri.EscapeDataString(info.IqId)}/spectrum" +
+                          $"?time={time.ToString("0.###", CultureInfo.InvariantCulture)}&fft={fft}";
+                var json = await IqHttp.GetStringAsync(url);
+                if (_iqInfo?.IqId != info.IqId || generation != _iqGeneration) return;
+                var resp = JsonSerializer.Deserialize<IqSpectrumResponse>(json, Json.Options);
+                if (resp == null || string.IsNullOrEmpty(resp.Data)) return;
+                raw = Convert.FromBase64String(resp.Data);
+                peakDb = resp.PeakDb;
+            }
             if (raw.Length < 2) return;
             _iqSpecRaw = raw;
             _iqSpecFft = raw.Length;
-            _iqPeakDb = resp.PeakDb;
+            _iqPeakDb = peakDb;
             RenderIqPanorama();
             RenderIqWaterfall();
             UpdateIqOverlays();
@@ -878,21 +949,38 @@ public partial class MainWindow
         if (_iqInfo == null) return;
         var info = _iqInfo;
         var generation = _iqGeneration;
-        if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl)) return;
+        var isLocal = _iqIsLocal;
+        var local = _iqLocalFile;
+        if (!isLocal && (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl))) return;
         try
         {
-            var baseUrl = _client.BaseUrl.TrimEnd('/');
             var fft = SelectedFftSize();
-            var url = $"{baseUrl}/api/iq/{Uri.EscapeDataString(info.IqId)}/waterfall" +
-                      $"?rows={IqWfDisplayHeight}&fft={fft}";
-            var json = await IqHttp.GetStringAsync(url);
-            if (_iqInfo?.IqId != info.IqId || generation != _iqGeneration) return;
-            var resp = JsonSerializer.Deserialize<IqWaterfallResponse>(json, Json.Options);
-            if (resp == null || resp.Rows <= 0 || resp.Fft <= 0) return;
-            var data = Convert.FromBase64String(resp.Data);
-            var rows = resp.Rows;
-            var cols = resp.Fft;
-            if (data.Length < rows * cols) return;
+            byte[] data;
+            int rows;
+            int cols;
+            if (isLocal)
+            {
+                if (local == null) return;
+                rows = IqWfDisplayHeight;
+                data = await Task.Run(() => local.WaterfallRows(rows, fft));
+                cols = rows > 0 ? data.Length / rows : 0;
+                if (cols <= 0 || data.Length < rows * cols) return;
+                if (_iqInfo?.IqId != info.IqId || generation != _iqGeneration) return;
+            }
+            else
+            {
+                var baseUrl = _client.BaseUrl.TrimEnd('/');
+                var url = $"{baseUrl}/api/iq/{Uri.EscapeDataString(info.IqId)}/waterfall" +
+                          $"?rows={IqWfDisplayHeight}&fft={fft}";
+                var json = await IqHttp.GetStringAsync(url);
+                if (_iqInfo?.IqId != info.IqId || generation != _iqGeneration) return;
+                var resp = JsonSerializer.Deserialize<IqWaterfallResponse>(json, Json.Options);
+                if (resp == null || resp.Rows <= 0 || resp.Fft <= 0) return;
+                data = Convert.FromBase64String(resp.Data);
+                rows = resp.Rows;
+                cols = resp.Fft;
+                if (data.Length < rows * cols) return;
+            }
             // Keep the whole-file overview in the full-span raw buffer (top = t0).
             var rowBuf = new byte[cols];
             var outRow = new byte[IqWfFullWidth];
@@ -998,7 +1086,8 @@ public partial class MainWindow
         if (AnalysisInfo != null)
         {
             var mode = _iqMode.ToUpperInvariant();
-            AnalysisInfo.Text = string.Format(CultureInfo.InvariantCulture,
+            AnalysisInfo.Text = (_iqIsLocal ? "локально · " : "") +
+                string.Format(CultureInfo.InvariantCulture,
                 "{0} · {1} · {2:0.###} МС/с · {3} · центр {4} · FFT {5} · {6} {7:0.###} кГц",
                 _iqInfo.Name,
                 _iqInfo.Format.ToUpperInvariant(),
@@ -1238,7 +1327,7 @@ public partial class MainWindow
     private void StartIqPlayback()
     {
         if (_iqInfo == null) return;
-        if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl))
+        if (!_iqIsLocal && (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl)))
         {
             SetStatus("Спочатку підключіться до сервера");
             return;
@@ -1319,7 +1408,8 @@ public partial class MainWindow
             while (!ct.IsCancellationRequested && _iqPlaying && _iqInfo != null)
             {
                 var info = _iqInfo;
-                var baseUrl = _client.BaseUrl.TrimEnd('/');
+                var isLocal = _iqIsLocal;
+                var local = _iqLocalFile;
                 try
                 {
                     while (!ct.IsCancellationRequested && _iqPlaying &&
@@ -1329,16 +1419,31 @@ public partial class MainWindow
                     {
                         var dur = Math.Min(1.0, info.DurationS - _iqNextFeedSeconds);
                         if (dur <= 0.002) break;
-                        var url = $"{baseUrl}/api/iq/{Uri.EscapeDataString(info.IqId)}/audio" +
-                                  $"?start={_iqNextFeedSeconds.ToString("0.####", CultureInfo.InvariantCulture)}" +
-                                  $"&duration={dur.ToString("0.####", CultureInfo.InvariantCulture)}" +
-                                  $"&offset={_iqVfoOffsetHz.ToString("0.##", CultureInfo.InvariantCulture)}" +
-                                  $"&mode={Uri.EscapeDataString(_iqMode)}" +
-                                  $"&bw={(_iqBwKhz * 1000.0).ToString("0.##", CultureInfo.InvariantCulture)}";
-                        using var resp = await IqHttp.GetAsync(
-                            url, HttpCompletionOption.ResponseHeadersRead, ct);
-                        resp.EnsureSuccessStatusCode();
-                        var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+                        byte[] bytes;
+                        if (isLocal)
+                        {
+                            if (local == null) break;
+                            var st = _iqNextFeedSeconds;
+                            var offset = _iqVfoOffsetHz;
+                            var mode = _iqMode;
+                            var bw = _iqBwKhz * 1000.0;
+                            bytes = await Task.Run(
+                                () => local.DemodChunk(st, dur, offset, mode, bw), ct);
+                        }
+                        else
+                        {
+                            var baseUrl = _client.BaseUrl.TrimEnd('/');
+                            var url = $"{baseUrl}/api/iq/{Uri.EscapeDataString(info.IqId)}/audio" +
+                                      $"?start={_iqNextFeedSeconds.ToString("0.####", CultureInfo.InvariantCulture)}" +
+                                      $"&duration={dur.ToString("0.####", CultureInfo.InvariantCulture)}" +
+                                      $"&offset={_iqVfoOffsetHz.ToString("0.##", CultureInfo.InvariantCulture)}" +
+                                      $"&mode={Uri.EscapeDataString(_iqMode)}" +
+                                      $"&bw={(_iqBwKhz * 1000.0).ToString("0.##", CultureInfo.InvariantCulture)}";
+                            using var resp = await IqHttp.GetAsync(
+                                url, HttpCompletionOption.ResponseHeadersRead, ct);
+                            resp.EnsureSuccessStatusCode();
+                            bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+                        }
                         if (ct.IsCancellationRequested || !_iqPlaying) break;
                         var buffer = _iqBuffer;
                         if (buffer != null && bytes.Length > 0)
@@ -1401,48 +1506,36 @@ public partial class MainWindow
     private async void IqScan_Click(object sender, RoutedEventArgs e)
     {
         if (_iqInfo == null) return;
-        if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl))
+        var info = _iqInfo;
+        var generation = _iqGeneration;
+        var isLocal = _iqIsLocal;
+        var local = _iqLocalFile;
+        if (!isLocal && (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl)))
         {
             SetStatus("Спочатку підключіться до сервера");
             return;
         }
-        var info = _iqInfo;
-        var generation = _iqGeneration;
         IqScanBtn.IsEnabled = false;
         SetStatus("Сканування IQ-файлу…");
         try
         {
-            var baseUrl = _client.BaseUrl.TrimEnd('/');
-            var url = $"{baseUrl}/api/iq/{Uri.EscapeDataString(info.IqId)}/scan?fft=4096&threshold_db=10";
-            var json = await IqHttp.GetStringAsync(url);
-            if (_iqInfo?.IqId != info.IqId || generation != _iqGeneration) return;
-            var resp = JsonSerializer.Deserialize<IqScanResponse>(json, Json.Options);
-            var items = new List<IqScanItem>();
-            if (resp?.Signals != null)
+            List<IqScanSignal> signals;
+            if (isLocal)
             {
-                foreach (var sig in resp.Signals)
-                {
-                    string freqText;
-                    if (info.CenterFreq > 0 && sig.FreqHz.HasValue)
-                        freqText = (sig.FreqHz.Value / 1e6)
-                            .ToString("0.0000", CultureInfo.InvariantCulture) + " МГц";
-                    else
-                        freqText = (sig.OffsetHz / 1000.0)
-                            .ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture) + " кГц";
-                    var bwText = (sig.BandwidthHz / 1000.0)
-                        .ToString("0.#", CultureInfo.InvariantCulture);
-                    items.Add(new IqScanItem
-                    {
-                        Signal = sig,
-                        Text = string.Format(CultureInfo.InvariantCulture,
-                            "{0}  +{1:0.0} дБ  ~{2} кГц", freqText, sig.Db, bwText),
-                    });
-                }
+                if (local == null) return;
+                signals = await Task.Run(() => local.ScanSignals(4096, 10.0));
+                if (_iqInfo?.IqId != info.IqId || generation != _iqGeneration) return;
             }
-            IqScanCombo.ItemsSource = items;
-            IqScanCombo.Visibility = items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            IqScanCombo.SelectedIndex = -1;
-            SetStatus($"IQ: знайдено сигналів {items.Count}");
+            else
+            {
+                var baseUrl = _client.BaseUrl.TrimEnd('/');
+                var url = $"{baseUrl}/api/iq/{Uri.EscapeDataString(info.IqId)}/scan?fft=4096&threshold_db=10";
+                var json = await IqHttp.GetStringAsync(url);
+                if (_iqInfo?.IqId != info.IqId || generation != _iqGeneration) return;
+                var resp = JsonSerializer.Deserialize<IqScanResponse>(json, Json.Options);
+                signals = resp?.Signals ?? new List<IqScanSignal>();
+            }
+            PopulateIqScanResults(signals, info);
         }
         catch (Exception ex)
         {
@@ -1452,6 +1545,33 @@ public partial class MainWindow
         {
             if (IqScanBtn != null) IqScanBtn.IsEnabled = _iqInfo != null;
         }
+    }
+
+    private void PopulateIqScanResults(IEnumerable<IqScanSignal> signals, IqSessionInfo info)
+    {
+        var items = new List<IqScanItem>();
+        foreach (var sig in signals)
+        {
+            string freqText;
+            if (info.CenterFreq > 0 && sig.FreqHz.HasValue)
+                freqText = (sig.FreqHz.Value / 1e6)
+                    .ToString("0.0000", CultureInfo.InvariantCulture) + " МГц";
+            else
+                freqText = (sig.OffsetHz / 1000.0)
+                    .ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture) + " кГц";
+            var bwText = (sig.BandwidthHz / 1000.0)
+                .ToString("0.#", CultureInfo.InvariantCulture);
+            items.Add(new IqScanItem
+            {
+                Signal = sig,
+                Text = string.Format(CultureInfo.InvariantCulture,
+                    "{0}  +{1:0.0} дБ  ~{2} кГц", freqText, sig.Db, bwText),
+            });
+        }
+        IqScanCombo.ItemsSource = items;
+        IqScanCombo.Visibility = items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        IqScanCombo.SelectedIndex = -1;
+        SetStatus($"IQ: знайдено сигналів {items.Count}");
     }
 
     private void IqScanCombo_Changed(object sender, SelectionChangedEventArgs e)

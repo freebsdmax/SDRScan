@@ -165,6 +165,8 @@ def register_upload(
             fmt = "cf32"
         else:
             fmt = "cu8"
+    if fmt == "wav":
+        fmt = "wav_iq"
     if fmt not in (*RAW_FORMATS, "wav_iq"):
         raise ValueError(f"невідомий формат IQ: {fmt}")
     size = path.stat().st_size
