@@ -119,7 +119,14 @@ public sealed class LocalStore
                 SaveLocked();
             }
 
-            return _items.OrderByDescending(item => item.StartedAt).ToList();
+            // Different sources store StartedAt with different offsets (local
+            // recordings carry +02:00, server-synced ones often end in Z).
+            // Compare the actual instants, not raw DateTime ticks, otherwise
+            // a 21:39 local entry sorts above a 21:46 UTC entry.
+            return _items
+                .OrderByDescending(item => item.StartedAt.ToUniversalTime())
+                .ThenByDescending(item => item.Id, StringComparer.Ordinal)
+                .ToList();
         }
     }
 

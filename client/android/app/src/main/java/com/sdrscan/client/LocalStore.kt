@@ -71,8 +71,21 @@ class LocalStore(indexFile: File, directory: File) {
             items.removeAll(missing.toSet())
             save()
         }
-        items.sortedByDescending { it.startedAt }
+        // Compare instants, not raw ISO strings: local entries may carry
+        // +02:00 while server-synced ones end in Z (e.g. 21:39+02:00 vs
+        // 19:46Z, which is actually 21:46 local and must sort higher).
+        items.sortedWith(
+            compareByDescending<LocalRecording> { instantMillis(it.startedAt) }
+                .thenByDescending { it.id }
+        )
     }
+
+    private fun instantMillis(text: String): Long =
+        try {
+            OffsetDateTime.parse(text).toInstant().toEpochMilli()
+        } catch (_: Exception) {
+            Long.MIN_VALUE
+        }
 
     /** Drop deleted files from the list and add WAV files found on disk. */
     fun reconcile() {

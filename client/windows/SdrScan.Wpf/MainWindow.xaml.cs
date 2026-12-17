@@ -232,6 +232,7 @@ public partial class MainWindow : Window
                 _syncingMode = false;
             }
             ApplyModeBandwidth(savedMode);
+            SyncBandwidthFields();
 
             if (SpecFftBox != null)
             {
@@ -1060,6 +1061,82 @@ public partial class MainWindow : Window
         }
     }
 
+    private IEnumerable<(string Mode, TextBox Box)> BandwidthFieldBoxes()
+    {
+        yield return ("nfm", BwNfmBox);
+        yield return ("wfm", BwWfmBox);
+        yield return ("am", BwAmBox);
+        yield return ("usb", BwUsbBox);
+        yield return ("lsb", BwLsbBox);
+        yield return ("p25", BwP25Box);
+        yield return ("dmr", BwDmrBox);
+        yield return ("nxdn", BwNxdnBox);
+        yield return ("nxdn96", BwNxdn96Box);
+    }
+
+    private double DefaultModeBandwidthKhz(string mode) =>
+        DefaultBandwidth.TryGetValue(mode, out var khz) && khz > 0 ? khz : 12.5;
+
+    /// <summary>Mirror the per-mode bandwidth map into the Scanner settings fields.</summary>
+    private void SyncBandwidthFields()
+    {
+        if (BwNfmBox == null) return;
+        foreach (var (mode, box) in BandwidthFieldBoxes())
+        {
+            if (box == null || box.IsKeyboardFocusWithin) continue;
+            var khz = _bandwidthByMode.TryGetValue(mode, out var saved) && saved > 0
+                ? saved
+                : DefaultModeBandwidthKhz(mode);
+            var text = khz.ToString("0.##", CultureInfo.InvariantCulture);
+            if (box.Text != text) box.Text = text;
+        }
+    }
+
+    private bool ApplyBandwidthFieldsFromEditor()
+    {
+        if (BwNfmBox == null) return true;
+        foreach (var (mode, box) in BandwidthFieldBoxes())
+        {
+            if (box == null) continue;
+            if (!TryParseDouble(box.Text, out var khz) || !double.IsFinite(khz)
+                || khz < 0.5 || khz > 250.0)
+            {
+                var label = mode.ToUpperInvariant();
+                ProfileStatus.Text = $"некоректна смуга {label}: 0.5…250 кГц";
+                SetStatus($"Некоректна смуга для {label} (0.5…250 кГц)");
+                box.Focus();
+                box.SelectAll();
+                return false;
+            }
+            _bandwidthByMode[mode] = khz;
+        }
+
+        var activeMode = (SpecModeBox?.SelectedItem as string)
+                         ?? (TuneMode?.SelectedItem as string) ?? "nfm";
+        if (!IsKnownMode(activeMode)) activeMode = "nfm";
+        if (_bandwidthByMode.TryGetValue(activeMode, out var activeKhz) && activeKhz > 0)
+            _bandwidthHz = (int)Math.Round(activeKhz * 1000.0);
+        ApplyModeBandwidth(activeMode);
+        SyncBandwidthFields();
+        SaveSettings();
+        return true;
+    }
+
+    private async Task SendAllBandwidthsAsync()
+    {
+        if (!_client.Connected) return;
+        var activeMode = (SpecModeBox?.SelectedItem as string) ?? "nfm";
+        var modes = BandwidthFieldBoxes().Select(item => item.Mode)
+            .Where(mode => mode != activeMode).ToList();
+        if (IsKnownMode(activeMode)) modes.Add(activeMode);
+        foreach (var mode in modes)
+        {
+            if (!_bandwidthByMode.TryGetValue(mode, out var khz) || khz <= 0) continue;
+            var hz = Math.Clamp((int)Math.Round(khz * 1000.0), 500, 250_000);
+            await SendSafe(new { type = "bandwidth", hz, mode });
+        }
+    }
+
     private ScanProfile BuildProfileFromEditor()
     {
         return new ScanProfile
@@ -1082,7 +1159,10 @@ public partial class MainWindow : Window
 
     private async void ApplyProfile_Click(object sender, RoutedEventArgs e)
     {
+        if (!ApplyBandwidthFieldsFromEditor()) return;
         await SendProfileFromEditorAsync("надсилаю…");
+        await SendAllBandwidthsAsync();
+        ProfileStatus.Text = "налаштування застосовано";
     }
 
     private void SettingsToggle_Click(object sender, RoutedEventArgs e)

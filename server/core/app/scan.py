@@ -312,11 +312,15 @@ class ScanEngine:
             return False
         mode_key = str(mode).strip().lower() if mode else (self.current_mode or "nfm")
         self.bandwidth_by_mode[mode_key] = value
-        self.bandwidth_hz = value
-        setter = getattr(self.device, "set_bandwidth", None)
-        if callable(setter):
-            setter(value)
         config.save_receiver_settings({"bandwidth_by_mode": dict(self.bandwidth_by_mode)})
+        # Changes for another mode are stored for later tuning; only the
+        # currently active mode may update the live demodulator filter and
+        # the snapshot's bandwidth_hz.
+        if mode_key == (self.current_mode or "nfm"):
+            self.bandwidth_hz = value
+            setter = getattr(self.device, "set_bandwidth", None)
+            if callable(setter):
+                setter(value)
         return True
 
     def _apply_mode_bandwidth(self, mode: str) -> None:
@@ -789,6 +793,23 @@ class ScanEngine:
             self.state = "idle"
 
     # -- scan step ------------------------------------------------------
+    def _mode_bandwidth_hz(self, mode: str) -> int:
+        saved = self.bandwidth_by_mode.get(mode)
+        if saved:
+            return int(saved)
+        return int(DEFAULT_BANDWIDTHS.get(mode, 12_500))
+
+    def _range_step(self, entry) -> int:
+        """Effective range step never leaves gaps between channel passbands.
+
+        A user-chosen step (for example 50 or 100 kHz) is treated as a maximum:
+        if the demodulator channel is narrower, intermediate frequencies are
+        visited too, otherwise signals between the grid points are skipped.
+        """
+        bandwidth = self._mode_bandwidth_hz(entry.mode)
+        safe = max(1_000, bandwidth // 2)
+        return max(1_000, min(int(entry.step), safe))
+
     def _build_plan(self) -> list[tuple[int, str, str | None]]:
         plan: list[tuple[int, str, str | None]] = []
         for entry in self.profile.entries:
@@ -798,10 +819,74 @@ class ScanEngine:
                 plan.append((entry.freq, entry.mode, entry.name))
             elif entry.kind == "range" and entry.start is not None and entry.end is not None:
                 freq = entry.start
+                step = self._range_step(entry)
                 while freq <= entry.end and len(plan) < 20_000:
                     plan.append((freq, entry.mode, entry.name))
-                    freq += entry.step
+                    freq += step
         return plan
+
+    async def _flush_stale_iq(self) -> None:
+        """Drop IQ buffered for the previous frequency after retuning.
+
+        rtl_tcp keeps streaming while the engine sleeps for ``settle_ms`` and
+        the dongle/USB pipeline adds a little latency; discarding just one
+        block can leave part of the old channel in the measurement window.
+        With a 50/100 kHz retune that old channel no longer overlaps the new
+        one, which made the scanner miss signals.  ``drain()`` consumes the
+        socket until it catches up with the live stream.
+        """
+        drain = getattr(self.device, "drain", None)
+        if callable(drain):
+            try:
+                result = drain(quiet=0.015, budget=0.08)
+                if inspect.isawaitable(result):
+                    await result
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                log.debug("drain after tune failed: %s", exc)
+        # Fallback for devices without a raw drain hook (e.g. mock).
+        with contextlib.suppress(Exception):
+            await self._read()
+
+    async def _wait_hang(self, peak: float, last_signal_at: float) -> tuple[bool, float]:
+        """Keep the receiver on this frequency after a signal disappears.
+
+        Wait up to ``hang_ms`` since the last valid signal block.  If the
+        signal comes back during that window, report it so recording can
+        start without leaving the frequency.
+        """
+        if self.profile.hang_ms <= 0:
+            return False, peak
+        digital = self.current_mode in DIGITAL_MODES
+        last_emit = time.monotonic()
+        while not self._stop.is_set() and self._manual is None and not self._reload:
+            if (time.monotonic() - last_signal_at) * 1000.0 >= self.profile.hang_ms:
+                break
+            chunk = await self._read()
+            if not chunk.pcm:
+                continue
+            self._pre.append((chunk.ts, chunk.pcm, chunk.rssi))
+            self.rssi = chunk.rssi
+            peak = max(peak, chunk.rssi)
+            snr_chunk, noise_est = self._chunk_snr(chunk)
+            if noise_est is not None:
+                self.noise_floor = self.noise_floor * 0.88 + noise_est * 0.12
+            else:
+                self._update_floor(chunk.rssi)
+            self.snr = max(0.0, snr_chunk)
+            await self._emit_spectrum(chunk)
+            now = time.monotonic()
+            if now - last_emit >= 0.2:
+                last_emit = now
+                await self._emit_state()
+            if snr_chunk >= self.profile.squelch_db and (
+                    digital or not config.NOISE_GATE
+                    or analysis.is_signal(analysis.classify(chunk.pcm))):
+                await self._emit_state()
+                return True, peak
+        return False, peak
 
     def _chunk_snr(self, chunk: AudioChunk) -> tuple[float, float | None]:
         """Signal-to-noise estimate and optional noise floor for a block."""
@@ -823,16 +908,26 @@ class ScanEngine:
 
         await self.device.tune(freq, mode)
         await asyncio.sleep(self.profile.settle_ms / 1000.0)
-        # throw away one block that may still belong to the previous frequency
-        with contextlib.suppress(Exception):
-            await self._read()
+        self._pre.clear()
+        # Flush IQ buffered for the previous frequency before measuring.
+        await self._flush_stale_iq()
 
-        deadline = time.time() + self.profile.measure_ms / 1000.0
+        measure_s = max(0.08, self.profile.measure_ms / 1000.0)
+        deadline = time.monotonic() + measure_s
+        hard_deadline = deadline + 0.25
         peak = -120.0
         chunks = 0
         signal_chunks = 0
         noise_values: list[float] = []
-        while time.time() < deadline and not self._stop.is_set():
+        last_signal_at: float | None = None
+        # Measure at least two audio blocks: one block (~68 ms) can be a
+        # noisy or transitional fragment and miss a short transmission.
+        while not self._stop.is_set():
+            now = time.monotonic()
+            if chunks >= 2 and now >= deadline:
+                break
+            if now >= hard_deadline:
+                break
             chunk = await self._read()
             if not chunk.pcm:
                 continue
@@ -854,6 +949,7 @@ class ScanEngine:
                 if (digital or not config.NOISE_GATE
                         or analysis.is_signal(analysis.classify(chunk.pcm))):
                     signal_chunks += 1
+                    last_signal_at = time.monotonic()
 
         if noise_values:
             self.noise_floor = sum(noise_values) / len(noise_values)
@@ -868,9 +964,13 @@ class ScanEngine:
             if signal_chunks * 3 < max(1, chunks):
                 wanted = False
 
-        # Second confirmation block: one noisy measurement window (often just
-        # one 68 ms block) must not open a recording by itself.
-        if wanted and not self._stop.is_set() and self._manual is None:
+        if wanted and last_signal_at is None:
+            last_signal_at = time.monotonic()
+
+        # Second confirmation block: one noisy measurement window must not open
+        # a recording by itself.
+        if (wanted and not self._stop.is_set() and self._manual is None
+                and not self._reload):
             confirm = await self._read()
             if confirm.pcm:
                 if confirm.noise_db is not None and math.isfinite(confirm.noise_db):
@@ -884,6 +984,7 @@ class ScanEngine:
                     ok = analysis.is_signal(analysis.classify(confirm.pcm))
                 if ok:
                     self._pre.append((confirm.ts, confirm.pcm, confirm.rssi))
+                    last_signal_at = time.monotonic()
                 else:
                     wanted = False
                 await self._emit_spectrum(confirm)
@@ -891,11 +992,24 @@ class ScanEngine:
                 wanted = False
             await self._emit_state()
 
-        if wanted:
-            await self._record(freq, mode, name, peak)
+        if (wanted and not self._stop.is_set() and self._manual is None
+                and not self._reload):
+            await self._record(freq, mode, name, peak, last_signal_at)
+            return
+
+        # A signal was found here and disappeared (or failed confirmation):
+        # stay on this frequency for the configured hang time and resume
+        # recording if it comes back.
+        if (last_signal_at is not None and not self._stop.is_set()
+                and self._manual is None and not self._reload):
+            restarted, peak = await self._wait_hang(peak, last_signal_at)
+            if (restarted and not self._stop.is_set()
+                    and self._manual is None and not self._reload):
+                await self._record(freq, mode, name, peak, time.monotonic())
 
     # -- recording ------------------------------------------------------
-    async def _record(self, freq: int, mode: str, name: str | None, peak: float) -> None:
+    async def _record(self, freq: int, mode: str, name: str | None, peak: float,
+                      last_signal_at: float | None = None) -> None:
         digital = mode in DIGITAL_MODES
         rec_id = uuid.uuid4().hex[:16]
         started = datetime.now(timezone.utc)
@@ -936,12 +1050,12 @@ class ScanEngine:
         # file immediately, without announcing it, so no signal start is lost.
         # After ~0.3 s decide: voice/Morse -> publish it; noise -> stop, delete
         # the file and continue scanning.  Clients never see discarded noise.
-        candidate_until = time.time() + 0.30
+        candidate_until = time.monotonic() + 0.30
         candidate_total = 0
         candidate_signal = 0
         candidate_noise = 0
-        while (time.time() < candidate_until and not self._stop.is_set()
-               and self._manual is None):
+        while (time.monotonic() < candidate_until and not self._stop.is_set()
+               and self._manual is None and not self._reload):
             chunk = await self._read()
             if not chunk.pcm:
                 continue
@@ -973,6 +1087,12 @@ class ScanEngine:
         if not accept:
             wav.close()
             path.unlink(missing_ok=True)
+            if (last_signal_at is not None and not self._stop.is_set()
+                    and self._manual is None and not self._reload):
+                restarted, peak = await self._wait_hang(peak, last_signal_at)
+                if (restarted and not self._stop.is_set()
+                        and self._manual is None and not self._reload):
+                    await self._record(freq, mode, name, peak, time.monotonic())
             return
 
         info.peak_snr = round(max(0.0, peak - self.noise_floor), 1)
@@ -981,10 +1101,11 @@ class ScanEngine:
         await self._emit_state()
         await self.publish_json({"type": "signal_start", "recording": public_recording(info)})
 
-        last_active = time.time()
+        last_active = time.monotonic()
         seq = 0
         recent: deque[bool] = deque(maxlen=16)
-        while not self._stop.is_set() and self._manual is None:
+        while (not self._stop.is_set() and self._manual is None
+               and not self._reload):
             chunk = await self._read()
             if not chunk.pcm:
                 continue
@@ -1002,7 +1123,7 @@ class ScanEngine:
             # continuous; isolated noise spikes should not extend it.
             needed = max(1, len(recent) // 3)
             if is_signal and sum(recent) >= needed:
-                last_active = time.time()
+                last_active = time.monotonic()
 
             wav.write(chunk.pcm)
             await self.publish_audio(
@@ -1020,7 +1141,7 @@ class ScanEngine:
 
             if seq % 5 == 0:
                 await self._emit_state()
-            if (time.time() - last_active) * 1000.0 > self.profile.hang_ms:
+            if (time.monotonic() - last_active) * 1000.0 >= self.profile.hang_ms:
                 break
             if wav.data_bytes >= (self.profile.max_record_seconds or config.MAX_RECORD_SECONDS) * config.AUDIO_SR * 2:
                 break

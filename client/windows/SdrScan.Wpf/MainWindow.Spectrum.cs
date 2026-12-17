@@ -722,6 +722,7 @@ public partial class MainWindow
         {
             _syncingMode = previous;
         }
+        SyncBandwidthFields();
         UpdateBandwidthOverlay();
     }
 
@@ -753,6 +754,7 @@ public partial class MainWindow
         var mode = (SpecModeBox.SelectedItem as string) ?? "nfm";
         _bandwidthByMode[mode] = khz;
         _bandwidthHz = (int)Math.Round(khz * 1000.0);
+        SyncBandwidthFields();
         UpdateBandwidthOverlay();
         SaveSettings();
         await SendBandwidthAsync();
@@ -1033,6 +1035,7 @@ public partial class MainWindow
             ApplySquelchFromState(_squelchDb);
             var mode = IsKnownMode(state.Mode) ? state.Mode : "nfm";
             ApplyModeBandwidth(mode);
+            SyncBandwidthFields();
             UpdateThresholdOverlay();
             SaveSettings();
             return true;
