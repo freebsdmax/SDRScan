@@ -411,7 +411,7 @@
     </Window.Resources>
 
     <DockPanel>
-        <!-- ============ title bar: brand + tabs + connection + window buttons ============ -->
+        <!-- ====== title bar: brand + tabs | centered connection | update | window buttons ====== -->
         <Border DockPanel.Dock="Top" Height="44" Background="{StaticResource Card}"
                 BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
             <Grid>
@@ -419,6 +419,7 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
@@ -446,46 +447,39 @@
                                  ToolTip="Аналіз WAV та IQ-записів"/>
                 </StackPanel>
 
-                <Grid Grid.Column="2" Margin="4,0,0,0" VerticalAlignment="Center">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*" MinWidth="66" MaxWidth="112"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-
-                    <TextBlock Grid.Column="0" Text="Сервер" Style="{StaticResource Label}"
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
+                            HorizontalAlignment="Center">
+                    <TextBlock Text="Сервер" Style="{StaticResource Label}"
                                FontSize="11" Margin="0,0,4,0"/>
-                    <TextBox x:Name="HostBox" Grid.Column="1" Text="127.0.0.1"
+                    <TextBox x:Name="HostBox" Width="110" Text="127.0.0.1"
                              Style="{StaticResource CompactTextBox}" FontSize="12" Padding="0"
                              WindowChrome.IsHitTestVisibleInChrome="True"
                              ToolTip="IP-адреса або ім'я хоста"/>
-                    <TextBlock Grid.Column="2" Text="Порт" Style="{StaticResource Label}"
-                               FontSize="11" Margin="6,0,4,0"/>
-                    <TextBox x:Name="PortBox" Grid.Column="3" Width="54" Text="47391"
+                    <TextBlock Text="Порт" Style="{StaticResource Label}"
+                               FontSize="11" Margin="5,0,4,0"/>
+                    <TextBox x:Name="PortBox" Width="54" Text="47391"
                              Style="{StaticResource CompactTextBox}" FontSize="12" Padding="0"
                              WindowChrome.IsHitTestVisibleInChrome="True"
                              ToolTip="Порт сервера (за замовчуванням 47391)"/>
-                    <Button x:Name="ConnectBtn" Grid.Column="4" Content="Підключитись" Click="Connect_Click"
-                            Height="28" Padding="8,3" FontSize="11" Margin="6,0,0,0"
+                    <Button x:Name="ConnectBtn" Content="Підключитись" Click="Connect_Click"
+                            Height="28" Padding="8,3" FontSize="11" Margin="5,0,0,0"
                             WindowChrome.IsHitTestVisibleInChrome="True"/>
-                    <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center"
-                                Margin="8,0,0,0">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
+                                Margin="7,0,0,0">
                         <Ellipse x:Name="ConnDot" Width="8" Height="8" Fill="#FF5D5D"
                                  Margin="0,0,4,0" VerticalAlignment="Center"/>
                         <TextBlock x:Name="ConnText" Text="offline" VerticalAlignment="Center"
                                    Foreground="{StaticResource Muted}" FontSize="11"/>
                     </StackPanel>
-                    <Button x:Name="UpdateBtn" Grid.Column="6" Content="⟳ Оновлення" Click="Update_Click"
-                            Height="28" Padding="8,3" FontSize="11" Margin="8,0,0,0"
-                            ToolTip="Перевірити, чи є нова версія SDR Scan на GitHub"
-                            WindowChrome.IsHitTestVisibleInChrome="True"/>
-                </Grid>
+                </StackPanel>
 
-                <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center"
+                <Button Grid.Column="3" x:Name="UpdateBtn" Content="⟳ Оновлення" Click="Update_Click"
+                        Height="28" Padding="8,3" FontSize="11" Margin="4,0,6,0"
+                        VerticalAlignment="Center"
+                        ToolTip="Перевірити, чи є нова версія SDR Scan на GitHub"
+                        WindowChrome.IsHitTestVisibleInChrome="True"/>
+
+                <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center"
                             WindowChrome.IsHitTestVisibleInChrome="True">
                     <Button x:Name="MinBtn" Content="&#xE921;" Style="{StaticResource CaptionButton}"
                             Click="WindowMinimize_Click" ToolTip="Згорнути"/>
@@ -527,16 +521,18 @@
                 </ControlTemplate>
             </TabControl.Template>
             <TabItem Header="  Сканер  " IsSelected="True">
-        <Grid Margin="14">
+        <ScrollViewer x:Name="ScannerScroll" VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled">
+        <Grid MinHeight="{Binding ViewportHeight, ElementName=ScannerScroll}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/>
+                <RowDefinition Height="*" MinHeight="190"/>
             </Grid.RowDefinitions>
 
                 <!-- status card -->
-                <Border Grid.Row="0" Style="{StaticResource CardBorder}">
+                <Border Grid.Row="0" Style="{StaticResource CardBorder}" Margin="14,14,14,0">
                     <StackPanel>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Border Background="{StaticResource Card2}" CornerRadius="10" Padding="9,3"
@@ -650,11 +646,10 @@
 
                 <!-- collapsible frequency settings -->
                 <Button Grid.Row="1" x:Name="SettingsToggle" Content="▸  Налаштування частот"
-                        Click="SettingsToggle_Click" HorizontalAlignment="Left" Margin="0,8,0,0"/>
+                        Click="SettingsToggle_Click" HorizontalAlignment="Left" Margin="14,8,14,0"/>
 
                 <Border Grid.Row="2" x:Name="SettingsPanel" Style="{StaticResource CardBorder}"
-                        Margin="0,6,0,0" Visibility="Collapsed">
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="280">
+                        Margin="14,6,14,0" Visibility="Collapsed">
                     <StackPanel>
                         <TextBlock Style="{StaticResource Section}" Text="ПРОФІЛЬ СКАНУВАННЯ"
                                    Margin="0,0,0,8"/>
@@ -826,12 +821,11 @@
                                        Margin="12,0,0,0"/>
                         </StackPanel>
                     </StackPanel>
-                    </ScrollViewer>
                 </Border>
 
                 <!-- recordings: server + local, fill the remaining window height so
                      playback buttons are always visible without scrolling -->
-                <Grid Grid.Row="3" Margin="0,8,0,0">
+                <Grid Grid.Row="3" Margin="14,8,14,14">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="12"/>
@@ -916,6 +910,7 @@
                 </Grid>
 
             </Grid>
+        </ScrollViewer>
             </TabItem>
 
             <!-- ============================ spectrum + waterfall ============================ -->

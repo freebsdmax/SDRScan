@@ -121,7 +121,7 @@
     </Window.Resources>
 
     <DockPanel>
-        <!-- ============ title bar: brand + tabs + status/update + window buttons ============ -->
+        <!-- ====== title bar: brand + tabs | centered status | update | window buttons ====== -->
         <Border DockPanel.Dock="Top" Height="44" Background="{StaticResource Card}"
                 BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
             <Grid>
@@ -129,6 +129,7 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
 
@@ -159,19 +160,20 @@
                 </StackPanel>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
-                            Margin="8,0,0,0">
+                            HorizontalAlignment="Center">
                     <Ellipse x:Name="StatusDot" Width="8" Height="8" Fill="#FF5D5D"
                              Margin="0,0,5,0" VerticalAlignment="Center"/>
                     <TextBlock x:Name="HeaderStatus" Text="зупинено" Foreground="{StaticResource Muted}"
                                FontSize="11" VerticalAlignment="Center"/>
-                    <Button x:Name="UpdateBtn" Content="⟳ Оновлення" Click="Update_Click"
-                            Height="28" Padding="8,3" FontSize="11" Margin="12,0,0,0"
-                            ToolTip="Перевірити, чи є нова версія SDR Scan на GitHub"
-                            VerticalAlignment="Center"
-                            WindowChrome.IsHitTestVisibleInChrome="True"/>
                 </StackPanel>
 
-                <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center"
+                <Button Grid.Column="3" x:Name="UpdateBtn" Content="⟳ Оновлення" Click="Update_Click"
+                        Height="28" Padding="8,3" FontSize="11" Margin="4,0,6,0"
+                        ToolTip="Перевірити, чи є нова версія SDR Scan на GitHub"
+                        VerticalAlignment="Center"
+                        WindowChrome.IsHitTestVisibleInChrome="True"/>
+
+                <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center"
                             WindowChrome.IsHitTestVisibleInChrome="True">
                     <Button x:Name="MinBtn" Content="&#xE921;" Style="{StaticResource CaptionButton}"
                             Click="WindowMinimize_Click" ToolTip="Згорнути"/>
