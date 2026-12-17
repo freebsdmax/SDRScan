@@ -57,6 +57,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        UpdateMaximizeButton();
         DataContext = this;
 
         SignalsList.ItemsSource = _signals;
@@ -85,6 +86,7 @@ public partial class MainWindow : Window
         UpdateFolderLabel();
 
         Activated += (_, _) => RefreshLocal();
+        Loaded += (_, _) => UpdateMaximizeButton();
         Loaded += async (_, _) => await ToggleConnectionAsync(interactive: false);
         Loaded += async (_, _) => await CheckUpdatesAsync(silent: true);
     }
@@ -1276,6 +1278,7 @@ public partial class MainWindow : Window
     {
         base.OnSourceInitialized(e);
         var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        System.Windows.Interop.HwndSource.FromHwnd(handle)?.AddHook(WindowChromeWndProc);
         var enabled = 1;
         DwmSetWindowAttribute(handle, 20, ref enabled, sizeof(int)); // Win10 1809+
         DwmSetWindowAttribute(handle, 19, ref enabled, sizeof(int)); // older builds
