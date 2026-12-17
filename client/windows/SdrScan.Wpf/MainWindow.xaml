@@ -1063,9 +1063,10 @@
                                    Text="Клік по спектру/водоспаду — налаштування на цю частоту (біла лінія та смуга каналу), панорама не зсувається. Затисніть мишку на спектрі/водоспаді й потягніть — частота під курсором рухається разом із курсором і залишається там, де відпустили (панорама зсувається на нову смугу). Помаранчеві лінії смуги тягнуться мишкою, роздільник між спектром і водоспадом — перетягується. Жовта пунктирна лінія на спектрі — поріг SNR (squelch) у дБ над шумом: тягніть її вгору/вниз, і значення одразу зберігається в профілі сканування. Шкала спектра — відносна: 0 дБ = шумова доріжка. Enter у полі «Частота» застосовує значення; ↑/↓ або кнопки ▲/▼ — крок підстройки (спільний зі вкладкою «Сканер»)."/>
                     </StackPanel>
 
-                    <Border Grid.Row="0" Grid.RowSpan="5" Grid.Column="1" Width="100" Margin="6,0,0,0"
+                    <Border Grid.Row="0" Grid.RowSpan="5" Grid.Column="1" Width="112" Margin="10,0,0,0"
                             Padding="6,8" Style="{StaticResource CardBorder}"
                             VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <StackPanel VerticalAlignment="Stretch">
                             <TextBlock Style="{StaticResource Section}" Text="ВИГЛЯД" HorizontalAlignment="Center"
                                        Margin="0,0,0,2"/>
@@ -1153,6 +1154,7 @@
                                         ToolTip="Скинути зум, контраст і зсув до типових значень"/>
                             </StackPanel>
                         </StackPanel>
+                        </ScrollViewer>
                     </Border>
                 </Grid>
             </TabItem>
@@ -1163,8 +1165,9 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="120"/>
-                        <RowDefinition Height="*"/>
+                        <RowDefinition x:Name="AnalysisWaveRow" Height="120" MinHeight="70"/>
+                        <RowDefinition Height="6"/>
+                        <RowDefinition x:Name="AnalysisSpecRow" Height="*" MinHeight="100"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
@@ -1261,7 +1264,21 @@
                         </Grid>
                     </Border>
 
-                    <Border Grid.Row="3" Background="#0E151D" CornerRadius="10" Margin="0,8,0,0" ClipToBounds="True">
+                    <GridSplitter x:Name="AnalysisSplitter" Grid.Row="3" Grid.Column="0" Height="6" HorizontalAlignment="Stretch"
+                                  VerticalAlignment="Center" Background="Transparent" Cursor="SizeNS"
+                                  ResizeDirection="Rows" ResizeBehavior="PreviousAndNext"
+                                  ShowsPreview="False" DragCompleted="AnalysisSplitter_DragCompleted">
+                        <GridSplitter.Template>
+                            <ControlTemplate TargetType="GridSplitter">
+                                <Border Background="Transparent">
+                                    <Border Height="2" Margin="0,2,0,2" Background="{StaticResource Line}"
+                                            CornerRadius="1" VerticalAlignment="Center"/>
+                                </Border>
+                            </ControlTemplate>
+                        </GridSplitter.Template>
+                    </GridSplitter>
+
+                    <Border Grid.Row="4" Background="#0E151D" CornerRadius="10" ClipToBounds="True">
                         <Grid x:Name="AnalysisSpectrogramHost" SizeChanged="AnalysisHost_SizeChanged">
                             <Image x:Name="SpecImage" Stretch="Fill" Cursor="Hand"
                                    MouseLeftButtonDown="Analysis_MouseDown"
@@ -1286,10 +1303,13 @@
                                        Background="#CC0E151D" Padding="4,1"
                                        Margin="0,4,8,0" HorizontalAlignment="Right" VerticalAlignment="Top"
                                        IsHitTestVisible="False"/>
+                            <Canvas x:Name="AnalysisScaleCanvas" Height="22" VerticalAlignment="Bottom"
+                                    Background="#CC0B1016" IsHitTestVisible="False"
+                                    Visibility="Collapsed"/>
                         </Grid>
                     </Border>
 
-                    <StackPanel Grid.Row="4" Grid.Column="0" Orientation="Horizontal" Margin="2,8,2,2" VerticalAlignment="Center">
+                    <StackPanel Grid.Row="5" Grid.Column="0" Orientation="Horizontal" Margin="2,8,2,2" VerticalAlignment="Center">
                         <Button x:Name="AnalysisPlayBtn" Content="▶  Відтворити" Click="AnalysisPlay_Click"/>
                         <Button Content="■  Стоп" Click="AnalysisStop_Click" Margin="8,0,0,0"/>
                         <TextBlock x:Name="AnalysisTime" Style="{StaticResource Label}" Margin="14,0,0,0"
@@ -1304,7 +1324,7 @@
                                 ToolTip="Позиція відтворення IQ-запису"/>
                     </StackPanel>
 
-                    <Border Grid.Row="0" Grid.RowSpan="5" Grid.Column="1" Width="112" Margin="10,0,0,0"
+                    <Border Grid.Row="0" Grid.RowSpan="6" Grid.Column="1" Width="112" Margin="10,0,0,0"
                             Style="{StaticResource CardBorder}" VerticalAlignment="Stretch">
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <StackPanel>

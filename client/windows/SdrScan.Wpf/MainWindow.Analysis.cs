@@ -38,6 +38,8 @@ public partial class MainWindow
 
     // display controls for the recording analysis tab
     private double _analysisZoom = 1.0;
+    private double _analysisWaveHeight = 120;
+    private string? _analysisScaleKey;
     private const double DefaultAnalysisContrast = 3.218840579710143;
     private const double DefaultAnalysisOffset = 0.4707246376811602;
     private double _analysisContrast = DefaultAnalysisContrast;
@@ -290,8 +292,26 @@ public partial class MainWindow
         await RenderAnalysisBuffersAsync();
     }
 
-    private async void AnalysisHost_SizeChanged(object sender, SizeChangedEventArgs e) =>
+    private void ApplyAnalysisWaveHeight(double height)
+    {
+        _analysisWaveHeight = Math.Clamp(height, 70, 2000);
+        if (IsInitialized && AnalysisWaveRow != null)
+            AnalysisWaveRow.Height = new GridLength(_analysisWaveHeight);
+    }
+
+    private void AnalysisSplitter_DragCompleted(
+        object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
+    {
+        if (AnalysisWaveRow == null) return;
+        _analysisWaveHeight = Math.Clamp(AnalysisWaveRow.ActualHeight, 70, 2000);
+        SaveSettings();
+    }
+
+    private void AnalysisHost_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
         UpdateAnalysisCursors();
+        UpdateAnalysisFrequencyScale();
+    }
 
     private async Task LoadAnalysisFileAsync(string path)
     {

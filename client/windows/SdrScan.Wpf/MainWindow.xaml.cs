@@ -186,6 +186,7 @@ public partial class MainWindow : Window
 
             _recordingsDir = settings.RecordingsDir;
             if (settings.SpectrumHeight >= 70) ApplySpectrumHeight(settings.SpectrumHeight);
+            if (settings.AnalysisWaveHeight >= 70) ApplyAnalysisWaveHeight(settings.AnalysisWaveHeight);
             ApplyDisplayValues(settings.DisplayZoom, settings.DisplayContrast, settings.DisplayOffset);
 
             // spectrum/step/mode/bandwidth/FFT and audio analysis parameters
@@ -314,6 +315,7 @@ public partial class MainWindow : Window
                         ? lastFreq
                         : 145.5,
                     AnalysisZoom = _analysisZoom,
+                    AnalysisWaveHeight = _analysisWaveHeight,
                     AnalysisContrast = _analysisContrast,
                     AnalysisOffset = _analysisOffset,
                     AnalysisVolume = _analysisVolume,

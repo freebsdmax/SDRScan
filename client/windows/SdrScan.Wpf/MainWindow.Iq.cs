@@ -723,6 +723,19 @@ public partial class MainWindow
             IqScanCombo.Visibility = Visibility.Collapsed;
         if (AnalysisIqOpts != null) AnalysisIqOpts.IsEnabled = on;
         if (AnalysisAutoBtn != null) AnalysisAutoBtn.IsEnabled = on;
+        if (AnalysisScaleCanvas != null)
+        {
+            AnalysisScaleCanvas.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            if (on)
+            {
+                UpdateAnalysisFrequencyScale();
+            }
+            else
+            {
+                AnalysisScaleCanvas.Children.Clear();
+                _analysisScaleKey = null;
+            }
+        }
         if (WaveModeText != null) WaveModeText.Text = on ? "панорама IQ" : "осцилограма";
         if (SpecModeText != null) SpecModeText.Text = on ? "водоспад IQ" : "спектрограма";
         if (AnalysisPeak != null) AnalysisPeak.Text = "";
@@ -1466,6 +1479,63 @@ public partial class MainWindow
             }
         }
         _analysisSpecBitmap.WritePixels(new Int32Rect(0, 0, w, h), pixels, w * 4, 0);
+        UpdateAnalysisFrequencyScale();
+    }
+
+    private void UpdateAnalysisFrequencyScale()
+    {
+        if (AnalysisScaleCanvas == null) return;
+        if (_iqInfo == null)
+        {
+            AnalysisScaleCanvas.Visibility = Visibility.Collapsed;
+            if (AnalysisScaleCanvas.Children.Count > 0) AnalysisScaleCanvas.Children.Clear();
+            _analysisScaleKey = null;
+            return;
+        }
+        AnalysisScaleCanvas.Visibility = Visibility.Visible;
+        var width = AnalysisScaleCanvas.ActualWidth;
+        if (width <= 40 || _iqInfo.SampleRate <= 0) return;
+        ComputeIqView(out var left, out var span);
+        if (span <= 0) return;
+        var center = _iqInfo.CenterFreq;
+        var key = string.Create(CultureInfo.InvariantCulture,
+            $"{left:R}|{span:R}|{center:R}|{width:R}");
+        if (key == _analysisScaleKey && AnalysisScaleCanvas.Children.Count > 0) return;
+        _analysisScaleKey = key;
+        AnalysisScaleCanvas.Children.Clear();
+        const int ticks = 8;
+        var tickBrush = new SolidColorBrush(Color.FromRgb(0x5B, 0x6B, 0x7C));
+        var textBrush = new SolidColorBrush(Color.FromRgb(0xA9, 0xB8, 0xC8));
+        var decimals = span >= 1_000_000 ? 3 : (span >= 100_000 ? 4 : 5);
+        var format = "F" + decimals;
+        for (var i = 0; i <= ticks; i++)
+        {
+            var fraction = i / (double)ticks;
+            var x = fraction * width;
+            AnalysisScaleCanvas.Children.Add(new System.Windows.Shapes.Line
+            {
+                X1 = x, X2 = x, Y1 = 0, Y2 = 5,
+                Stroke = tickBrush, StrokeThickness = 1,
+            });
+            var offsetHz = left + fraction * span;
+            var text = center > 0
+                ? ((center + offsetHz) / 1e6).ToString(format, CultureInfo.InvariantCulture)
+                : (offsetHz / 1e6).ToString("+0.000;-0.000;0.000", CultureInfo.InvariantCulture) + " МГц";
+            var label = new TextBlock
+            {
+                Text = text,
+                FontSize = 9,
+                Foreground = textBrush,
+            };
+            label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            var labelWidth = label.DesiredSize.Width;
+            var labelLeft = x - labelWidth / 2;
+            if (i == 0) labelLeft = 4;
+            if (i == ticks) labelLeft = width - labelWidth - 4;
+            Canvas.SetLeft(label, labelLeft);
+            Canvas.SetTop(label, 4);
+            AnalysisScaleCanvas.Children.Add(label);
+        }
     }
 
     private static void FillBg(byte[] buf, int w, int h, byte r, byte g, byte b)

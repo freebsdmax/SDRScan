@@ -199,6 +199,7 @@ public sealed class Settings
     public double StepKhz { get; set; } = 5.0;
     public double LastFreqMhz { get; set; } = 103.8856;
     public double AnalysisZoom { get; set; } = 1.0;
+    public double AnalysisWaveHeight { get; set; } = 120;
     public double AnalysisContrast { get; set; } = 3.218840579710143;
     public double AnalysisOffset { get; set; } = 0.4707246376811602;
     public double AnalysisVolume { get; set; } = 1.0;
