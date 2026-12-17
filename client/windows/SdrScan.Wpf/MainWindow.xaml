@@ -72,6 +72,36 @@
             </Setter>
         </Style>
 
+        <!-- Compact single-line TextBox used by the analysis toolbar fields so
+             the text stays vertically centred inside the 28 px row. -->
+        <Style x:Key="CompactTextBox" TargetType="TextBox">
+            <Setter Property="Background" Value="{StaticResource Card2}"/>
+            <Setter Property="Foreground" Value="{StaticResource Text}"/>
+            <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+            <Setter Property="CaretBrush" Value="{StaticResource Text}"/>
+            <Setter Property="SelectionBrush" Value="#2F6F4E"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="Padding" Value="5,0"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1" CornerRadius="7">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="5,0"
+                                          VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsFocused" Value="True">
+                                <Setter Property="BorderBrush" Value="#2F6F4E"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <Style TargetType="Button">
             <Setter Property="Background" Value="{StaticResource Card2}"/>
             <Setter Property="Foreground" Value="{StaticResource Text}"/>
@@ -1003,11 +1033,9 @@
                             <ComboBox x:Name="IqFormatBox" Width="62" Height="28" SelectedIndex="0"
                                       ItemsSource="{StaticResource IqFormats}"/>
                             <TextBlock Text="Fs, МГц" Style="{StaticResource Label}" Margin="8,0,4,0" VerticalAlignment="Center"/>
-                            <TextBox x:Name="IqRateBox" Width="48" Height="28" Text="2.4" Padding="5,2"
-                                     VerticalContentAlignment="Center"/>
+                            <TextBox x:Name="IqRateBox" Width="48" Text="2.4" Style="{StaticResource CompactTextBox}"/>
                             <TextBlock Text="Центр, МГц" Style="{StaticResource Label}" Margin="8,0,4,0" VerticalAlignment="Center"/>
-                            <TextBox x:Name="IqCenterBox" Width="64" Height="28" Text="0" Padding="5,2"
-                                     VerticalContentAlignment="Center"/>
+                            <TextBox x:Name="IqCenterBox" Width="64" Text="0" Style="{StaticResource CompactTextBox}"/>
                             <Button x:Name="IqScanBtn" Content="🔍  Сканувати файл" Click="IqScan_Click"
                                     IsEnabled="False" Margin="8,0,0,0" Height="28" Padding="9,3"/>
                             <ComboBox x:Name="IqScanCombo" Width="210" Height="28" Margin="6,0,0,0" Visibility="Collapsed"
@@ -1022,13 +1050,11 @@
                                           SelectionChanged="IqMode_Changed"/>
                                 <TextBlock Text="Смуга, кГц" Style="{StaticResource Label}" Margin="8,0,4,0"
                                            VerticalAlignment="Center"/>
-                                <TextBox x:Name="IqBwBox" Width="48" Height="28" Text="12.5" Padding="5,2"
-                                         VerticalContentAlignment="Center"
+                                <TextBox x:Name="IqBwBox" Width="48" Text="12.5" Style="{StaticResource CompactTextBox}"
                                          LostFocus="IqParam_LostFocus" KeyDown="IqParam_KeyDown"/>
                                 <TextBlock Text="VFO" Style="{StaticResource Label}" Margin="8,0,4,0"
                                            VerticalAlignment="Center"/>
-                                <TextBox x:Name="IqVfoBox" Width="78" Height="28" Text="0.0" Padding="5,2"
-                                         VerticalContentAlignment="Center"
+                                <TextBox x:Name="IqVfoBox" Width="78" Text="0.0" Style="{StaticResource CompactTextBox}"
                                          LostFocus="IqParam_LostFocus" KeyDown="IqParam_KeyDown"/>
                                 <TextBlock x:Name="IqVfoUnit" Text="кГц від центру" Style="{StaticResource Label}"
                                            Margin="4,0,0,0" VerticalAlignment="Center"/>
