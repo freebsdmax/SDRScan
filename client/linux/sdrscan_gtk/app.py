@@ -541,7 +541,7 @@ class ProfileEditor:
                 row.append(Gtk.Label(label="—"))
                 row.append(end)
                 row.append(step)
-                row.append(Gtk.Label(label="kHz"))
+                row.append(Gtk.Label(label="кГц"))
                 refs.update(start=start, end=end, step=step)
 
             mode = Gtk.DropDown.new_from_strings(["nfm", "am", "usb", "lsb", "wfm", "p25", "dmr", "nxdn", "nxdn96"])
