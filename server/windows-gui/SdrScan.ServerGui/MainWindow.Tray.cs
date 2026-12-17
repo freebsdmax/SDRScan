@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Shell;
 
 namespace SdrScan.ServerGui;
 
@@ -174,6 +175,7 @@ internal sealed class CloseChoiceDialog : Window
         Width = 460;
         SizeToContent = SizeToContent.Height;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false;
         Background = new SolidColorBrush(Color.FromRgb(0x0B, 0x10, 0x16));
@@ -181,7 +183,52 @@ internal sealed class CloseChoiceDialog : Window
         FontFamily = new FontFamily("Segoe UI");
         FontSize = 13;
 
+        // Dark custom title bar for the dialog, matching the server window.
+        WindowChrome.SetWindowChrome(this, new WindowChrome
+        {
+            CaptionHeight = 38,
+            ResizeBorderThickness = new Thickness(0),
+            GlassFrameThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(0),
+            UseAeroCaptionButtons = false,
+        });
+
         var muted = new SolidColorBrush(Color.FromRgb(0x8B, 0x98, 0xA5));
+        var titleBar = new Border
+        {
+            Height = 38,
+            Background = new SolidColorBrush(Color.FromRgb(0x14, 0x1C, 0x26)),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(0x24, 0x31, 0x3F)),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+        };
+        var titleGrid = new Grid();
+        titleGrid.Children.Add(new TextBlock
+        {
+            Text = "SDR Scan Server",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = Foreground,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(14, 0, 50, 0),
+        });
+        var closeButton = new Button
+        {
+            Content = "\uE8BB",
+            FontFamily = new FontFamily("Segoe MDL2 Assets"),
+            FontSize = 10,
+            Width = 30,
+            Height = 26,
+            Padding = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 6, 7, 0),
+            Focusable = false,
+            ToolTip = "Закрити",
+        };
+        WindowChrome.SetIsHitTestVisibleInChrome(closeButton, true);
+        closeButton.Click += (_, _) => Close();
+        titleGrid.Children.Add(closeButton);
+        titleBar.Child = titleGrid;
         var accent = Color.FromRgb(0x2A, 0xA7, 0x6B);
         var danger = Color.FromRgb(0xFF, 0x5D, 0x5D);
 
@@ -246,6 +293,10 @@ internal sealed class CloseChoiceDialog : Window
             CloseChoice.Tray, isDefault: true));
         root.Children.Add(buttons);
 
-        Content = root;
+        var shell = new DockPanel();
+        DockPanel.SetDock(titleBar, Dock.Top);
+        shell.Children.Add(titleBar);
+        shell.Children.Add(root);
+        Content = shell;
     }
 }
