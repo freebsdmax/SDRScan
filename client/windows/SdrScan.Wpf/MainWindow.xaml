@@ -111,6 +111,13 @@
             </Setter>
         </Style>
 
+        <!-- Centered numeric field: compact height, rounded border and enough
+             breathing room so numbers are never clipped by the text margin. -->
+        <Style x:Key="NumberBox" TargetType="TextBox" BasedOn="{StaticResource CompactTextBox}">
+            <Setter Property="TextAlignment" Value="Center"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+
         <Style TargetType="Button">
             <Setter Property="Background" Value="{StaticResource Card2}"/>
             <Setter Property="Foreground" Value="{StaticResource Text}"/>
@@ -609,7 +616,8 @@
                             <Button x:Name="LiveBtn" Content="🔇  Live" Click="Live_Click"
                                     Margin="6,0,0,0" Padding="10,5"/>
                             <TextBlock Text="Ручна частота" Style="{StaticResource Label}" Margin="14,0,0,0"/>
-                            <TextBox x:Name="TuneFreq" Width="92" Margin="6,0,0,0" Text="103.8856" Padding="5,4"
+                            <TextBox x:Name="TuneFreq" Width="104" Margin="6,0,0,0" Text="103.8856"
+                                     Style="{StaticResource NumberBox}" FontSize="13"
                                      VerticalAlignment="Center"
                                      PreviewKeyDown="TuneFreq_PreviewKeyDown"
                                      ToolTip="Введіть частоту і натисніть Enter; стрілки ↑/↓ — крок підстройки"/>
@@ -619,7 +627,8 @@
                             <Button x:Name="TuneDownBtn" Content="▼" Click="TuneDown_Click"
                                     Width="28" Margin="3,0,0,0" Padding="0" ToolTip="На крок вниз (↓)"/>
                             <TextBlock Text="Крок" Style="{StaticResource Label}" Margin="8,0,0,0"/>
-                            <TextBox x:Name="StepBox" Width="46" Margin="4,0,0,0" Text="5.0" Padding="5,4"
+                            <TextBox x:Name="StepBox" Width="60" Margin="4,0,0,0" Text="5.0"
+                                     Style="{StaticResource NumberBox}"
                                      VerticalAlignment="Center"
                                      TextChanged="StepBox_TextChanged"
                                      ToolTip="Крок підстройки, кГц (спільний для обох вкладок)"/>
@@ -717,11 +726,12 @@
                                                             </Style.Triggers>
                                                         </Style>
                                                     </StackPanel.Style>
-                                                    <TextBox Width="110" Margin="2"
+                                                    <TextBox Width="112" Margin="2"
+                                                             Style="{StaticResource NumberBox}"
                                                              Text="{Binding FreqMhz, Mode=TwoWay,
                                                                     UpdateSourceTrigger=PropertyChanged}"/>
                                                     <TextBlock Text="MHz" Style="{StaticResource Label}"
-                                                               Margin="4,0,0,0"/>
+                                                               Margin="4,0,0,0" VerticalAlignment="Center"/>
                                                 </StackPanel>
 
                                                 <StackPanel Orientation="Horizontal">
@@ -737,19 +747,24 @@
                                                             </Style.Triggers>
                                                         </Style>
                                                     </StackPanel.Style>
-                                                    <TextBox Width="100" Margin="2"
+                                                    <TextBox Width="104" Margin="2"
+                                                             Style="{StaticResource NumberBox}"
                                                              Text="{Binding StartMhz, Mode=TwoWay,
                                                                     UpdateSourceTrigger=PropertyChanged}"/>
-                                                    <TextBlock Text="—" Style="{StaticResource Label}"/>
-                                                    <TextBox Width="100" Margin="2"
+                                                    <TextBlock Text="—" Style="{StaticResource Label}"
+                                                               VerticalAlignment="Center"/>
+                                                    <TextBox Width="104" Margin="2"
+                                                             Style="{StaticResource NumberBox}"
                                                              Text="{Binding EndMhz, Mode=TwoWay,
                                                                     UpdateSourceTrigger=PropertyChanged}"/>
-                                                    <TextBox Width="80" Margin="8,2,2,2"
+                                                    <TextBox Width="88" Margin="8,2,2,2"
+                                                             Style="{StaticResource NumberBox}"
                                                              Text="{Binding StepKhz, Mode=TwoWay,
                                                                     UpdateSourceTrigger=PropertyChanged}"
                                                              ToolTip="Крок перебору діапазону, кГц. Якщо він більший за половину смуги каналу режиму, сканер автоматично ущільнює крок, щоб не пропустити частоти."/>
                                                     <TextBlock Text="kHz крок"
                                                                Style="{StaticResource Label}"
+                                                               VerticalAlignment="Center"
                                                                Margin="4,0,0,0"/>
                                                 </StackPanel>
 
@@ -815,56 +830,60 @@
                                        VerticalAlignment="Center" Margin="0,0,6,0"/>
                             <StackPanel Orientation="Horizontal" Margin="0,2,8,2">
                                 <TextBlock Text="NFM" Style="{StaticResource Label}" VerticalAlignment="Center"/>
-                                <TextBox x:Name="BwNfmBox" Width="44" Margin="4,0,0,0" Padding="4,2" FontSize="11"/>
+                                <TextBox x:Name="BwNfmBox" Width="58" Margin="4,0,0,0" Style="{StaticResource NumberBox}" FontSize="12"/>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,2,8,2">
                                 <TextBlock Text="WFM" Style="{StaticResource Label}" VerticalAlignment="Center"/>
-                                <TextBox x:Name="BwWfmBox" Width="44" Margin="4,0,0,0" Padding="4,2" FontSize="11"/>
+                                <TextBox x:Name="BwWfmBox" Width="58" Margin="4,0,0,0" Style="{StaticResource NumberBox}" FontSize="12"/>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,2,8,2">
                                 <TextBlock Text="AM" Style="{StaticResource Label}" VerticalAlignment="Center"/>
-                                <TextBox x:Name="BwAmBox" Width="44" Margin="4,0,0,0" Padding="4,2" FontSize="11"/>
+                                <TextBox x:Name="BwAmBox" Width="58" Margin="4,0,0,0" Style="{StaticResource NumberBox}" FontSize="12"/>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,2,8,2">
                                 <TextBlock Text="USB" Style="{StaticResource Label}" VerticalAlignment="Center"/>
-                                <TextBox x:Name="BwUsbBox" Width="44" Margin="4,0,0,0" Padding="4,2" FontSize="11"/>
+                                <TextBox x:Name="BwUsbBox" Width="58" Margin="4,0,0,0" Style="{StaticResource NumberBox}" FontSize="12"/>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,2,8,2">
                                 <TextBlock Text="LSB" Style="{StaticResource Label}" VerticalAlignment="Center"/>
-                                <TextBox x:Name="BwLsbBox" Width="44" Margin="4,0,0,0" Padding="4,2" FontSize="11"/>
+                                <TextBox x:Name="BwLsbBox" Width="58" Margin="4,0,0,0" Style="{StaticResource NumberBox}" FontSize="12"/>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,2,8,2">
                                 <TextBlock Text="P25" Style="{StaticResource Label}" VerticalAlignment="Center"/>
-                                <TextBox x:Name="BwP25Box" Width="44" Margin="4,0,0,0" Padding="4,2" FontSize="11"/>
+                                <TextBox x:Name="BwP25Box" Width="58" Margin="4,0,0,0" Style="{StaticResource NumberBox}" FontSize="12"/>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,2,8,2">
                                 <TextBlock Text="DMR" Style="{StaticResource Label}" VerticalAlignment="Center"/>
-                                <TextBox x:Name="BwDmrBox" Width="44" Margin="4,0,0,0" Padding="4,2" FontSize="11"/>
+                                <TextBox x:Name="BwDmrBox" Width="58" Margin="4,0,0,0" Style="{StaticResource NumberBox}" FontSize="12"/>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,2,8,2">
                                 <TextBlock Text="NXDN" Style="{StaticResource Label}" VerticalAlignment="Center"/>
-                                <TextBox x:Name="BwNxdnBox" Width="44" Margin="4,0,0,0" Padding="4,2" FontSize="11"/>
+                                <TextBox x:Name="BwNxdnBox" Width="58" Margin="4,0,0,0" Style="{StaticResource NumberBox}" FontSize="12"/>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,2,8,2">
                                 <TextBlock Text="NXDN96" Style="{StaticResource Label}" VerticalAlignment="Center"/>
-                                <TextBox x:Name="BwNxdn96Box" Width="44" Margin="4,0,0,0" Padding="4,2" FontSize="11"/>
+                                <TextBox x:Name="BwNxdn96Box" Width="58" Margin="4,0,0,0" Style="{StaticResource NumberBox}" FontSize="12"/>
                             </StackPanel>
                         </WrapPanel>
 
                         <StackPanel Grid.Row="4" Orientation="Horizontal" Margin="0,10,0,0">
                             <TextBlock Text="Поріг SNR, дБ" Style="{StaticResource Label}"
                                        ToolTip="Перевищення сигналу над шумовою доріжкою в дБ (не абсолютна потужність). Можна тягнути жовту лінію порогу на вкладці «Спектр»"/>
-                            <TextBox x:Name="SquelchBox" Width="70" Margin="8,0,20,0" Text="8.5"
+                            <TextBox x:Name="SquelchBox" Width="78" Margin="8,0,20,0" Text="8.5"
+                                     Style="{StaticResource NumberBox}"
                                      ToolTip="Сигнал вважається знайденим, коли його рівень у смузі каналу перевищує оцінений шум на цю кількість дБ (0…60). Вище — менше хибних записів, але можна пропустити слабкі сигнали."/>
-                            <TextBlock Text="Мін. сигнал, мс" Style="{StaticResource Label}"/>
-                            <TextBox x:Name="MinBox" Width="80" Margin="8,0,20,0" Text="400"/>
-                            <TextBlock Text="Утримання, мс" Style="{StaticResource Label}"/>
-                            <TextBox x:Name="HangBox" Width="80" Margin="8,0,20,0" Text="1200"
+                            <TextBlock Text="Мін. сигнал, мс" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+                            <TextBox x:Name="MinBox" Width="92" Margin="8,0,20,0" Text="400"
+                                     Style="{StaticResource NumberBox}"/>
+                            <TextBlock Text="Утримання, мс" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+                            <TextBox x:Name="HangBox" Width="92" Margin="8,0,20,0" Text="1200"
+                                     Style="{StaticResource NumberBox}"
                                      ToolTip="Скільки мс залишатися на частоті після зникнення знайденого сигналу (та тримати запис відкритим), перш ніж сканувати далі."/>
-                            <TextBlock Text="Макс. запис, с" Style="{StaticResource Label}"/>
-                            <TextBox x:Name="MaxRecordBox" Width="80" Margin="8,0,0,0" Text="0"/>
+                            <TextBlock Text="Макс. запис, с" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+                            <TextBox x:Name="MaxRecordBox" Width="92" Margin="8,0,0,0" Text="0"
+                                     Style="{StaticResource NumberBox}"/>
                             <TextBlock Text="(0 — як на сервері)" Style="{StaticResource Label}"
-                                       Margin="8,0,0,0"/>
+                                       VerticalAlignment="Center" Margin="8,0,0,0"/>
                         </StackPanel>
 
                         <StackPanel Grid.Row="5" Orientation="Horizontal" Margin="0,12,0,0">
@@ -999,7 +1018,8 @@
 
                     <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Margin="2,2,2,8" VerticalAlignment="Center">
                         <TextBlock Text="Частота" Style="{StaticResource Label}"/>
-                        <TextBox x:Name="SpecFreqBox" Width="100" Margin="8,0,0,0" Text="103.8856"
+                        <TextBox x:Name="SpecFreqBox" Width="108" Margin="8,0,0,0" Text="103.8856"
+                                 Style="{StaticResource NumberBox}" FontSize="13"
                                  PreviewKeyDown="SpecFreq_PreviewKeyDown"
                                  ToolTip="Центральна частота панорами, MHz (Enter — застосувати, ↑/↓ — крок підстройки)"/>
                         <TextBlock Text="MHz" Style="{StaticResource Label}" Margin="6,0,0,0"/>
@@ -1008,7 +1028,8 @@
                         <Button x:Name="SpecTuneDownBtn" Content="▼" Click="SpecTuneDown_Click"
                                 Width="30" Margin="3,0,0,0" Padding="0" ToolTip="На крок вниз (↓)"/>
                         <TextBlock Text="Крок" Style="{StaticResource Label}" Margin="10,0,0,0"/>
-                        <TextBox x:Name="SpecStepBox" Width="52" Margin="5,0,0,0" Text="5.0"
+                        <TextBox x:Name="SpecStepBox" Width="60" Margin="5,0,0,0" Text="5.0"
+                                 Style="{StaticResource NumberBox}"
                                  TextChanged="StepBox_TextChanged"
                                  ToolTip="Крок підстройки, кГц (спільний зі вкладкою «Сканер»)"/>
                         <TextBlock Text="кГц" Style="{StaticResource Label}" Margin="5,0,0,0"/>
