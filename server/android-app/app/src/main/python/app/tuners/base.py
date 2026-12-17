@@ -49,6 +49,8 @@ class AudioChunk:
     # engine feeds it to the DSD-FME decoder and gets decoded voice back.
     digital_pcm: bytes | None = None
     digital_mode: str | None = None
+    # Raw interleaved cu8 IQ block from rtl_tcp; used by the IQ recorder.
+    iq_cu8: bytes | None = None
 
 
 class SdrDevice(ABC):

@@ -361,6 +361,59 @@ async def iq_open(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+# --------------------------------------------------------------------------
+# Live IQ recordings (raw cu8 from the receiver stream)
+# --------------------------------------------------------------------------
+@app.post("/api/iq/record/start")
+async def iq_record_start(seconds: float | None = None) -> dict:
+    assert state.engine is not None
+    try:
+        info = state.engine.start_iq_recording(seconds)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return info
+
+
+@app.post("/api/iq/record/stop")
+async def iq_record_stop() -> dict:
+    assert state.engine is not None
+    meta = state.engine.stop_iq_recording()
+    return {"stopped": meta is not None, "recording": meta}
+
+
+@app.get("/api/iq/record/status")
+async def iq_record_status() -> dict:
+    assert state.engine is not None
+    return state.engine.iq_recording_status()
+
+
+@app.get("/api/iq/recordings")
+async def iq_recordings() -> list[dict]:
+    return await asyncio.to_thread(iq_engine.list_recordings, config.DATA_DIR)
+
+
+@app.post("/api/iq/recordings/{rec_id}/open")
+async def iq_recording_open(rec_id: str) -> dict:
+    try:
+        sess = await asyncio.to_thread(iq_engine.open_recording, config.DATA_DIR, rec_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return sess.to_json()
+
+
+@app.delete("/api/iq/recordings/{rec_id}")
+async def iq_recording_delete(rec_id: str) -> dict:
+    try:
+        ok = await asyncio.to_thread(iq_engine.delete_recording, config.DATA_DIR, rec_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not ok:
+        raise HTTPException(status_code=404, detail="IQ recording not found")
+    return {"deleted": rec_id}
+
+
 def _iq_session_or_404(iq_id: str) -> iq_engine.IqFile:
     sess = iq_engine.get_session(iq_id)
     if sess is None:

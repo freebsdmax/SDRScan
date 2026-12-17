@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from . import analysis, config
+from . import analysis, config, iq as iq_engine
 from .decoder import DsdFmeDecoder, find_dsd_fme
 from .models import RecordingInfo, ScanProfile, public_recording
 from .recorder import WavWriter
@@ -102,6 +102,10 @@ class ScanEngine:
         self._decoder_available = False
         self._decoder_warned: set[str] = set()
         self._listen_active = False
+        # live IQ recording (raw cu8 from rtltcp); persistent list in iq.py
+        self._iq_recorder: iq_engine.IqRecorder | None = None
+        self._iq_record_seconds: float | None = None
+        self._iq_record_started_mono = 0.0
 
     # -- digital decoder ------------------------------------------------
     def _decoder_snapshot(self) -> dict:
@@ -215,6 +219,7 @@ class ScanEngine:
     async def _read(self) -> AudioChunk:
         """Read one block; digital modes are decoded to 16 kHz voice here."""
         chunk = await self.device.read()
+        self._record_iq_chunk(chunk)
         if chunk.digital_pcm is None:
             return chunk
         mode = chunk.digital_mode or self.current_mode
@@ -490,8 +495,83 @@ class ScanEngine:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
         await self._safe_close()
+        self.stop_iq_recording()
         self.state = "idle"
         await self._emit_state()
+
+    # -- live IQ recording ----------------------------------------------
+    def _record_iq_chunk(self, chunk: AudioChunk) -> None:
+        rec = self._iq_recorder
+        if rec is None:
+            return
+        raw = chunk.iq_cu8
+        if raw:
+            rec.write(raw)
+        if self._iq_record_seconds is not None and (
+            time.monotonic() - self._iq_record_started_mono >= self._iq_record_seconds
+        ):
+            meta = self.stop_iq_recording()
+            if meta:
+                log.info("IQ recording saved: %s (%.2f s)", meta.get("name"),
+                         float(meta.get("duration_s") or 0.0))
+
+    def iq_recording_status(self) -> dict:
+        rec = self._iq_recorder
+        if rec is None:
+            return {"active": False, "recording": None}
+        status: dict = {"active": True, "recording": rec.status()}
+        if self._iq_record_seconds:
+            elapsed = time.monotonic() - self._iq_record_started_mono
+            status["remaining_s"] = max(0.0, self._iq_record_seconds - elapsed)
+        if rec.error:
+            status["error"] = rec.error
+        return status
+
+    def start_iq_recording(self, seconds: float | None = None) -> dict:
+        driver = str(getattr(self.device.info, "driver", "") or "")
+        if driver != "rtltcp":
+            raise ValueError(
+                "Запис IQ доступний лише з RTL-SDR (потрібен backend rtltcp, не mock)"
+            )
+        if self._iq_recorder is not None:
+            return self.iq_recording_status()
+        sample_rate = float(
+            getattr(self.device, "sample_rate", 0) or self.device.info.sample_rate or 0
+        )
+        center = float(self.lo_freq or self.current_freq or 0)
+        rec = iq_engine.IqRecorder(
+            config.DATA_DIR, sample_rate, center, self.current_mode or "nfm"
+        )
+        self._iq_recorder = rec
+        # Safety ceiling when a client disconnects without pressing Stop.
+        self._iq_record_seconds = 300.0
+        if seconds is not None:
+            try:
+                value = float(seconds)
+                if value > 0:
+                    self._iq_record_seconds = min(value, 3600.0)
+            except (TypeError, ValueError):
+                pass
+        self._iq_record_started_mono = time.monotonic()
+        log.info(
+            "IQ recording started: %s (%.3f MS/s, center %.4f MHz)",
+            rec.path.name,
+            sample_rate / 1e6,
+            center / 1e6,
+        )
+        return self.iq_recording_status()
+
+    def stop_iq_recording(self) -> dict | None:
+        rec, self._iq_recorder = self._iq_recorder, None
+        self._iq_record_seconds = None
+        if rec is None:
+            return None
+        meta = rec.stop()
+        if meta:
+            log.info("IQ recording saved: %s (%.2f s, %.1f MB)",
+                     meta.get("name"), float(meta.get("duration_s") or 0.0),
+                     float(meta.get("size_bytes") or 0) / 1e6)
+        return meta
 
     async def tune(self, freq: int, mode: str = "nfm") -> None:
         if self._task is None or self._task.done():
@@ -1097,7 +1177,10 @@ class ScanEngine:
             if self._build_plan():
                 break
             try:
-                await asyncio.wait_for(skipper(), timeout=0.2)
+                if self._iq_recorder is not None:
+                    await asyncio.wait_for(self._read(), timeout=0.2)
+                else:
+                    await asyncio.wait_for(skipper(), timeout=0.2)
                 consumed = True
             except asyncio.TimeoutError:
                 break

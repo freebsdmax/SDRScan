@@ -411,6 +411,8 @@ public partial class MainWindow : Window
             ConnectBtn.Content = online ? "Відключитись" : "Підключитись";
         }));
 
+        OnIqConnectionChanged(online);
+
         if (!online)
         {
             FinishRecording(null, partial: true);

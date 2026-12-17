@@ -466,7 +466,9 @@ class RtltcpDevice(SdrDevice):
             raw = await asyncio.wait_for(self._reader.readexactly(self._block), timeout=1.0)
         except asyncio.TimeoutError as exc:
             raise ConnectionError("rtl_tcp stream timeout") from exc
-        return self._demod(raw)
+        chunk = self._demod(raw)
+        chunk.iq_cu8 = raw
+        return chunk
 
     def _spectrum(self, iq: np.ndarray) -> tuple[bytes, float | None]:
         """RF panorama around the tuned frequency (fftshift'ed, N bins).

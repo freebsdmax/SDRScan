@@ -988,7 +988,15 @@
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,6,0,0" VerticalAlignment="Center">
                             <Button x:Name="IqOpenBtn" Content="📡  Відкрити IQ…" Click="IqOpen_Click"/>
-                            <TextBlock Text="Формат" Style="{StaticResource Label}" Margin="10,0,4,0"/>
+                            <TextBlock Text="або IQ-запис" Style="{StaticResource Label}" Margin="10,0,4,0"/>
+                            <ComboBox x:Name="IqCombo" Width="330" SelectionChanged="IqCombo_Changed"
+                                      DropDownOpened="IqCombo_DropDownOpened"/>
+                            <Button x:Name="IqRecordBtn" Content="⏺  Записати IQ" Click="IqRecord_Click"
+                                    Margin="8,0,0,0"
+                                    ToolTip="Записати сирий IQ-потік із донгла (cu8) для аналізу"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="Формат" Style="{StaticResource Label}" Margin="0,0,4,0"/>
                             <ComboBox x:Name="IqFormatBox" Width="66" SelectedIndex="0"
                                       ItemsSource="{StaticResource IqFormats}"/>
                             <TextBlock Text="Fs, МГц" Style="{StaticResource Label}" Margin="10,0,4,0"/>
@@ -997,7 +1005,7 @@
                             <TextBox x:Name="IqCenterBox" Width="76" Text="0" Padding="5,3"/>
                             <Button x:Name="IqScanBtn" Content="🔍  Сканувати файл" Click="IqScan_Click"
                                     IsEnabled="False" Margin="10,0,0,0"/>
-                            <ComboBox x:Name="IqScanCombo" Width="235" Margin="8,0,0,0" Visibility="Collapsed"
+                            <ComboBox x:Name="IqScanCombo" Width="250" Margin="8,0,0,0" Visibility="Collapsed"
                                       SelectionChanged="IqScanCombo_Changed"/>
                         </StackPanel>
                     </StackPanel>

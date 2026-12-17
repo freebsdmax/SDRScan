@@ -18,6 +18,39 @@ using NAudio.Wave;
 
 namespace SdrScan.Wpf;
 
+public sealed class IqRecordingInfo
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string File { get; set; } = "";
+    public string Format { get; set; } = "cu8";
+    public double SampleRate { get; set; }
+    public double CenterFreq { get; set; }
+    public string Mode { get; set; } = "";
+    public long Samples { get; set; }
+    public double DurationS { get; set; }
+    public long SizeBytes { get; set; }
+    public string CreatedAt { get; set; } = "";
+}
+
+public sealed class IqRecordingRow
+{
+    public IqRecordingInfo Rec { get; init; } = new();
+    public override string ToString() => MainWindow.IqFormatRecording(Rec);
+}
+
+public sealed class IqRecordStatusResponse
+{
+    public bool Active { get; set; }
+    public IqRecordingInfo? Recording { get; set; }
+}
+
+public sealed class IqRecordStopResponse
+{
+    public bool Stopped { get; set; }
+    public IqRecordingInfo? Recording { get; set; }
+}
+
 public sealed class IqSessionInfo
 {
     public string IqId { get; set; } = "";
@@ -112,6 +145,219 @@ public partial class MainWindow
     private double _iqPlayStartPos;
     private DateTime _iqPlayWallStart;
     private double _iqNextFeedSeconds;
+    private bool _iqComboBusy;
+    private bool _iqRecordingActive;
+
+    /* ------------------------------------------------------------------ */
+    /* saved IQ recordings: list / open / record from live receiver        */
+    /* ------------------------------------------------------------------ */
+    internal static string IqFormatRecording(IqRecordingInfo rec)
+    {
+        var when = rec.Name;
+        if (DateTimeOffset.TryParse(rec.CreatedAt, CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal, out var dt))
+            when = dt.ToLocalTime().ToString("dd.MM HH:mm");
+        var freq = rec.CenterFreq > 0
+            ? (rec.CenterFreq / 1e6).ToString("0.0000", CultureInfo.InvariantCulture) + " МГц"
+            : "0 МГц";
+        var rate = rec.SampleRate >= 1e6
+            ? (rec.SampleRate / 1e6).ToString("0.##", CultureInfo.InvariantCulture) + " МС/с"
+            : (rec.SampleRate / 1000.0).ToString("0.#", CultureInfo.InvariantCulture) + " кС/с";
+        var dur = FormatTime(rec.DurationS);
+        var size = (rec.SizeBytes / 1e6).ToString("0.0", CultureInfo.InvariantCulture) + " МБ";
+        return $"{when} · {freq} · {rate} · {dur} · {size}";
+    }
+
+    private void OnIqConnectionChanged(bool online)
+    {
+        if (IqRecordBtn != null) IqRecordBtn.IsEnabled = online;
+        if (!online)
+        {
+            _iqRecordingActive = false;
+            if (IqRecordBtn != null) IqRecordBtn.Content = "⏺  Записати IQ";
+            if (IqCombo != null && !_iqComboBusy)
+            {
+                _iqComboBusy = true;
+                try { IqCombo.ItemsSource = null; }
+                finally { _iqComboBusy = false; }
+            }
+            return;
+        }
+        _ = SyncIqRecordStatusAsync();
+        _ = RefreshIqRecordingsAsync();
+    }
+
+    private async Task SyncIqRecordStatusAsync()
+    {
+        if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl)) return;
+        try
+        {
+            var baseUrl = _client.BaseUrl.TrimEnd('/');
+            var json = await IqHttp.GetStringAsync($"{baseUrl}/api/iq/record/status");
+            var resp = JsonSerializer.Deserialize<IqRecordStatusResponse>(json, Json.Options);
+            if (resp == null) return;
+            _iqRecordingActive = resp.Active;
+            if (IqRecordBtn != null)
+                IqRecordBtn.Content = resp.Active ? "■  Зупинити IQ" : "⏺  Записати IQ";
+        }
+        catch { /* older server without IQ recording API */ }
+    }
+
+    private async Task RefreshIqRecordingsAsync(string? selectId = null)
+    {
+        if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl) || IqCombo == null)
+            return;
+        try
+        {
+            var baseUrl = _client.BaseUrl.TrimEnd('/');
+            var json = await IqHttp.GetStringAsync($"{baseUrl}/api/iq/recordings");
+            var list = JsonSerializer.Deserialize<List<IqRecordingInfo>>(json, Json.Options)
+                       ?? new List<IqRecordingInfo>();
+            var rows = list.Select(r => new IqRecordingRow { Rec = r }).ToList();
+            var keepId = selectId ?? (IqCombo.SelectedItem as IqRecordingRow)?.Rec.Id;
+            _iqComboBusy = true;
+            try
+            {
+                IqCombo.ItemsSource = rows;
+                if (!string.IsNullOrEmpty(keepId))
+                    IqCombo.SelectedItem = rows.FirstOrDefault(r => r.Rec.Id == keepId);
+            }
+            finally { _iqComboBusy = false; }
+        }
+        catch { /* list refresh is best-effort */ }
+    }
+
+    private void SetIqComboSelection(string recId)
+    {
+        if (IqCombo == null || IqCombo.ItemsSource is not IEnumerable<IqRecordingRow> rows) return;
+        var match = rows.FirstOrDefault(r => r.Rec.Id == recId);
+        if (match == null) return;
+        _iqComboBusy = true;
+        try { IqCombo.SelectedItem = match; }
+        finally { _iqComboBusy = false; }
+    }
+
+    private async void IqCombo_DropDownOpened(object? sender, EventArgs e)
+    {
+        await RefreshIqRecordingsAsync();
+    }
+
+    private async void IqCombo_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_iqComboBusy) return;
+        if (IqCombo.SelectedItem is not IqRecordingRow row) return;
+        await OpenIqRecordingAsync(row.Rec.Id);
+    }
+
+    private static string ParseHttpError(string body, int status)
+    {
+        var detail = body;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("detail", out var d))
+                detail = d.GetString() ?? body;
+        }
+        catch { /* keep raw body */ }
+        return $"сервер {status}: {detail}";
+    }
+
+    private async Task OpenIqRecordingAsync(string recId)
+    {
+        if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl))
+        {
+            SetStatus("Спочатку підключіться до сервера");
+            return;
+        }
+        var baseUrl = _client.BaseUrl.TrimEnd('/');
+        try
+        {
+            SetStatus("Відкриття IQ-запису…");
+            using var response = await IqHttp.PostAsync(
+                $"{baseUrl}/api/iq/recordings/{Uri.EscapeDataString(recId)}/open",
+                new ByteArrayContent(Array.Empty<byte>()));
+            var body = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+                throw new InvalidOperationException(ParseHttpError(body, (int)response.StatusCode));
+            var info = JsonSerializer.Deserialize<IqSessionInfo>(body, Json.Options);
+            if (info == null || string.IsNullOrWhiteSpace(info.IqId))
+                throw new InvalidOperationException("сервер не повернув iq_id");
+            IqCloseActive();
+            StopAnalysisPlayback(resetCursor: true);
+            ApplyOpenedIq(info, info.Name);
+            SetIqComboSelection(recId);
+            await Task.WhenAll(
+                RequestIqWaterfallAsync(),
+                RequestIqSpectrumAsync(0.0, appendRow: false));
+            SetStatus("IQ-запис відкрито: " + info.Name);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("IQ-запис: " + ex.Message);
+        }
+    }
+
+    private async void IqRecord_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl))
+        {
+            SetStatus("Спочатку підключіться до сервера");
+            return;
+        }
+        var baseUrl = _client.BaseUrl.TrimEnd('/');
+        if (IqRecordBtn != null) IqRecordBtn.IsEnabled = false;
+        try
+        {
+            if (!_iqRecordingActive)
+            {
+                using var response = await IqHttp.PostAsync(
+                    $"{baseUrl}/api/iq/record/start",
+                    new ByteArrayContent(Array.Empty<byte>()));
+                var body = await response.Content.ReadAsStringAsync();
+                if (!response.IsSuccessStatusCode)
+                    throw new InvalidOperationException(ParseHttpError(body, (int)response.StatusCode));
+                using var doc = JsonDocument.Parse(body);
+                var active = doc.RootElement.TryGetProperty("active", out var a) &&
+                             a.ValueKind == JsonValueKind.True;
+                if (!active) throw new InvalidOperationException("сервер не почав запис IQ");
+                _iqRecordingActive = true;
+                if (IqRecordBtn != null) IqRecordBtn.Content = "■  Зупинити IQ";
+                SetStatus("Запис IQ розпочато (сирий потік донгла)…");
+            }
+            else
+            {
+                using var response = await IqHttp.PostAsync(
+                    $"{baseUrl}/api/iq/record/stop",
+                    new ByteArrayContent(Array.Empty<byte>()));
+                var body = await response.Content.ReadAsStringAsync();
+                if (!response.IsSuccessStatusCode)
+                    throw new InvalidOperationException(ParseHttpError(body, (int)response.StatusCode));
+                var stop = JsonSerializer.Deserialize<IqRecordStopResponse>(body, Json.Options);
+                _iqRecordingActive = false;
+                if (IqRecordBtn != null) IqRecordBtn.Content = "⏺  Записати IQ";
+                if (stop?.Recording is { } rec)
+                {
+                    SetStatus("IQ-запис збережено: " + rec.Name);
+                    await RefreshIqRecordingsAsync(rec.Id);
+                    await OpenIqRecordingAsync(rec.Id);
+                }
+                else
+                {
+                    SetStatus("Запис IQ зупинено (файл порожній)");
+                    await RefreshIqRecordingsAsync();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            SetStatus("IQ запис: " + ex.Message);
+            await SyncIqRecordStatusAsync();
+        }
+        finally
+        {
+            if (IqRecordBtn != null) IqRecordBtn.IsEnabled = _client.Connected;
+        }
+    }
 
     /* ------------------------------------------------------------------ */
     /* UI events                                                           */

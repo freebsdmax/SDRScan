@@ -14,12 +14,15 @@ the rest of SDR Scan's audio pipeline.
 from __future__ import annotations
 
 import base64
+import json
 import math
 import os
 import re
 import secrets
 import threading
+import uuid
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -50,6 +53,7 @@ class IqFile:
     total_samples: int
     bytes_per_iq: int
     size_bytes: int
+    persistent: bool = False
 
     @property
     def duration_s(self) -> float:
@@ -205,7 +209,7 @@ def register_upload(
             old_ids = list(_sessions.keys())[: len(_sessions) - MAX_SESSIONS]
             for old in old_ids:
                 old_sess = _sessions.pop(old, None)
-                if old_sess is not None:
+                if old_sess is not None and not old_sess.persistent:
                     try:
                         old_sess.path.unlink(missing_ok=True)
                     except OSError:
@@ -223,10 +227,210 @@ def close_session(iq_id: str) -> bool:
         sess = _sessions.pop(iq_id, None)
     if sess is None:
         return False
+    if not sess.persistent:
+        try:
+            sess.path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return True
+
+
+# ---------------------------------------------------------------------------
+# Live IQ recordings (raw cu8 from the receiver stream)
+# ---------------------------------------------------------------------------
+def recordings_dir(base_dir: Path) -> Path:
+    path = Path(base_dir) / "iq_recordings"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+class IqRecorder:
+    """Writes incoming raw cu8 IQ blocks to a persistent recording."""
+
+    def __init__(self, base_dir: Path, sample_rate: float, center_freq: float,
+                 mode: str = "nfm") -> None:
+        if sample_rate <= 0:
+            raise ValueError("некоректна частота дискретизації для запису IQ")
+        self.base_dir = Path(base_dir)
+        self.dir = recordings_dir(self.base_dir)
+        self.sample_rate = float(sample_rate)
+        self.center_freq = float(center_freq or 0.0)
+        self.mode = str(mode or "")
+        self.started_at = datetime.now(timezone.utc)
+        local = self.started_at.astimezone()
+        stamp = local.strftime("%Y-%m-%d_%H-%M-%S")
+        freq = f"{self.center_freq / 1e6:.4f}MHz" if self.center_freq > 0 else "0MHz"
+        stem = f"{stamp}_{freq}"
+        self.rec_id = stem
+        candidate = self.dir / f"{stem}.cu8"
+        if candidate.exists():
+            self.rec_id = f"{stem}_{uuid.uuid4().hex[:6]}"
+            candidate = self.dir / f"{self.rec_id}.cu8"
+        self.path = candidate
+        self.meta_path = self.dir / f"{self.rec_id}.json"
+        self._fh = self.path.open("wb")
+        self.samples = 0
+        self.bytes_written = 0
+        self._closed = False
+        self.error: str | None = None
+
+    @property
+    def duration_s(self) -> float:
+        return self.samples / self.sample_rate if self.sample_rate > 0 else 0.0
+
+    def status(self) -> dict:
+        return {
+            "id": self.rec_id,
+            "name": self.path.name,
+            "file": self.path.name,
+            "format": "cu8",
+            "sample_rate": self.sample_rate,
+            "center_freq": self.center_freq,
+            "mode": self.mode,
+            "samples": self.samples,
+            "duration_s": self.duration_s,
+            "size_bytes": self.bytes_written,
+            "created_at": self.started_at.isoformat(),
+        }
+
+    def write(self, data: bytes) -> None:
+        if self._closed or not data or self.error:
+            return
+        usable = len(data) - (len(data) & 1)
+        if usable <= 0:
+            return
+        try:
+            self._fh.write(data[:usable])
+            self.bytes_written += usable
+            self.samples += usable // 2
+        except OSError as exc:
+            self.error = str(exc)
+
+    def stop(self) -> dict | None:
+        if self._closed:
+            return None
+        self._closed = True
+        try:
+            self._fh.flush()
+            self._fh.close()
+        except OSError as exc:
+            if self.error is None:
+                self.error = str(exc)
+        if self.bytes_written < 32 or self.error:
+            try:
+                self.path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return None
+        meta = self.status()
+        try:
+            tmp = self.meta_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", "utf-8")
+            os.replace(tmp, self.meta_path)
+        except OSError:
+            pass
+        return meta
+
+
+def _safe_rec_id(rec_id: str) -> str:
+    rec_id = str(rec_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,120}", rec_id):
+        raise ValueError("некоректний id IQ-запису")
+    return rec_id
+
+
+def list_recordings(base_dir: Path) -> list[dict]:
+    folder = recordings_dir(base_dir)
+    items: list[dict] = []
+    for meta_path in folder.glob("*.json"):
+        try:
+            meta = json.loads(meta_path.read_text("utf-8"))
+        except Exception:  # noqa: BLE001
+            continue
+        file_name = str(meta.get("file") or "")
+        path = folder / file_name
+        if not file_name or not path.is_file():
+            continue
+        size = path.stat().st_size
+        sample_rate = float(meta.get("sample_rate") or 0.0)
+        samples = size // 2
+        meta["id"] = str(meta.get("id") or meta_path.stem)
+        meta["name"] = str(meta.get("name") or path.name)
+        meta["format"] = "cu8"
+        meta["samples"] = samples
+        meta["size_bytes"] = size
+        meta["duration_s"] = samples / sample_rate if sample_rate > 0 else 0.0
+        items.append(meta)
+    items.sort(key=lambda m: str(m.get("created_at") or m.get("id") or ""), reverse=True)
+    return items
+
+
+def open_recording(base_dir: Path, rec_id: str) -> IqFile:
+    folder = recordings_dir(base_dir)
+    rid = _safe_rec_id(rec_id)
+    meta_path = folder / f"{rid}.json"
+    if not meta_path.is_file():
+        raise FileNotFoundError("IQ-запис не знайдено")
     try:
-        sess.path.unlink(missing_ok=True)
-    except OSError:
+        meta = json.loads(meta_path.read_text("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError("пошкоджені метадані IQ-запису") from exc
+    file_name = str(meta.get("file") or "")
+    path = (folder / file_name).resolve()
+    if not file_name or folder.resolve() not in path.parents or not path.is_file():
+        raise FileNotFoundError("файл IQ-запису відсутній")
+    sample_rate = float(meta.get("sample_rate") or 0.0)
+    if sample_rate < 8000:
+        raise ValueError("некоректна частота дискретизації IQ-запису")
+    size = path.stat().st_size
+    samples = size // 2
+    if samples < 16:
+        raise ValueError("IQ-запис порожній")
+    token = secrets.token_hex(8)
+    sess = IqFile(
+        id=token,
+        name=str(meta.get("name") or path.name),
+        path=path,
+        format="cu8",
+        kind="u8",
+        sample_rate=sample_rate,
+        center_freq=float(meta.get("center_freq") or 0.0),
+        data_offset=0,
+        total_samples=int(samples),
+        bytes_per_iq=2,
+        size_bytes=int(size),
+        persistent=True,
+    )
+    with _lock:
+        _sessions[token] = sess
+        if len(_sessions) > MAX_SESSIONS:
+            old_ids = list(_sessions.keys())[: len(_sessions) - MAX_SESSIONS]
+            for old in old_ids:
+                old_sess = _sessions.pop(old, None)
+                if old_sess is not None and not old_sess.persistent:
+                    try:
+                        old_sess.path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+    return sess
+
+
+def delete_recording(base_dir: Path, rec_id: str) -> bool:
+    folder = recordings_dir(base_dir)
+    rid = _safe_rec_id(rec_id)
+    meta_path = folder / f"{rid}.json"
+    if not meta_path.is_file():
+        return False
+    try:
+        meta = json.loads(meta_path.read_text("utf-8"))
+        file_name = str(meta.get("file") or "")
+        if file_name:
+            path = (folder / file_name).resolve()
+            if folder.resolve() in path.parents:
+                path.unlink(missing_ok=True)
+    except Exception:  # noqa: BLE001
         pass
+    meta_path.unlink(missing_ok=True)
     return True
 
 
