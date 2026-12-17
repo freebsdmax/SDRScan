@@ -185,16 +185,25 @@ public sealed class LocalStore
                 started = parsed;
                 var rest = name.Length > 20 ? name[20..] : "";
 
-                if (rest.EndsWith("MHz", StringComparison.OrdinalIgnoreCase) &&
-                    double.TryParse(rest[..^3], NumberStyles.Float, CultureInfo.InvariantCulture, out var mhz))
+                if (rest.EndsWith("MHz", StringComparison.OrdinalIgnoreCase))
                 {
-                    freq = (long)Math.Round(mhz * 1e6);
-                }
-                else if (!string.IsNullOrWhiteSpace(rest))
-                {
-                    label = rest.Replace('_', ' ');
+                    var body = rest[..^3];
+                    var sep = body.LastIndexOf('_');
+                    var freqText = sep >= 0 ? body[(sep + 1)..] : body;
+                    freqText = freqText.Replace(',', '.').Trim();
+                    if (double.TryParse(freqText, NumberStyles.Float,
+                            CultureInfo.InvariantCulture, out var mhz) && mhz > 0)
+                    {
+                        freq = (long)Math.Round(mhz * 1e6);
+                        if (sep > 0) label = body[..sep].Replace('_', ' ');
+                    }
                 }
             }
+
+            // A recording with no recoverable frequency is a legacy/orphan
+            // fragment (e.g. an old mirror copy of a server recording); do
+            // not show it as a bogus "0 MHz" entry.
+            if (freq <= 0) return null;
 
             return new LocalRecording
             {
@@ -248,6 +257,8 @@ public sealed class LocalStore
             {
                 _items = JsonSerializer.Deserialize<List<LocalRecording>>(
                     File.ReadAllText(_indexPath), Json.Options) ?? new List<LocalRecording>();
+                var removed = _items.RemoveAll(item => item.Freq <= 0);
+                if (removed > 0) SaveLocked();
             }
         }
         catch

@@ -8,6 +8,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using NAudio.Wave;
 using SdrScan.Shared;
@@ -51,6 +52,7 @@ public partial class MainWindow : Window
     private int _preferredSpanHz = 2_400_000;
     private UpdateInfo? _updateInfo;
     private bool _checkingUpdate;
+    private readonly DispatcherTimer _recordingTicker = new() { Interval = TimeSpan.FromMilliseconds(500) };
 
     public ObservableCollection<ScanEntryVm> Entries { get; } = new();
 
@@ -68,11 +70,14 @@ public partial class MainWindow : Window
         _client.StateChanged += OnState;
         _client.ProfileChanged += OnProfile;
         _client.SignalStarted += OnSignalStarted;
-        _client.SignalEnded += rec => FinishRecording(rec, partial: false);
+        _client.SignalEnded += OnSignalEnded;
         _client.SignalDiscarded += OnSignalDiscarded;
         _client.AudioReceived += OnAudio;
         _client.ConnectionChanged += OnConnectionChanged;
         _client.ErrorMessage += message => SetStatus("! " + message);
+        _audio.FilePlaybackStopped += () => Dispatcher.BeginInvoke(new Action(UpdatePauseButtons));
+        _recordingTicker.Tick += (_, _) => UpdateActiveSignalRows();
+        _recordingTicker.Start();
 
         Entries.Add(new ScanEntryVm { Kind = "freq", FreqMhz = 145.5, Mode = "nfm", Name = "VHF" });
         Entries.Add(new ScanEntryVm
@@ -87,6 +92,11 @@ public partial class MainWindow : Window
 
         Activated += (_, _) => RefreshLocal();
         Loaded += (_, _) => UpdateMaximizeButton();
+        Loaded += (_, _) =>
+        {
+            UpdateScannerLayout();
+            UpdatePauseButtons();
+        };
         Loaded += async (_, _) => await ToggleConnectionAsync(interactive: false);
         Loaded += async (_, _) => await CheckUpdatesAsync(silent: true);
     }
@@ -599,9 +609,18 @@ public partial class MainWindow : Window
     {
         Dispatcher.BeginInvoke(new Action(() =>
         {
-            _signals.Insert(0, new SignalRow { Rec = rec });
-            while (_signals.Count > 100)
-                _signals.RemoveAt(_signals.Count - 1);
+            var row = _signals.FirstOrDefault(item => item.Rec.Id == rec.Id);
+            if (row != null)
+            {
+                row.Rec = rec;
+            }
+            else
+            {
+                _signals.Insert(0, new SignalRow { Rec = rec });
+                while (_signals.Count > 100)
+                    _signals.RemoveAt(_signals.Count - 1);
+            }
+            UpdateActiveSignalRows();
         }));
 
         lock (_recLock)
@@ -628,8 +647,50 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnSignalEnded(RecordingInfo rec)
+    {
+        FinishRecording(rec, partial: false);
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            var row = _signals.FirstOrDefault(item => item.Rec.Id == rec.Id);
+            if (row != null)
+            {
+                row.Rec = rec;
+            }
+            else
+            {
+                _signals.Insert(0, new SignalRow { Rec = rec });
+                while (_signals.Count > 100)
+                    _signals.RemoveAt(_signals.Count - 1);
+            }
+            UpdateActiveSignalRows();
+        }));
+    }
+
+    private void UpdateActiveSignalRows()
+    {
+        var now = DateTime.UtcNow;
+        foreach (var row in _signals)
+        {
+            var rec = row.Rec;
+            if (rec.EndedAt != null) continue;
+            var elapsed = (now - rec.StartedAt.ToUniversalTime()).TotalMilliseconds;
+            if (!double.IsFinite(elapsed) || elapsed < 0) elapsed = 0;
+            var duration = (int)Math.Min(int.MaxValue, Math.Round(elapsed));
+            if (duration == rec.DurationMs) continue;
+            rec.DurationMs = duration;
+            row.RefreshDisplay();
+        }
+    }
+
     private void OnSignalDiscarded(string id)
     {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            var row = _signals.FirstOrDefault(item => item.Rec.Id == id);
+            if (row != null) _signals.Remove(row);
+        }));
+
         lock (_recLock)
         {
             string? path = null;
@@ -730,6 +791,7 @@ public partial class MainWindow : Window
         _live = !_live;
         if (_live) _audio.StartLive();
         else _audio.StopLive();
+        UpdatePauseButtons();
 
         var content = _live ? "🔊  Live" : "🔇  Live";
         var background = _live ? Green : (Brush)FindResource("Card2");
@@ -1032,6 +1094,24 @@ public partial class MainWindow : Window
         var show = SettingsPanel.Visibility != Visibility.Visible;
         SettingsPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         SettingsToggle.Content = show ? "▾  Налаштування частот" : "▸  Налаштування частот";
+        UpdateScannerLayout();
+    }
+
+    private void ScannerLayout_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        UpdateScannerLayout();
+
+    private void UpdateScannerLayout()
+    {
+        if (ScannerLayout == null || SettingsPanel == null || StatusCard == null ||
+            SettingsToggle == null) return;
+        var height = ScannerLayout.ActualHeight;
+        if (height <= 0) return;
+        var statusRow = StatusCard.ActualHeight + StatusCard.Margin.Top + StatusCard.Margin.Bottom;
+        var toggleRow = SettingsToggle.ActualHeight + SettingsToggle.Margin.Top + SettingsToggle.Margin.Bottom;
+        const double recordingsMin = 220.0;
+        var margins = SettingsPanel.Margin.Top + SettingsPanel.Margin.Bottom;
+        var available = height - statusRow - toggleRow - recordingsMin - margins;
+        SettingsPanel.MaxHeight = Math.Max(36.0, available);
     }
 
     /* ------------------------------------------------------------------ */
@@ -1154,6 +1234,8 @@ public partial class MainWindow : Window
                 await File.WriteAllBytesAsync(path, await _client.DownloadAsync(row.Rec.Id));
 
             _audio.PlayFile(path);
+            UpdatePauseButtons();
+            SetStatus("Відтворення: " + row.Rec.Display);
         }
         catch (Exception ex)
         {
@@ -1191,7 +1273,42 @@ public partial class MainWindow : Window
             SetStatus("Файл відсутній");
             return;
         }
-        _audio.PlayFile(row.Rec.Path);
+        try
+        {
+            _audio.PlayFile(row.Rec.Path);
+            UpdatePauseButtons();
+            SetStatus("Відтворення: " + row.Rec.Display);
+        }
+        catch (Exception ex)
+        {
+            UpdatePauseButtons();
+            SetStatus("Відтворення не вдалось: " + ex.Message);
+        }
+    }
+
+    private void PausePlayback_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_audio.HasFile) return;
+        var paused = _audio.TogglePauseFile();
+        UpdatePauseButtons();
+        SetStatus(paused ? "Відтворення призупинено" : "Відтворення продовжено");
+    }
+
+    private void UpdatePauseButtons()
+    {
+        var hasFile = _audio.HasFile;
+        var paused = _audio.IsFilePaused;
+        var content = paused ? "▶  Продовжити" : "⏸  Пауза";
+        if (PauseSignalBtn != null)
+        {
+            PauseSignalBtn.Content = content;
+            PauseSignalBtn.IsEnabled = hasFile;
+        }
+        if (PauseLocalBtn != null)
+        {
+            PauseLocalBtn.Content = content;
+            PauseLocalBtn.IsEnabled = hasFile;
+        }
     }
 
     private void ChooseFolder_Click(object sender, RoutedEventArgs e)

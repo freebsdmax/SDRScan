@@ -521,18 +521,16 @@
                 </ControlTemplate>
             </TabControl.Template>
             <TabItem Header="  Сканер  " IsSelected="True">
-        <ScrollViewer x:Name="ScannerScroll" VerticalScrollBarVisibility="Auto"
-                      HorizontalScrollBarVisibility="Disabled">
-        <Grid MinHeight="{Binding ViewportHeight, ElementName=ScannerScroll}">
+        <Grid x:Name="ScannerLayout" SizeChanged="ScannerLayout_SizeChanged">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*" MinHeight="190"/>
+                <RowDefinition Height="*" MinHeight="220"/>
             </Grid.RowDefinitions>
 
                 <!-- status card -->
-                <Border Grid.Row="0" Style="{StaticResource CardBorder}" Margin="14,14,14,0">
+                <Border Grid.Row="0" x:Name="StatusCard" Style="{StaticResource CardBorder}" Margin="14,14,14,0">
                     <StackPanel>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Border Background="{StaticResource Card2}" CornerRadius="10" Padding="9,3"
@@ -650,6 +648,8 @@
 
                 <Border Grid.Row="2" x:Name="SettingsPanel" Style="{StaticResource CardBorder}"
                         Margin="14,6,14,0" Visibility="Collapsed">
+                    <ScrollViewer x:Name="SettingsScroll" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
                     <StackPanel>
                         <TextBlock Style="{StaticResource Section}" Text="ПРОФІЛЬ СКАНУВАННЯ"
                                    Margin="0,0,0,8"/>
@@ -821,6 +821,7 @@
                                        Margin="12,0,0,0"/>
                         </StackPanel>
                     </StackPanel>
+                    </ScrollViewer>
                 </Border>
 
                 <!-- recordings: server + local, fill the remaining window height so
@@ -841,19 +842,25 @@
                             </Grid.RowDefinitions>
                             <TextBlock Grid.Row="0" Style="{StaticResource Section}" Text="ЗАПИСИ (СЕРВЕР)"
                                        Margin="0,0,0,6"/>
-                            <ListBox Grid.Row="1" x:Name="SignalsList" MinHeight="60"
+                            <ListBox Grid.Row="1" x:Name="SignalsList" MinHeight="50"
+                                     ScrollViewer.VerticalScrollBarVisibility="Auto"
                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                                 <ListBox.ItemTemplate>
                                     <DataTemplate>
-                                        <TextBlock Text="{Binding}" TextWrapping="Wrap"/>
+                                        <TextBlock Text="{Binding Display}" TextWrapping="Wrap"/>
                                     </DataTemplate>
                                 </ListBox.ItemTemplate>
                             </ListBox>
                             <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,8,0,0">
-                                <Button Content="▶  Відтворити" Click="PlaySignal_Click"
+                                <Button x:Name="PlaySignalBtn" Content="▶  Відтворити" Click="PlaySignal_Click"
+                                        Height="28" Padding="8,3" FontSize="11"
                                         ToolTip="Прослухати вибраний запис із сервера"/>
+                                <Button x:Name="PauseSignalBtn" Content="⏸  Пауза" Click="PausePlayback_Click"
+                                        Height="28" Padding="8,3" FontSize="11" Margin="6,0,0,0"
+                                        IsEnabled="False"
+                                        ToolTip="Пауза / продовжити відтворення запису"/>
                                 <Button Content="⬇  Зберегти як…" Click="SaveSignal_Click"
-                                        Margin="8,0,0,0"
+                                        Height="28" Padding="8,3" FontSize="11" Margin="6,0,0,0"
                                         ToolTip="Завантажити вибраний запис із сервера у файл"/>
                             </StackPanel>
                         </Grid>
@@ -869,18 +876,19 @@
                                 <RowDefinition Height="*"/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
-                            <Grid Grid.Row="0" Margin="0,0,0,6">
+                            <Grid Grid.Row="0" Margin="0,0,0,4">
                                 <TextBlock Style="{StaticResource Section}" Text="ЛОКАЛЬНІ ЗАПИСИ"
-                                           VerticalAlignment="Center"/>
+                                           VerticalAlignment="Center" Margin="0"/>
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                    <Button Content="⟳  Синхронізувати" Click="Sync_Click"/>
+                                    <Button Content="⟳  Синхронізувати" Click="Sync_Click"
+                                            Height="26" Padding="8,2" FontSize="11"/>
                                 </StackPanel>
                             </Grid>
                             <TextBlock Grid.Row="1" x:Name="SyncStatus" Foreground="{StaticResource Muted}"
-                                       FontSize="11" Margin="0,0,0,4"/>
+                                       FontSize="11" Margin="0,0,0,2"/>
                             <CheckBox Grid.Row="2" x:Name="DeleteAfterSyncCheck"
                                       Content="Видаляти з сервера після синхронізації"
-                                      IsChecked="False" FontSize="11" Margin="0,0,0,6"/>
+                                      IsChecked="False" FontSize="11" Margin="0,0,0,4"/>
                             <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,0,0,6">
                                 <TextBlock Text="Тека:" Foreground="{StaticResource Muted}"
                                            FontSize="11" VerticalAlignment="Center"/>
@@ -891,7 +899,8 @@
                                 <Button Content="📂 Змінити" Click="ChooseFolder_Click"
                                         FontSize="11" Padding="8,4"/>
                             </StackPanel>
-                            <ListBox Grid.Row="4" x:Name="LocalList" MinHeight="50"
+                            <ListBox Grid.Row="4" x:Name="LocalList" MinHeight="40"
+                                     ScrollViewer.VerticalScrollBarVisibility="Auto"
                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                                 <ListBox.ItemTemplate>
                                     <DataTemplate>
@@ -900,17 +909,24 @@
                                 </ListBox.ItemTemplate>
                             </ListBox>
                             <StackPanel Grid.Row="5" Orientation="Horizontal" Margin="0,8,0,0">
-                                <Button Content="▶  Відтворити" Click="PlayLocal_Click"/>
-                                <Button Content="📂  Тека" Click="OpenFolder_Click" Margin="8,0,0,0"/>
-                                <Button Content="✕  Видалити" Click="DeleteLocal_Click" Margin="8,0,0,0"/>
-                                <Button Content="🗑  Очистити" Click="ClearLocal_Click" Margin="8,0,0,0"/>
+                                <Button x:Name="PlayLocalBtn" Content="▶  Відтворити" Click="PlayLocal_Click"
+                                        Height="28" Padding="8,3" FontSize="11"/>
+                                <Button x:Name="PauseLocalBtn" Content="⏸  Пауза" Click="PausePlayback_Click"
+                                        Height="28" Padding="8,3" FontSize="11" Margin="6,0,0,0"
+                                        IsEnabled="False"
+                                        ToolTip="Пауза / продовжити відтворення запису"/>
+                                <Button Content="📂  Тека" Click="OpenFolder_Click"
+                                        Height="28" Padding="8,3" FontSize="11" Margin="6,0,0,0"/>
+                                <Button Content="✕  Видалити" Click="DeleteLocal_Click"
+                                        Height="28" Padding="8,3" FontSize="11" Margin="6,0,0,0"/>
+                                <Button Content="🗑  Очистити" Click="ClearLocal_Click"
+                                        Height="28" Padding="8,3" FontSize="11" Margin="6,0,0,0"/>
                             </StackPanel>
                         </Grid>
                     </Border>
                 </Grid>
 
             </Grid>
-        </ScrollViewer>
             </TabItem>
 
             <!-- ============================ spectrum + waterfall ============================ -->

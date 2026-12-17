@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -9,8 +10,9 @@ public static class Names
     public static string FileLabel(DateTime startedAt, long freq, string? name)
     {
         var stamp = startedAt.ToLocalTime().ToString("yyyy-MM-dd_HH-mm-ss");
-        var label = string.IsNullOrWhiteSpace(name) ? $"{freq / 1e6:0.0000}MHz" : Sanitize(name);
-        return $"{stamp}_{label}";
+        var freqLabel = $"{freq / 1e6:0.0000}MHz";
+        if (string.IsNullOrWhiteSpace(name)) return $"{stamp}_{freqLabel}";
+        return $"{stamp}_{Sanitize(name)}_{freqLabel}";
     }
 
     public static string Sanitize(string value)
@@ -27,13 +29,18 @@ public static class Names
         return string.IsNullOrWhiteSpace(result) ? "recording" : result;
     }
 
-    public static string Display(DateTime startedAt, long freq, string? name, string mode, int durationMs)
+    public static string Display(DateTime startedAt, long freq, string? name, string mode,
+        int durationMs, bool active = false)
     {
         var when = startedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss");
-        var label = string.IsNullOrWhiteSpace(name)
-            ? $"{freq / 1e6:0.0000} MHz"
-            : $"{name} ({freq / 1e6:0.0000} MHz)";
-        var duration = durationMs > 0 ? $"{durationMs / 1000.0:0.0}s" : "запис…";
+        var label = freq > 0
+            ? (string.IsNullOrWhiteSpace(name)
+                ? $"{freq / 1e6:0.0000} MHz"
+                : $"{name} ({freq / 1e6:0.0000} MHz)")
+            : (string.IsNullOrWhiteSpace(name) ? "—" : name);
+        var duration = active
+            ? $"● запис {durationMs / 1000.0:0.0}s"
+            : (durationMs > 0 ? $"{durationMs / 1000.0:0.0}s" : "запис…");
         return $"{when}   {label}   {mode.ToUpperInvariant()}   {duration}";
     }
 }
@@ -103,7 +110,7 @@ public sealed class RecordingInfo
     public long SizeBytes { get; set; }
 
     public string Display =>
-        Names.Display(StartedAt, Freq, Name, Mode, DurationMs);
+        Names.Display(StartedAt, Freq, Name, Mode, DurationMs, active: EndedAt == null);
 }
 
 public sealed class DecoderInfo
@@ -210,10 +217,29 @@ public sealed class Settings
     public bool WaterfallFlatten { get; set; } = true;
 }
 
-public sealed class SignalRow
+public sealed class SignalRow : INotifyPropertyChanged
 {
-    public RecordingInfo Rec { get; init; } = new();
-    public override string ToString() => Rec.Display;
+    private RecordingInfo _rec = new();
+
+    public RecordingInfo Rec
+    {
+        get => _rec;
+        set
+        {
+            _rec = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Rec)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Display)));
+        }
+    }
+
+    public string Display => Rec.Display;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public void RefreshDisplay() =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Display)));
+
+    public override string ToString() => Display;
 }
 
 public sealed class LocalRecording
