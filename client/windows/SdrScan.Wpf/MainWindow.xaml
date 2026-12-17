@@ -762,7 +762,7 @@
                                                              Text="{Binding StepKhz, Mode=TwoWay,
                                                                     UpdateSourceTrigger=PropertyChanged}"
                                                              ToolTip="Крок перебору діапазону, кГц. Якщо він більший за половину смуги каналу режиму, сканер автоматично ущільнює крок, щоб не пропустити частоти."/>
-                                                    <TextBlock Text="кГц крок"
+                                                    <TextBlock Text="kHz крок"
                                                                Style="{StaticResource Label}"
                                                                VerticalAlignment="Center"
                                                                Margin="4,0,0,0"/>
