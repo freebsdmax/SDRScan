@@ -131,7 +131,8 @@ public partial class MainWindow
         BuildAnalysisLut();
         UpdateAnalysisLabels();
         if (_analysisOut != null) _analysisOut.Volume = (float)_analysisVolume;
-        if (_analysisSamples != null)
+        if (_iqOut != null) _iqOut.Volume = (float)_analysisVolume;
+        if (_analysisSamples != null && _iqInfo == null)
         {
             CenterAnalysisViewOnPosition();
             ScheduleAnalysisRender();
@@ -148,6 +149,14 @@ public partial class MainWindow
         BuildAnalysisLut();
         UpdateAnalysisLabels();
         if (_analysisOut != null) _analysisOut.Volume = (float)_analysisVolume;
+        if (_iqOut != null) _iqOut.Volume = (float)_analysisVolume;
+        if (_iqInfo != null)
+        {
+            OnIqDisplayChanged(sender);
+            _analysisSaveTimer?.Stop();
+            _analysisSaveTimer?.Start();
+            return;
+        }
         if (ReferenceEquals(sender, AnalysisZoomSlider))
             CenterAnalysisViewOnPosition();
         if (_analysisSamples != null)
@@ -163,6 +172,13 @@ public partial class MainWindow
 
     private void AnalysisReset_Click(object sender, RoutedEventArgs e)
     {
+        if (_iqInfo != null)
+        {
+            ApplyAnalysisSettings(1.0, 2.3428571428571434, 0.2857142857142859, 1.0, null);
+            OnIqDisplayChanged(null);
+            SaveSettings();
+            return;
+        }
         ApplyAnalysisSettings(1.0, DefaultAnalysisContrast, DefaultAnalysisOffset, 1.0, 512);
         _analysisViewStart = 0;
         if (_analysisSamples != null)
@@ -261,6 +277,14 @@ public partial class MainWindow
     {
         if (!_analysisReady || _analysisSyncingSliders) return;
         SaveSettings();
+        if (_iqInfo != null)
+        {
+            ClearIqWaterfall();
+            await Task.WhenAll(
+                RequestIqWaterfallAsync(),
+                RequestIqSpectrumAsync(_analysisPosSeconds, appendRow: false));
+            return;
+        }
         if (_analysisSamples == null || !IsLoaded) return;
         await RenderAnalysisBuffersAsync();
     }
@@ -271,6 +295,7 @@ public partial class MainWindow
     private async Task LoadAnalysisFileAsync(string path)
     {
         var generation = ++_analysisGeneration;
+        IqCloseActive();
         try
         {
             StopAnalysisPlayback(resetCursor: true);
@@ -341,6 +366,11 @@ public partial class MainWindow
 
     private void UpdateAnalysisInfoText()
     {
+        if (_iqInfo != null)
+        {
+            UpdateIqInfoText();
+            return;
+        }
         if (_analysisPath == null) return;
         var fftSize = SelectedFftSize();
         var channels = _analysisChannels == 1 ? "моно" : $"{_analysisChannels} кан.";
@@ -516,6 +546,11 @@ public partial class MainWindow
 
     private void AnalysisPlay_Click(object sender, RoutedEventArgs e)
     {
+        if (_iqInfo != null)
+        {
+            IqPlayToggle();
+            return;
+        }
         if (_analysisPath == null || _analysisSamples == null)
         {
             SetStatus("Спочатку відкрийте WAV-файл");
@@ -547,8 +582,17 @@ public partial class MainWindow
         }
     }
 
-    private void AnalysisStop_Click(object sender, RoutedEventArgs e) =>
+    private void AnalysisStop_Click(object sender, RoutedEventArgs e)
+    {
+        if (_iqInfo != null)
+        {
+            StopIqPlayback(keepPosition: false);
+            UpdateAnalysisCursors();
+            _ = RequestIqSpectrumAsync(0.0, appendRow: false);
+            return;
+        }
         StopAnalysisPlayback(resetCursor: true);
+    }
 
     private void OnAnalysisPlaybackStopped(object? sender, StoppedEventArgs e)
     {
@@ -580,6 +624,11 @@ public partial class MainWindow
 
     private void OnAnalysisTimer()
     {
+        if (_iqInfo != null)
+        {
+            OnIqTimer();
+            return;
+        }
         if (_analysisReader != null && _analysisOut is { PlaybackState: PlaybackState.Playing })
         {
             _analysisPosSeconds = _analysisReader.CurrentTime.TotalSeconds;
@@ -590,6 +639,19 @@ public partial class MainWindow
 
     private void Analysis_MouseDown(object sender, MouseButtonEventArgs e)
     {
+        if (_iqInfo != null)
+        {
+            if (sender is FrameworkElement iqElement)
+            {
+                if (ReferenceEquals(sender, SpecImage) && iqElement.ActualHeight > 0)
+                {
+                    var yFrac = Math.Clamp(e.GetPosition(iqElement).Y / iqElement.ActualHeight, 0.0, 1.0);
+                    IqSeekTo(yFrac * _iqInfo.DurationS);
+                }
+                IqPointerAt(iqElement, e.GetPosition(iqElement).X);
+            }
+            return;
+        }
         if (_analysisSamples == null || sender is not FrameworkElement element || element.ActualWidth <= 0)
             return;
         var fraction = Math.Clamp(e.GetPosition(element).X / element.ActualWidth, 0, 1);
@@ -605,6 +667,11 @@ public partial class MainWindow
 
     private void UpdateAnalysisCursors()
     {
+        if (_iqInfo != null)
+        {
+            UpdateIqOverlays();
+            return;
+        }
         if (!IsLoaded && _analysisSamples == null) return;
         if (_analysisSamples == null || _analysisDuration <= 0)
         {
@@ -658,5 +725,6 @@ public partial class MainWindow
     {
         _analysisGeneration++;
         StopAnalysisPlayback(resetCursor: true);
+        IqCleanup();
     }
 }

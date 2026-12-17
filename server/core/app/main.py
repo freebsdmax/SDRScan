@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, Response
 from starlette.websockets import WebSocketDisconnected
 
 from . import __version__, config
+from . import iq as iq_engine
 from .hub import Client, Hub
 from .models import ScanProfile, default_profile, public_recording
 from .scan import ScanEngine
@@ -308,6 +309,132 @@ async def recording_audio(rec_id: str, request: Request) -> Response:
     if rec is None:
         raise HTTPException(status_code=404, detail="recording not found")
     return _serve_audio(Path(rec.path), request)
+
+
+# --------------------------------------------------------------------------
+# Offline IQ file analysis (upload once, then fetch frames/audio/scan)
+# --------------------------------------------------------------------------
+@app.post("/api/iq/open")
+async def iq_open(
+    request: Request,
+    name: str = "capture.iq",
+    format: str = "auto",
+    sample_rate: int = 2_400_000,
+    center_freq: float = 0.0,
+) -> dict:
+    token, path = iq_engine.new_upload_path(config.DATA_DIR, name)
+    total = 0
+    try:
+        with path.open("wb") as fh:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > iq_engine.MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="IQ file is too large")
+                await asyncio.to_thread(fh.write, chunk)
+        if total <= 0:
+            raise HTTPException(status_code=400, detail="empty IQ file")
+        sess = await asyncio.to_thread(
+            iq_engine.register_upload,
+            token,
+            path,
+            name,
+            format,
+            int(sample_rate),
+            float(center_freq or 0.0),
+        )
+        log.info(
+            "IQ opened: %s (%s, %.3f MS/s, %.2f s, center=%.6f MHz)",
+            sess.name,
+            sess.format,
+            sess.sample_rate / 1e6,
+            sess.duration_s,
+            sess.center_freq / 1e6,
+        )
+        return sess.to_json()
+    except HTTPException:
+        path.unlink(missing_ok=True)
+        raise
+    except Exception as exc:  # noqa: BLE001
+        path.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _iq_session_or_404(iq_id: str) -> iq_engine.IqFile:
+    sess = iq_engine.get_session(iq_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail="IQ session not found")
+    return sess
+
+
+@app.get("/api/iq/{iq_id}")
+async def iq_info(iq_id: str) -> dict:
+    return _iq_session_or_404(iq_id).to_json()
+
+
+@app.delete("/api/iq/{iq_id}")
+async def iq_close(iq_id: str) -> dict:
+    ok = iq_engine.close_session(iq_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="IQ session not found")
+    return {"closed": iq_id}
+
+
+@app.get("/api/iq/{iq_id}/spectrum")
+async def iq_spectrum(iq_id: str, time: float = 0.0, fft: int = 1024) -> dict:
+    sess = _iq_session_or_404(iq_id)
+    try:
+        return await asyncio.to_thread(iq_engine.spectrum_frame, sess, time, fft)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/iq/{iq_id}/waterfall")
+async def iq_waterfall(iq_id: str, rows: int = 256, fft: int = 1024) -> dict:
+    sess = _iq_session_or_404(iq_id)
+    try:
+        return await asyncio.to_thread(iq_engine.waterfall_frame, sess, rows, fft)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/iq/{iq_id}/audio")
+async def iq_audio(
+    iq_id: str,
+    start: float = 0.0,
+    duration: float = 1.0,
+    offset: float = 0.0,
+    mode: str = "nfm",
+    bw: float | None = None,
+) -> Response:
+    sess = _iq_session_or_404(iq_id)
+    try:
+        pcm = await asyncio.to_thread(
+            iq_engine.demod_chunk, sess, start, duration, offset, mode, bw
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(
+        content=pcm,
+        media_type="application/octet-stream",
+        headers={
+            "X-Audio-Sample-Rate": str(iq_engine.OUTPUT_SR),
+            "X-Audio-Samples": str(len(pcm) // 2),
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.get("/api/iq/{iq_id}/scan")
+async def iq_scan(iq_id: str, fft: int = 4096, threshold_db: float = 10.0) -> dict:
+    sess = _iq_session_or_404(iq_id)
+    try:
+        return await asyncio.to_thread(
+            iq_engine.scan_file, sess, int(fft), float(threshold_db)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # --------------------------------------------------------------------------

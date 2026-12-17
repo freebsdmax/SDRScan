@@ -31,6 +31,20 @@
             <sys:String>1024</sys:String>
             <sys:String>2048</sys:String>
         </x:Array>
+        <x:Array x:Key="IqFormats" Type="{x:Type sys:String}">
+            <sys:String>auto</sys:String>
+            <sys:String>cu8</sys:String>
+            <sys:String>cs16</sys:String>
+            <sys:String>cf32</sys:String>
+            <sys:String>wav</sys:String>
+        </x:Array>
+        <x:Array x:Key="IqModes" Type="{x:Type sys:String}">
+            <sys:String>am</sys:String>
+            <sys:String>nfm</sys:String>
+            <sys:String>wfm</sys:String>
+            <sys:String>usb</sys:String>
+            <sys:String>lsb</sys:String>
+        </x:Array>
 
         <!-- ============================ theme ============================ -->
         <Style TargetType="TextBox">
@@ -966,27 +980,76 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
-                    <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Margin="2,2,2,6" VerticalAlignment="Center">
-                        <Button Content="📂  Відкрити WAV…" Click="AnalysisOpen_Click"/>
-                        <TextBlock Text="або локальний запис" Style="{StaticResource Label}" Margin="14,0,6,0"/>
-                        <ComboBox x:Name="AnalysisCombo" Width="420" SelectionChanged="AnalysisCombo_Changed"/>
+                    <StackPanel Grid.Row="0" Grid.Column="0" Margin="2,2,2,6" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <Button Content="📂  Відкрити WAV…" Click="AnalysisOpen_Click"/>
+                            <TextBlock Text="або локальний запис" Style="{StaticResource Label}" Margin="14,0,6,0"/>
+                            <ComboBox x:Name="AnalysisCombo" Width="420" SelectionChanged="AnalysisCombo_Changed"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0" VerticalAlignment="Center">
+                            <Button x:Name="IqOpenBtn" Content="📡  Відкрити IQ…" Click="IqOpen_Click"/>
+                            <TextBlock Text="Формат" Style="{StaticResource Label}" Margin="10,0,4,0"/>
+                            <ComboBox x:Name="IqFormatBox" Width="66" SelectedIndex="0"
+                                      ItemsSource="{StaticResource IqFormats}"/>
+                            <TextBlock Text="Fs, МГц" Style="{StaticResource Label}" Margin="10,0,4,0"/>
+                            <TextBox x:Name="IqRateBox" Width="54" Text="2.4" Padding="5,3"/>
+                            <TextBlock Text="Центр, МГц" Style="{StaticResource Label}" Margin="10,0,4,0"/>
+                            <TextBox x:Name="IqCenterBox" Width="76" Text="0" Padding="5,3"/>
+                            <Button x:Name="IqScanBtn" Content="🔍  Сканувати файл" Click="IqScan_Click"
+                                    IsEnabled="False" Margin="10,0,0,0"/>
+                            <ComboBox x:Name="IqScanCombo" Width="235" Margin="8,0,0,0" Visibility="Collapsed"
+                                      SelectionChanged="IqScanCombo_Changed"/>
+                        </StackPanel>
                     </StackPanel>
 
-                    <TextBlock x:Name="AnalysisInfo" Grid.Row="1" Margin="2,0,2,6"
-                               Foreground="{StaticResource Muted}" FontSize="11"
-                               Text="Виберіть WAV-файл запису, щоб побачити осцилограму й спектрограму"/>
+                    <StackPanel Grid.Row="1" Grid.Column="0" Margin="2,0,2,6">
+                        <TextBlock x:Name="AnalysisInfo"
+                                   Foreground="{StaticResource Muted}" FontSize="11"
+                                   Text="Виберіть WAV-файл запису або IQ-файл для аналізу"/>
+                        <StackPanel x:Name="IqDemodBar" Orientation="Horizontal" Margin="0,4,0,0"
+                                    Visibility="Collapsed" VerticalAlignment="Center">
+                            <TextBlock Text="Демодуляція" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+                            <ComboBox x:Name="IqModeBox" Width="76" Margin="6,0,0,0" SelectedIndex="1"
+                                      ItemsSource="{StaticResource IqModes}"
+                                      SelectionChanged="IqMode_Changed"/>
+                            <TextBlock Text="Смуга, кГц" Style="{StaticResource Label}" Margin="12,0,4,0"/>
+                            <TextBox x:Name="IqBwBox" Width="58" Text="12.5" Padding="5,3"
+                                     LostFocus="IqParam_LostFocus" KeyDown="IqParam_KeyDown"/>
+                            <TextBlock Text="VFO" Style="{StaticResource Label}" Margin="12,0,4,0"/>
+                            <TextBox x:Name="IqVfoBox" Width="90" Text="0.0" Padding="5,3"
+                                     LostFocus="IqParam_LostFocus" KeyDown="IqParam_KeyDown"/>
+                            <TextBlock x:Name="IqVfoUnit" Text="кГц від центру" Style="{StaticResource Label}"
+                                       Margin="4,0,0,0"/>
+                        </StackPanel>
+                    </StackPanel>
 
                     <Border Grid.Row="2" Background="#0E151D" CornerRadius="10" ClipToBounds="True">
                         <Grid x:Name="AnalysisWaveHost" SizeChanged="AnalysisHost_SizeChanged">
                             <Image x:Name="WaveImage" Stretch="Fill" Cursor="Hand"
                                    MouseLeftButtonDown="Analysis_MouseDown"
+                                   MouseMove="AnalysisImage_MouseMove"
+                                   MouseLeftButtonUp="AnalysisImage_MouseUp"
                                    RenderOptions.BitmapScalingMode="NearestNeighbor"/>
                             <Canvas x:Name="WaveOverlay" IsHitTestVisible="False">
                                 <Line x:Name="WaveCursor" Stroke="#39D98A" StrokeThickness="1.5"
                                       Visibility="Collapsed"/>
+                                <Line x:Name="IqWaveVfo" Stroke="#FFD166" StrokeThickness="1.5"
+                                      StrokeDashArray="5 3" Visibility="Collapsed"/>
+                                <Line x:Name="IqWaveBwL" Stroke="#FFB020" StrokeThickness="1"
+                                      StrokeDashArray="3 3" Visibility="Collapsed"/>
+                                <Line x:Name="IqWaveBwR" Stroke="#FFB020" StrokeThickness="1"
+                                      StrokeDashArray="3 3" Visibility="Collapsed"/>
                             </Canvas>
-                            <TextBlock Text="осцилограма" Foreground="#5B6B7C" FontSize="10" Margin="8,4,0,0"
+                            <TextBlock x:Name="WaveModeText" Text="осцилограма" Foreground="#5B6B7C" FontSize="10" Margin="8,4,0,0"
                                        HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False"/>
+                            <TextBlock x:Name="IqWaveRange" Text="" Foreground="#B8C7D6" FontSize="10"
+                                       Background="#CC0E151D" Padding="4,1"
+                                       Margin="0,4,8,0" HorizontalAlignment="Right" VerticalAlignment="Top"
+                                       Visibility="Collapsed" IsHitTestVisible="False"/>
+                            <TextBlock x:Name="IqWaveVfoText" Text="" Foreground="#FFD166" FontSize="10"
+                                       Background="#CC0E151D" Padding="4,1"
+                                       Margin="8,0,0,4" HorizontalAlignment="Left" VerticalAlignment="Bottom"
+                                       Visibility="Collapsed" IsHitTestVisible="False"/>
                         </Grid>
                     </Border>
 
@@ -994,14 +1057,25 @@
                         <Grid x:Name="AnalysisSpectrogramHost" SizeChanged="AnalysisHost_SizeChanged">
                             <Image x:Name="SpecImage" Stretch="Fill" Cursor="Hand"
                                    MouseLeftButtonDown="Analysis_MouseDown"
+                                   MouseMove="AnalysisImage_MouseMove"
+                                   MouseLeftButtonUp="AnalysisImage_MouseUp"
                                    RenderOptions.BitmapScalingMode="NearestNeighbor"/>
                             <Canvas x:Name="SpecOverlay" IsHitTestVisible="False">
                                 <Line x:Name="SpecCursor" Stroke="#39D98A" StrokeThickness="1.5"
                                       Visibility="Collapsed"/>
+                                <Line x:Name="IqWfVfo" Stroke="#FFD166" StrokeThickness="1.5"
+                                      StrokeDashArray="5 3" Visibility="Collapsed"/>
+                                <Line x:Name="IqWfBwL" Stroke="#FFB020" StrokeThickness="1"
+                                      StrokeDashArray="3 3" Visibility="Collapsed"/>
+                                <Line x:Name="IqWfBwR" Stroke="#FFB020" StrokeThickness="1"
+                                      StrokeDashArray="3 3" Visibility="Collapsed"/>
+                                <Line x:Name="IqWfTime" Stroke="#39D98A" StrokeThickness="1.5"
+                                      Visibility="Collapsed"/>
                             </Canvas>
-                            <TextBlock Text="спектрограма" Foreground="#5B6B7C" FontSize="10" Margin="8,4,0,0"
+                            <TextBlock x:Name="SpecModeText" Text="спектрограма" Foreground="#5B6B7C" FontSize="10" Margin="8,4,0,0"
                                        HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False"/>
                             <TextBlock x:Name="AnalysisPeak" Text="" Foreground="#B8C7D6" FontSize="10"
+                                       Background="#CC0E151D" Padding="4,1"
                                        Margin="0,4,8,0" HorizontalAlignment="Right" VerticalAlignment="Top"
                                        IsHitTestVisible="False"/>
                         </Grid>
@@ -1015,6 +1089,11 @@
                         <TextBlock Text="FFT" Style="{StaticResource Label}" Margin="14,0,6,0"/>
                         <ComboBox x:Name="AnalysisFftBox" Width="86" SelectedIndex="1"
                                   SelectionChanged="AnalysisFft_Changed" ItemsSource="{StaticResource FftSizes}"/>
+                        <Slider x:Name="IqSeekSlider" Width="260" Margin="14,0,0,0" Minimum="0" Maximum="1"
+                                Value="0" Visibility="Collapsed" IsSnapToTickEnabled="False"
+                                ValueChanged="IqSeek_Changed"
+                                PreviewMouseLeftButtonUp="IqSeek_MouseUp"
+                                ToolTip="Позиція відтворення IQ-запису"/>
                     </StackPanel>
 
                     <Border Grid.Row="0" Grid.RowSpan="5" Grid.Column="1" Width="112" Margin="10,0,0,0"
