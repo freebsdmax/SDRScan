@@ -43,6 +43,7 @@ public partial class MainWindow : Window
     public MainWindow(bool autoStart)
     {
         InitializeComponent();
+        UpdateMaximizeButton();
         _autoStart = autoStart;
         InitTray();
 
@@ -146,6 +147,8 @@ public partial class MainWindow : Window
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
+        var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        System.Windows.Interop.HwndSource.FromHwnd(handle)?.AddHook(WindowChromeWndProc);
         FitToScreen();
     }
 

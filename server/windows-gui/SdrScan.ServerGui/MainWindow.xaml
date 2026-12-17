@@ -3,11 +3,162 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="SDR Scan Server" Height="700" Width="1100" MinWidth="900" MinHeight="560"
         Icon="pack://application:,,,/app.ico"
+        WindowStyle="None" ResizeMode="CanResize"
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource Bg}" Foreground="{StaticResource Text}"
-        FontFamily="Segoe UI" FontSize="13">
+        FontFamily="Segoe UI" FontSize="13"
+        StateChanged="Window_StateChanged">
+
+    <!-- Custom title bar: keeps native resize, snap, drag and double-click maximize
+         while allowing the main tabs to live next to the window buttons. -->
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="44" ResizeBorderThickness="6" GlassFrameThickness="0"
+                      CornerRadius="0" NonClientFrameEdges="None" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+
+    <Window.Resources>
+        <!-- Main tab headers rendered inside the custom window title bar. -->
+        <Style x:Key="TitleTab" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+            <Setter Property="Height" Value="43"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Grid Background="Transparent">
+                            <Border x:Name="Bg" Background="Transparent" CornerRadius="8"
+                                    Margin="2,7,2,6" Padding="15,0">
+                                <ContentPresenter ContentSource="Content" RecognizesAccessKey="True"
+                                                  TextElement.Foreground="{TemplateBinding Foreground}"
+                                                  TextElement.FontWeight="{TemplateBinding FontWeight}"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <Border x:Name="Underline" Height="2" Background="Transparent"
+                                    VerticalAlignment="Bottom" Margin="16,0,16,0" CornerRadius="2,2,0,0"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bg" Property="Background" Value="#1A2735"/>
+                                <Setter Property="Foreground" Value="{StaticResource Text}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bg" Property="Background" Value="#1E2C3B"/>
+                                <Setter TargetName="Underline" Property="Background" Value="{StaticResource Accent}"/>
+                                <Setter Property="Foreground" Value="{StaticResource Text}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Window caption buttons (minimize / maximize / close). -->
+        <Style x:Key="CaptionButton" TargetType="Button">
+            <Setter Property="Width" Value="46"/>
+            <Setter Property="Height" Value="43"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+            <Setter Property="FontSize" Value="10"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}">
+                            <ContentPresenter RecognizesAccessKey="False"
+                                              TextElement.Foreground="{TemplateBinding Foreground}"
+                                              TextElement.FontFamily="{TemplateBinding FontFamily}"
+                                              TextElement.FontSize="{TemplateBinding FontSize}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#223041"/>
+                                <Setter Property="Foreground" Value="{StaticResource Text}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2B3B4E"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="CloseCaptionButton" TargetType="Button" BasedOn="{StaticResource CaptionButton}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="Transparent">
+                            <ContentPresenter RecognizesAccessKey="False"
+                                              TextElement.Foreground="{TemplateBinding Foreground}"
+                                              TextElement.FontFamily="{TemplateBinding FontFamily}"
+                                              TextElement.FontSize="{TemplateBinding FontSize}"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#E81123"/>
+                                <Setter Property="Foreground" Value="White"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#B10F1E"/>
+                                <Setter Property="Foreground" Value="White"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
 
     <DockPanel>
+        <!-- ============================ title bar + main tabs ============================ -->
+        <Border DockPanel.Dock="Top" Height="44" Background="{StaticResource Card}"
+                BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <Image Grid.Column="0" Source="pack://application:,,,/app.ico" Width="18" Height="18"
+                       Margin="12,0,6,0" VerticalAlignment="Center"/>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
+                            WindowChrome.IsHitTestVisibleInChrome="True">
+                    <RadioButton x:Name="TabServer" Content="Сервер" Style="{StaticResource TitleTab}"
+                                 GroupName="MainTabsNav" IsChecked="True" Checked="TitleTab_Checked"
+                                 ToolTip="Стан сервера, клієнти та журнал"/>
+                    <RadioButton x:Name="TabScan" Content="Сканування" Style="{StaticResource TitleTab}"
+                                 GroupName="MainTabsNav" Checked="TitleTab_Checked"
+                                 ToolTip="Профілі сканування ProScan"/>
+                    <RadioButton x:Name="TabSettings" Content="Налаштування" Style="{StaticResource TitleTab}"
+                                 GroupName="MainTabsNav" Checked="TitleTab_Checked"
+                                 ToolTip="Налаштування сервера та автозапуску"/>
+                </StackPanel>
+
+                <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center"
+                            WindowChrome.IsHitTestVisibleInChrome="True">
+                    <Button x:Name="MinBtn" Content="&#xE921;" Style="{StaticResource CaptionButton}"
+                            Click="WindowMinimize_Click" ToolTip="Згорнути"/>
+                    <Button x:Name="MaxBtn" Content="&#xE922;" Style="{StaticResource CaptionButton}"
+                            Click="WindowMaximize_Click" ToolTip="Розгорнути"/>
+                    <Button x:Name="CloseBtn" Content="&#xE8BB;" Style="{StaticResource CloseCaptionButton}"
+                            Click="WindowClose_Click" ToolTip="Закрити"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
         <Border DockPanel.Dock="Top" Background="{StaticResource Card}" Padding="14,10"
                 BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
             <DockPanel>
@@ -33,10 +184,32 @@
             <TextBlock x:Name="StatusText" Text="Готово" Foreground="{StaticResource Muted}"/>
         </Border>
 
-        <TabControl Margin="8" Background="{StaticResource Bg}" BorderBrush="{StaticResource Line}">
+        <TabControl x:Name="MainTabs" Margin="8" Background="{StaticResource Bg}"
+                    BorderBrush="{StaticResource Line}" SelectionChanged="MainTabs_SelectionChanged">
+            <TabControl.Template>
+                <ControlTemplate TargetType="TabControl">
+                    <Border Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="0"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <!-- Keep the real TabItems in the visual tree (tab switching,
+                                 keyboard and UI Automation) but hide their header strip;
+                                 visible headers live in the custom title bar. -->
+                            <TabPanel x:Name="HeaderPanel" Grid.Row="0" Height="0" IsItemsHost="True"
+                                      ClipToBounds="True" Visibility="Hidden"/>
+                            <ContentPresenter x:Name="PART_SelectedContentHost" Grid.Row="1"
+                                              ContentSource="SelectedContent"/>
+                        </Grid>
+                    </Border>
+                </ControlTemplate>
+            </TabControl.Template>
 
             <!-- ============================ СЕРВЕР ============================ -->
-            <TabItem Header="  Сервер  ">
+            <TabItem Header="  Сервер  " IsSelected="True">
                 <Grid Margin="12">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="370"/>
