@@ -550,6 +550,7 @@ class ScanEngine:
             fft=int(self.spectrum_bins or 1024),
             avg=int(self.spectrum_avg or 8),
             flatten=bool(self.spectrum_flatten),
+            directory=config.IQ_RECORDINGS_DIR,
         )
         self._iq_recorder = rec
         # Safety ceiling when a client disconnects without pressing Stop.

@@ -14,6 +14,7 @@ public sealed class ServerConfig
     public int RtlSampleRate { get; set; } = 240000;
     public string RtlGain { get; set; } = "auto";
     public string DataDir { get; set; } = "";
+    public string IqRecordingsDir { get; set; } = "";
     public int RetentionHours { get; set; } = 72;
     public int MaxRecordSeconds { get; set; } = 300;
     // Receiver/waterfall settings owned by the server core; the GUI only

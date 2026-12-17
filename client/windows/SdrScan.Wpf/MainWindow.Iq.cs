@@ -234,6 +234,7 @@ public partial class MainWindow
     {
         if (IqRecordBtn != null) IqRecordBtn.IsEnabled = online;
         if (ManageIqBtn != null) ManageIqBtn.IsEnabled = online;
+        if (IqDirBtn != null) IqDirBtn.IsEnabled = online;
         if (!online)
         {
             _iqRecordingActive = false;
@@ -362,6 +363,48 @@ public partial class MainWindow
         SetStatus(failed > 0
             ? $"Видалено IQ-записів: {removed}; не вдалося: {failed}"
             : $"Видалено IQ-записів: {removed}");
+    }
+
+    private async void IqDir_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl))
+        {
+            SetStatus("Спочатку підключіться до сервера");
+            return;
+        }
+        var baseUrl = _client.BaseUrl.TrimEnd('/');
+        var current = "";
+        try
+        {
+            using var doc = JsonDocument.Parse(
+                await IqHttp.GetStringAsync($"{baseUrl}/api/iq/recordings_dir"));
+            if (doc.RootElement.TryGetProperty("path", out var pathElement))
+                current = pathElement.GetString() ?? "";
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Тека IQ: " + ex.Message);
+            return;
+        }
+        var dialog = new OpenFolderDialog { Title = "Тека для IQ-записів спектру" };
+        if (Directory.Exists(current)) dialog.InitialDirectory = current;
+        if (dialog.ShowDialog(this) != true) return;
+        var path = dialog.FolderName;
+        try
+        {
+            using var resp = await IqHttp.PostAsync(
+                $"{baseUrl}/api/iq/recordings_dir?path={Uri.EscapeDataString(path)}",
+                new ByteArrayContent(Array.Empty<byte>()));
+            var body = await resp.Content.ReadAsStringAsync();
+            if (!resp.IsSuccessStatusCode)
+                throw new InvalidOperationException(ParseHttpError(body, (int)resp.StatusCode));
+            await RefreshIqRecordingsAsync();
+            SetStatus("Теку IQ-записів змінено: " + path);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Тека IQ: " + ex.Message);
+        }
     }
 
     private async Task SyncIqRecordStatusAsync()

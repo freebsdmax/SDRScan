@@ -191,6 +191,7 @@ public partial class MainWindow : Window
         RetentionBox.Text = config.RetentionHours.ToString();
         MaxRecordBox.Text = config.MaxRecordSeconds.ToString();
         DataDirBox.Text = config.DataDir;
+        IqRecordingsDirBox.Text = config.IqRecordingsDir;
 
         var hasGuiSettings = false;
         try
@@ -300,6 +301,7 @@ public partial class MainWindow : Window
         config.RetentionHours = retention;
         config.MaxRecordSeconds = maxRecord;
         config.DataDir = DataDirBox.Text.Trim();
+        config.IqRecordingsDir = IqRecordingsDirBox.Text.Trim();
         config.RtlSampleRate = _loadedConfig.RtlSampleRate;
         config.SpectrumFft = _loadedConfig.SpectrumFft;
         config.SampleRate = _loadedConfig.SampleRate;
@@ -1094,5 +1096,17 @@ public partial class MainWindow : Window
         };
         if (dialog.ShowDialog(this) == true)
             DataDirBox.Text = dialog.FolderName;
+    }
+
+    private void BrowseIqRecordingsDir_Click(object sender, RoutedEventArgs e)
+    {
+        var current = IqRecordingsDirBox.Text.Trim();
+        var dialog = new OpenFolderDialog
+        {
+            Title = "Тека IQ-записів спектру",
+            InitialDirectory = Directory.Exists(current) ? current : AppPaths.Dir,
+        };
+        if (dialog.ShowDialog(this) == true)
+            IqRecordingsDirBox.Text = dialog.FolderName;
     }
 }

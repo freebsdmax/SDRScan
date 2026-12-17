@@ -1187,12 +1187,16 @@
                                     Height="28" Padding="10,3"/>
                             <TextBlock Text="або IQ-запис" Style="{StaticResource Label}" Margin="10,0,6,0"
                                        VerticalAlignment="Center"/>
-                            <ComboBox x:Name="IqCombo" Width="360" Height="28" SelectionChanged="IqCombo_Changed"
+                            <ComboBox x:Name="IqCombo" Width="330" Height="28" SelectionChanged="IqCombo_Changed"
                                       DropDownOpened="IqCombo_DropDownOpened"/>
                             <Button x:Name="ManageIqBtn" Content="🗂  Керувати…" Click="ManageIq_Click"
                                     Height="28" Padding="8,3" FontSize="11" Margin="6,0,0,0"
                                     IsEnabled="False"
                                     ToolTip="Керування IQ-записами: видалити вибрані або всі"/>
+                            <Button x:Name="IqDirBtn" Content="📁  Папка IQ…" Click="IqDir_Click"
+                                    Height="28" Padding="8,3" FontSize="11" Margin="6,0,0,0"
+                                    IsEnabled="False"
+                                    ToolTip="Тека, куди сервер зберігає IQ-записи спектру"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,4,0,0" VerticalAlignment="Center">
                             <TextBlock Text="Формат" Style="{StaticResource Label}" Margin="0,0,4,0" VerticalAlignment="Center"/>

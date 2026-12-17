@@ -249,8 +249,11 @@ def close_session(iq_id: str) -> bool:
 # ---------------------------------------------------------------------------
 # Live IQ recordings (raw cu8 from the receiver stream)
 # ---------------------------------------------------------------------------
-def recordings_dir(base_dir: Path) -> Path:
-    path = Path(base_dir) / "iq_recordings"
+def recordings_dir(base_dir: Path, directory: str | Path | None = None) -> Path:
+    if directory is not None and str(directory).strip():
+        path = Path(directory).expanduser().resolve()
+    else:
+        path = Path(base_dir) / "iq_recordings"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -261,11 +264,11 @@ class IqRecorder:
     def __init__(self, base_dir: Path, sample_rate: float, center_freq: float,
                  mode: str = "nfm", *, offset_hz: float = 0.0,
                  bandwidth_hz: float = 0.0, fft: int = 1024, avg: int = 8,
-                 flatten: bool = True) -> None:
+                 flatten: bool = True, directory: str | Path | None = None) -> None:
         if sample_rate <= 0:
             raise ValueError("некоректна частота дискретизації для запису IQ")
         self.base_dir = Path(base_dir)
-        self.dir = recordings_dir(self.base_dir)
+        self.dir = recordings_dir(self.base_dir, directory)
         self.sample_rate = float(sample_rate)
         self.center_freq = float(center_freq or 0.0)
         self.mode = str(mode or "")
@@ -362,8 +365,8 @@ def _safe_rec_id(rec_id: str) -> str:
     return rec_id
 
 
-def list_recordings(base_dir: Path) -> list[dict]:
-    folder = recordings_dir(base_dir)
+def list_recordings(base_dir: Path, directory: str | Path | None = None) -> list[dict]:
+    folder = recordings_dir(base_dir, directory)
     items: list[dict] = []
     for meta_path in folder.glob("*.json"):
         try:
@@ -388,8 +391,9 @@ def list_recordings(base_dir: Path) -> list[dict]:
     return items
 
 
-def open_recording(base_dir: Path, rec_id: str) -> IqFile:
-    folder = recordings_dir(base_dir)
+def open_recording(base_dir: Path, rec_id: str,
+                   directory: str | Path | None = None) -> IqFile:
+    folder = recordings_dir(base_dir, directory)
     rid = _safe_rec_id(rec_id)
     meta_path = folder / f"{rid}.json"
     if not meta_path.is_file():
@@ -439,8 +443,9 @@ def open_recording(base_dir: Path, rec_id: str) -> IqFile:
     return sess
 
 
-def delete_recording(base_dir: Path, rec_id: str) -> bool:
-    folder = recordings_dir(base_dir)
+def delete_recording(base_dir: Path, rec_id: str,
+                     directory: str | Path | None = None) -> bool:
+    folder = recordings_dir(base_dir, directory)
     rid = _safe_rec_id(rec_id)
     meta_path = folder / f"{rid}.json"
     if not meta_path.is_file():

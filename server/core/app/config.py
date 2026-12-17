@@ -43,6 +43,7 @@ DEFAULTS: dict = {
     "noise_gate": True,
     "noise_flatness": 0.50,
     "data_dir": "",
+    "iq_recordings_dir": "",
     "retention_hours": 72,
     "max_record_seconds": 300,
     "dsd_trunking": True,
@@ -215,6 +216,34 @@ DB_PATH = DATA_DIR / "sdrscan.sqlite3"
 PROFILE_PATH = DATA_DIR / "profile.json"
 STATE_PATH = Path(os.environ.get("SDRSCAN_STATE", BASE_DIR / "state.json")).expanduser()
 LAST_TUNE_PATH = DATA_DIR / "last_tune.json"
+
+
+def _resolve_iq_recordings_dir(raw) -> Path:
+    text = str(raw or "").strip()
+    if not text:
+        return (DATA_DIR / "iq_recordings").resolve()
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        path = DATA_DIR / path
+    return path.resolve()
+
+
+IQ_RECORDINGS_DIR = _resolve_iq_recordings_dir(
+    _get("SDRSCAN_IQ_RECORDINGS_DIR", "iq_recordings_dir")
+)
+
+
+def save_iq_recordings_dir(value: str) -> Path:
+    """Persist and apply the folder for IQ recordings at runtime."""
+    global IQ_RECORDINGS_DIR
+    text = str(value or "").strip()
+    if len(text) > 500:
+        raise ValueError("задовгий шлях до теки IQ-записів")
+    path = _resolve_iq_recordings_dir(text)
+    path.mkdir(parents=True, exist_ok=True)
+    save_receiver_settings({"iq_recordings_dir": text})
+    IQ_RECORDINGS_DIR = path
+    return path
 
 
 def save_last_tune(lo: int, offset: float, mode: str) -> None:

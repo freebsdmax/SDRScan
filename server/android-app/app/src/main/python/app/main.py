@@ -392,13 +392,37 @@ async def iq_record_status() -> dict:
 
 @app.get("/api/iq/recordings")
 async def iq_recordings() -> list[dict]:
-    return await asyncio.to_thread(iq_engine.list_recordings, config.DATA_DIR)
+    return await asyncio.to_thread(
+        iq_engine.list_recordings, config.DATA_DIR, config.IQ_RECORDINGS_DIR
+    )
+
+
+@app.get("/api/iq/recordings_dir")
+async def iq_recordings_dir() -> dict:
+    return {
+        "path": str(config.IQ_RECORDINGS_DIR),
+        "custom": bool(str(config._config.get("iq_recordings_dir") or "").strip()),
+    }
+
+
+@app.post("/api/iq/recordings_dir")
+async def iq_recordings_dir_set(path: str = "") -> dict:
+    assert state.engine is not None
+    if state.engine.iq_recording_status().get("active"):
+        raise HTTPException(status_code=409, detail="Спочатку зупиніть запис IQ")
+    try:
+        resolved = await asyncio.to_thread(config.save_iq_recordings_dir, path)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"path": str(resolved), "custom": bool(str(path or "").strip())}
 
 
 @app.post("/api/iq/recordings/{rec_id}/open")
 async def iq_recording_open(rec_id: str) -> dict:
     try:
-        sess = await asyncio.to_thread(iq_engine.open_recording, config.DATA_DIR, rec_id)
+        sess = await asyncio.to_thread(
+            iq_engine.open_recording, config.DATA_DIR, rec_id, config.IQ_RECORDINGS_DIR
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -409,7 +433,9 @@ async def iq_recording_open(rec_id: str) -> dict:
 @app.delete("/api/iq/recordings/{rec_id}")
 async def iq_recording_delete(rec_id: str) -> dict:
     try:
-        ok = await asyncio.to_thread(iq_engine.delete_recording, config.DATA_DIR, rec_id)
+        ok = await asyncio.to_thread(
+            iq_engine.delete_recording, config.DATA_DIR, rec_id, config.IQ_RECORDINGS_DIR
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not ok:
