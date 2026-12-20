@@ -597,28 +597,32 @@ class MultiDevice(SdrDevice):
                 raise
             except Exception as exc:  # noqa: BLE001
                 error_text = str(exc)
-                first_failure = slot.error != error_text
+                was_connected = slot.connected
                 was_active = slot is self._active
                 slot.connected = False
                 slot.error = error_text
                 slot.device.info.connected = False
                 with contextlib.suppress(Exception):
                     await slot.device.close()
-                notify = getattr(slot.device, "notify_failure", None)
-                if callable(notify):
-                    with contextlib.suppress(Exception):
-                        notify()
+                if was_connected:
+                    notify = getattr(slot.device, "notify_failure", None)
+                    if callable(notify):
+                        with contextlib.suppress(Exception):
+                            notify()
                 if not self._closed:
-                    if first_failure:
+                    if was_connected:
                         log.warning("multi: %s unavailable (%s); retrying", slot.name, exc)
+                        # Only a real connected -> disconnected transition
+                        # changes the topology. Failed reconnect attempts of
+                        # an already waiting receiver must NOT retune the
+                        # active receiver (that caused audio to hiccup every
+                        # second while e.g. an RSP was unavailable).
+                        await self._on_topology_change()
+                        if was_active:
+                            self._drain_queue(slot.queue)
+                            self._enqueue(slot.queue, exc)
                     else:
                         log.debug("multi: %s still unavailable: %s", slot.name, exc)
-                    # Shrink the panorama immediately and switch audio to a
-                    # receiver that is still connected if one exists.
-                    await self._on_topology_change()
-                    if was_active:
-                        self._drain_queue(slot.queue)
-                        self._enqueue(slot.queue, exc)
                     await asyncio.sleep(1.0)
 
     @staticmethod

@@ -36,6 +36,12 @@
   `SDRSCAN_SDRPLAY_SERIAL`, `SDRSCAN_SDRPLAY_SAMPLE_RATE`, `SDRSCAN_SDRPLAY_PPM`,
   `SDRSCAN_SDRPLAY_API` (шлях до `sdrplay_api.dll`). Запуск без GUI:
   `server\windows\run-sdrplay.ps1`.
+- Помилка `SDRplay API open: ... (1)` означає, що служба `SDRplayAPIService` зупинена
+  або впала (наприклад, після раптового витягування RSP). Сервер сам намагається
+  запустити її і повторити відкриття; інсталятор налаштовує автоматичний перезапуск
+  служби Windows (`sc failure ... restart/5000`), а вручну її можна підняти командою
+  `net start SDRplayAPIService` (від адміністратора). Після відновлення служби RSP
+  автоматично повертається в панораму без перезапуску сервера.
 - Смуга каналу, профіль, сканер, IQ-записи, запис WAV і транкинг DSD-FME працюють так
   само, як з RTL-SDR; RF gain у клієнті діє і для SDRplay (`auto` = AGC, 0…50 дБ
   відповідає gain reduction 59…20 дБ). Частота дискретизації від клієнта — лише

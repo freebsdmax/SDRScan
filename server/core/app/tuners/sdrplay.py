@@ -14,6 +14,7 @@ import ctypes.util
 import logging
 import math
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -373,58 +374,148 @@ def _bind(lib) -> None:
     lib.sdrplay_api_Update.restype = C.c_int
 
 
+# Process-wide API handle.  sdrplay_api_Open/Close are reference counted on
+# the service side; calling Close while another receiver in this process is
+# streaming (or spamming Open/Close from hot-plug polling) can destabilise the
+# SDRplay service.  All receivers and enumeration share one open handle.
+_API_LOCK = threading.Lock()
+_API_LIB = None
+_API_PATH: str | None = None
+_API_REFS = 0
+_LAST_SERVICE_TRY = 0.0
+
+
+def _error_text(lib, code: int) -> str:
+    try:
+        text = lib.sdrplay_api_GetErrorString(code)
+        if text:
+            return f"{text.decode('utf-8', 'replace')} ({code})"
+    except Exception:  # noqa: BLE001
+        pass
+    return f"SDRplay API error ({code})"
+
+
+def _try_start_service() -> bool:
+    """Best-effort restart of a stopped/crashed SDRplay Windows service."""
+    global _LAST_SERVICE_TRY
+    if os.name != "nt":
+        return False
+    now = time.monotonic()
+    if now - _LAST_SERVICE_TRY < 15.0:
+        return False
+    _LAST_SERVICE_TRY = now
+    try:
+        kwargs: dict = {"capture_output": True, "text": True, "timeout": 6}
+        if hasattr(subprocess, "CREATE_NO_WINDOW"):
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+        res = subprocess.run(["sc.exe", "start", "SDRplayAPIService"], **kwargs)
+        if res.returncode == 0:
+            log.info("SDRplay: started service SDRplayAPIService")
+            time.sleep(0.8)
+            return True
+        out = str(res.stdout or "") + str(res.stderr or "")
+        if res.returncode == 1056 or "RUNNING" in out.upper():
+            return True
+        log.debug("SDRplay service start failed (%s): %s", res.returncode, out.strip()[:200])
+    except Exception as exc:  # noqa: BLE001
+        log.debug("SDRplay service start failed: %s", exc)
+    return False
+
+
+def _api_acquire(path: str | None = None):
+    """Return a shared API library handle, opening the service if needed."""
+    global _API_LIB, _API_PATH, _API_REFS
+    resolved = path or find_sdrplay_library()
+    if not resolved:
+        raise RuntimeError(
+            "SDRplay API not installed (sdrplay_api.dll / libsdrplay_api.so not found)"
+        )
+    with _API_LOCK:
+        if _API_LIB is not None:
+            _API_REFS += 1
+            return _API_LIB
+        lib = C.WinDLL(resolved) if os.name == "nt" else C.CDLL(resolved)
+        _bind(lib)
+        code = lib.sdrplay_api_Open()
+        if code != 0 and os.name == "nt" and _try_start_service():
+            code = lib.sdrplay_api_Open()
+        if code != 0:
+            msg = _error_text(lib, code)
+            hint = ""
+            if os.name == "nt":
+                hint = (
+                    " — перевірте службу SDRplayAPIService (зупинена/впала?) "
+                    "або перевстановіть SDRplay API 3.15"
+                )
+            raise RuntimeError(f"SDRplay API open: {msg}{hint}")
+        _API_LIB = lib
+        _API_PATH = resolved
+        _API_REFS = 1
+        return lib
+
+
+def _api_release(lib) -> None:
+    """Drop one reference; close the service only after the last receiver."""
+    global _API_LIB, _API_PATH, _API_REFS
+    if lib is None:
+        return
+    with _API_LOCK:
+        if _API_LIB is None or lib is not _API_LIB:
+            return
+        _API_REFS = max(0, _API_REFS - 1)
+        if _API_REFS == 0:
+            with contextlib.suppress(Exception):
+                lib.sdrplay_api_Close()
+            _API_LIB = None
+            _API_PATH = None
+
+
 def list_sdrplay_devices() -> list[dict]:
     """Enumerate connected SDRplay RSP receivers through the API.
 
     Returns an empty list when the API/service is not installed or no RSP is
     connected, so automatic discovery can simply skip SDRplay.
     """
-    path = find_sdrplay_library()
-    if not path:
-        return []
+    lib = None
     try:
-        lib = C.WinDLL(path) if os.name == "nt" else C.CDLL(path)
-        _bind(lib)
-        code = lib.sdrplay_api_Open()
+        lib = _api_acquire()
+        code = lib.sdrplay_api_LockDeviceApi()
         if code != 0:
             return []
         try:
-            code = lib.sdrplay_api_LockDeviceApi()
+            devices = (_DeviceT * 16)()
+            count = C.c_uint(0)
+            code = lib.sdrplay_api_GetDevices(devices, C.byref(count), 16)
             if code != 0:
                 return []
-            try:
-                devices = (_DeviceT * 16)()
-                count = C.c_uint(0)
-                code = lib.sdrplay_api_GetDevices(devices, C.byref(count), 16)
-                if code != 0:
-                    return []
-                out: list[dict] = []
-                seen: set[str] = set()
-                for i in range(int(count.value)):
-                    d = devices[i]
-                    if not d.valid:
-                        continue
-                    serial = bytes(d.SerNo).split(b"\0", 1)[0].decode("utf-8", "replace").strip()
-                    key = serial or f"#{i}"
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    out.append(
-                        {
-                            "serial": serial,
-                            "hw_ver": int(d.hwVer),
-                            "tuner": int(d.tuner),
-                            "index": i,
-                        }
-                    )
-                return out
-            finally:
-                lib.sdrplay_api_UnlockDeviceApi()
+            out: list[dict] = []
+            seen: set[str] = set()
+            for i in range(int(count.value)):
+                d = devices[i]
+                if not d.valid:
+                    continue
+                serial = bytes(d.SerNo).split(b"\0", 1)[0].decode("utf-8", "replace").strip()
+                key = serial or f"#{i}"
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append(
+                    {
+                        "serial": serial,
+                        "hw_ver": int(d.hwVer),
+                        "tuner": int(d.tuner),
+                        "index": i,
+                    }
+                )
+            return out
         finally:
-            lib.sdrplay_api_Close()
+            with contextlib.suppress(Exception):
+                lib.sdrplay_api_UnlockDeviceApi()
     except Exception as exc:  # noqa: BLE001 - discovery must never break startup
         log.debug("SDRplay enumeration failed: %s", exc)
         return []
+    finally:
+        _api_release(lib)
 
 
 class SdrplayDevice(RtltcpDevice):
@@ -462,6 +553,7 @@ class SdrplayDevice(RtltcpDevice):
         self._params: C.POINTER(_DeviceParamsT) | None = None
         self._handle: int | None = None
         self._initialised = False
+        self._api_acquired = False
         self._closing = False
         self._failed: str | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -603,18 +695,10 @@ class SdrplayDevice(RtltcpDevice):
             raise RuntimeError(
                 "SDRplay API not installed (sdrplay_api.dll / libsdrplay_api.so not found)"
             )
-        if os.name == "nt":
-            lib = C.WinDLL(path)
-        else:
-            lib = C.CDLL(path)
-        _bind(lib)
+        lib = _api_acquire(path)
         self._lib = lib
         self._lib_path = path
-
-        code = lib.sdrplay_api_Open()
-        if code != 0:
-            self._lib = None
-            raise RuntimeError(f"SDRplay API open: {self._status(code)}")
+        self._api_acquired = True
         try:
             ver = C.c_float(0.0)
             if lib.sdrplay_api_ApiVersion(C.byref(ver)) == 0:
@@ -652,7 +736,8 @@ class SdrplayDevice(RtltcpDevice):
                     self._selected = None
                     raise RuntimeError(f"SDRplay select: {self._status(code)}")
             finally:
-                lib.sdrplay_api_UnlockDeviceApi()
+                with contextlib.suppress(Exception):
+                    lib.sdrplay_api_UnlockDeviceApi()
 
             handle = self._selected.dev
             if not handle:
@@ -720,20 +805,22 @@ class SdrplayDevice(RtltcpDevice):
 
     def _cleanup_after_failed_open(self) -> None:
         lib, handle, selected = self._lib, self._handle, self._selected
+        acquired = self._api_acquired
         self._initialised = False
+        self._api_acquired = False
         self._closing = True
         self._handle = None
         self._selected = None
         self._params = None
-        if selected is not None and lib is not None:
-            with contextlib.suppress(Exception):
-                lib.sdrplay_api_ReleaseDevice(C.byref(selected))
         if lib is not None:
             with contextlib.suppress(Exception):
                 if handle:
                     lib.sdrplay_api_Uninit(C.c_void_p(handle))
-            with contextlib.suppress(Exception):
-                lib.sdrplay_api_Close()
+            if selected is not None:
+                with contextlib.suppress(Exception):
+                    lib.sdrplay_api_ReleaseDevice(C.byref(selected))
+        if acquired:
+            _api_release(lib)
         self._lib = None
         self._lib_path = None
         self._closing = False
@@ -743,8 +830,10 @@ class SdrplayDevice(RtltcpDevice):
             return
         self._closing = True
         lib, handle, selected = self._lib, self._handle, self._selected
+        acquired = self._api_acquired
         was_init = self._initialised
         self._initialised = False
+        self._api_acquired = False
         self._handle = None
         self._selected = None
         self._params = None
@@ -759,8 +848,8 @@ class SdrplayDevice(RtltcpDevice):
             if selected is not None:
                 with contextlib.suppress(Exception):
                     lib.sdrplay_api_ReleaseDevice(C.byref(selected))
-            with contextlib.suppress(Exception):
-                lib.sdrplay_api_Close()
+        if acquired:
+            _api_release(lib)
         self._lib = None
         self._lib_path = None
         self._closing = False

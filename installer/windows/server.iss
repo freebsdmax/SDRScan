@@ -46,5 +46,7 @@ Name: "sdrplay"; Description: "SDRplay API 3.15 + RSP driver (for SDRplay RSP re
 [Run]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""SDR Scan Server"" dir=in action=allow protocol=TCP localport=47391"; Flags: runhidden; Tasks: firewall
 Filename: "{tmp}\SDRplay_RSP_API-Windows-3.15.exe"; Parameters: "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"; StatusMsg: "Встановлення SDRplay API та драйвера RSP…"; Flags: runhidden waituntilterminated; Tasks: sdrplay
+Filename: "{sys}\cmd.exe"; Parameters: "/c sc.exe failure SDRplayAPIService reset= 86400 actions= restart/5000/restart/10000/restart/30000 >nul 2>&1 || exit /b 0"; StatusMsg: "Налаштування автоперезапуску служби SDRplay…"; Flags: runhidden waituntilterminated; Tasks: sdrplay
+Filename: "{sys}\cmd.exe"; Parameters: "/c sc.exe start SDRplayAPIService >nul 2>&1 || exit /b 0"; StatusMsg: "Запуск служби SDRplayAPIService…"; Flags: runhidden waituntilterminated; Tasks: sdrplay
 Filename: "{app}\zadig.exe"; Description: "Встановити драйвер RTL-SDR (Zadig: виберіть донгл → WinUSB → Replace Driver)"; Flags: postinstall nowait skipifsilent
 Filename: "{app}\SdrScanServerGui.exe"; Description: "Start SDR Scan Server"; Flags: nowait postinstall skipifsilent
