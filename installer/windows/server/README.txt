@@ -4,10 +4,32 @@ SDR Scan Server
 Запуск: Пуск → SDR Scan Server (або sdrscan-server.exe).
 
 Налаштування: %LOCALAPPDATA%\SdrScan\config.json
-  backend        : auto | mock | rtltcp
+  backend        : auto | mock | rtltcp | sdrplay
   rtl_tcp_host   : 127.0.0.1
   rtl_tcp_port   : 1234
   port           : 47391
+
+Справжній SDRplay RSP (native API):
+  Інсталятор сервера містить офіційний SDRplay API 3.15 + драйвери RSP.
+  Задача «SDRplay API 3.15 + RSP driver» позначена типово і встановлює
+  службу SDRplayAPIService, sdrplay_api.dll (C:\Program Files\SDRplay\API\x64)
+  та підписані драйвери RSP1/RSP1A/RSP1B/RSP2/RSPduo/RSPdx/RSPdxR2.
+  Zadig для SDRplay НЕ потрібен.
+
+  Як увімкнути:
+  1. Підключіть RSP.
+  2. Відкрийте SDR Scan Server → «Налаштування».
+  3. Позначте «SDRplay RSP (native API)» (галочка «Режим емулятора» — знята).
+  4. «Зберегти налаштування» → вкладка «Сервер» → «Запустити».
+  У журналі: connected to SDRplay API 3.15: SDRplay RSP ...
+
+  Параметри config.json:
+    backend              : sdrplay
+    sdrplay_serial       : ""          (порожньо — перший RSP)
+    sdrplay_sample_rate  : 2400000     (2.0…3.2 MS/s)
+    sdrplay_ppm          : 0.0
+  Запуск без GUI: run-sdrplay.ps1. Шлях до DLL можна задати змінною
+  SDRSCAN_SDRPLAY_API.
 
 Справжній SDR (RTL-SDR):
   У комплекті вже є rtl_tcp.exe, librtlsdr.dll, libusb-1.0.dll і

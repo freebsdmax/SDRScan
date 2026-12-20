@@ -40,6 +40,9 @@ DEFAULTS: dict = {
     "rtl_tcp_port": 1234,
     "rtl_sample_rate": 240000,
     "rtl_gain": "auto",
+    "sdrplay_serial": "",
+    "sdrplay_sample_rate": 2400000,
+    "sdrplay_ppm": 0.0,
     "noise_gate": True,
     "noise_flatness": 0.50,
     "data_dir": "",
@@ -96,6 +99,15 @@ BACKEND = str(_get("SDRSCAN_BACKEND", "backend")).strip().lower()
 RTL_TCP_HOST = str(_get("SDRSCAN_RTL_TCP_HOST", "rtl_tcp_host"))
 RTL_TCP_PORT = int(_get("SDRSCAN_RTL_TCP_PORT", "rtl_tcp_port"))
 RTL_SAMPLE_RATE = int(_get("SDRSCAN_RTL_SAMPLE_RATE", "rtl_sample_rate"))
+SDRPLAY_SERIAL = str(_get("SDRSCAN_SDRPLAY_SERIAL", "sdrplay_serial") or "").strip()
+try:
+    SDRPLAY_SAMPLE_RATE = int(_get("SDRSCAN_SDRPLAY_SAMPLE_RATE", "sdrplay_sample_rate"))
+except (TypeError, ValueError):
+    SDRPLAY_SAMPLE_RATE = 2_400_000
+try:
+    SDRPLAY_PPM = float(str(_get("SDRSCAN_SDRPLAY_PPM", "sdrplay_ppm") or 0).replace(",", "."))
+except (TypeError, ValueError):
+    SDRPLAY_PPM = 0.0
 
 
 def _parse_gain(raw) -> float | None:

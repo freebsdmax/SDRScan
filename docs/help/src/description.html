@@ -1,6 +1,6 @@
 <h1>Опис програми</h1>
 
-<p class="lead"><b>SDR Scan 0.2.4</b> — система автоматичного сканування радіоефіру на
+<p class="lead"><b>SDR Scan 0.2.5</b> — система автоматичного сканування радіоефіру на
 RTL-SDR: сервер із донглом шукає активні сигнали, демодулює та записує їх, а нативні
 клієнти на Windows, Linux і Android слухають ефір, керують сервером, аналізують записи
 й зберігають архів.</p>
@@ -222,7 +222,7 @@ VHF/UHF, цифрові мережі P25/DMR/NXDN. Сервер працює а�
   <tr><td>Мережа</td><td>Локальна мережа (Wi-Fi/LAN), TCP-порт 47391 (типово)</td></tr>
 </table>
 
-<h2>Обмеження поточної версії</h2>
+<h2>Обмеження версії 0.2.5</h2>
 <ul>
   <li>Один SDR на сервер (одне сканування одночасно).</li>
   <li>Немає автентифікації й шифрування: сервер призначений для довіреної локальної
@@ -237,10 +237,30 @@ VHF/UHF, цифрові мережі P25/DMR/NXDN. Сервер працює а�
 </ul>
 
 <h2>Оновлення та вихідний код</h2>
-<p>Запущена версія 0.2.4. Вихідний код, GitHub Actions (автоматична збірка інсталяторів,
+<p>Запущена версія 0.2.5. Вихідний код, GitHub Actions (автоматична збірка інсталяторів,
 APK і документації) та релізи розташовані у публічному репозиторії
 <a href="https://github.com/freebsdmax/SDRScan">github.com/freebsdmax/SDRScan</a>.
 Перевірка оновлень читає останній реліз через
 <code>https://api.github.com/repos/freebsdmax/SDRScan/releases/latest</code> і порівнює
-його тег із версією застосунку. Нові версії публікуються тегами виду <code>v0.2.4</code>;
+його тег із версією застосунку. Нові версії публікуються тегами виду <code>v0.2.5</code>;
 після тегу CI сам збирає інсталятори, Linux-архіви, APK, PDF/CHM та архів дистрибутива.</p>
+<h2>SDRplay RSP (реалізовано)</h2>
+<ul>
+  <li><b>Native backend:</b> <code>tuners/sdrplay.py</code> працює через SDRplay API 3.x
+      (<code>sdrplay_api.dll</code> на Windows, <code>libsdrplay_api.so</code> на Linux) —
+      без <code>rtl_tcp</code>. Підтримуються RSP1, RSP1A, RSP1B, RSP2, RSPduo (single
+      tuner), RSPdx, RSPdxR2; демодуляція, сканер, IQ-записи, аналіз і DSD-FME спільні з
+      RTL-SDR.</li>
+  <li><b>Вибір backend:</b> у Windows-сервері галочка «SDRplay RSP (native API)» у
+      «Налаштуваннях» (взаємовиключна з емулятором); у <code>config.json</code>
+      <code>"backend": "sdrplay"</code>; для <code>auto</code> сервер пробує rtl_tcp,
+      потім SDRplay, потім mock. Параметри: <code>sdrplay_serial</code>,
+      <code>sdrplay_sample_rate</code> (2.0–3.2 MS/s, типово 2.4), <code>sdrplay_ppm</code>.</li>
+  <li><b>Драйвер в інсталяторі:</b> Windows-інсталятор сервера містить офіційний
+      <code>SDRplay_RSP_API-Windows-3.15.exe</code> (задача «SDRplay API 3.15 + RSP
+      driver», увімкнена типово) і запускає його приховано; встановлюються служба
+      <code>SDRplayAPIService</code>, API DLL і підписані драйвери RSP. Zadig для RSP не
+      потрібен.</li>
+  <li><b>Клієнт:</b> для драйвера <code>sdrplay</code> список «Огляд» містить 2.0/2.4/3.2
+      МГц; RF gain працює (auto = AGC, 0…50 дБ → gain reduction 59…20 дБ).</li>
+</ul>

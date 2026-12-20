@@ -551,6 +551,9 @@ class RtltcpDevice(SdrDevice):
         a = np.frombuffer(raw, dtype=np.uint8).astype(np.float32)
         a = (a - 127.5) / 127.5
         iq = a[0::2] + 1j * a[1::2]
+        return self._demod_iq(iq)
+
+    def _demod_iq(self, iq: np.ndarray) -> AudioChunk:
         sr = float(self.sample_rate)
         spectrum = b""
         noise_db: float | None = None

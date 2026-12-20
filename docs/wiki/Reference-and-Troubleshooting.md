@@ -6,7 +6,7 @@
 
 | Метод | Шлях | Опис |
 |---|---|---|
-| GET | `/api/health` | `ok`, `version`, `uptime_s`, `backend` (`rtltcp`/`mock`), `device`, `clients`, `recordings`, `engine` |
+| GET | `/api/health` | `ok`, `version`, `uptime_s`, `backend` (`rtltcp`/`sdrplay`/`mock`), `device`, `clients`, `recordings`, `engine` |
 | GET | `/api/status` | Поточний стан сканера: `state`, `freq`, `mode`, `rssi`, `snr`, `noise_floor`, `bandwidth_hz`, `bandwidth_by_mode`, `squelch_db`, `profile`, `device`, `decoder`, `sample_rate`, `fft`, `spectrum_avg`, `spectrum_flatten` |
 | GET | `/api/sdrs` | Список SDR |
 | GET | `/api/clients` | Підключені WebSocket-клієнти |
@@ -68,7 +68,10 @@
 |---|---|---|
 | `host` | `"0.0.0.0"` | Адреса прослуховування |
 | `port` | `47391` | Порт сервера |
-| `backend` | `"auto"` | `auto` / `rtltcp` / `mock` |
+| `backend` | `"rtltcp"` | `auto` / `rtltcp` / `sdrplay` / `mock` |
+| `sdrplay_serial` | `""` | Серійний номер SDRplay RSP (порожньо — перший знайдений) |
+| `sdrplay_sample_rate` | `2400000` | Частота SDRplay 2.0–3.2 MS/s |
+| `sdrplay_ppm` | `0.0` | Корекція частоти SDRplay, ppm |
 | `rtl_tcp_host`, `rtl_tcp_port` | `"127.0.0.1"`, `1234` | Адреса `rtl_tcp` |
 | `rtl_sample_rate` | `240000` | Частота IQ для rtl_tcp |
 | `rtl_gain` | `"auto"` | `auto` або число дБ |
@@ -86,6 +89,8 @@
 
 Змінні середовища (мають вищий пріоритет): `SDRSCAN_HOST`, `SDRSCAN_PORT`,
 `SDRSCAN_BACKEND`, `SDRSCAN_RTL_TCP_HOST`, `SDRSCAN_RTL_TCP_PORT`,
+`SDRSCAN_SDRPLAY_SERIAL`, `SDRSCAN_SDRPLAY_SAMPLE_RATE`, `SDRSCAN_SDRPLAY_PPM`,
+`SDRSCAN_SDRPLAY_API`,
 `SDRSCAN_RTL_SAMPLE_RATE`, `SDRSCAN_RTL_GAIN`, `SDRSCAN_NOISE_GATE`,
 `SDRSCAN_NOISE_FLATNESS`, `SDRSCAN_DATA`, `SDRSCAN_CONFIG`, `SDRSCAN_STATE`,
 `SDRSCAN_HOME`, `SDRSCAN_MAX_RECORD_SECONDS`, `SDRSCAN_RETENTION_HOURS`,
@@ -133,10 +138,17 @@
 
 ### Сервер не бачить донгл
 
-- **Windows:** перевірте драйвер WinUSB через Zadig саме для `Bulk-In, Interface 0`;
-  зніміть «Режим емулятора (mock)», увімкніть «Запускати rtl_tcp автоматично», збережіть
-  налаштування й перезапустіть сервер. Спробуйте інший USB-порт (USB 2.0, без хаба).
-  Якщо auto вимкнено — запустіть `rtl_tcp.exe -a 127.0.0.1 -p 1234` вручну.
+- **SDRplay RSP (Windows):** перевірте, що інсталятор сервера встановив SDRplay API
+  3.15 + драйвер (служба `SDRplayAPIService` запущена, `C:\Program Files\SDRplay\API\x64\sdrplay_api.dll`
+  існує, у Диспетчері пристроїв RSP — `SDRplay RSP...`). У вікні сервера на вкладці
+  «Налаштування» має бути позначено **SDRplay RSP (native API)**, а не «Емулятор» і не
+  `rtl_tcp`; для RSP не потрібен WinUSB через Zadig. Якщо API встановлено в інше місце,
+  задайте `SDRSCAN_SDRPLAY_API` або перевстановіть SDRplay API 3.15.
+- **RTL-SDR (Windows):** перевірте драйвер WinUSB через Zadig саме для `Bulk-In, Interface 0`;
+  зніміть «SDRplay RSP (native API)» і «Режим емулятора (mock)», увімкніть
+  «Запускати rtl_tcp автоматично», збережіть налаштування й перезапустіть сервер.
+  Спробуйте інший USB-порт (USB 2.0, без хаба). Якщо auto вимкнено — запустіть
+  `rtl_tcp.exe -a 127.0.0.1 -p 1234` вручну.
 - **Linux:** `rtl_test -t`; користувач у `plugdev`; `rtl_tcp` запущений до сервера
   (`rtl_tcp -a 127.0.0.1 -p 1234 &`), або сервіс/`ExecStartPre`.
 - **Android:** перевірте OTG-перехідник і кабель, натисніть «Оновити»; дозвольте USB

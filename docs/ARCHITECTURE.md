@@ -35,6 +35,7 @@
 | `tuners/base.py` | інтерфейс `SdrDevice`, типові смуги, `AudioChunk`, спектральні константи |
 | `tuners/rtltcp.py` | протокол `rtl_tcp`, демодуляція FM/AM/SSB на numpy, спектр, VFO-зсув, `drain` |
 | `tuners/mock.py` | синтетичний сигнал для розробки й перевірки без донгла |
+| `tuners/sdrplay.py` | native SDRplay API 3.x backend (RSP1/1A/1B/2/duo/dx/dxR2; Windows `sdrplay_api.dll`, Linux `libsdrplay_api.so`) |
 | `scan.py` | планування, очищення IQ, вимірювання, squelch, фільтр шуму, утримання, запис, ручний прийом, IQ-запис |
 | `decoder.py` | інтеграція DSD-FME (цифровий голос і транкинг) |
 | `iq.py` | читання/запис IQ (cu8/cs16/cf32/wav), спектр, водоспад, демодуляція, скан IQ-файлів |
@@ -136,8 +137,13 @@ data/
 
 - **Серверне ядро** — спільний Python-код; папки ОС містять інсталятори, запускалки,
   systemd, Android-обгортку й нативні бібліотеки.
-- **SDR-доступ** — `rtl_tcp` (Windows/Linux/Android), `mock` або JNI `librtlsdr` на
-  Android.
+- **SDR-доступ** — `rtl_tcp` (Windows/Linux/Android), native SDRplay API 3.x
+  (Windows/Linux; RSP1/RSP1A/RSP1B/RSP2/RSPduo/RSPdx/RSPdxR2), `mock` або JNI
+  `librtlsdr` на Android.
+- **Windows-інсталятор сервера** містить офіційний `SDRplay_RSP_API-Windows-3.15.exe`
+  і виконує його приховано (задача «SDRplay API 3.15 + RSP driver»): служба
+  `SDRplayAPIService`, `sdrplay_api.dll` та підписані драйвери RSP; WinUSB через
+  Zadig потрібен лише для RTL-SDR.
 - **Клієнти нативні під кожну ОС:** Windows — C#/WPF (.NET 8) + NAudio; Linux — Python +
   GTK4 + GStreamer; Android — Kotlin/Compose + AudioTrack + foreground service.
 - **Спільний контракт** — REST/WebSocket (`docs/PROTOCOL.md`).

@@ -165,3 +165,23 @@
   <li>Записи: після синхронізації клієнт може видаляти серверну копію; сервер
       зберігає записи <code>retention_hours</code> (типово 72 год).</li>
 </ul>
+<h2>SDRplay API 3.x (0.2.5)</h2>
+<p>Backend сервера <code>sdrplay</code> використовує <code>sdrplay_api.dll</code> (Windows)
+або <code>libsdrplay_api.so</code> (Linux). Пошук бібліотеки: змінна
+<code>SDRSCAN_SDRPLAY_API</code> / <code>SDRPLAY_API</code>, потім
+<code>C:\Program Files\SDRplay\API\x64\sdrplay_api.dll</code>,
+<code>sdrplay/API/x64/sdrplay_api.dll</code> поруч із сервером або системні шляхи Linux.</p>
+<table>
+  <tr><th style="width:34%">Поле config.json</th><th>Опис</th></tr>
+  <tr><td><code>backend</code></td><td><code>rtltcp</code> | <code>sdrplay</code> | <code>mock</code> | <code>auto</code> (auto: спершу rtl_tcp, потім SDRplay, потім mock).</td></tr>
+  <tr><td><code>sdrplay_serial</code></td><td>Серійний номер RSP; порожньо — перший валідний пристрій.</td></tr>
+  <tr><td><code>sdrplay_sample_rate</code></td><td>Частота дискретизації RSP у Гц: 2 000 000…3 200 000, типово 2 400 000.</td></tr>
+  <tr><td><code>sdrplay_ppm</code></td><td>Корекція частоти RSP у ppm (типово 0.0).</td></tr>
+</table>
+<p>Змінні середовища: <code>SDRSCAN_BACKEND=sdrplay</code>, <code>SDRSCAN_SDRPLAY_SERIAL</code>,
+<code>SDRSCAN_SDRPLAY_SAMPLE_RATE</code>, <code>SDRSCAN_SDRPLAY_PPM</code>,
+<code>SDRSCAN_SDRPLAY_API</code>. Смуга каналу й параметри водоспаду зберігаються в
+спільних полях <code>config.json</code> і працюють однаково для RTL-SDR і SDRplay.
+<code>/api/health</code>, <code>/api/status</code> і <code>hello</code> повертають
+<code>backend: "sdrplay"</code> та <code>device.driver: "sdrplay"</code>; у
+<code>device.max_sample_rate</code> — 3200000.</p>

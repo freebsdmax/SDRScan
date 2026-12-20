@@ -1,0 +1,850 @@
+"""Native SDRplay RSP backend through the SDRplay API 3.x.
+
+The SDRplay API is loaded with ``ctypes`` so the same server code runs on
+Windows and Linux without extra Python packages or a SoapySDR installation.
+The native callback is buffered into ~68 ms IQ blocks and demodulated by the
+same numpy DSP used by the rtl_tcp backend.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import ctypes as C
+import ctypes.util
+import logging
+import math
+import os
+import sys
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+import numpy as np
+
+from ..models import SdrInfo
+from .rtltcp import RtltcpDevice
+
+log = logging.getLogger(__name__)
+
+SDRPLAY_MIN_RATE = 2_000_000
+SDRPLAY_MAX_RATE = 3_200_000
+_SDRPLAY_FULL_SCALE = 32768.0
+
+# SDRplay API reason-for-update bits.
+_UPDATE_DEV_FS = 0x00000001
+_UPDATE_TUNER_GR = 0x00008000
+_UPDATE_TUNER_FRF = 0x00020000
+_UPDATE_TUNER_BW_TYPE = 0x00040000
+_UPDATE_CTRL_AGC = 0x01000000
+_UPDATE_OVERLOAD_ACK = 0x04000000
+
+_TUNER_A = 1
+_TUNER_B = 2
+
+# sdrplay_api_Bw_MHzT
+_BW_1_536 = 1536
+_BW_5_000 = 5000
+
+_IF_ZERO = 0
+_LO_AUTO = 1
+_AGC_50HZ = 2
+_MIN_GR_NORMAL = 20
+
+
+# ---------------------------------------------------------------------------
+# ctypes definitions matching the public SDRplay API 3.x headers
+# ---------------------------------------------------------------------------
+class _DeviceT(C.Structure):
+    _fields_ = [
+        ("SerNo", C.c_char * 64),
+        ("hwVer", C.c_ubyte),
+        ("tuner", C.c_int),
+        ("rspDuoMode", C.c_int),
+        ("valid", C.c_ubyte),
+        ("rspDuoSampleFreq", C.c_double),
+        ("dev", C.c_void_p),
+    ]
+
+
+class _FsFreqT(C.Structure):
+    _fields_ = [("fsHz", C.c_double), ("syncUpdate", C.c_ubyte), ("reCal", C.c_ubyte)]
+
+
+class _SyncUpdateT(C.Structure):
+    _fields_ = [("sampleNum", C.c_uint), ("period", C.c_uint)]
+
+
+class _ResetFlagsT(C.Structure):
+    _fields_ = [
+        ("resetGainUpdate", C.c_ubyte),
+        ("resetRfUpdate", C.c_ubyte),
+        ("resetFsUpdate", C.c_ubyte),
+    ]
+
+
+class _Rsp1aParamsT(C.Structure):
+    _fields_ = [("rfNotchEnable", C.c_ubyte), ("rfDabNotchEnable", C.c_ubyte)]
+
+
+class _Rsp2ParamsT(C.Structure):
+    _fields_ = [("extRefOutputEn", C.c_ubyte)]
+
+
+class _RspDuoParamsT(C.Structure):
+    _fields_ = [("extRefOutputEn", C.c_int)]
+
+
+class _RspDxParamsT(C.Structure):
+    _fields_ = [
+        ("hdrEnable", C.c_ubyte),
+        ("biasTEnable", C.c_ubyte),
+        ("antennaSel", C.c_int),
+        ("rfNotchEnable", C.c_ubyte),
+        ("rfDabNotchEnable", C.c_ubyte),
+    ]
+
+
+class _DevParamsT(C.Structure):
+    _fields_ = [
+        ("ppm", C.c_double),
+        ("fsFreq", _FsFreqT),
+        ("syncUpdate", _SyncUpdateT),
+        ("resetFlags", _ResetFlagsT),
+        ("mode", C.c_int),
+        ("samplesPerPkt", C.c_uint),
+        ("rsp1aParams", _Rsp1aParamsT),
+        ("rsp2Params", _Rsp2ParamsT),
+        ("rspDuoParams", _RspDuoParamsT),
+        ("rspDxParams", _RspDxParamsT),
+    ]
+
+
+class _GainValuesT(C.Structure):
+    _fields_ = [("curr", C.c_float), ("max", C.c_float), ("min", C.c_float)]
+
+
+class _GainT(C.Structure):
+    _fields_ = [
+        ("gRdB", C.c_int),
+        ("LNAstate", C.c_ubyte),
+        ("syncUpdate", C.c_ubyte),
+        ("minGr", C.c_int),
+        ("gainVals", _GainValuesT),
+    ]
+
+
+class _RfFreqT(C.Structure):
+    _fields_ = [("rfHz", C.c_double), ("syncUpdate", C.c_ubyte)]
+
+
+class _DcOffsetTunerT(C.Structure):
+    _fields_ = [
+        ("dcCal", C.c_ubyte),
+        ("speedUp", C.c_ubyte),
+        ("trackTime", C.c_int),
+        ("refreshRateTime", C.c_int),
+    ]
+
+
+class _TunerParamsT(C.Structure):
+    _fields_ = [
+        ("bwType", C.c_int),
+        ("ifType", C.c_int),
+        ("loMode", C.c_int),
+        ("gain", _GainT),
+        ("rfFreq", _RfFreqT),
+        ("dcOffsetTuner", _DcOffsetTunerT),
+    ]
+
+
+class _DcOffsetT(C.Structure):
+    _fields_ = [("DCenable", C.c_ubyte), ("IQenable", C.c_ubyte)]
+
+
+class _DecimationT(C.Structure):
+    _fields_ = [
+        ("enable", C.c_ubyte),
+        ("decimationFactor", C.c_ubyte),
+        ("wideBandSignal", C.c_ubyte),
+    ]
+
+
+class _AgcT(C.Structure):
+    _fields_ = [
+        ("enable", C.c_int),
+        ("setPoint_dBfs", C.c_int),
+        ("attack_ms", C.c_ushort),
+        ("decay_ms", C.c_ushort),
+        ("decay_delay_ms", C.c_ushort),
+        ("decay_threshold_dB", C.c_ushort),
+        ("syncUpdate", C.c_int),
+    ]
+
+
+class _ControlParamsT(C.Structure):
+    _fields_ = [
+        ("dcOffset", _DcOffsetT),
+        ("decimation", _DecimationT),
+        ("agc", _AgcT),
+        ("adsbMode", C.c_int),
+    ]
+
+
+class _Rsp1aTunerParamsT(C.Structure):
+    _fields_ = [("biasTEnable", C.c_ubyte)]
+
+
+class _Rsp2TunerParamsT(C.Structure):
+    _fields_ = [
+        ("biasTEnable", C.c_ubyte),
+        ("amPortSel", C.c_int),
+        ("antennaSel", C.c_int),
+        ("rfNotchEnable", C.c_ubyte),
+    ]
+
+
+class _RspDuoResetSlaveFlagsT(C.Structure):
+    _fields_ = [("resetGainUpdate", C.c_ubyte), ("resetRfUpdate", C.c_ubyte)]
+
+
+class _RspDuoTunerParamsT(C.Structure):
+    _fields_ = [
+        ("biasTEnable", C.c_ubyte),
+        ("tuner1AmPortSel", C.c_int),
+        ("tuner1AmNotchEnable", C.c_ubyte),
+        ("rfNotchEnable", C.c_ubyte),
+        ("rfDabNotchEnable", C.c_ubyte),
+        ("resetSlaveFlags", _RspDuoResetSlaveFlagsT),
+    ]
+
+
+class _RspDxTunerParamsT(C.Structure):
+    _fields_ = [("hdrBw", C.c_int)]
+
+
+class _RxChannelParamsT(C.Structure):
+    _fields_ = [
+        ("tunerParams", _TunerParamsT),
+        ("ctrlParams", _ControlParamsT),
+        ("rsp1aTunerParams", _Rsp1aTunerParamsT),
+        ("rsp2TunerParams", _Rsp2TunerParamsT),
+        ("rspDuoTunerParams", _RspDuoTunerParamsT),
+        ("rspDxTunerParams", _RspDxTunerParamsT),
+    ]
+
+
+class _DeviceParamsT(C.Structure):
+    _fields_ = [
+        ("devParams", C.POINTER(_DevParamsT)),
+        ("rxChannelA", C.POINTER(_RxChannelParamsT)),
+        ("rxChannelB", C.POINTER(_RxChannelParamsT)),
+    ]
+
+
+class _StreamCbParamsT(C.Structure):
+    _fields_ = [
+        ("firstSampleNum", C.c_uint),
+        ("grChanged", C.c_int),
+        ("rfChanged", C.c_int),
+        ("fsChanged", C.c_int),
+        ("numSamples", C.c_uint),
+    ]
+
+
+class _GainCbParamT(C.Structure):
+    _fields_ = [("gRdB", C.c_uint), ("lnaGRdB", C.c_uint), ("currGain", C.c_double)]
+
+
+class _PowerOverloadCbParamT(C.Structure):
+    _fields_ = [("powerOverloadChangeType", C.c_int)]
+
+
+class _RspDuoModeCbParamT(C.Structure):
+    _fields_ = [("modeChangeType", C.c_int)]
+
+
+class _EventParamsT(C.Union):
+    _fields_ = [
+        ("gainParams", _GainCbParamT),
+        ("powerOverloadParams", _PowerOverloadCbParamT),
+        ("rspDuoModeParams", _RspDuoModeCbParamT),
+    ]
+
+
+_STREAM_CB = C.CFUNCTYPE(
+    None,
+    C.POINTER(C.c_short),
+    C.POINTER(C.c_short),
+    C.POINTER(_StreamCbParamsT),
+    C.c_uint,
+    C.c_uint,
+    C.c_void_p,
+)
+_EVENT_CB = C.CFUNCTYPE(
+    None, C.c_int, C.c_int, C.POINTER(_EventParamsT), C.c_void_p
+)
+
+
+class _CallbackFnsT(C.Structure):
+    _fields_ = [
+        ("StreamACbFn", _STREAM_CB),
+        ("StreamBCbFn", _STREAM_CB),
+        ("EventCbFn", _EVENT_CB),
+    ]
+
+
+def _library_candidates() -> list[str]:
+    env = os.environ.get("SDRSCAN_SDRPLAY_API") or os.environ.get("SDRPLAY_API")
+    out: list[str] = []
+    if env:
+        out.append(env)
+    if os.name == "nt":
+        pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+        pf86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        out += [
+            str(Path(pf) / "SDRplay" / "API" / "x64" / "sdrplay_api.dll"),
+            str(Path(pf86) / "SDRplay" / "API" / "x64" / "sdrplay_api.dll"),
+        ]
+        # Bundled beside the server executable (if provided by an installer).
+        for base in (Path(sys.executable).resolve().parent, Path(__file__).resolve().parent.parent):
+            out += [
+                str(base / "sdrplay" / "API" / "x64" / "sdrplay_api.dll"),
+                str(base / "API" / "x64" / "sdrplay_api.dll"),
+                str(base / "sdrplay_api.dll"),
+            ]
+        out += ["sdrplay_api.dll"]
+    else:
+        found = ctypes.util.find_library("sdrplay_api")
+        if found:
+            out.append(found)
+        out += [
+            "libsdrplay_api.so",
+            "/usr/local/lib/libsdrplay_api.so",
+            "/usr/local/lib/libsdrplay_api.so.3",
+            "/usr/lib/libsdrplay_api.so",
+            "/usr/lib/x86_64-linux-gnu/libsdrplay_api.so",
+        ]
+    return out
+
+
+def find_sdrplay_library() -> str | None:
+    for candidate in _library_candidates():
+        if not candidate:
+            continue
+        p = Path(candidate)
+        if p.is_absolute() and not p.exists():
+            continue
+        try:
+            # Touch-load to verify dependencies (service/driver may still be
+            # absent, which is reported later by Open/GetDevices).
+            if os.name == "nt":
+                C.WinDLL(candidate)
+            else:
+                C.CDLL(candidate)
+            return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _bind(lib) -> None:
+    lib.sdrplay_api_Open.restype = C.c_int
+    lib.sdrplay_api_Close.restype = C.c_int
+    lib.sdrplay_api_ApiVersion.argtypes = [C.POINTER(C.c_float)]
+    lib.sdrplay_api_ApiVersion.restype = C.c_int
+    lib.sdrplay_api_LockDeviceApi.restype = C.c_int
+    lib.sdrplay_api_UnlockDeviceApi.restype = C.c_int
+    lib.sdrplay_api_GetDevices.argtypes = [C.POINTER(_DeviceT), C.POINTER(C.c_uint), C.c_uint]
+    lib.sdrplay_api_GetDevices.restype = C.c_int
+    lib.sdrplay_api_SelectDevice.argtypes = [C.POINTER(_DeviceT)]
+    lib.sdrplay_api_SelectDevice.restype = C.c_int
+    lib.sdrplay_api_ReleaseDevice.argtypes = [C.POINTER(_DeviceT)]
+    lib.sdrplay_api_ReleaseDevice.restype = C.c_int
+    lib.sdrplay_api_GetErrorString.argtypes = [C.c_int]
+    lib.sdrplay_api_GetErrorString.restype = C.c_char_p
+    lib.sdrplay_api_GetDeviceParams.argtypes = [C.c_void_p, C.POINTER(C.POINTER(_DeviceParamsT))]
+    lib.sdrplay_api_GetDeviceParams.restype = C.c_int
+    lib.sdrplay_api_Init.argtypes = [C.c_void_p, C.POINTER(_CallbackFnsT), C.c_void_p]
+    lib.sdrplay_api_Init.restype = C.c_int
+    lib.sdrplay_api_Uninit.argtypes = [C.c_void_p]
+    lib.sdrplay_api_Uninit.restype = C.c_int
+    lib.sdrplay_api_Update.argtypes = [C.c_void_p, C.c_int, C.c_int, C.c_int]
+    lib.sdrplay_api_Update.restype = C.c_int
+
+
+class SdrplayDevice(RtltcpDevice):
+    """SDRplay RSP receiver using the native SDRplay API."""
+
+    def __init__(
+        self,
+        dev_id: str = "sdrplay0",
+        sample_rate: int = 2_400_000,
+        gain: float | None = None,
+        serial: str = "",
+        ppm: float = 0.0,
+    ) -> None:
+        rate = max(SDRPLAY_MIN_RATE, min(SDRPLAY_MAX_RATE, int(sample_rate or 2_400_000)))
+        super().__init__("sdrplay", 0, dev_id=dev_id, sample_rate=rate, gain=None)
+        self.info = SdrInfo(
+            id=dev_id,
+            name="SDRplay RSP",
+            driver="sdrplay",
+            min_freq=10_000,
+            max_freq=2_000_000_000,
+            sample_rate=rate,
+            tuner="SDRplay RSP",
+            max_sample_rate=SDRPLAY_MAX_RATE,
+            gain_db=round(float(gain), 1) if gain is not None else None,
+        )
+        self._gain_db = float(gain) if gain is not None else None
+        self._serial = str(serial or "").strip()
+        self._ppm = float(ppm or 0.0)
+        self._block_samples = self._calc_block_samples(rate)
+        self._block = self._block_samples * 2
+        self._lib = None
+        self._lib_path: str | None = None
+        self._selected: _DeviceT | None = None
+        self._params: C.POINTER(_DeviceParamsT) | None = None
+        self._handle: int | None = None
+        self._initialised = False
+        self._closing = False
+        self._failed: str | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._cb_lock = threading.Lock()
+        self._cb_i = bytearray()
+        self._cb_q = bytearray()
+        self._cb_samples = 0
+        self._cb_notified = False
+        self._cb_event: asyncio.Event | None = None
+        self._cb_a = _STREAM_CB(self._on_stream)
+        self._cb_b = _STREAM_CB(self._on_stream_b)
+        self._cb_e = _EVENT_CB(self._on_event)
+        self._fns: _CallbackFnsT | None = None
+        self._last_error = ""
+        self._api_version = ""
+        self.info.name = "SDRplay RSP"
+
+    @staticmethod
+    def _calc_block_samples(rate: int) -> int:
+        return max(16_384, int(round(rate * 0.068)))
+
+    def _status(self, code: int) -> str:
+        try:
+            text = self._lib.sdrplay_api_GetErrorString(code) if self._lib else None
+            return f"{text.decode('utf-8', 'replace') if text else 'SDRplay API error'} ({code})"
+        except Exception:  # noqa: BLE001
+            return f"SDRplay API error ({code})"
+
+    def _check(self, code: int, what: str) -> None:
+        if code != 0:
+            raise RuntimeError(f"{what}: {self._status(code)}")
+
+    def _bw_for_rate(self, rate: int) -> int:
+        # 5 MHz IF bandwidth keeps the full panorama for 2.4–3.2 MS/s; the
+        # 1.536 MHz filter is enough at lower rates and is the API default.
+        return _BW_5_000 if int(rate) >= 2_400_000 else _BW_1_536
+
+    def _gain_fields(self) -> None:
+        if self._params is None:
+            return
+        rx = self._params.contents.rxChannelA.contents
+        gain = rx.tunerParams.gain
+        if self._gain_db is None:
+            rx.ctrlParams.agc.enable = _AGC_50HZ
+            gain.gRdB = 40
+            gain.LNAstate = 0
+        else:
+            # Client gain 0…50 dB → SDRplay gain reduction 59…20 dB.
+            level = max(0.0, min(50.0, float(self._gain_db)))
+            gain.gRdB = int(round(59.0 - level * 39.0 / 50.0))
+            gain.LNAstate = 0
+            gain.minGr = _MIN_GR_NORMAL
+            rx.ctrlParams.agc.enable = 0
+        gain.syncUpdate = 0
+
+    def _update(self, reason: int, *, strict: bool = False) -> bool:
+        if not self._initialised or self._handle is None or self._lib is None:
+            return True
+        code = self._lib.sdrplay_api_Update(self._handle, _TUNER_A, reason, 0)
+        if code != 0:
+            msg = self._status(code)
+            log.warning("sdrplay update 0x%x failed: %s", reason, msg)
+            if strict:
+                raise RuntimeError(f"SDRplay update: {msg}")
+            return False
+        return True
+
+    # -- native callbacks ------------------------------------------------
+    def _on_stream(self, xi, xq, params, num_samples: int, reset: int, ctx) -> None:
+        self._push_callback(xi, xq, num_samples, reset)
+
+    def _on_stream_b(self, xi, xq, params, num_samples: int, reset: int, ctx) -> None:
+        # RSPduo tuner B is not enabled by this single-tuner engine.
+        pass
+
+    def _push_callback(self, xi, xq, num_samples: int, reset: int) -> None:
+        if not num_samples or self._closing:
+            return
+        try:
+            ib = C.string_at(xi, int(num_samples) * 2)
+            qb = C.string_at(xq, int(num_samples) * 2)
+        except Exception:  # noqa: BLE001
+            return
+        wake = False
+        with self._cb_lock:
+            if reset:
+                self._cb_i.clear()
+                self._cb_q.clear()
+                self._cb_samples = 0
+                self._cb_notified = False
+            self._cb_i.extend(ib)
+            self._cb_q.extend(qb)
+            self._cb_samples += int(num_samples)
+            # Bound the queue if nobody reads for a while (e.g. during long
+            # Alert/initialisation gaps): keep the newest few blocks.
+            limit = self._block_samples * 12
+            if self._cb_samples > limit:
+                drop = self._cb_samples - self._block_samples * 4
+                del self._cb_i[: drop * 2]
+                del self._cb_q[: drop * 2]
+                self._cb_samples -= drop
+            if self._cb_samples >= self._block_samples and not self._cb_notified:
+                self._cb_notified = True
+                wake = True
+        if wake and self._cb_event is not None and self._loop is not None:
+            try:
+                self._loop.call_soon_threadsafe(self._cb_event.set)
+            except RuntimeError:
+                pass
+
+    def _on_event(self, event_id: int, tuner: int, params, ctx) -> None:
+        # sdrplay_api_EventT: 0 gain, 1 overload, 2 device removed,
+        # 3 RSPduo mode change, 4 device failure.
+        if event_id in (2, 4):
+            self._failed = "SDRplay device disconnected" if event_id == 2 else "SDRplay device failure"
+            if self._cb_event is not None and self._loop is not None:
+                with contextlib.suppress(RuntimeError):
+                    self._loop.call_soon_threadsafe(self._cb_event.set)
+        elif event_id == 1:
+            log.info("SDRplay power overload notification")
+            # Acknowledge so the API can recover.
+
+    # -- lifecycle -------------------------------------------------------
+    async def open(self) -> None:
+        if self._initialised and self._handle is not None:
+            return
+        self._closing = False
+        self._failed = None
+        self._loop = asyncio.get_running_loop()
+        self._cb_event = asyncio.Event()
+        with self._cb_lock:
+            self._cb_i.clear()
+            self._cb_q.clear()
+            self._cb_samples = 0
+            self._cb_notified = False
+
+        path = find_sdrplay_library()
+        if not path:
+            raise RuntimeError(
+                "SDRplay API not installed (sdrplay_api.dll / libsdrplay_api.so not found)"
+            )
+        if os.name == "nt":
+            lib = C.WinDLL(path)
+        else:
+            lib = C.CDLL(path)
+        _bind(lib)
+        self._lib = lib
+        self._lib_path = path
+
+        code = lib.sdrplay_api_Open()
+        if code != 0:
+            self._lib = None
+            raise RuntimeError(f"SDRplay API open: {self._status(code)}")
+        try:
+            ver = C.c_float(0.0)
+            if lib.sdrplay_api_ApiVersion(C.byref(ver)) == 0:
+                self._api_version = f"{ver.value:.2f}"
+            code = lib.sdrplay_api_LockDeviceApi()
+            if code != 0:
+                raise RuntimeError(f"SDRplay lock: {self._status(code)}")
+            try:
+                devices = (_DeviceT * 16)()
+                count = C.c_uint(0)
+                code = lib.sdrplay_api_GetDevices(devices, C.byref(count), 16)
+                if code != 0:
+                    raise RuntimeError(f"SDRplay enumerate: {self._status(code)}")
+                chosen: _DeviceT | None = None
+                for i in range(int(count.value)):
+                    d = devices[i]
+                    if not d.valid:
+                        continue
+                    serial = bytes(d.SerNo).split(b"\0", 1)[0].decode("utf-8", "replace").strip()
+                    if self._serial and serial.lower() != self._serial.lower():
+                        continue
+                    chosen = d
+                    break
+                if chosen is None:
+                    if self._serial:
+                        raise RuntimeError(f"SDRplay RSP with serial {self._serial!r} not found")
+                    raise RuntimeError("No SDRplay RSP device found")
+                self._selected = chosen
+                # RSPduo: choose single-tuner mode when available. Non-duo
+                # devices report rspDuoMode=0 and are left untouched.
+                if self._selected.rspDuoMode and (self._selected.rspDuoMode & 1):
+                    self._selected.rspDuoMode = 1
+                code = lib.sdrplay_api_SelectDevice(C.byref(self._selected))
+                if code != 0:
+                    self._selected = None
+                    raise RuntimeError(f"SDRplay select: {self._status(code)}")
+            finally:
+                lib.sdrplay_api_UnlockDeviceApi()
+
+            handle = self._selected.dev
+            if not handle:
+                raise RuntimeError("SDRplay SelectDevice returned no handle")
+            self._handle = int(handle)
+            params = C.POINTER(_DeviceParamsT)()
+            code = lib.sdrplay_api_GetDeviceParams(C.c_void_p(handle), C.byref(params))
+            if code != 0 or not params:
+                raise RuntimeError(f"SDRplay device params: {self._status(code)}")
+            self._params = params
+            if not params.contents.devParams or not params.contents.rxChannelA:
+                raise RuntimeError("SDRplay device parameters are incomplete")
+
+            dp = params.contents.devParams.contents
+            dp.fsFreq.fsHz = float(self.sample_rate)
+            dp.ppm = float(self._ppm)
+            if hasattr(dp, "rspDuoParams") and hasattr(self._selected, "rspDuoSampleFreq"):
+                with contextlib.suppress(Exception):
+                    self._selected.rspDuoSampleFreq = float(self.sample_rate)
+            rx = params.contents.rxChannelA.contents
+            rx.tunerParams.bwType = self._bw_for_rate(self.sample_rate)
+            rx.tunerParams.ifType = _IF_ZERO
+            rx.tunerParams.loMode = _LO_AUTO
+            rx.tunerParams.rfFreq.rfHz = float(self._freq or 100_000_000)
+            self._gain_fields()
+
+            self._fns = _CallbackFnsT(self._cb_a, self._cb_b, self._cb_e)
+            code = lib.sdrplay_api_Init(C.c_void_p(handle), C.byref(self._fns), None)
+            if code != 0:
+                raise RuntimeError(f"SDRplay init: {self._status(code)}")
+            self._initialised = True
+            self._closing = False
+            serial = self._selected.SerNo.split(b"\0", 1)[0].decode("utf-8", "replace").strip()
+            self.info.name = f"SDRplay RSP {serial}".strip()
+            self.info.sample_rate = int(self.sample_rate)
+            self.info.max_sample_rate = SDRPLAY_MAX_RATE
+            self.info.gain_db = round(self._gain_db, 1) if self._gain_db is not None else None
+            self.info.connected = True
+            self._reset_stream_state()
+            log.info(
+                "connected to SDRplay API %s: %s (serial %s, %.1f MS/s)",
+                getattr(self, "_api_version", "3.x"),
+                self.info.name,
+                serial,
+                self.sample_rate / 1e6,
+            )
+        except BaseException:
+            self._cleanup_after_failed_open()
+            raise
+
+    def _reset_stream_state(self) -> None:
+        self._iq_tail = np.zeros(0, dtype=np.complex64)
+        self._decim_tail = np.zeros(0, dtype=np.complex64)
+        self._mix_phase = 0.0
+        self._reset_spectrum_filters()
+        with self._cb_lock:
+            self._cb_i.clear()
+            self._cb_q.clear()
+            self._cb_samples = 0
+            self._cb_notified = False
+
+    def _cleanup_after_failed_open(self) -> None:
+        lib, handle, selected = self._lib, self._handle, self._selected
+        self._initialised = False
+        self._closing = True
+        self._handle = None
+        self._selected = None
+        self._params = None
+        if selected is not None and lib is not None:
+            with contextlib.suppress(Exception):
+                lib.sdrplay_api_ReleaseDevice(C.byref(selected))
+        if lib is not None:
+            with contextlib.suppress(Exception):
+                if handle:
+                    lib.sdrplay_api_Uninit(C.c_void_p(handle))
+            with contextlib.suppress(Exception):
+                lib.sdrplay_api_Close()
+        self._lib = None
+        self._lib_path = None
+        self._closing = False
+
+    async def close(self) -> None:
+        if self._closing and not self._handle:
+            return
+        self._closing = True
+        lib, handle, selected = self._lib, self._handle, self._selected
+        was_init = self._initialised
+        self._initialised = False
+        self._handle = None
+        self._selected = None
+        self._params = None
+        self._loop = None
+        if self._cb_event is not None:
+            with contextlib.suppress(Exception):
+                self._cb_event.set()
+        if lib is not None:
+            if was_init and handle:
+                with contextlib.suppress(Exception):
+                    lib.sdrplay_api_Uninit(C.c_void_p(handle))
+            if selected is not None:
+                with contextlib.suppress(Exception):
+                    lib.sdrplay_api_ReleaseDevice(C.byref(selected))
+            with contextlib.suppress(Exception):
+                lib.sdrplay_api_Close()
+        self._lib = None
+        self._lib_path = None
+        self._closing = False
+        with self._cb_lock:
+            self._cb_i.clear()
+            self._cb_q.clear()
+            self._cb_samples = 0
+            self._cb_notified = False
+        self.info.connected = False
+
+    # -- data path -------------------------------------------------------
+    async def _take_iq_block(self) -> tuple[bytes, bytes]:
+        block = self._block_samples
+        event = self._cb_event
+        while True:
+            if self._failed:
+                raise ConnectionError(self._failed)
+            if not self._initialised:
+                raise ConnectionError("SDRplay device is not open")
+            with self._cb_lock:
+                if self._cb_samples >= block:
+                    ib = bytes(self._cb_i[: block * 2])
+                    qb = bytes(self._cb_q[: block * 2])
+                    del self._cb_i[: block * 2]
+                    del self._cb_q[: block * 2]
+                    self._cb_samples -= block
+                    self._cb_notified = self._cb_samples >= block
+                    return ib, qb
+                self._cb_notified = False
+            if event is None:
+                raise ConnectionError("SDRplay stream unavailable")
+            event.clear()
+            try:
+                await asyncio.wait_for(event.wait(), timeout=1.0)
+            except asyncio.TimeoutError as exc:
+                if self._failed:
+                    raise ConnectionError(self._failed) from exc
+                raise ConnectionError("SDRplay stream timeout") from exc
+
+    async def read(self):
+        ib, qb = await self._take_iq_block()
+        n = self._block_samples
+        i = np.frombuffer(ib, dtype="<i2").astype(np.float32) / _SDRPLAY_FULL_SCALE
+        q = np.frombuffer(qb, dtype="<i2").astype(np.float32) / _SDRPLAY_FULL_SCALE
+        iq = (i + 1j * q).astype(np.complex64, copy=False)
+        # Live IQ recording keeps the existing cu8 format.
+        iu = np.clip(i * 127.5 + 127.5, 0.0, 255.0).astype(np.uint8)
+        qu = np.clip(q * 127.5 + 127.5, 0.0, 255.0).astype(np.uint8)
+        raw = np.empty(n * 2, dtype=np.uint8)
+        raw[0::2] = iu
+        raw[1::2] = qu
+        chunk = self._demod_iq(iq)
+        chunk.iq_cu8 = raw.tobytes()
+        return chunk
+
+    async def skip(self) -> None:
+        await self._take_iq_block()
+
+    async def drain(self, quiet: float = 0.02, budget: float = 0.08) -> int:
+        with self._cb_lock:
+            discarded = self._cb_samples
+            self._cb_i.clear()
+            self._cb_q.clear()
+            self._cb_samples = 0
+            self._cb_notified = False
+        self._iq_tail = np.zeros(0, dtype=np.complex64)
+        self._decim_tail = np.zeros(0, dtype=np.complex64)
+        self._mix_phase = 0.0
+        if self._cb_event is not None:
+            with contextlib.suppress(Exception):
+                self._cb_event.set()
+        return discarded
+
+    # -- control ---------------------------------------------------------
+    async def tune(self, freq: int, mode: str) -> None:
+        changed_mode = mode != self._mode
+        if changed_mode:
+            self._deemph = 0.0
+            self._mode = mode
+        changed = freq != self._freq or not self._freq
+        if not changed and self._offset_hz == 0.0:
+            return
+        self._freq = int(freq)
+        self._offset_hz = 0.0
+        self._mix_phase = 0.0
+        self._iq_tail = np.zeros(0, dtype=np.complex64)
+        self._decim_tail = np.zeros(0, dtype=np.complex64)
+        if changed:
+            self._reset_spectrum_filters()
+        if self._initialised and self._params is not None:
+            rx = self._params.contents.rxChannelA.contents
+            rx.tunerParams.rfFreq.rfHz = float(freq)
+            # SDRplay API updates are applied on the service thread; the
+            # callback's reset flag flushes any old-frequency samples.
+            self._update(_UPDATE_TUNER_FRF, strict=True)
+
+    async def set_gain(self, db: float | None) -> bool:
+        if db is None:
+            self._gain_db = None
+        else:
+            try:
+                value = float(db)
+            except (TypeError, ValueError):
+                return False
+            if not math.isfinite(value):
+                return False
+            self._gain_db = max(0.0, min(50.0, value))
+        self.info.gain_db = round(self._gain_db, 1) if self._gain_db is not None else None
+        if self._initialised and self._params is not None:
+            self._gain_fields()
+            self._update(_UPDATE_TUNER_GR, strict=False)
+            self._update(_UPDATE_CTRL_AGC, strict=False)
+        self._reset_spectrum_filters()
+        return True
+
+    async def set_sample_rate(self, hz: int) -> bool:
+        hz = int(hz)
+        if hz < SDRPLAY_MIN_RATE or hz > SDRPLAY_MAX_RATE:
+            return False
+        if hz == self.sample_rate and self.info.sample_rate == hz:
+            return True
+        old = self.sample_rate
+        self.sample_rate = hz
+        self._block_samples = self._calc_block_samples(hz)
+        self._block = self._block_samples * 2
+        if self._initialised and self._params is not None:
+            dp = self._params.contents.devParams.contents
+            rx = self._params.contents.rxChannelA.contents
+            dp.fsFreq.fsHz = float(hz)
+            rx.tunerParams.bwType = self._bw_for_rate(hz)
+            ok = self._update(_UPDATE_DEV_FS, strict=False)
+            if ok:
+                self._update(_UPDATE_TUNER_BW_TYPE, strict=False)
+            if not ok:
+                # Some RSP/API combinations require a re-init for a new rate.
+                self.sample_rate = old
+                self._block_samples = self._calc_block_samples(old)
+                self._block = self._block_samples * 2
+                dp.fsFreq.fsHz = float(old)
+                self._update(_UPDATE_DEV_FS, strict=False)
+                return False
+            self._reset_stream_state()
+        self.info.sample_rate = hz
+        self._filter_cache.clear()
+        return True

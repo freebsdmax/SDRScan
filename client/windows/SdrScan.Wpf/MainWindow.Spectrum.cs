@@ -774,9 +774,12 @@ public partial class MainWindow
         if (!_spectrumReady || SpecSpanBox == null) return;
         var maxRate = _client.Hello?.Device.MaxSampleRate ?? 2_400_000;
         if (maxRate < 240_000) maxRate = 240_000;
-        var rates = new[] { 240_000, 480_000, 960_000, 1_200_000, 2_400_000, 3_200_000 }
-            .Where(r => r <= maxRate)
-            .ToList();
+        var driver = (_client.Hello?.Device.Driver ?? "").ToLowerInvariant();
+        var rates = new[] { 240_000, 480_000, 960_000, 1_200_000, 2_000_000, 2_400_000, 3_200_000 }
+            .Where(r => r <= maxRate);
+        if (driver == "sdrplay")
+            rates = rates.Where(r => r >= 2_000_000); // SDRplay API min rate 2 MS/s
+        rates = rates.ToList();
         _spanChoices.Clear();
         foreach (var rate in rates)
         {

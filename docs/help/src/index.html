@@ -76,3 +76,16 @@
 </ul>
 <p>Повна вікі-довідка в репозиторії: <code>docs/wiki/Home.md</code>. Онлайн-версія
 довідки — у дистрибутиві (PDF/CHM) та в репозиторії (<code>docs/help/src</code>).</p>
+<h2>SDRplay RSP</h2>
+<ul>
+  <li><b>Native API 3.x:</b> підтримка RSP1/RSP1A/RSP1B/RSP2/RSPduo/RSPdx/RSPdxR2 через
+      <code>sdrplay_api.dll</code> (Windows) / <code>libsdrplay_api.so</code> (Linux) —
+      без <code>rtl_tcp</code>; режим «SDRplay RSP (native API)» у налаштуваннях
+      Windows-сервера.</li>
+  <li><b>Драйвер в інсталяторі:</b> офіційний SDRplay API 3.15 + підписані драйвери RSP
+      встановлюються задачею «SDRplay API 3.15 + RSP driver» під час установки сервера.</li>
+  <li><b>Керування:</b> <code>config.json</code> → <code>backend: "sdrplay"</code>,
+      <code>sdrplay_serial</code>, <code>sdrplay_sample_rate</code> (2.0–3.2 MS/s),
+      <code>sdrplay_ppm</code>; скрипт <code>run-sdrplay.ps1</code> /
+      <code>run-sdrplay.sh</code>.</li>
+</ul>

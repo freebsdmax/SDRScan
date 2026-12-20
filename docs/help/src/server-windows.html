@@ -177,3 +177,23 @@ X.Y.Z»</b> (клік відкриває завантаження у брауз�
   <tr><td><code>noise_gate</code>, <code>noise_flatness</code></td><td>Фільтр спектральної пласкості.</td></tr>
   <tr><td><code>rtl_gain</code>, <code>dsd_trunking</code>, <code>dsd_channel_map</code>, <code>dsd_group_list</code></td><td>Підсилення та транкинг DSD-FME.</td></tr>
 </table>
+<h2>SDRplay RSP: API, драйвер і запуск</h2>
+<p>Інсталятор сервера містить офіційний <code>SDRplay_RSP_API-Windows-3.15.exe</code>.
+На кроці задач позначена типово задача <b>«SDRplay API 3.15 + RSP driver»</b>; інсталятор
+запускає офіційний інсталятор приховано (<code>/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-</code>)
+і встановлює службу <code>SDRplayAPIService</code>, <code>sdrplay_api.dll</code>
+(<code>C:\Program Files\SDRplay\API\x64</code>) та підписані драйвери для RSP1,
+RSP1A, RSP1B, RSP2, RSPduo, RSPdx, RSPdxR2.</p>
+<ol class="steps">
+  <li>Підключіть SDRplay RSP. Драйвер WinUSB через Zadig для RSP <b>не потрібен</b>.</li>
+  <li>Вкладка <b>«Налаштування»</b> → позначте <b>«SDRplay RSP (native API)»</b>
+      (галочка «Режим емулятора» має бути знята). Поля <code>rtl_tcp</code> і автозапуск
+      <code>rtl_tcp</code> вимикаються автоматично. Натисніть <b>«Зберегти налаштування»</b>.</li>
+  <li>Вкладка <b>«Сервер»</b> → <b>▶ Запустити</b>. У журналі з'явиться
+      <code>connected to SDRplay API 3.15: SDRplay RSP ...</code>.</li>
+</ol>
+<p>Параметри <code>config.json</code>: <code>"backend": "sdrplay"</code>,
+<code>"sdrplay_serial": ""</code>, <code>"sdrplay_sample_rate": 2400000</code>,
+<code>"sdrplay_ppm": 0.0</code>. Запуск без GUI: <code>run-sdrplay.ps1</code>. Якщо API
+встановлено в нестандартне місце — задайте <code>SDRSCAN_SDRPLAY_API</code> як повний шлях
+до <code>sdrplay_api.dll</code>.</p>

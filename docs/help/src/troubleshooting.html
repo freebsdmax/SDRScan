@@ -1,4 +1,4 @@
-<h1>Типові проблеми</h1>
+﻿<h1>Типові проблеми</h1>
 
 <p class="lead">Швидка діагностика: спершу перевірте <b>/api/health</b> сервера
 (<code>http://IP:47391/api/health</code> у браузері) — поле <code>"backend"</code>
@@ -162,4 +162,29 @@
   <tr><td>IQ-записи не відкриваються без сервера</td>
       <td>Windows-клієнт 0.2.4 аналізує локальні WAV/IQ автономно (спектр, водоспад,
           демодуляція, скан), навіть якщо сервер offline.</td></tr>
+</table>
+<h2>SDRplay RSP</h2>
+<table>
+  <tr><th style="width:34%">Симптом</th><th>Рішення</th></tr>
+  <tr><td>Сервер пише «SDRplay API not installed»</td>
+      <td>Встановіть SDRplay API 3.15 (інсталятор сервера робить це задачею «SDRplay API
+          3.15 + RSP driver») або вкажіть повний шлях у <code>SDRSCAN_SDRPLAY_API</code>.
+          Перевірте службу <code>SDRplayAPIService</code> і наявність
+          <code>C:\Program Files\SDRplay\API\x64\sdrplay_api.dll</code>.</td></tr>
+  <tr><td>У диспетчері пристроїв RSP як «Unknown Device» / WinUSB через Zadig</td>
+      <td>Для SDRplay не потрібен Zadig: запустіть офіційний
+          <code>SDRplay_RSP_API-Windows-3.15.exe</code> (або перевстановіть SDR Scan
+          Server із задачею SDRplay) — він замінює драйвер на підписаний SDRplay RSP.
+          Після цього пристрій має називатися <code>SDRplay RSP...</code>.</td></tr>
+  <tr><td>Сервер працює з SDRplay, але клієнт показує помилку вибору частоти дискретизації</td>
+      <td>Для SDRplay доступні лише 2.0, 2.4 і 3.2 MS/s (менші значення API не
+          підтримує). Виберіть «Огляд» 2.0/2.4/3.2 МГц.</td></tr>
+  <tr><td>Не запускається після перемикання на SDRplay</td>
+      <td>Зніміть «Режим емулятора (mock)», позначте «SDRplay RSP (native API)»,
+          збережіть налаштування і запустіть сервер. Галочка «Запускати rtl_tcp
+          автоматично» для SDRplay не використовується.</td></tr>
+  <tr><td>Немає звуку/сигналу з SDRplay</td>
+      <td>Перевірте, що RSP не зайнятий іншою програмою (SDRuno/SDRconnect тощо),
+          підключіть антену й перевірте <code>/api/health</code>: <code>backend</code>
+          має бути <code>"sdrplay"</code>, <code>device.connected</code> — true.</td></tr>
 </table>

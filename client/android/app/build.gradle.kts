@@ -4,7 +4,7 @@ plugins {
 }
 
 val appVersionName: String = rootProject.file("../../VERSION")
-    .takeIf { it.exists() }?.readText()?.trim().orEmpty().ifEmpty { "0.2.4" }
+    .takeIf { it.exists() }?.readText()?.trim().orEmpty().ifEmpty { "0.2.5" }
 val appVersionCode: Int = run {
     val parts = appVersionName.substringBefore('-').split('.')
     val nums = List(3) { parts.getOrNull(it)?.toIntOrNull() ?: 0 }

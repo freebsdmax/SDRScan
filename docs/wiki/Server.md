@@ -8,12 +8,37 @@
 
 ### Встановлення
 
-1. Підключіть донгл і встановіть драйвер **WinUSB** через Zadig (меню Пуск → SDR Scan
-   Server → Zadig). Виберіть саме RTL-SDR (`RTL2838UHIDIR`, `Bulk-In, Interface 0`).
+1. (Для RTL-SDR) Підключіть донгл і встановіть драйвер **WinUSB** через Zadig (меню Пуск →
+   SDR Scan Server → Zadig). Виберіть саме RTL-SDR (`RTL2838UHIDIR`, `Bulk-In, Interface 0`).
+   Для **SDRplay RSP** Zadig не потрібен: інсталятор сервера встановлює офіційний
+   SDRplay API 3.15 і драйвери RSP.
 2. Запустіть `Сервер\Windows\SDRScan-Server-Setup.exe`.
 3. На кроці мережі залиште **Open TCP port 47391 in Windows Firewall**.
 4. Після встановлення: меню Пуск → **SDR Scan Server**
    (`C:\Program Files\SDR Scan Server\SdrScanServerGui.exe`).
+
+### SDRplay RSP (native API, без rtl_tcp)
+
+- Інсталятор містить офіційний `SDRplay_RSP_API-Windows-3.15.exe` і виконує його
+  приховано, якщо увімкнено задачу **«SDRplay API 3.15 + RSP driver»** (увімкнена
+  типово). Встановлюються служба `SDRplayAPIService`, `sdrplay_api.dll` у
+  `C:\Program Files\SDRplay\API\x64` та підписані драйвери RSP1/RSP1A/RSP1B/RSP2/
+  RSPduo/RSPdx/RSPdxR2.
+- У вікні сервера: вкладка **Налаштування** → галочка **SDRplay RSP (native API)**.
+  Вона взаємовиключна з «Режим емулятора (mock)»; поля `rtl_tcp` і автозапуск
+  `rtl_tcp` вимикаються. Натисніть **Зберегти налаштування** → **Сервер** → **▶ Запустити**.
+- Сервер сам знаходить RSP через API; у журналі з'явиться
+  `connected to SDRplay API 3.15: SDRplay RSP ...`.
+- Параметри `config.json`: `"backend": "sdrplay"`, `"sdrplay_serial"` (порожньо —
+  перший RSP), `"sdrplay_sample_rate"` (2.0–3.2 MS/s, типово 2400000),
+  `"sdrplay_ppm"`. Змінні середовища: `SDRSCAN_BACKEND=sdrplay`,
+  `SDRSCAN_SDRPLAY_SERIAL`, `SDRSCAN_SDRPLAY_SAMPLE_RATE`, `SDRSCAN_SDRPLAY_PPM`,
+  `SDRSCAN_SDRPLAY_API` (шлях до `sdrplay_api.dll`). Запуск без GUI:
+  `server\windows\run-sdrplay.ps1`.
+- Смуга каналу, профіль, сканер, IQ-записи, запис WAV і транкинг DSD-FME працюють так
+  само, як з RTL-SDR; RF gain у клієнті діє і для SDRplay (`auto` = AGC, 0…50 дБ
+  відповідає gain reduction 59…20 дБ). Частота дискретизації від клієнта — лише
+  2.0–3.2 MS/s (менші значення API SDRplay не підтримує для цього потоку).
 
 ### Вікно сервера
 

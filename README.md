@@ -4,7 +4,7 @@
 шукає, демодулює й записує сигнали, а **нативні клієнти** для Windows, Linux і
 Android слухають ефір, керують сервером, аналізують записи й зберігають архів.
 
-- Версія: `0.2.4` (файл [`VERSION`](VERSION))
+- Версія: `0.2.5` (файл [`VERSION`](VERSION))
 - Релізи та готові інсталятори: [GitHub Releases](../../releases/latest)
 - **Повна вікі-довідка українською:** [`docs/wiki/Home.md`](docs/wiki/Home.md)
 - Офлайн-довідник (PDF/CHM у дистрибутиві): [`docs/help/src`](docs/help/src)
@@ -64,6 +64,14 @@ Android слухають ефір, керують сервером, аналіз
   тривалість, стеля тривалості, відкидання рівного шуму.
 - **Цифровий голос і транкинг:** P25 Phase 1/2, DMR, NXDN48/96 через DSD-FME; у ручному
   режимі — перемикання VFO на голосові канали. На Android-сервері DSD-FME вбудований.
+- **SDRplay RSP (native API 3.x):** сервер працює з SDRplay RSP1/RSP1A/RSP1B/RSP2/RSPduo/
+  RSPdx/RSPdxR2 без `rtl_tcp` — через `sdrplay_api.dll` (Windows) або
+  `libsdrplay_api.so` (Linux). У вікні сервера є окремий режим **SDRplay RSP (native API)**;
+  у `config.json` — `"backend": "sdrplay"`, опційно `sdrplay_serial`,
+  `sdrplay_sample_rate` (2.0–3.2 MS/s), `sdrplay_ppm`. Інсталятор сервера Windows
+  містить офіційний **SDRplay API 3.15 + драйвер RSP** (задача «SDRplay API 3.15 + RSP
+  driver», увімкнена типово) і встановлює службу `SDRplayAPIService` та підписані
+  драйвери RSP.
 - **ProScan:** імпорт/експорт CSV/HTML, дедуплікація, очищення списку.
 
 ### Спектр, IQ і аналіз
@@ -101,10 +109,14 @@ Android слухають ефір, керують сервером, аналіз
 
 ## Швидкий старт
 
-1. **Донгл:** Windows — драйвер WinUSB через Zadig (меню Пуск → SDR Scan Server → Zadig);
-   Linux — `sudo apt install rtl-sdr`; Android — OTG-перехідник, драйвери не потрібні.
+1. **Донгл:** RTL-SDR — Windows: драйвер WinUSB через Zadig (меню Пуск → SDR Scan Server →
+   Zadig); Linux — `sudo apt install rtl-sdr`; Android — OTG-перехідник. **SDRplay RSP:**
+   Windows — інсталятор сервера ставить SDRplay API 3.15 + драйвер RSP (задача увімкнена
+   типово), Zadig для RSP не потрібен; Linux — офіційний SDRplay API Linux 3.15.
 2. **Сервер:** встановіть `Сервер\Windows\SDRScan-Server-Setup.exe` (або Linux tar.gz /
-   Android APK) і запустіть. Windows: вкладка «Сервер» → **▶ Запустити**.
+   Android APK) і запустіть. Windows: вкладка «Сервер» → **▶ Запустити**. Для SDRplay
+   у вкладці «Налаштування» позначте **SDRplay RSP (native API)** (не суміщайте з
+   емулятором; `rtl_tcp` тоді не потрібен).
 3. **Клієнт:** встановіть `Клієнт\Windows\SDRScan-Client-Setup.exe` (або Linux/Android),
    введіть IP і порт `47391` → **Підключитись**.
 4. **Сканування:** «▸ Налаштування частот» → додайте **＋ Частота** / **＋ Діапазон**,
@@ -120,8 +132,8 @@ Android слухають ефір, керують сервером, аналіз
 
 | Компонент | Платформа | Технології |
 |---|---|---|
-| Сервер | Windows 10/11 x64 | Python core (PyInstaller), GUI C#/WPF, `rtl_tcp` |
-| Сервер | Linux | Python 3.10+, FastAPI/uvicorn, numpy, `rtl_tcp`, systemd |
+| Сервер | Windows 10/11 x64 | Python core (PyInstaller), GUI C#/WPF, `rtl_tcp` + native SDRplay API 3.15 |
+| Сервер | Linux | Python 3.10+, FastAPI/uvicorn, numpy, `rtl_tcp` / SDRplay API, systemd |
 | Сервер | Android 8+ | Kotlin/Compose, Chaquopy, JNI `librtlsdr`, вбудований DSD-FME |
 | Клієнт | Windows 10/11 x64 | C#/WPF (.NET 8), NAudio |
 | Клієнт | Linux | Python, GTK4, GStreamer |
@@ -131,7 +143,7 @@ Android слухають ефір, керують сервером, аналіз
 
 ```
 server/
-  core/app/            Python-ядро сервера (REST, WebSocket, сканер, IQ, DSD, записи)
+  core/app/            Python-ядро сервера (REST, WebSocket, сканер, RTL-SDR/SDRplay, IQ, DSD, записи)
   windows-gui/         GUI сервера Windows (C#/WPF)
   android-app/         Android-сервер (Kotlin + Chaquopy + JNI librtlsdr + DSD-FME)
   linux/               скрипти встановлення/запуску/systemd
@@ -152,7 +164,7 @@ JDK 17 + Android SDK (API 34) для APK, Edge для PDF, PyMuPDF для build_
 
 ```powershell
 # версія в усіх файлах
-python tools\set_version.py 0.2.4
+python tools\set_version.py 0.2.5
 
 # Windows: клієнт, сервер GUI, PyInstaller-сервер, інсталятори
 powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1

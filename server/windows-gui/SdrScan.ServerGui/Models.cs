@@ -39,6 +39,7 @@ public sealed class ServerConfig
 public sealed class GuiSettings
 {
     public bool Mock { get; set; }
+    public bool Sdrplay { get; set; }
     public bool AutoStart { get; set; } = true;
     public bool AutoRtl { get; set; } = true;
     /// <summary>"tray" / "exit" / null (ask on every close).</summary>

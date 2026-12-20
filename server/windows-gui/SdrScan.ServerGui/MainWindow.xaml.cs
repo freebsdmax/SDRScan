@@ -27,6 +27,7 @@ public partial class MainWindow : Window
     private DateTime _rtlStartedAt;
     private int _rtlFastFailures;
     private bool _loadingSettings;
+    private bool _syncingBackendChoice;
     private UpdateInfo? _updateInfo;
     private bool _checkingUpdate;
     private string? _closeAction;
@@ -202,6 +203,7 @@ public partial class MainWindow : Window
                 if (gui != null)
                 {
                     MockCheck.IsChecked = gui.Mock;
+                    SdrplayCheck.IsChecked = gui.Sdrplay;
                     AutoStartCheck.IsChecked = gui.AutoStart;
                     AutoRtlCheck.IsChecked = gui.AutoRtl;
                     _closeAction = gui.CloseAction;
@@ -212,10 +214,15 @@ public partial class MainWindow : Window
         catch { /* defaults */ }
 
         if (!hasGuiSettings)
+        {
             MockCheck.IsChecked = string.Equals(config.Backend, "mock", StringComparison.OrdinalIgnoreCase);
+            SdrplayCheck.IsChecked = string.Equals(config.Backend, "sdrplay", StringComparison.OrdinalIgnoreCase);
+        }
+        if (MockCheck.IsChecked == true) SdrplayCheck.IsChecked = false;
 
         StartWithWindowsCheck.IsChecked = IsStartWithWindowsEnabled();
         _loadingSettings = false;
+        UpdateMode();
     }
 
     private static bool IsStartWithWindowsEnabled()
@@ -266,6 +273,7 @@ public partial class MainWindow : Window
             File.WriteAllText(AppPaths.GuiPath, JsonSerializer.Serialize(new GuiSettings
             {
                 Mock = MockCheck.IsChecked == true,
+                Sdrplay = SdrplayCheck.IsChecked == true,
                 AutoStart = AutoStartCheck.IsChecked == true,
                 AutoRtl = AutoRtlCheck.IsChecked == true,
                 CloseAction = _closeAction,
@@ -294,7 +302,7 @@ public partial class MainWindow : Window
 
         config.Host = string.IsNullOrWhiteSpace(HostBox.Text) ? "0.0.0.0" : HostBox.Text.Trim();
         config.Port = port;
-        config.Backend = MockCheck.IsChecked == true ? "mock" : "rtltcp";
+        config.Backend = SelectedBackend();
         config.RtlTcpHost = string.IsNullOrWhiteSpace(RtlHostBox.Text) ? "127.0.0.1" : RtlHostBox.Text.Trim();
         config.RtlTcpPort = rtlPort;
         config.RtlGain = string.IsNullOrWhiteSpace(RtlGainBox.Text) ? "auto" : RtlGainBox.Text.Trim();
@@ -327,17 +335,38 @@ public partial class MainWindow : Window
     /* ------------------------------------------------------------------ */
     private string SelectedBackend()
     {
-        return MockCheck.IsChecked == true ? "mock" : "rtltcp";
+        if (MockCheck.IsChecked == true) return "mock";
+        if (SdrplayCheck.IsChecked == true) return "sdrplay";
+        return "rtltcp";
     }
 
-    private void ModeChanged(object sender, RoutedEventArgs e) => UpdateMode();
+    private void ModeChanged(object sender, RoutedEventArgs e)
+    {
+        if (_loadingSettings || _syncingBackendChoice) return;
+        _syncingBackendChoice = true;
+        try
+        {
+            if (ReferenceEquals(sender, MockCheck) && MockCheck.IsChecked == true)
+                SdrplayCheck.IsChecked = false;
+            else if (ReferenceEquals(sender, SdrplayCheck) && SdrplayCheck.IsChecked == true)
+                MockCheck.IsChecked = false;
+        }
+        finally
+        {
+            _syncingBackendChoice = false;
+        }
+        UpdateMode();
+    }
 
     private void UpdateMode()
     {
         var mock = MockCheck.IsChecked == true;
-        RtlHostBox.IsEnabled = !mock;
-        RtlPortBox.IsEnabled = !mock;
-        AutoRtlCheck.IsEnabled = !mock;
+        var sdrplay = SdrplayCheck.IsChecked == true;
+        var rtl = !mock && !sdrplay;
+        RtlHostBox.IsEnabled = rtl;
+        RtlPortBox.IsEnabled = rtl;
+        RtlGainBox.IsEnabled = !mock;
+        AutoRtlCheck.IsEnabled = rtl;
     }
 
     private void UpdateAddress()
@@ -396,6 +425,7 @@ public partial class MainWindow : Window
         StartBtn.IsEnabled = !running;
         StopBtn.IsEnabled = running;
         MockCheck.IsEnabled = !running;
+        SdrplayCheck.IsEnabled = !running;
         if (!running)
             ClientsText.Text = "сервер зупинено";
     }
@@ -538,12 +568,16 @@ public partial class MainWindow : Window
         info.Environment["SDRSCAN_CONFIG"] = AppPaths.ConfigPath;
         info.Environment["SDRSCAN_STATE"] = AppPaths.StatePath;
 
-        var mock = MockCheck.IsChecked == true;
+        var backend = SelectedBackend();
         var autoRtl = AutoRtlCheck.IsChecked == true;
 
-        if (mock)
+        if (backend == "mock")
         {
             info.Environment["SDRSCAN_BACKEND"] = "mock";
+        }
+        else if (backend == "sdrplay")
+        {
+            info.Environment["SDRSCAN_BACKEND"] = "sdrplay";
         }
         else
         {
@@ -599,7 +633,8 @@ public partial class MainWindow : Window
     /// stuck).  Fresh rtl_tcp then picks the dongle up after re-plug.</summary>
     private void CheckRtlWatchdog()
     {
-        if (_process is not { HasExited: false } || MockCheck.IsChecked == true ||
+        if (_process is not { HasExited: false } ||
+            !string.Equals(SelectedBackend(), "rtltcp", StringComparison.OrdinalIgnoreCase) ||
             AutoRtlCheck.IsChecked != true)
         {
             _rtlUnhealthySince = DateTime.MinValue;

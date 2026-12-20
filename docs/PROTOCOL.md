@@ -21,7 +21,7 @@ ws://<host>:<port>/ws
 {
   "type": "hello",
   "server": "sdrscan",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "device": {
     "id": "rtl0", "name": "RTL-SDR @ 127.0.0.1:1234", "driver": "rtltcp",
     "min_freq": 24000000, "max_freq": 1766000000, "sample_rate": 240000,
@@ -57,10 +57,10 @@ ws://<host>:<port>/ws
 | `status` | — | попросити поточний стан |
 | `spectrum_config` | `fft` (128…4096, степінь 2), `avg` (1…8 — усереднення кадрів), `flatten` (`true`/`false` — вирівнювання шумової доріжки) | обробка RF-панорами; налаштування зберігаються на сервері (`config.json`) і спільні для всіх клієнтів |
 | `bandwidth` | `hz` (500…250000), `mode` (необов'язково, типово поточний режим) | ширина каналу демодулятора (ФНЧ на IQ); без вибору клієнта діють типові значення: nfm 12500, am 9000, usb/lsb 3000, wfm 200000, p25/dmr/nxdn96 12500, nxdn 8000; значення запам'ятовується за режимом і зберігається на сервері |
-| `sample_rate` | `hz` (240000…`max_sample_rate`) | частота дискретизації донгла = ширина панорами водоспаду (напр. 2400000 → ±1.2 МГц); демодулятор при цьому працює на 240 кГц після поліфазної децимації; зберігається на сервері й відновлюється після перезапуску |
+| `sample_rate` | `hz` (240000…`max_sample_rate`) | частота дискретизації донгла = ширина панорами водоспаду (напр. 2400000 → ±1.2 МГц); для SDRplay — 2 000 000…3 200 000; демодулятор при цьому працює на 240 кГц після поліфазної децимації; зберігається на сервері й відновлюється після перезапуску |
 | `noise_gate` | `on` (`true`/`false`) | увімкнути/вимкнути спектральний фільтр шуму сканера; зберігається в `config.json` |
 | `offset` | `hz` (в межах ±0.47·`sample_rate`) | зсув програмного VFO відносно апаратного центру (LO) — перестройка кліком по водоспаду без зсуву панорами; `tune` скидає зсув у 0 |
-| `gain` | `db` (0…50 або `"auto"`/`null`) | RF gain донгла (rtl_tcp `SET_GAIN_MODE`/`SET_GAIN`, крок 0.1 дБ); сервер оновлює `device.gain_db` у стані й зберігає значення в `config.json` (`rtl_gain`) |
+| `gain` | `db` (0…50 або `"auto"`/`null`) | RF gain донгла (rtl_tcp `SET_GAIN_MODE`/`SET_GAIN`, крок 0.1 дБ; SDRplay — `auto`=AGC, 0…50 дБ → gain reduction 59…20 дБ); сервер оновлює `device.gain_db` у стані й зберігає значення в `config.json` (`rtl_gain`) |
 
 Приклад:
 
@@ -134,7 +134,7 @@ ws://<host>:<port>/ws
 ### `GET /api/health`
 
 ```json
-{"ok": true, "version": "0.2.4", "uptime_s": 120, "backend": "rtltcp",
+{"ok": true, "version": "0.2.5", "uptime_s": 120, "backend": "rtltcp",
  "device": {...}, "clients": 2, "recordings": 42, "engine": "scanning"}
 ```
 
@@ -211,6 +211,10 @@ Content-Range: bytes 0-43/140844
 - HTTP-помилки — стандартні коди (`400`, `404`, `416`).
 
 ## Сумісність
+
+Backend сервера (`config.json` → `backend`): `rtltcp` (RTL-SDR через `rtl_tcp`),
+`sdrplay` (native SDRplay API 3.x: `sdrplay_serial`, `sdrplay_sample_rate` 2.0–3.2 MS/s,
+`sdrplay_ppm`), `mock` (емулятор) або `auto` (rtl_tcp → SDRplay → mock).
 
 Протокол версійований полем `version` у `hello`. Нові поля додаються без
 зміни наявних; клієнти мають ігнорувати невідомі `type` та поля.

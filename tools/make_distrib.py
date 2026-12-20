@@ -48,13 +48,17 @@ SERVER_README = f"""SDR Scan Server {VERSION} — сервер
 (розділ «Сервер»).
 
 Windows\\SDRScan-Server-Setup.exe
-  Інсталятор для Windows 10/11 x64 (~95 МБ).
+  Інсталятор для Windows 10/11 x64 (~151 МБ).
   Ставить графічне вікно сервера, сам сервер, rtl_tcp, DLL-бібліотеки
-  (librtlsdr, libusb) та Zadig для драйвера WinUSB.
+  (librtlsdr, libusb), Zadig для RTL-SDR, а також офіційний SDRplay API 3.15
+  і драйвери RSP1/RSP1A/RSP1B/RSP2/RSPduo/RSPdx/RSPdxR2 (задача SDRplay
+  увімкнена типово).
   Після встановлення: Пуск → «SDR Scan Server».
-  Донгл: один раз замінити драйвер через Zadig (Bulk-In, Interface 0 → WinUSB),
-  у вікні сервера зняти «Режим емулятора», увімкнути «Запускати rtl_tcp
-  автоматично», «Зберегти налаштування», вкладка «Сервер» → «Запустити».
+  RTL-SDR: один раз замінити драйвер через Zadig (Bulk-In, Interface 0 → WinUSB),
+  у вікні сервера зняти «SDRplay RSP» і «Режим емулятора», увімкнути «Запускати
+  rtl_tcp автоматично», «Зберегти налаштування», вкладка «Сервер» → «Запустити».
+  SDRplay RSP: Zadig не потрібен — позначити «SDRplay RSP (native API)»,
+  «Зберегти налаштування», «Сервер» → «Запустити».
   Типовий порт — 47391. У клієнті IP і порт вводяться окремими полями.
 
 Linux\\sdrscan-server-linux.tar.gz
@@ -63,9 +67,10 @@ Linux\\sdrscan-server-linux.tar.gz
     cd sdrscan-server-linux/linux
     ./install.sh
     rtl_tcp -a 127.0.0.1 -p 1234 &
-    ./run-rtl.sh        # реальний донгл через rtl_tcp
+    ./run-rtl.sh        # RTL-SDR через rtl_tcp
+    ./run-sdrplay.sh    # SDRplay RSP через native API (потрібен SDRplay API Linux 3.15)
     ./run-mock.sh       # без заліза (емулятор)
-  Потрібні python3, python3-venv і пакет rtl-sdr (див. інструкцію, розділ «Сервер · Linux»).
+  Потрібні python3, python3-venv і пакет rtl-sdr (або SDRplay API Linux); деталі — в інструкції.
   systemd-юніт: linux/sdrscan.service
 
 Android\\SdrScan-Server.apk
@@ -89,7 +94,7 @@ Android\\SdrScan-Server.apk
 
 Оновлення: кнопка «⟳ Оновлення» у вікні сервера перевіряє GitHub Releases.
 Веб-інтерфейсу немає — сервер обслуговує лише нативні клієнти SDR Scan.
-Перевірка: http://IP-сервера:47391/api/health (поле "backend": "rtltcp" або "mock").
+Перевірка: http://IP-сервера:47391/api/health (поле "backend": "rtltcp", "sdrplay" або "mock").
 """
 
 CLIENT_README = f"""SDR Scan Client {VERSION} — клієнт
@@ -172,8 +177,10 @@ SDR Scan — система автоматичного сканування ра
 
 Важливо
 -------
-  * Windows-сервер: один раз встановіть драйвер WinUSB через Zadig
+  * RTL-SDR (Windows): один раз встановіть драйвер WinUSB через Zadig
     (Пуск → SDR Scan Server → Zadig), виберіть Bulk-In, Interface 0 → WinUSB.
+  * SDRplay RSP (Windows): драйвер SDRplay API 3.15 уже в інсталяторі сервера
+    (задача «SDRplay API 3.15 + RSP driver»); Zadig для RSP не потрібен.
   * Android-сервер: донгл через OTG; після перезавантаження телефону
     розблокуйте екран — сервер сам підхопить донгл (див. інструкцію).
   * Брандмауер Windows має пропускати TCP 47391 для приватної мережі

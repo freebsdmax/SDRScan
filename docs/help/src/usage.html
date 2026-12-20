@@ -154,3 +154,21 @@ IQ-запис) і отримує вже демодульоване аудіо.</
 <p>Сканування одне, а слухати й керувати можуть кілька клієнтів одночасно. Сервер
 показує їх у блоці «ПІДКЛЮЧЕНІ КЛІЄНТИ» (Windows-сервер). Повільний клієнт не гальмує
 сканер: застарілі аудіокадри для нього відкидаються.</p>
+<h2>SDRplay RSP (native API)</h2>
+<p>Сервер підтримує SDRplay RSP напряму через SDRplay API 3.x, без <code>rtl_tcp</code>.
+У вікні Windows-сервера: вкладка <b>«Налаштування»</b> → галочка <b>«SDRplay RSP (native API)»</b>
+(взаємовиключна з «Режим емулятора (mock)»). Після збереження й перезапуску сервер сам
+знаходить RSP, а параметри <code>backend=sdrplay</code> зберігаються в
+<code>%LOCALAPPDATA%\SdrScan\config.json</code>.</p>
+<ul>
+  <li>Робота з профілем, смугами за режимами, кроком, утриманням, записами WAV/IQ,
+      цифровими режимами DSD-FME та керуванням із клієнтів — така сама, як з RTL-SDR.</li>
+  <li>Повзунок/поле RF gain у клієнті працює і для SDRplay: <code>auto</code> — AGC,
+      0…50 дБ відповідає gain reduction 59…20 дБ.</li>
+  <li>Частота дискретизації для SDRplay — 2.0…3.2 MS/s (у списку «Огляд» клієнта
+      доступні 2.0, 2.4, 3.2 МГц; менші значення API не підтримує).</li>
+  <li>Опційні параметри: <code>sdrplay_serial</code> (вибір RSP за серійним номером),
+      <code>sdrplay_ppm</code>; змінні середовища <code>SDRSCAN_SDRPLAY_SERIAL</code>,
+      <code>SDRSCAN_SDRPLAY_SAMPLE_RATE</code>, <code>SDRSCAN_SDRPLAY_PPM</code>,
+      <code>SDRSCAN_SDRPLAY_API</code>.</li>
+</ul>

@@ -5,11 +5,16 @@
 
 ## 1. Підготуйте донгл
 
-- **Windows:** встановіть драйвер WinUSB через **Zadig** (він є в меню Пуск після
-  встановлення сервера). У Zadig: `Options → List All Devices` → виберіть
+- **RTL-SDR (Windows):** встановіть драйвер WinUSB через **Zadig** (він є в меню Пуск
+  після встановлення сервера). У Zadig: `Options → List All Devices` → виберіть
   `RTL2838UHIDIR` / `Bulk-In, Interface 0` → драйвер **WinUSB** → **Replace Driver**.
   Не змінюйте драйвер інших USB-пристроїв.
-- **Linux:** `sudo apt install rtl-sdr`; перевірте, що користувач у групі `plugdev`.
+- **SDRplay RSP (Windows):** інсталятор сервера встановлює офіційний **SDRplay API 3.15
+  + драйвер RSP** (задача «SDRplay API 3.15 + RSP driver» позначена типово). Zadig для
+  RSP не потрібен — просто підключіть RSP і виберіть у налаштуваннях сервера
+  «SDRplay RSP (native API)».
+- **Linux:** `sudo apt install rtl-sdr` (для RTL-SDR) або офіційний SDRplay API Linux
+  (для RSP); для RTL-SDR перевірте, що користувач у групі `plugdev`.
 - **Android:** підключіть донгл через OTG-перехідник (дані, не лише зарядка). Драйвери
   не потрібні — `librtlsdr` вбудований в APK.
 
@@ -17,7 +22,7 @@
 
 | Платформа | Файл у дистрибутиві | Запуск |
 |---|---|---|
-| Windows | `Сервер\Windows\SDRScan-Server-Setup.exe` | Пуск → SDR Scan Server → вкладка «Сервер» → **▶ Запустити** |
+| Windows | `Сервер\Windows\SDRScan-Server-Setup.exe` | Пуск → SDR Scan Server → вкладка «Сервер» → **▶ Запустити**; для SDRplay — галочка **SDRplay RSP (native API)** у «Налаштуваннях» |
 | Linux | `Сервер\Linux\sdrscan-server-linux.tar.gz` | `tar xzf … && cd sdrscan-server-linux/linux && ./install.sh`; `rtl_tcp -a 127.0.0.1 -p 1234 &`; `./run-rtl.sh` |
 | Android | `Сервер\Android\SdrScan-Server.apk` | Вкладка «USB / RTL-SDR» → режим **B** → **Запустити USB** → вкладка «Сервер» → **Запустити** |
 
@@ -34,6 +39,11 @@
 | Android | `Клієнт\Android\SdrScan-Client.apk` | Відкрити застосунок SDR Scan |
 
 ## 4. Підключіться й увімкніть скан
+
+> **SDRplay RSP:** у вікні сервера «Налаштування» позначте **SDRplay RSP (native API)**
+> (взаємовиключно з емулятором), збережіть і запустіть сервер. `rtl_tcp` і Zadig не
+> потрібні; у журналі буде `connected to SDRplay API`. У клієнті доступні ті самі
+> функції; частота дискретизації — 2.0–3.2 MS/s.
 
 1. У верхньому рядку клієнта введіть **IP-адресу** сервера (напр. `192.168.0.101`) і
    **порт** `47391`. `http://` писати не потрібно.
