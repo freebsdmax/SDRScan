@@ -817,11 +817,26 @@ public partial class MainWindow
             var connected = _stateDevices.Where(d => d.Connected).ToList();
             if (connected.Count >= 2)
             {
-                // Two or more receivers: the menu selects the centre overlap
+                var validChoices = _stateSpanChoices
+                    .Where(c => c.Percent >= 0 && c.Percent <= 50 && c.SpanHz > 0)
+                    .OrderBy(c => c.Percent)
+                    .ToList();
+                if (validChoices.Count > 0 && validChoices.Select(c => c.SpanHz).Distinct().Count() == 1)
+                {
+                    // Odd receiver count (3, 5, ...): one receiver sits in
+                    // the centre, so the overlap percentage does not change
+                    // the total width. Show one plain panorama item instead
+                    // of four identical choices.
+                    var fixedSpan = (int)validChoices[0].SpanHz;
+                    var fixedLabel = string.Format(CultureInfo.InvariantCulture,
+                        "{0:0.##} МГц (мульти, {1} SDR)", fixedSpan / 1e6, connected.Count);
+                    _spanChoices.Add(new SpanOption(fixedSpan, fixedLabel, _multiOverlapPercent));
+                    ApplySpanSelection(0, fixedSpan);
+                    return;
+                }
+                // Two or more receivers with variable overlap: the menu selects the centre overlap
                 // (0/10/25/50 %), labels show the resulting total width.
-                foreach (var choice in _stateSpanChoices
-                             .Where(c => c.Percent >= 0 && c.Percent <= 50 && c.SpanHz > 0)
-                             .OrderBy(c => c.Percent))
+                foreach (var choice in validChoices)
                 {
                     var label = string.Format(CultureInfo.InvariantCulture,
                         "{0:0.##} МГц (мульти, {1:0.#}%)", choice.SpanHz / 1e6, choice.Percent);
