@@ -29,6 +29,11 @@ from gi.repository import Gio, GLib, Gst, Gtk  # noqa: E402
 
 import websockets  # noqa: E402
 
+try:
+    from .span_menu import SPAN_OPTIONS, build_span_options
+except ImportError:
+    from span_menu import SPAN_OPTIONS, build_span_options
+
 APP_ID = "org.sdrscan.Client"
 APP_VERSION = "0.2.5"
 UPDATE_REPO = "freebsdmax/SDRScan"
@@ -90,7 +95,6 @@ WF_W = 240
 WF_H = 160
 SPEC_MODES = ["nfm", "am", "usb", "lsb", "wfm", "p25", "dmr", "nxdn", "nxdn96"]
 FFT_OPTIONS = [256, 512, 1024, 2048]
-SPAN_OPTIONS = [240000, 480000, 960000, 1200000, 2400000, 3200000]
 AVG_OPTIONS = [1, 2, 3, 4, 6, 8, 10, 12]
 
 
@@ -422,52 +426,130 @@ def save_client_settings(data: dict) -> None:
 # websocket / REST backend
 # ---------------------------------------------------------------------------
 class Backend:
+    RECONNECT_DELAY = 5.0
+    CONNECT_TIMEOUT = 5.0
+    KEEPALIVE_INTERVAL = 10.0
+    KEEPALIVE_TIMEOUT = 5.0
+
     def __init__(self, dispatch) -> None:
         self.dispatch = dispatch          # callable(dict) -> None, any thread
         self.loop: asyncio.AbstractEventLoop | None = None
         self.ws = None
         self.url = ""
         self.pending_rec_id = ""
+        self._generation = 0
+        self._manual_disconnect = False
+        self._lock = threading.Lock()
 
     def connect(self, url: str) -> None:
-        self.disconnect()
-        self.url = url if url.startswith("http") else "http://" + url
-        self.url = self.url.rstrip("/")
-        threading.Thread(target=self._run, daemon=True).start()
+        normalized = url if url.startswith("http") else "http://" + url
+        normalized = normalized.rstrip("/")
+        with self._lock:
+            self._manual_disconnect = False
+            self._generation += 1
+            generation = self._generation
+            old_ws, old_loop = self.ws, self.loop
+            self.ws = None
+            self.url = normalized
+        if old_loop is not None and old_ws is not None:
+            try:
+                asyncio.run_coroutine_threadsafe(old_ws.close(), old_loop)
+            except Exception:
+                pass
+        threading.Thread(
+            target=self._run, args=(generation, normalized), daemon=True
+        ).start()
 
     def disconnect(self) -> None:
-        if self.loop and self.ws:
-            asyncio.run_coroutine_threadsafe(self.ws.close(), self.loop)
-
-    def _run(self) -> None:
-        asyncio.run(self._main())
-
-    async def _main(self) -> None:
-        self.loop = asyncio.get_running_loop()
-        ws_url = self.url.replace("https://", "wss://").replace("http://", "ws://") + "/ws"
-        try:
-            async with websockets.connect(ws_url, ping_interval=20) as ws:
-                self.ws = ws
-                async for raw in ws:
-                    if isinstance(raw, bytes):
-                        self.dispatch({"type": "_audio", "rec_id": self.pending_rec_id, "data": raw})
-                        continue
-                    try:
-                        message = json.loads(raw)
-                    except json.JSONDecodeError:
-                        continue
-                    if message.get("type") == "audio":
-                        self.pending_rec_id = message.get("rec_id", "")
-                    self.dispatch(message)
-        except Exception as exc:  # noqa: BLE001
-            self.dispatch({"type": "_error", "message": str(exc)})
-        finally:
+        with self._lock:
+            self._manual_disconnect = True
+            self._generation += 1
+            ws, loop = self.ws, self.loop
             self.ws = None
-            self.dispatch({"type": "_closed"})
+        if loop is not None and ws is not None:
+            try:
+                asyncio.run_coroutine_threadsafe(ws.close(), loop)
+            except Exception:
+                pass
+
+    def _active(self, generation: int) -> bool:
+        with self._lock:
+            return generation == self._generation and not self._manual_disconnect
+
+    def _emit(self, generation: int, message: dict) -> None:
+        if self._active(generation):
+            self.dispatch(message)
+
+    def _run(self, generation: int, url: str) -> None:
+        try:
+            asyncio.run(self._main(generation, url))
+        except Exception:
+            pass
+
+    async def _main(self, generation: int, url: str) -> None:
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            if generation != self._generation or self._manual_disconnect:
+                return
+            self.loop = loop
+        ws_url = url.replace("https://", "wss://").replace("http://", "ws://") + "/ws"
+        while self._active(generation):
+            ws = None
+            failure = ""
+            try:
+                async with websockets.connect(
+                    ws_url,
+                    ping_interval=self.KEEPALIVE_INTERVAL,
+                    ping_timeout=self.KEEPALIVE_TIMEOUT,
+                    open_timeout=self.CONNECT_TIMEOUT,
+                ) as ws:
+                    if not self._active(generation):
+                        break
+                    with self._lock:
+                        if generation == self._generation and not self._manual_disconnect:
+                            self.ws = ws
+                    async for raw in ws:
+                        if not self._active(generation):
+                            break
+                        if isinstance(raw, bytes):
+                            self.dispatch({
+                                "type": "_audio",
+                                "rec_id": self.pending_rec_id,
+                                "data": raw,
+                            })
+                            continue
+                        try:
+                            message = json.loads(raw)
+                        except json.JSONDecodeError:
+                            continue
+                        if message.get("type") == "audio":
+                            self.pending_rec_id = message.get("rec_id", "")
+                        self.dispatch(message)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                failure = str(exc) or exc.__class__.__name__
+            finally:
+                with self._lock:
+                    if self.ws is ws:
+                        self.ws = None
+            if not self._active(generation):
+                break
+            if ws is not None:
+                self.dispatch({"type": "_closed"})
+            if failure:
+                self._emit(generation, {"type": "_error", "message": failure})
+            self._emit(generation, {"type": "_reconnecting"})
+            await asyncio.sleep(self.RECONNECT_DELAY)
 
     def send(self, payload: dict) -> None:
-        if self.loop and self.ws:
-            asyncio.run_coroutine_threadsafe(self.ws.send(json.dumps(payload)), self.loop)
+        with self._lock:
+            loop, ws = self.loop, self.ws
+        if loop is not None and ws is not None:
+            try:
+                asyncio.run_coroutine_threadsafe(ws.send(json.dumps(payload)), loop)
+            except Exception:
+                pass
 
     def fetch_recordings(self, since_ms: int = 0) -> list[dict]:
         url = f"{self.url}/api/recordings?since_ms={since_ms}&limit=500"
@@ -649,6 +731,16 @@ class Window(Gtk.ApplicationWindow):
         self._gain: float | None = None
         self._gain_timer = 0
         self._syncing_ui = False
+        self._span_syncing = False
+        self._hello_device: dict = {}
+        self._state_devices: list[dict] = []
+        self._state_span_choices: list[dict] = []
+        self._state_sample_rate = 0
+        self._multi_overlap_percent = 25.0
+        self._connected_devices = 0
+        self._span_options: list[dict] = []
+        self._span_topology_key = ""
+        self._status_error = False
 
         self.writer: WavWriter | None = None
         self.writer_path: Path | None = None
@@ -882,15 +974,20 @@ class Window(Gtk.ApplicationWindow):
         row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.fft_btn = Gtk.Button(label=f"FFT: {self._fft}")
         self.fft_btn.connect("clicked", lambda *_: self._cycle_option("fft"))
-        self.span_btn = Gtk.Button(label=f"Огляд: {self._span_label()}")
-        self.span_btn.connect("clicked", lambda *_: self._cycle_option("span"))
+        self.span_dropdown = Gtk.DropDown.new_from_strings(["Огляд: —"])
+        self.span_dropdown.set_hexpand(True)
+        self.span_dropdown.set_tooltip_text(
+            "Ширина панорами: для одного приймача — частота дискретизації, "
+            "для двох і більше — перекриття 0/10/25/50 %"
+        )
+        self.span_dropdown.connect("notify::selected", self._on_span_selected)
         self.avg_btn = Gtk.Button(label=f"Усередн.: {self._avg}")
         self.avg_btn.connect("clicked", lambda *_: self._cycle_option("avg"))
         self.flatten_check = Gtk.CheckButton(label="Рівний шум")
         self.flatten_check.set_active(self._flatten)
         self.flatten_check.connect("toggled", self._on_flatten_toggled)
         row1.append(self.fft_btn)
-        row1.append(self.span_btn)
+        row1.append(self.span_dropdown)
         row1.append(self.avg_btn)
         row1.append(self.flatten_check)
 
@@ -972,8 +1069,59 @@ class Window(Gtk.ApplicationWindow):
             f"SNR {state.get('snr', 0):.1f} дБ · Поріг SNR: {self._squelch:.1f} дБ"
         )
         self.fft_btn.set_label(f"FFT: {self._fft}")
-        self.span_btn.set_label(f"Огляд: {self._span_label()}")
         self.avg_btn.set_label(f"Усередн.: {self._avg}")
+
+    def _update_span_menu(self) -> None:
+        if not hasattr(self, "span_dropdown"):
+            return
+        menu = build_span_options(
+            driver=str(getattr(self, "_hello_device", {}).get("driver", "") or ""),
+            devices=self._state_devices,
+            hello_device=self._hello_device,
+            sample_rate=self._state_sample_rate,
+            span_choices=self._state_span_choices,
+            overlap_percent=self._multi_overlap_percent,
+            current_span=self._span,
+        )
+        options = menu.get("options") or []
+        selected = int(menu.get("selected") or 0)
+        if not options:
+            options = [{
+                "hz": int(self._span),
+                "label": "—",
+                "kind": "waiting",
+                "overlap": None,
+            }]
+            selected = 0
+        self._span_options = options
+        labels = [f"Огляд: {opt['label']}" for opt in options]
+        self._span_syncing = True
+        try:
+            self.span_dropdown.set_model(Gtk.StringList.new(labels))
+            if 0 <= selected < len(options):
+                self.span_dropdown.set_selected(selected)
+                self._span = int(options[selected]["hz"])
+        finally:
+            self._span_syncing = False
+
+    def _on_span_selected(self, dropdown, pspec) -> None:
+        if self._span_syncing or self._syncing_ui:
+            return
+        index = self.span_dropdown.get_selected()
+        if not (0 <= index < len(self._span_options)):
+            return
+        option = self._span_options[index]
+        kind = str(option.get("kind") or "")
+        self._span = int(option.get("hz") or self._span)
+        self._refresh_spectrum_labels()
+        if not self.connected or kind in ("fixed", "waiting"):
+            return
+        if kind == "overlap":
+            percent = option.get("overlap")
+            if percent is not None:
+                self.backend.send({"type": "multi_overlap", "percent": float(percent)})
+        elif kind == "rate":
+            self.backend.send({"type": "sample_rate", "hz": int(option["hz"])})
 
     def _cycle_option(self, which: str):
         if which == "fft":
@@ -981,12 +1129,9 @@ class Window(Gtk.ApplicationWindow):
             self._fft = FFT_OPTIONS[(idx + 1) % len(FFT_OPTIONS)]
             self._send_spectrum_config()
         elif which == "span":
-            # Multi-SDR panoramas can be wider than the fixed presets: keep
-            # the current width in the cycle instead of jumping to 240 kHz.
-            options = sorted(set(SPAN_OPTIONS + [int(self._span)]))
-            idx = options.index(self._span) if self._span in options else -1
-            self._span = options[(idx + 1) % len(options)]
-            self.backend.send({"type": "sample_rate", "hz": self._span})
+            if len(self._span_options) > 1:
+                index = (self.span_dropdown.get_selected() + 1) % len(self._span_options)
+                self.span_dropdown.set_selected(index)
         elif which == "avg":
             idx = AVG_OPTIONS.index(self._avg) if self._avg in AVG_OPTIONS else -1
             self._avg = AVG_OPTIONS[(idx + 1) % len(AVG_OPTIONS)]
@@ -1351,6 +1496,9 @@ class Window(Gtk.ApplicationWindow):
         if kind == "hello":
             self.connected = True
             self._set_connected(True)
+            device = message.get("device")
+            if isinstance(device, dict):
+                self._hello_device = dict(device)
             self.profile = message.get("profile", self.profile)
             self.editor.set_entries(self.profile.get("entries", []))
             self.squelch_entry.set_text(str(self.profile.get("squelch_db", 8.5)))
@@ -1358,10 +1506,14 @@ class Window(Gtk.ApplicationWindow):
             self.hang_entry.set_text(str(self.profile.get("hang_ms", 1200)))
             self._squelch = float(self.profile.get("squelch_db", self._squelch))
             self._apply_state(message.get("state", {}))
+            self._status_error = False
             self._status("підключено")
             threading.Thread(target=self._sync, daemon=True).start()
         elif kind == "state":
             self._apply_state(message)
+            if self._status_error and message.get("state") != "error":
+                self._status_error = False
+                self._status("онлайн")
         elif kind == "profile":
             self.profile = message.get("profile", self.profile)
             self.editor.set_entries(self.profile.get("entries", []))
@@ -1387,12 +1539,19 @@ class Window(Gtk.ApplicationWindow):
             self._on_audio(message.get("rec_id", ""), message.get("data", b""))
         elif kind == "_error":
             self._set_connected(False)
-            self._status("помилка: " + message.get("message", ""))
+            self._status("помилка: " + str(message.get("message", "")))
+            self._status_error = True
+        elif kind == "_reconnecting":
+            if not self.connected:
+                self._status("перепідключення…")
         elif kind == "_closed":
             self._set_connected(False)
             self._finish_recording(None, partial=True)
+            self._status("з'єднання втрачено — перепідключення…")
         elif kind in ("error", "warn"):
-            self._status(message.get("message", kind))
+            self._status(str(message.get("message", kind)))
+            if kind == "error":
+                self._status_error = True
         return False
 
     def _set_connected(self, connected: bool) -> None:
@@ -1402,12 +1561,16 @@ class Window(Gtk.ApplicationWindow):
         self.connect_button.set_label("Відключитись" if connected else "Підключитись")
 
     def _status(self, text: str) -> None:
+        if not text.startswith("!"):
+            self._status_error = False
         self.status_label.set_text(text)
 
     def _on_connect(self) -> None:
         if self.connected:
             self.backend.disconnect()
             self._set_connected(False)
+            self._finish_recording(None, partial=True)
+            self._status("відключено")
             return
 
         host = self.host_entry.get_text().strip()
@@ -1507,6 +1670,29 @@ class Window(Gtk.ApplicationWindow):
                 self._fft = int(state["fft"])
             if state.get("sample_rate"):
                 self._span = int(state["sample_rate"])
+            self._state_sample_rate = int(state.get("sample_rate") or 0)
+            if isinstance(state.get("devices"), list):
+                self._state_devices = [
+                    dict(item) for item in state["devices"] if isinstance(item, dict)
+                ]
+            if state.get("connected_devices") is not None:
+                try:
+                    self._connected_devices = int(state["connected_devices"])
+                except (TypeError, ValueError):
+                    pass
+            elif self._state_devices:
+                self._connected_devices = sum(
+                    1 for item in self._state_devices if item.get("connected", True)
+                )
+            if state.get("multi_overlap_percent") is not None:
+                try:
+                    self._multi_overlap_percent = float(state["multi_overlap_percent"])
+                except (TypeError, ValueError):
+                    pass
+            if isinstance(state.get("span_choices"), list):
+                self._state_span_choices = [
+                    dict(item) for item in state["span_choices"] if isinstance(item, dict)
+                ]
             if state.get("spectrum_avg"):
                 self._avg = int(state["spectrum_avg"])
             if "spectrum_flatten" in state:
@@ -1525,6 +1711,29 @@ class Window(Gtk.ApplicationWindow):
                 self.gain_scale.set_value(0.0 if self._gain is None else self._gain)
             finally:
                 self._syncing_ui = False
+            topology_key = repr((
+                self._hello_device.get("driver"),
+                self._hello_device.get("max_sample_rate"),
+                self._state_sample_rate,
+                self._multi_overlap_percent,
+                tuple(
+                    (
+                        item.get("id"),
+                        item.get("driver"),
+                        item.get("connected", True),
+                        item.get("sample_rate"),
+                        item.get("max_sample_rate"),
+                    )
+                    for item in self._state_devices
+                ),
+                tuple(
+                    (item.get("percent"), item.get("span_hz"))
+                    for item in self._state_span_choices
+                ),
+            ))
+            if topology_key != self._span_topology_key:
+                self._span_topology_key = topology_key
+                self._update_span_menu()
             spec = self._spec
             if spec:
                 self.spec_info.set_text(

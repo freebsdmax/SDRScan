@@ -8,6 +8,7 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class SdrClient(private val listener: Listener) {
@@ -21,46 +22,132 @@ class SdrClient(private val listener: Listener) {
         fun onAudio(recId: String, pcm: ByteArray)
         fun onSpectrum(spec: SpectrumMsg)
         fun onError(message: String)
+        fun onServerError(message: String)
+        fun onReconnecting()
         fun onClosed()
     }
 
+    companion object {
+        private const val RECONNECT_DELAY_SECONDS = 5L
+        private const val CONNECT_TIMEOUT_SECONDS = 5L
+        private const val KEEPALIVE_SECONDS = 10L
+    }
+
     private val http = OkHttpClient.Builder()
-        .pingInterval(20, TimeUnit.SECONDS)
+        .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .pingInterval(KEEPALIVE_SECONDS, TimeUnit.SECONDS)
         .build()
+    private val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "sdrscan-reconnect").apply { isDaemon = true }
+    }
+    private val lock = Any()
 
     private var webSocket: WebSocket? = null
     private var baseUrl = ""
     private var pendingRecId = ""
+    private var generation = 0
+    private var manualDisconnect = false
+    private var reconnectScheduled = false
 
-    val serverUrl: String get() = baseUrl
+    val serverUrl: String get() = synchronized(lock) { baseUrl }
 
     fun connect(url: String) {
-        disconnect()
-
-        baseUrl = url.trim().removeSuffix("/").let {
+        val normalized = url.trim().removeSuffix("/").let {
             if (it.startsWith("http")) it else "http://$it"
         }
+        val gen: Int
+        val old: WebSocket?
+        synchronized(lock) {
+            manualDisconnect = false
+            generation += 1
+            gen = generation
+            reconnectScheduled = false
+            old = webSocket
+            webSocket = null
+            baseUrl = normalized
+        }
+        old?.close(1000, "reconnect")
+        scheduler.execute { openSocket(gen, normalized) }
+    }
 
-        val socketUrl = baseUrl
+    private fun openSocket(gen: Int, targetBase: String) {
+        synchronized(lock) {
+            if (gen != generation || manualDisconnect) return
+            reconnectScheduled = false
+        }
+
+        val socketUrl = targetBase
             .replace("https://", "wss://")
             .replace("http://", "ws://") + "/ws"
-
         val request = Request.Builder().url(socketUrl).build()
-        webSocket = http.newWebSocket(request, object : WebSocketListener() {
-            override fun onMessage(webSocket: WebSocket, text: String) = handleText(text)
+        val ws = http.newWebSocket(request, object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                synchronized(lock) {
+                    if (gen != generation) return
+                }
+                handleText(text)
+            }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                synchronized(lock) {
+                    if (gen != generation) return
+                }
                 listener.onAudio(pendingRecId, bytes.toByteArray())
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                listener.onError(t.message ?: "websocket failure")
+                handleDrop(gen, t.message ?: "websocket failure")
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                listener.onClosed()
+                handleDrop(gen, null)
             }
         })
+        synchronized(lock) {
+            if (gen != generation || manualDisconnect) {
+                ws.cancel()
+            } else {
+                webSocket = ws
+            }
+        }
+    }
+
+    private fun handleDrop(gen: Int, error: String?) {
+        synchronized(lock) {
+            if (gen != generation || manualDisconnect) return
+            webSocket = null
+        }
+        listener.onClosed()
+        if (!error.isNullOrBlank()) listener.onError(error)
+        scheduleReconnect(gen)
+    }
+
+    private fun scheduleReconnect(gen: Int) {
+        val target: String
+        synchronized(lock) {
+            if (gen != generation || manualDisconnect || reconnectScheduled) return
+            reconnectScheduled = true
+            target = baseUrl
+        }
+        listener.onReconnecting()
+        try {
+            scheduler.schedule({
+                synchronized(lock) {
+                    if (gen != generation || manualDisconnect) {
+                        reconnectScheduled = false
+                        return@schedule
+                    }
+                    reconnectScheduled = false
+                }
+                openSocket(gen, target)
+            }, RECONNECT_DELAY_SECONDS, TimeUnit.SECONDS)
+        } catch (_: Exception) {
+            synchronized(lock) { reconnectScheduled = false }
+        }
     }
 
     private fun handleText(text: String) {
@@ -94,20 +181,22 @@ class SdrClient(private val listener: Listener) {
                 "audio" -> pendingRecId = json.optString("rec_id")
                 "spectrum" -> listener.onSpectrum(SpectrumMsg.fromJson(json))
 
-                "error", "warn" -> listener.onError(json.optString("message", "error"))
+                "error", "warn" -> listener.onServerError(json.optString("message", "error"))
             }
         } catch (e: Exception) {
-            listener.onError("parse: ${e.message}")
+            listener.onServerError("parse: ${e.message}")
         }
     }
 
     fun send(json: JSONObject) {
-        webSocket?.send(json.toString())
+        val ws: WebSocket?
+        synchronized(lock) { ws = webSocket }
+        ws?.send(json.toString())
     }
 
     fun fetchRecordings(sinceMs: Long): List<Recording> {
         val request = Request.Builder()
-            .url("$baseUrl/api/recordings?since_ms=$sinceMs&limit=500")
+            .url("${serverUrl}/api/recordings?since_ms=$sinceMs&limit=500")
             .build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return emptyList()
@@ -121,21 +210,35 @@ class SdrClient(private val listener: Listener) {
     }
 
     fun download(id: String): ByteArray? {
-        val request = Request.Builder().url("$baseUrl/api/recordings/$id/audio").build()
+        val request = Request.Builder().url("${serverUrl}/api/recordings/$id/audio").build()
         http.newCall(request).execute().use { response ->
             return if (response.isSuccessful) response.body?.bytes() else null
         }
     }
 
     fun deleteRecording(id: String): Boolean {
-        val request = Request.Builder().url("$baseUrl/api/recordings/$id").delete().build()
+        val request = Request.Builder().url("${serverUrl}/api/recordings/$id").delete().build()
         http.newCall(request).execute().use { response ->
             return response.isSuccessful
         }
     }
 
     fun disconnect() {
-        webSocket?.close(1000, "bye")
-        webSocket = null
+        val old: WebSocket?
+        synchronized(lock) {
+            manualDisconnect = true
+            generation += 1
+            reconnectScheduled = false
+            old = webSocket
+            webSocket = null
+        }
+        old?.close(1000, "bye")
+    }
+
+    fun shutdown() {
+        disconnect()
+        scheduler.shutdownNow()
+        http.dispatcher.executorService.shutdown()
+        http.connectionPool.evictAll()
     }
 }

@@ -77,6 +77,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -84,6 +85,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val Accent = Color(0xFF39D98A)
@@ -696,6 +698,105 @@ private class WaterfallBuffer {
     }
 }
 
+private data class SpanMenuItem(
+    val hz: Int,
+    val label: String,
+    val kind: String,
+    val overlapPercent: Double? = null,
+)
+
+private fun formatOverlapPercent(value: Double): String {
+    val fixed = String.format(Locale.US, "%.2f", value)
+    return fixed.trimEnd('0').trimEnd('.')
+}
+
+private fun formatSpanRateLabel(rate: Int): String =
+    if (rate < 1_000_000) {
+        "${rate / 1000} кГц"
+    } else {
+        val mhz = rate / 1_000_000.0
+        if (abs(mhz - Math.round(mhz)) < 0.001) "${Math.round(mhz)} МГц"
+        else String.format(Locale.US, "%.1f МГц", mhz)
+    }
+
+private fun buildSpanRateItems(maxRate: Int, driver: String): List<SpanMenuItem> {
+    val limit = maxOf(240_000, maxRate)
+    var rates = listOf(240_000, 480_000, 960_000, 1_200_000, 2_000_000, 2_400_000, 3_200_000)
+        .filter { it <= limit }
+    if (driver.lowercase(Locale.US) == "sdrplay") {
+        rates = rates.filter { it >= 2_000_000 }
+    }
+    if (rates.isEmpty()) rates = listOf(limit)
+    return rates.map { SpanMenuItem(it, formatSpanRateLabel(it), "rate") }
+}
+
+private fun pickSpanRateIndex(items: List<SpanMenuItem>, wanted: Int): Int {
+    val exact = items.indexOfFirst { it.hz == wanted }
+    if (exact >= 0) return exact
+    val lower = items.indexOfLast { it.hz <= wanted }
+    return if (lower >= 0) lower else 0
+}
+
+private fun buildSpanMenu(
+    status: Status,
+    currentSpan: Int,
+    overlapPercent: Double,
+): Pair<List<SpanMenuItem>, Int> {
+    val devices = status.devices
+    val connected = devices.filter { it.connected }
+    val sampleRate = status.sampleRate ?: currentSpan
+
+    if (connected.size >= 2) {
+        val valid = status.spanChoices
+            .filter { it.percent >= 0.0 && it.percent <= 50.0 && it.spanHz > 0L }
+            .map { it.percent to it.spanHz }
+            .distinct()
+            .sortedBy { it.first }
+        if (valid.isNotEmpty() && valid.map { it.second }.distinct().size == 1) {
+            val spanHz = valid.first().second.toInt()
+            val label = String.format(
+                Locale.US, "%.2f МГц (мульти, %d SDR)", spanHz / 1e6, connected.size
+            )
+            return listOf(SpanMenuItem(spanHz, label, "fixed")) to 0
+        }
+        if (valid.isNotEmpty()) {
+            val items = valid.map { (percent, spanHz) ->
+                val label = String.format(
+                    Locale.US, "%.2f МГц (мульти, %s%%)",
+                    spanHz / 1e6, formatOverlapPercent(percent)
+                )
+                SpanMenuItem(spanHz.toInt(), label, "overlap", percent)
+            }
+            val selected = items.indexOfFirst {
+                it.overlapPercent != null && abs(it.overlapPercent - overlapPercent) < 0.01
+            }.coerceAtLeast(0)
+            return items to selected
+        }
+        val hz = if (sampleRate > 0) sampleRate else 2_400_000
+        val label = String.format(Locale.US, "%.2f МГц (мульти)", hz / 1e6)
+        return listOf(SpanMenuItem(hz, label, "fixed")) to 0
+    }
+
+    if (connected.size == 1) {
+        val dev = connected[0]
+        val maxRate = maxOf(dev.maxSampleRate, dev.sampleRate, 240_000)
+        val items = buildSpanRateItems(maxRate, dev.driver)
+        val target = status.sampleRate ?: currentSpan
+        return items to pickSpanRateIndex(items, target)
+    }
+
+    if (devices.isNotEmpty()) {
+        val hz = if (sampleRate > 0) sampleRate else 2_400_000
+        val label = String.format(Locale.US, "%.2f МГц (очікування SDR)", hz / 1e6)
+        return listOf(SpanMenuItem(hz, label, "waiting")) to 0
+    }
+
+    // Older servers do not report devices: keep the classic rate choices.
+    val items = buildSpanRateItems(3_200_000, "")
+    return items to pickSpanRateIndex(items, sampleRate)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SpectrumTab(status: Status, profile: Profile) {
     val context = LocalContext.current
@@ -703,6 +804,8 @@ fun SpectrumTab(status: Status, profile: Profile) {
 
     var fft by remember { mutableStateOf(status.fft ?: 1024) }
     var span by remember { mutableStateOf(status.sampleRate ?: 2400000) }
+    var overlapPercent by remember { mutableStateOf(status.multiOverlapPercent ?: 25.0) }
+    var spanMenuExpanded by remember { mutableStateOf(false) }
     var avg by remember { mutableStateOf(status.spectrumAvg ?: 8) }
     var flatten by remember { mutableStateOf(status.spectrumFlatten ?: true) }
     var contrast by remember { mutableStateOf(2.342857f) }
@@ -715,9 +818,14 @@ fun SpectrumTab(status: Status, profile: Profile) {
     val waterfall = remember { WaterfallBuffer() }
     var wfBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
 
-    LaunchedEffect(status.fft, status.sampleRate, status.spectrumAvg, status.spectrumFlatten) {
-        status.fft?.let { fft = it }
+    LaunchedEffect(status.sampleRate) {
         status.sampleRate?.let { span = it }
+    }
+    LaunchedEffect(status.multiOverlapPercent) {
+        status.multiOverlapPercent?.let { overlapPercent = it }
+    }
+    LaunchedEffect(status.fft, status.spectrumAvg, status.spectrumFlatten) {
+        status.fft?.let { fft = it }
         status.spectrumAvg?.let { avg = it }
         status.spectrumFlatten?.let { flatten = it }
     }
@@ -870,16 +978,56 @@ fun SpectrumTab(status: Status, profile: Profile) {
                 fft = fftOptions[(fftOptions.indexOf(fft).coerceAtLeast(0) + 1) % fftOptions.size]
                 sendSpectrumConfig()
             }
-            val spanOptions = (listOf(240000, 480000, 960000, 1200000, 2400000, 3200000) + span)
-                .distinct().sorted()
-            CycleButton(
-                "Огляд",
-                if (span % 1000000 == 0) "${span / 1000000}М" else "${span / 1000}к",
-                Modifier.weight(1f),
+            val spanMenu = buildSpanMenu(status, span, overlapPercent)
+            val spanItems = spanMenu.first
+            val spanSelected = spanMenu.second.coerceIn(0, spanItems.lastIndex)
+            ExposedDropdownMenuBox(
+                expanded = spanMenuExpanded,
+                onExpandedChange = { spanMenuExpanded = it },
+                modifier = Modifier.weight(1.35f),
             ) {
-                span = spanOptions[(spanOptions.indexOf(span).coerceAtLeast(0) + 1) % spanOptions.size]
-                SdrService.send(context, SdrService.ACTION_SAMPLE_RATE) {
-                    putExtra(SdrService.EXTRA_HZ, span)
+                OutlinedButton(
+                    onClick = { spanMenuExpanded = true },
+                    modifier = Modifier.menuAnchor().fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        "Огляд: ${spanItems[spanSelected].label}",
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                ExposedDropdownMenu(
+                    expanded = spanMenuExpanded,
+                    onDismissRequest = { spanMenuExpanded = false },
+                ) {
+                    spanItems.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option.label, fontSize = 12.sp) },
+                            onClick = {
+                                spanMenuExpanded = false
+                                when (option.kind) {
+                                    "overlap" -> {
+                                        val percent = option.overlapPercent ?: return@DropdownMenuItem
+                                        overlapPercent = percent
+                                        SdrService.send(context, SdrService.ACTION_MULTI_OVERLAP) {
+                                            putExtra(SdrService.EXTRA_PERCENT, percent)
+                                        }
+                                    }
+                                    "rate" -> {
+                                        span = option.hz
+                                        SdrService.send(context, SdrService.ACTION_SAMPLE_RATE) {
+                                            putExtra(SdrService.EXTRA_HZ, option.hz)
+                                        }
+                                    }
+                                    "fixed" -> {
+                                        span = option.hz
+                                    }
+                                }
+                            },
+                        )
+                    }
                 }
             }
             val avgOptions = listOf(1, 2, 3, 4, 6, 8, 10, 12)

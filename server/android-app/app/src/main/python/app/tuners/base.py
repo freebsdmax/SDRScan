@@ -51,6 +51,11 @@ class AudioChunk:
     digital_mode: str | None = None
     # Raw interleaved cu8 IQ block from rtl_tcp; used by the IQ recorder.
     iq_cu8: bytes | None = None
+    # Unflattened per-bin PSD in dBFS (numpy float array) plus its span; used
+    # by the multi-device panorama stitcher.  Single-device clients only see
+    # the mapped uint8 ``spectrum`` above.
+    psd_db: object | None = None
+    psd_span_hz: float = 0.0
 
 
 class SdrDevice(ABC):

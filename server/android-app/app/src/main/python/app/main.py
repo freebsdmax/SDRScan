@@ -1,4 +1,4 @@
-"""FastAPI application: REST API and the WebSocket stream."""
+﻿"""FastAPI application: REST API and the WebSocket stream."""
 from __future__ import annotations
 
 import asyncio
@@ -25,7 +25,7 @@ from .hub import Client, Hub
 from .models import ScanProfile, default_profile, public_recording
 from .scan import ScanEngine
 from .storage import Storage
-from .tuners import create_device
+from .tuners import RtlProcessManager, create_devices
 
 log = logging.getLogger("sdrscan")
 
@@ -39,6 +39,7 @@ class AppState:
         self.engine: ScanEngine | None = None
         self.hub = Hub()
         self.device = None
+        self.process_manager: RtlProcessManager | None = None
         self.started_at = time.time()
         self.purge_task: asyncio.Task | None = None
         self.state_task: asyncio.Task | None = None
@@ -123,7 +124,7 @@ async def lifespan(_: FastAPI):
     config.AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
     state.storage = Storage(config.DB_PATH, config.AUDIO_DIR)
-    state.device = await create_device(config.BACKEND)
+    state.device, state.process_manager = await create_devices(config.BACKEND)
     state.engine = ScanEngine(
         state.device,
         state.storage,
@@ -137,9 +138,14 @@ async def lifespan(_: FastAPI):
     state.state_task = asyncio.create_task(_state_writer(), name="state-writer")
 
     log.info(
-        "SDR Scan %s | backend=%s | config=%s",
-        __version__, state.device.info.driver, config.CONFIG_PATH,
+        "SDR Scan %s | backend=%s | device=%s | config=%s",
+        __version__, state.device.info.driver, state.device.info.name, config.CONFIG_PATH,
     )
+    if state.engine is not None:
+        log.info("devices: %s", ", ".join(
+            f"{item.get('name')} [{item.get('driver')}]"
+            for item in state.engine.devices_snapshot().get("devices", [state.device.info.model_dump()])
+        ))
     log.info("server on %s:%s", config.HOST, config.PORT)
     lan = config.lan_address()
     if lan:
@@ -160,6 +166,10 @@ async def lifespan(_: FastAPI):
         if state.device:
             with contextlib.suppress(Exception):
                 await state.device.close()
+        if state.process_manager is not None:
+            with contextlib.suppress(Exception):
+                await state.process_manager.close()
+            state.process_manager = None
 
 
 app = FastAPI(
@@ -185,12 +195,14 @@ app.add_middleware(
 async def health() -> dict:
     assert state.storage is not None
     assert state.engine is not None
+    devices = state.engine.devices_snapshot().get("devices") or [state.device.info.model_dump()]
     return {
         "ok": True,
         "version": __version__,
         "uptime_s": int(time.time() - state.started_at),
         "backend": state.device.info.driver,
         "device": state.device.info.model_dump(),
+        "devices": devices,
         "clients": state.hub.online,
         "recordings": state.storage.count(),
         "engine": state.engine.state,
@@ -205,7 +217,8 @@ async def status() -> dict:
 
 @app.get("/api/sdrs")
 async def sdrs() -> list[dict]:
-    return [state.device.info.model_dump()]
+    assert state.engine is not None
+    return state.engine.devices_snapshot().get("devices") or [state.device.info.model_dump()]
 
 
 @app.get("/api/clients")
@@ -565,6 +578,9 @@ async def _handle_ws(msg: dict) -> None:
     elif kind == "bandwidth":
         if engine.set_bandwidth(msg.get("hz"), mode=msg.get("mode")):
             await state.hub.publish_json({"type": "state", **engine.snapshot()})
+    elif kind == "multi_overlap":
+        if await engine.set_multi_overlap(msg.get("percent", msg.get("overlap_percent"))):
+            await state.hub.publish_json({"type": "state", **engine.snapshot()})
     elif kind == "sample_rate":
         if await engine.set_sample_rate(msg.get("hz")):
             await state.hub.publish_json({"type": "state", **engine.snapshot()})
@@ -616,6 +632,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
             "server": "sdrscan",
             "version": __version__,
             "device": state.device.info.model_dump(),
+            "devices": state.engine.devices_snapshot().get("devices", []),
             "profile": state.engine.profile.model_dump(mode="json"),
             "state": state.engine.snapshot(),
             "recordings_total": state.storage.count(),

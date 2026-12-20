@@ -7,6 +7,7 @@ same server code run on Windows, Linux and Android (Termux + rtl_tcp).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import math
 import struct
@@ -146,6 +147,15 @@ class RtltcpDevice(SdrDevice):
         self.waterfall_flatten = True
         self._noise_profile: np.ndarray | None = None
         self._avg_psd: np.ndarray | None = None
+        # Set by automatic discovery: restarts this receiver's rtl_tcp process
+        # when the stream or USB handle gets stuck.
+        self.restart_source = None
+
+    def notify_failure(self) -> None:
+        callback = self.restart_source
+        if callable(callback):
+            with contextlib.suppress(Exception):
+                callback()
 
     @staticmethod
     def _block_bytes(sample_rate: int) -> int:
@@ -179,6 +189,7 @@ class RtltcpDevice(SdrDevice):
             if self.ppm:
                 await self._cmd(self.CMD_SET_PPM, self.ppm)
             await asyncio.sleep(0.05)
+            self.info.connected = True
         except Exception:
             await self.close()
             raise
@@ -201,6 +212,7 @@ class RtltcpDevice(SdrDevice):
                 await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
             except Exception:  # noqa: BLE001
                 pass
+        self.info.connected = False
 
     async def _cmd(self, cmd: int, param: int) -> None:
         if self._writer is None:
@@ -470,7 +482,7 @@ class RtltcpDevice(SdrDevice):
         chunk.iq_cu8 = raw
         return chunk
 
-    def _spectrum(self, iq: np.ndarray) -> tuple[bytes, float | None]:
+    def _spectrum(self, iq: np.ndarray) -> tuple[bytes, float | None, np.ndarray | None]:
         """RF panorama around the tuned frequency (fftshift'ed, N bins).
 
         The IQ block is split into segments, each windowed and FFT'ed, the
@@ -484,7 +496,7 @@ class RtltcpDevice(SdrDevice):
         n = self.spectrum_bins
         segments = len(iq) // n
         if segments < 1:
-            return b"", None
+            return b"", None, None
         segments = min(segments, _SPECTRUM_SEGMENTS)
         window, coherent_gain = _spectrum_window(n)
         data = iq[: segments * n].reshape(segments, n)
@@ -529,6 +541,8 @@ class RtltcpDevice(SdrDevice):
             self._avg_psd = None
             disp_psd = psd
         db = 10.0 * np.log10(disp_psd + 1e-18)
+        # Raw PSD (before flattening/normalisation) for multi-device stitching.
+        psd_db = db.astype(np.float32, copy=True)
 
         if self.waterfall_flatten:
             # Stateless baseline (morphological opening): removes tuner slope
@@ -545,20 +559,25 @@ class RtltcpDevice(SdrDevice):
 
         scaled = (rel - SPECTRUM_LO_DB) / (SPECTRUM_HI_DB - SPECTRUM_LO_DB)
         panorama = np.clip(scaled * 255.0, 0.0, 255.0).astype(np.uint8).tobytes()
-        return panorama, noise_db
+        return panorama, noise_db, psd_db
 
     def _demod(self, raw: bytes) -> AudioChunk:
         a = np.frombuffer(raw, dtype=np.uint8).astype(np.float32)
         a = (a - 127.5) / 127.5
         iq = a[0::2] + 1j * a[1::2]
+        return self._demod_iq(iq)
+
+    def _demod_iq(self, iq: np.ndarray) -> AudioChunk:
         sr = float(self.sample_rate)
         spectrum = b""
         noise_db: float | None = None
+        psd_db: np.ndarray | None = None
         try:
-            spectrum, noise_db = self._spectrum(iq)
+            spectrum, noise_db, psd_db = self._spectrum(iq)
         except Exception:  # noqa: BLE001 - the waterfall must never break audio
             spectrum = b""
             noise_db = None
+            psd_db = None
         if self._offset_hz:
             # Software VFO: mix the signal at +offset down to DC while the
             # hardware (and therefore the waterfall) stays on the same centre.
@@ -598,6 +617,8 @@ class RtltcpDevice(SdrDevice):
                 spectrum_bins=len(spectrum),
                 spectrum_span_hz=sr,
                 noise_db=noise_db,
+                psd_db=psd_db,
+                psd_span_hz=sr,
                 digital_pcm=disc,
                 digital_mode=self._mode,
             )
@@ -619,7 +640,8 @@ class RtltcpDevice(SdrDevice):
         n = len(base) // decim
         if n <= 0:
             return AudioChunk(pcm=b"", rssi=float(rssi), ts=time.time(), spectrum=spectrum or None,
-                              spectrum_bins=len(spectrum), spectrum_span_hz=sr, noise_db=noise_db)
+                              spectrum_bins=len(spectrum), spectrum_span_hz=sr, noise_db=noise_db,
+                              psd_db=psd_db, psd_span_hz=sr)
 
         audio = base[: n * decim].reshape(n, decim).mean(axis=1)
         audio = audio - float(np.mean(audio))          # DC block
@@ -647,6 +669,8 @@ class RtltcpDevice(SdrDevice):
             spectrum_bins=len(spectrum),
             spectrum_span_hz=sr,
             noise_db=noise_db,
+            psd_db=psd_db,
+            psd_span_hz=sr,
         )
 
     # Discriminator output scaling: roughly +-3000 for DMR outer symbols and

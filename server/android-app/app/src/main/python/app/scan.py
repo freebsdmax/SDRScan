@@ -259,7 +259,64 @@ class ScanEngine:
             "lo_freq": self.lo_freq,
             "offset_hz": self._offset_hz,
             "decoder": self._decoder_snapshot(),
+            **self.devices_snapshot(),
         }
+
+    def _decorate_snapshot(self, result: dict) -> dict:
+        devices = result.get("devices") or []
+        result["connected_devices"] = sum(1 for d in devices if d.get("connected"))
+        result["multi_overlap_percent"] = round(config.multi_overlap_fraction() * 100.0, 2)
+        chooser = getattr(self.device, "span_choices", None)
+        try:
+            result["span_choices"] = chooser() if callable(chooser) else []
+        except Exception:  # noqa: BLE001
+            result["span_choices"] = []
+        return result
+
+    def devices_snapshot(self) -> dict:
+        describe = getattr(self.device, "describe_devices", None)
+        if callable(describe):
+            try:
+                devices = describe()
+                return self._decorate_snapshot({"devices": devices, "multi": len(devices) > 1})
+            except Exception:  # noqa: BLE001
+                log.debug("cannot describe SDR devices", exc_info=True)
+        info = self.device.info.model_dump()
+        connected = bool(info.get("connected", True))
+        span = float(
+            getattr(self.device, "sample_rate", 0)
+            or info.get("sample_rate", 0)
+            or 0
+        )
+        info.update(
+            {
+                "role": "active" if connected else "waiting",
+                "connected": connected,
+                "error": str(getattr(self.device, "last_error", "") or ""),
+                "center_hz": int(self.lo_freq or self.current_freq or 0) if connected else 0,
+                "slice_offset_hz": 0.0,
+                "span_hz": round(span, 1),
+                "usable_hz": round(span, 1),
+                "psd_age_ms": None,
+            }
+        )
+        return self._decorate_snapshot({"devices": [info], "multi": False})
+
+    async def set_multi_overlap(self, percent: object) -> bool:
+        """Live-selectable two-receiver overlap percentage (0..50)."""
+        setter = getattr(self.device, "set_overlap", None)
+        if not callable(setter):
+            return False
+        try:
+            value = float(str(percent).replace(",", "."))
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(value) or value < 0.0 or value > 50.0:
+            return False
+        result = setter(value)
+        if inspect.isawaitable(result):
+            result = await result
+        return bool(result)
 
     def set_spectrum_bins(self, bins: int) -> bool:
         """Waterfall FFT size requested by the client (power of two)."""
@@ -340,7 +397,9 @@ class ScanEngine:
             value = int(hz)
         except (TypeError, ValueError):
             return False
-        if value < 240_000 or value > 3_200_000:
+        max_rate = int(getattr(self.device.info, "max_sample_rate", 0) or 3_200_000)
+        max_rate = max(3_200_000, max_rate)
+        if value < 240_000 or value > max_rate:
             return False
         setter = getattr(self.device, "set_sample_rate", None)
         if not callable(setter):
@@ -350,9 +409,15 @@ class ScanEngine:
             result = await result
         if not result:
             return False
-        self._saved_sample_rate = value
+        if getattr(self.device, "is_multi", False):
+            # config.json always keeps a per-receiver rate; the stitched total
+            # is derived automatically from the connected receivers.
+            saved_rate = int(getattr(self.device, "base_sample_rate", 0) or value)
+        else:
+            saved_rate = value
+        self._saved_sample_rate = saved_rate
         self._sample_rate_applied = True
-        config.save_receiver_settings({"sample_rate": value})
+        config.save_receiver_settings({"sample_rate": saved_rate})
         return True
 
     async def set_offset(self, hz: int) -> bool:
@@ -429,7 +494,7 @@ class ScanEngine:
             return False
         if lo < 100_000 or lo > 2_000_000_000:
             return False
-        if offset < -3_200_000 or offset > 3_200_000:
+        if offset < -32_000_000 or offset > 32_000_000:
             offset = 0.0
         if mode not in ("nfm", "am", "usb", "lsb", "wfm", *DIGITAL_MODES):
             mode = "nfm"
@@ -533,9 +598,15 @@ class ScanEngine:
 
     def start_iq_recording(self, seconds: float | None = None) -> dict:
         driver = str(getattr(self.device.info, "driver", "") or "")
-        if driver != "rtltcp":
+        capable = driver in ("rtltcp", "sdrplay")
+        if getattr(self.device, "is_multi", False):
+            checker = getattr(self.device, "iq_capable", None)
+            capable = bool(checker()) if callable(checker) else False
+            if capable:
+                driver = "rtltcp/sdrplay"
+        if not capable:
             raise ValueError(
-                "Запис IQ доступний лише з RTL-SDR (потрібен backend rtltcp, не mock)"
+                "Запис IQ доступний лише з одним підключеним RTL-SDR або SDRplay (не mock і не кілька SDR)"
             )
         if self._iq_recorder is not None:
             return self.iq_recording_status()
@@ -688,6 +759,10 @@ class ScanEngine:
         if self._sample_rate_applied:
             return
         self._sample_rate_applied = True
+        if getattr(self.device, "is_multi", False):
+            # MultiDevice.open() already configured each receiver from the
+            # saved per-receiver rate and computed the stitched span.
+            return
         hz = int(self._saved_sample_rate or 0)
         if hz < 240_000:
             return
@@ -710,8 +785,14 @@ class ScanEngine:
         warned = False
         while not self._stop.is_set():
             try:
-                await asyncio.wait_for(self.device.open(), timeout=5.0)
+                await asyncio.wait_for(
+                    self.device.open(),
+                    timeout=8.0 if getattr(self.device, "is_multi", False) else 5.0,
+                )
                 self._opened = True
+                self.device.info.connected = True
+                with contextlib.suppress(Exception):
+                    setattr(self.device, "last_error", "")
                 self._apply_device_receiver_settings()
                 await self._apply_pending_sample_rate()
                 if warned:
@@ -722,6 +803,14 @@ class ScanEngine:
             except Exception as exc:  # noqa: BLE001
                 with contextlib.suppress(Exception):
                     await self.device.close()
+                self.device.info.connected = False
+                with contextlib.suppress(Exception):
+                    setattr(self.device, "last_error", str(exc))
+                if not getattr(self.device, "is_multi", False):
+                    notify = getattr(self.device, "notify_failure", None)
+                    if callable(notify):
+                        with contextlib.suppress(Exception):
+                            notify()
                 if not warned:
                     # rtl_tcp serves one client and needs a moment to return to
                     # accept() after the previous connection closes, so the first
@@ -780,6 +869,10 @@ class ScanEngine:
                         log.exception("scan loop error")
                     self.state = "error"
                     await self.publish_json({"type": "error", "message": str(exc)})
+                    notify = getattr(self.device, "notify_failure", None)
+                    if callable(notify):
+                        with contextlib.suppress(Exception):
+                            notify()
                     await self._safe_close()
                     await asyncio.sleep(3.0)
         except asyncio.CancelledError:

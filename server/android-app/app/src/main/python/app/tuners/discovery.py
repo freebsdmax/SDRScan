@@ -1,0 +1,701 @@
+"""Automatic SDR discovery and rtl_tcp process management.
+
+In ``auto`` (the default) the server finds every connected RTL-SDR dongle,
+starts one local ``rtl_tcp`` per dongle on its own port, enumerates SDRplay
+RSP receivers through the SDRplay API and combines all found receivers into a
+single :class:`MultiDevice` panorama.  Explicit backends (``rtltcp``,
+``sdrplay``, ``mock``) keep their single-receiver behaviour.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import dataclasses
+import logging
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from .. import config
+from .base import SdrDevice
+from .mock import MockDevice
+from .multi import MultiDevice
+from .rtltcp import RtltcpDevice
+from .sdrplay import SdrplayDevice, list_sdrplay_devices
+
+log = logging.getLogger(__name__)
+
+LOCAL_HOST = "127.0.0.1"
+MAX_RTL_DEVICES = 8
+_RTL_PIDS = {"2832", "2838", "2880"}
+
+
+# ---------------------------------------------------------------------------
+# rtl_tcp executable / device discovery
+# ---------------------------------------------------------------------------
+def find_rtl_tcp_exe() -> Path | None:
+    """Locate rtl_tcp beside the server, in the vendor tree or on PATH."""
+    names = ("rtl_tcp.exe", "rtl_tcp") if os.name == "nt" else ("rtl_tcp",)
+    candidates: list[Path] = []
+    raw = str(getattr(config, "RTL_TCP_EXE", "") or "").strip().strip('"')
+    if raw:
+        p = Path(raw).expanduser()
+        if p.is_absolute():
+            candidates.append(p)
+        else:
+            candidates.append(Path(shutil.which(raw) or raw))
+
+    roots = [
+        Path(sys.executable).resolve().parent,
+        config.PROJECT_DIR,
+        config.SERVER_DIR,
+    ]
+    if getattr(sys, "frozen", False):
+        roots.insert(0, Path(sys.executable).resolve().parent)
+    for root in roots:
+        for sub in (
+            Path("."),
+            Path("vendor") / "windows-rtlsdr",
+            Path("vendor") / "rtlsdr",
+            Path("windows-rtlsdr"),
+        ):
+            for name in names:
+                candidates.append(root / sub / name)
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            candidates.append(Path(found))
+
+    seen: set[str] = set()
+    for candidate in candidates:
+        try:
+            key = str(candidate.resolve()).lower()
+        except OSError:
+            key = str(candidate).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _enumerate_rtl_count() -> int | None:
+    """Number of USB RTL-SDR dongles, or None when enumeration is unavailable."""
+    if os.name == "nt":
+        script = (
+            "$ids = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
+            "Where-Object { $_.InstanceId -match 'VID_0BDA&PID_(2832|2838|2880)' "
+            "-and $_.InstanceId -notmatch '&MI_' } | "
+            "ForEach-Object { $_.InstanceId }; "
+            "if ($ids) { $ids | Sort-Object -Unique }"
+        )
+        try:
+            kwargs: dict = {"capture_output": True, "text": True, "timeout": 6}
+            if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                **kwargs,
+            )
+            if res.returncode != 0:
+                return None
+            ids = {
+                line.strip()
+                for line in str(res.stdout or "").splitlines()
+                if "VID_0BDA" in line.upper()
+            }
+            return len(ids)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("RTL-SDR PnP enumeration failed: %s", exc)
+            return None
+
+    base = Path("/sys/bus/usb/devices")
+    if base.exists():
+        found: set[tuple[str, str, str]] = set()
+        try:
+            for entry in base.iterdir():
+                try:
+                    vid = (entry / "idVendor").read_text().strip().lower()
+                    pid = (entry / "idProduct").read_text().strip().lower()
+                except OSError:
+                    continue
+                if vid == "0bda" and pid in _RTL_PIDS:
+                    # USB device directories (e.g. "1-2") are unique even when
+                    # several dongles report an empty serial string.
+                    found.add((vid, pid, entry.name))
+            return len(found)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("RTL-SDR sysfs enumeration failed: %s", exc)
+            return None
+    return None
+
+
+def _enumerate_sdrplay_count() -> int:
+    """Count SDRplay RSP USB devices (also when another process holds the API)."""
+    if os.name == "nt":
+        script = (
+            "$ids = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
+            "Where-Object { $_.InstanceId -match 'VID_1DF7' -and $_.InstanceId -notmatch '&MI_' } | "
+            "ForEach-Object { $_.InstanceId }; "
+            "if ($ids) { $ids | Sort-Object -Unique }"
+        )
+        try:
+            kwargs: dict = {"capture_output": True, "text": True, "timeout": 6}
+            if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                **kwargs,
+            )
+            if res.returncode != 0:
+                return 0
+            return len({
+                line.strip()
+                for line in str(res.stdout or "").splitlines()
+                if "VID_1DF7" in line.upper()
+            })
+        except Exception as exc:  # noqa: BLE001
+            log.debug("SDRplay PnP enumeration failed: %s", exc)
+            return 0
+    base = Path("/sys/bus/usb/devices")
+    if base.exists():
+        count = 0
+        try:
+            for entry in base.iterdir():
+                try:
+                    vid = (entry / "idVendor").read_text().strip().lower()
+                except OSError:
+                    continue
+                if vid == "1df7":
+                    count += 1
+        except Exception:  # noqa: BLE001
+            return 0
+        return count
+    return 0
+
+
+def _enumerate_usb_counts() -> tuple[int, int]:
+    """Return (RTL-SDR count, SDRplay RSP count) using one PnP/sysfs pass."""
+    if os.name == "nt":
+        script = (
+            "$rtl=@(); $rsp=@(); "
+            "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
+            "Where-Object { $_.InstanceId -notmatch '&MI_' } | ForEach-Object { "
+            "  if ($_.InstanceId -match 'VID_0BDA&PID_(2832|2838|2880)') { $rtl += $_.InstanceId } "
+            "  elseif ($_.InstanceId -match 'VID_1DF7') { $rsp += $_.InstanceId } "
+            "}; "
+            "'RTL=' + (($rtl | Sort-Object -Unique) -join ';'); "
+            "'RSP=' + (($rsp | Sort-Object -Unique) -join ';')"
+        )
+        try:
+            kwargs: dict = {"capture_output": True, "text": True, "timeout": 6}
+            if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                **kwargs,
+            )
+            if res.returncode != 0:
+                return 0, 0
+            rtl = rsp = 0
+            for line in str(res.stdout or "").splitlines():
+                if line.startswith("RTL="):
+                    rtl = len([x for x in line[4:].strip().split(";") if x.strip()])
+                elif line.startswith("RSP="):
+                    rsp = len([x for x in line[4:].strip().split(";") if x.strip()])
+            return rtl, rsp
+        except Exception as exc:  # noqa: BLE001
+            log.debug("USB PnP enumeration failed: %s", exc)
+            return 0, 0
+    base = Path("/sys/bus/usb/devices")
+    if base.exists():
+        rtl = rsp = 0
+        try:
+            for entry in base.iterdir():
+                try:
+                    vid = (entry / "idVendor").read_text().strip().lower()
+                    pid = (entry / "idProduct").read_text().strip().lower()
+                except OSError:
+                    continue
+                if vid == "0bda" and pid in _RTL_PIDS:
+                    rtl += 1
+                elif vid == "1df7":
+                    rsp += 1
+        except Exception:  # noqa: BLE001
+            return 0, 0
+        return rtl, rsp
+    return 0, 0
+
+
+def _free_port(start: int, used: set[int]) -> int:
+    for port in range(max(1024, start), min(65535, max(1024, start) + 200)):
+        if port in used:
+            continue
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind((LOCAL_HOST, port))
+            except OSError:
+                continue
+            used.add(port)
+            return port
+    raise RuntimeError("no free local port for rtl_tcp")
+
+
+def _spawn_rtl(exe: Path, index: int, port: int) -> subprocess.Popen | None:
+    args = [
+        str(exe),
+        "-a", LOCAL_HOST,
+        "-p", str(port),
+        "-d", str(index),
+    ]
+    kwargs: dict = {
+        "cwd": str(exe.parent),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    try:
+        return subprocess.Popen(args, **kwargs)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("cannot start %s: %s", exe, exc)
+        return None
+
+
+async def _rtl_alive(proc: subprocess.Popen, timeout: float = 0.8) -> bool:
+    """Wait briefly for rtl_tcp to fail on a missing dongle.
+
+    Do NOT connect here: the Windows rtl_tcp build serves a single client
+    and stays stuck after a probe connection closes, so the first real
+    connection must be made by RtltcpDevice.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        if proc.poll() is not None:
+            return False
+        await asyncio.sleep(0.05)
+    return proc.poll() is None
+
+
+def _kill_process(proc: subprocess.Popen | None) -> None:
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=1.0)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+@dataclasses.dataclass
+class _RtlEntry:
+    index: int
+    port: int
+    process: subprocess.Popen | None = None
+    last_start: float = 0.0
+
+
+class RtlProcessManager:
+    """Owns the local rtl_tcp processes started for automatic discovery."""
+
+    def __init__(self) -> None:
+        self.entries: list[_RtlEntry] = []
+        self._exe: Path | None = None
+        self._monitor: asyncio.Task | None = None
+        self._closing = False
+
+    def endpoints(self) -> list[tuple[str, int, int]]:
+        return [(LOCAL_HOST, entry.port, entry.index) for entry in self.entries]
+
+    async def restart_index(self, index: int) -> None:
+        """Kill a live-but-stuck rtl_tcp so the monitor spawns it fresh."""
+        if self._closing:
+            return
+        entry = next((e for e in self.entries if e.index == index), None)
+        if entry is None:
+            return
+        proc, entry.process = entry.process, None
+        if proc is None:
+            return
+        entry.last_start = time.monotonic()
+        await asyncio.to_thread(_kill_process, proc)
+        # Allow the monitor to respawn on its next tick.
+        entry.last_start = 0.0
+        log.info("auto: restarting rtl_tcp for RTL-SDR #%d after stream failure", index)
+
+    async def sync_new(self, rtl_count: int | None = None) -> list[tuple[str, int, int]]:
+        """Detect RTL-SDR dongles plugged in after startup and start rtl_tcp."""
+        if self._closing:
+            return []
+        if self._exe is None:
+            self._exe = find_rtl_tcp_exe()
+        exe = self._exe
+        if exe is None:
+            return []
+        count = rtl_count if rtl_count is not None else await asyncio.to_thread(_enumerate_rtl_count)
+        if not count:
+            return []
+        existing = {entry.index for entry in self.entries}
+        used = {entry.port for entry in self.entries}
+        base = int(getattr(config, "RTL_TCP_PORT", 1234) or 1234)
+        added: list[tuple[str, int, int]] = []
+        for index in range(min(int(count), MAX_RTL_DEVICES)):
+            if index in existing:
+                continue
+            try:
+                port = _free_port(base + index, used)
+            except RuntimeError as exc:
+                log.warning("auto: %s", exc)
+                break
+            proc = _spawn_rtl(exe, index, port)
+            entry = _RtlEntry(index=index, port=port, process=proc, last_start=time.monotonic())
+            if proc is not None and await _rtl_alive(proc, timeout=0.8):
+                log.info("auto: hot-plug rtl_tcp for RTL-SDR #%d on %s:%d", index, LOCAL_HOST, port)
+            else:
+                _kill_process(proc)
+                entry.process = None
+            self.entries.append(entry)
+            added.append((LOCAL_HOST, port, index))
+        if self.entries and self._monitor is None:
+            self._closing = False
+            self._monitor = asyncio.create_task(self._monitor_loop(), name="rtl-monitor")
+        return added
+
+    async def start(self) -> list[tuple[str, int, int]]:
+        if not config.AUTO_RTL_TCP:
+            log.info("auto: rtl_tcp auto-start disabled")
+            return []
+        base = int(getattr(config, "RTL_TCP_PORT", 1234) or 1234)
+        count = await asyncio.to_thread(_enumerate_rtl_count)
+        if count is not None:
+            log.info("auto: detected %d RTL-SDR dongle(s)", int(count))
+        exe = find_rtl_tcp_exe()
+        used: set[int] = set()
+        if exe is None:
+            if count:
+                # Report the dongles as detected (and waiting for rtl_tcp)
+                # instead of silently falling back to the demo receiver.
+                log.warning("auto: rtl_tcp executable not found for %d RTL-SDR dongle(s)", int(count))
+                for index in range(min(int(count), MAX_RTL_DEVICES)):
+                    try:
+                        port = _free_port(base + index, used)
+                    except RuntimeError as exc:
+                        log.warning("auto: %s", exc)
+                        break
+                    self.entries.append(_RtlEntry(
+                        index=index, port=port, process=None, last_start=time.monotonic()
+                    ))
+            else:
+                log.info("auto: rtl_tcp executable not found; skipping RTL-SDR auto-start")
+            return self.endpoints()
+        self._exe = exe
+        if count is None:
+            # No enumeration support: probe device indexes until one fails.
+            indices = list(range(MAX_RTL_DEVICES))
+            probe = True
+            log.debug("auto: RTL-SDR enumeration unavailable, probing rtl_tcp")
+        else:
+            indices = list(range(min(int(count), MAX_RTL_DEVICES)))
+            probe = False
+        for index in indices:
+            if self._closing:
+                break
+            try:
+                port = _free_port(base + index, used)
+            except RuntimeError as exc:
+                log.warning("auto: %s", exc)
+                break
+            if self._closing:
+                break
+            proc = _spawn_rtl(exe, index, port)
+            entry = _RtlEntry(index=index, port=port, process=proc, last_start=time.monotonic())
+            if proc is not None and await _rtl_alive(proc, timeout=0.8):
+                self.entries.append(entry)
+                log.info("auto: rtl_tcp for RTL-SDR #%d on %s:%d", index, LOCAL_HOST, port)
+            else:
+                _kill_process(proc)
+                log.debug("auto: rtl_tcp #%d did not start", index)
+                if probe:
+                    break
+                # Enumeration saw the dongle; keep its slot so the monitor can
+                # bring rtl_tcp up once the USB device/driver becomes ready.
+                entry.process = None
+                self.entries.append(entry)
+        if self.entries and self._exe is not None:
+            self._closing = False
+            self._monitor = asyncio.create_task(self._monitor_loop(), name="rtl-monitor")
+        return self.endpoints()
+
+    async def _monitor_loop(self) -> None:
+        while not self._closing:
+            await asyncio.sleep(1.0)
+            if self._closing:
+                return
+            now = time.monotonic()
+            for entry in self.entries:
+                if self._closing:
+                    return
+                alive = entry.process is not None and entry.process.poll() is None
+                if alive or now - entry.last_start < 3.0 or self._exe is None:
+                    continue
+                entry.last_start = now
+                proc = _spawn_rtl(self._exe, entry.index, entry.port)
+                try:
+                    ready = proc is not None and await _rtl_alive(proc, timeout=0.8)
+                except asyncio.CancelledError:
+                    _kill_process(proc)
+                    raise
+                if ready:
+                    entry.process = proc
+                    log.info("auto: rtl_tcp for RTL-SDR #%d restarted on port %d", entry.index, entry.port)
+                else:
+                    _kill_process(proc)
+                    entry.process = None
+
+    async def close(self) -> None:
+        self._closing = True
+        monitor, self._monitor = self._monitor, None
+        if monitor is not None:
+            monitor.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await monitor
+        for entry in self.entries:
+            proc, entry.process = entry.process, None
+            if proc is not None:
+                await asyncio.to_thread(_kill_process, proc)
+        self.entries = []
+
+
+# ---------------------------------------------------------------------------
+# appearance/disappearance watcher for already-running auto servers
+# ---------------------------------------------------------------------------
+class AutoDiscovery:
+    """Polls for newly plugged receivers and adds them to a running MultiDevice."""
+
+    def __init__(self, device: MultiDevice, manager: RtlProcessManager) -> None:
+        self.device = device
+        self.manager = manager
+        self._task: asyncio.Task | None = None
+        self._closing = False
+        self._rtl_indices = {entry.index for entry in manager.entries}
+        self._extra_rsp = 0
+
+    def start(self) -> None:
+        if self._task is None:
+            self._closing = False
+            self._task = asyncio.create_task(self._loop(), name="auto-hotplug")
+
+    async def close(self) -> None:
+        self._closing = True
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        await self.manager.close()
+
+    async def _loop(self) -> None:
+        while not self._closing:
+            await asyncio.sleep(2.0)
+            if self._closing:
+                return
+            if getattr(self.device, "_closed", False):
+                # Engine is between close/reopen; keep watching.
+                continue
+            try:
+                await self._scan_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                log.exception("auto: hot-plug scan failed")
+
+    async def _scan_once(self) -> None:
+        rtl_usb, rsp_usb = await asyncio.to_thread(_enumerate_usb_counts)
+        # --- new RTL-SDR dongles ------------------------------------------
+        new_rtl = await self.manager.sync_new(rtl_count=rtl_usb)
+        for host, port, index in new_rtl:
+            if index in self._rtl_indices:
+                continue
+            self._rtl_indices.add(index)
+            rtl = _make_rtl_device(self.manager, host, port, index)
+            if await self.device.add_device(rtl):
+                log.info("auto: hot-added %s", rtl.info.name)
+            else:
+                with contextlib.suppress(Exception):
+                    await rtl.close()
+
+        # --- new SDRplay RSP receivers ------------------------------------
+        rsp_slots = [s for s in self.device.slots if s.device.info.driver == "sdrplay"]
+        if rsp_usb <= len(rsp_slots):
+            return
+        api_items = await asyncio.to_thread(list_sdrplay_devices)
+        existing_ids = {s.device.info.id for s in self.device.slots}
+        for item in api_items:
+            serial = str(item.get("serial") or "").strip()
+            if not serial:
+                continue
+            dev_id = f"sdrplay-{serial}"
+            if dev_id in existing_ids:
+                continue
+            dev = _make_sdrplay(serial=serial, dev_id=dev_id)
+            if await self.device.add_device(dev):
+                existing_ids.add(dev_id)
+                log.info("auto: hot-added %s", dev.info.name)
+        rsp_slots = [s for s in self.device.slots if s.device.info.driver == "sdrplay"]
+        missing = int(rsp_usb) - len(rsp_slots)
+        for _ in range(max(0, min(missing, 8))):
+            self._extra_rsp += 1
+            dev_id = f"sdrplay-extra{self._extra_rsp}"
+            while dev_id in existing_ids:
+                self._extra_rsp += 1
+                dev_id = f"sdrplay-extra{self._extra_rsp}"
+            dev = _make_sdrplay(serial="", dev_id=dev_id)
+            if await self.device.add_device(dev):
+                existing_ids.add(dev_id)
+                log.info("auto: hot-added %s (waiting for free RSP)", dev.info.name)
+
+
+# ---------------------------------------------------------------------------
+# factories
+# ---------------------------------------------------------------------------
+def _rtl_gain_tenths() -> int | None:
+    return int(round(config.RTL_GAIN * 10)) if config.RTL_GAIN is not None else None
+
+
+def _make_sdrplay(serial: str = "", dev_id: str = "sdrplay0") -> SdrplayDevice:
+    return SdrplayDevice(
+        dev_id=dev_id,
+        sample_rate=config.SDRPLAY_SAMPLE_RATE,
+        gain=config.RTL_GAIN,
+        serial=serial,
+        ppm=config.SDRPLAY_PPM,
+    )
+
+
+def _make_rtl_device(manager: RtlProcessManager, host: str, port: int, index: int) -> RtltcpDevice:
+    rtl = RtltcpDevice(
+        host,
+        port,
+        dev_id=f"rtl{index}",
+        sample_rate=config.RTL_SAMPLE_RATE,
+        gain=_rtl_gain_tenths(),
+    )
+
+    def _restart_source(rtl_index: int = index) -> None:
+        if manager._closing:
+            return
+        with contextlib.suppress(RuntimeError):
+            asyncio.get_running_loop().create_task(manager.restart_index(rtl_index))
+
+    rtl.restart_source = _restart_source
+    return rtl
+
+
+async def _build_auto() -> tuple[SdrDevice, AutoDiscovery | None]:
+    manager = RtlProcessManager()
+    endpoints: list[tuple[str, int, int]] = []
+    with contextlib.suppress(Exception):
+        endpoints = await manager.start()
+
+    candidates: list[SdrDevice] = []
+    for host, port, index in endpoints:
+        candidates.append(_make_rtl_device(manager, host, port, index))
+
+    api_items = await asyncio.to_thread(list_sdrplay_devices)
+    for item in api_items:
+        serial = str(item.get("serial") or "").strip()
+        dev_id = f"sdrplay-{serial}" if serial else f"sdrplay-{item.get('index', 0)}"
+        candidates.append(_make_sdrplay(serial=serial, dev_id=dev_id))
+
+    # The SDRplay API can return no devices while another program (or a
+    # previous server) holds the RSP.  PnP/sysfs still sees the USB hardware,
+    # so keep a waiting receiver instead of silently switching to the demo.
+    try:
+        sdrplay_usb = await asyncio.to_thread(_enumerate_sdrplay_count)
+    except Exception:  # noqa: BLE001
+        sdrplay_usb = 0
+    missing_rsp = max(0, int(sdrplay_usb) - len(api_items))
+    for i in range(min(missing_rsp, 8)):
+        candidates.append(_make_sdrplay(serial="", dev_id=f"sdrplay-wait{i}"))
+    if missing_rsp:
+        log.info(
+            "auto: detected %d SDRplay RSP (%d busy/unavailable, will keep retrying)",
+            int(sdrplay_usb), missing_rsp,
+        )
+
+    if not candidates:
+        # Nothing physical is attached: only now use the built-in demo.
+        log.info("auto: no SDR hardware found; using demo (mock) receiver")
+        await manager.close()
+        return MockDevice(), None
+
+    log.info(
+        "auto: detected %d receiver(s): %s",
+        len(candidates),
+        ", ".join(f"{d.info.name} [{d.info.driver}]" for d in candidates),
+    )
+
+    # Always use MultiDevice in auto mode, even for one receiver: it behaves
+    # as a normal single receiver while alone and can hot-add a second dongle
+    # later without restarting the server.
+    multi = MultiDevice(candidates)
+    watcher = AutoDiscovery(multi, manager)
+    watcher.start()
+    return multi, watcher
+
+
+async def create_devices(kind: str | None = None) -> tuple[SdrDevice, object | None]:
+    """Build the active receiver (single device or multi-receiver panorama)."""
+    kind = (kind or config.BACKEND).strip().lower()
+
+    if kind == "mock":
+        log.info("using mock SDR backend")
+        device: SdrDevice = MockDevice()
+        if config.RTL_GAIN is not None:
+            await device.set_gain(config.RTL_GAIN)
+        return device, None
+
+    if kind == "sdrplay":
+        device = _make_sdrplay()
+        try:
+            await device.open()
+            log.info("connected to SDRplay API: %s", device.info.name)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("SDRplay not available yet (%s); waiting for device", exc)
+            with contextlib.suppress(Exception):
+                await device.close()
+        return device, None
+
+    if kind == "rtltcp":
+        device = RtltcpDevice(
+            config.RTL_TCP_HOST,
+            config.RTL_TCP_PORT,
+            sample_rate=config.RTL_SAMPLE_RATE,
+            gain=_rtl_gain_tenths(),
+        )
+        try:
+            await device.open()
+            log.info("connected to rtl_tcp at %s:%s", config.RTL_TCP_HOST, config.RTL_TCP_PORT)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("rtl_tcp not available yet (%s); waiting for dongle", exc)
+            with contextlib.suppress(Exception):
+                await device.close()
+        return device, None
+
+    # auto / multi: discover and use every connected receiver.
+    return await _build_auto()

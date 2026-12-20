@@ -35,11 +35,17 @@ DEFAULT_PORT = 47391
 DEFAULTS: dict = {
     "host": "0.0.0.0",
     "port": DEFAULT_PORT,
-    "backend": "rtltcp",
+    "backend": "auto",
     "rtl_tcp_host": "127.0.0.1",
     "rtl_tcp_port": 1234,
     "rtl_sample_rate": 240000,
     "rtl_gain": "auto",
+    "auto_rtl_tcp": True,
+    "rtl_tcp_exe": "",
+    "multi_overlap_percent": 25.0,
+    "sdrplay_serial": "",
+    "sdrplay_sample_rate": 2400000,
+    "sdrplay_ppm": 0.0,
     "noise_gate": True,
     "noise_flatness": 0.50,
     "data_dir": "",
@@ -95,7 +101,17 @@ PORT = int(_get("SDRSCAN_PORT", "port"))
 BACKEND = str(_get("SDRSCAN_BACKEND", "backend")).strip().lower()
 RTL_TCP_HOST = str(_get("SDRSCAN_RTL_TCP_HOST", "rtl_tcp_host"))
 RTL_TCP_PORT = int(_get("SDRSCAN_RTL_TCP_PORT", "rtl_tcp_port"))
+RTL_TCP_EXE = str(_get("SDRSCAN_RTL_TCP_EXE", "rtl_tcp_exe") or "").strip()
 RTL_SAMPLE_RATE = int(_get("SDRSCAN_RTL_SAMPLE_RATE", "rtl_sample_rate"))
+SDRPLAY_SERIAL = str(_get("SDRSCAN_SDRPLAY_SERIAL", "sdrplay_serial") or "").strip()
+try:
+    SDRPLAY_SAMPLE_RATE = int(_get("SDRSCAN_SDRPLAY_SAMPLE_RATE", "sdrplay_sample_rate"))
+except (TypeError, ValueError):
+    SDRPLAY_SAMPLE_RATE = 2_400_000
+try:
+    SDRPLAY_PPM = float(str(_get("SDRSCAN_SDRPLAY_PPM", "sdrplay_ppm") or 0).replace(",", "."))
+except (TypeError, ValueError):
+    SDRPLAY_PPM = 0.0
 
 
 def _parse_gain(raw) -> float | None:
@@ -135,6 +151,30 @@ def _parse_bool(raw, default: bool) -> bool:
     if text in ("0", "false", "no", "off"):
         return False
     return default
+
+
+AUTO_RTL_TCP = _parse_bool(_get("SDRSCAN_AUTO_RTL", "auto_rtl_tcp"), True)
+try:
+    MULTI_OVERLAP_PERCENT = float(
+        str(_get("SDRSCAN_MULTI_OVERLAP", "multi_overlap_percent") or 25).replace(",", ".")
+    )
+except (TypeError, ValueError):
+    MULTI_OVERLAP_PERCENT = 25.0
+MULTI_OVERLAP_PERCENT = max(0.0, min(50.0, MULTI_OVERLAP_PERCENT))
+# Runtime changes (client selector / GUI) update this in-memory value too.
+_config["multi_overlap_percent"] = MULTI_OVERLAP_PERCENT
+
+
+def multi_overlap_fraction() -> float:
+    """Overlap of the two inner slices for an even receiver count (0..0.5)."""
+    try:
+        raw = float(
+            str(_config.get("multi_overlap_percent", DEFAULTS["multi_overlap_percent"]))
+            .replace(",", ".")
+        )
+    except (TypeError, ValueError):
+        raw = 25.0
+    return max(0.0, min(50.0, raw)) / 100.0
 
 
 NOISE_GATE = _parse_bool(_get("SDRSCAN_NOISE_GATE", "noise_gate"), True)

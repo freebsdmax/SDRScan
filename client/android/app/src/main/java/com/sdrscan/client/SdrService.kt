@@ -43,6 +43,7 @@ class SdrService : Service(), SdrClient.Listener {
         const val ACTION_GAIN = "com.sdrscan.GAIN"
         const val ACTION_SPECTRUM_CONFIG = "com.sdrscan.SPECTRUM_CONFIG"
         const val ACTION_SAMPLE_RATE = "com.sdrscan.SAMPLE_RATE"
+        const val ACTION_MULTI_OVERLAP = "com.sdrscan.MULTI_OVERLAP"
         const val ACTION_BANDWIDTH = "com.sdrscan.BANDWIDTH"
         const val ACTION_OFFSET = "com.sdrscan.OFFSET"
 
@@ -57,6 +58,7 @@ class SdrService : Service(), SdrClient.Listener {
         const val EXTRA_AVG = "avg"
         const val EXTRA_FLATTEN = "flatten"
         const val EXTRA_HZ = "hz"
+        const val EXTRA_PERCENT = "percent"
 
         const val DEFAULT_PORT = 47391
 
@@ -79,6 +81,8 @@ class SdrService : Service(), SdrClient.Listener {
     private var recInfo: Recording? = null
     private var audioTrack: AudioTrack? = null
     private var audioFrames = 0
+    @Volatile private var lastDevice = ""
+    @Volatile private var serverError = false
 
     override fun onCreate() {
         super.onCreate()
@@ -183,6 +187,10 @@ class SdrService : Service(), SdrClient.Listener {
             ACTION_SAMPLE_RATE -> client.send(
                 JSONObject().put("type", "sample_rate").put("hz", intent.getIntExtra(EXTRA_HZ, 2400000))
             )
+            ACTION_MULTI_OVERLAP -> client.send(
+                JSONObject().put("type", "multi_overlap")
+                    .put("percent", intent.getDoubleExtra(EXTRA_PERCENT, 25.0))
+            )
             ACTION_BANDWIDTH -> client.send(
                 JSONObject().put("type", "bandwidth")
                     .put("hz", intent.getIntExtra(EXTRA_HZ, 12500))
@@ -215,6 +223,8 @@ class SdrService : Service(), SdrClient.Listener {
     override fun onHello(device: String, profile: Profile, status: Status) {
         SdrState.profile.value = profile
         if (device.isNotEmpty()) {
+            serverError = false
+            lastDevice = device
             SdrState.connected.value = true
             SdrState.status.value = status
             SdrState.message.value = "онлайн · $device"
@@ -226,6 +236,11 @@ class SdrService : Service(), SdrClient.Listener {
     override fun onStatus(status: Status) {
         SdrState.status.value = status
         SdrState.manualRecord.value = status.manualRecord
+        if (serverError && status.state != "error") {
+            serverError = false
+            SdrState.message.value =
+                if (lastDevice.isNotBlank()) "онлайн · $lastDevice" else "онлайн"
+        }
     }
 
     override fun onSignalStart(rec: Recording) {
@@ -312,7 +327,20 @@ class SdrService : Service(), SdrClient.Listener {
     }
 
     override fun onError(message: String) {
+        serverError = false
         SdrState.message.value = message
+    }
+
+    override fun onServerError(message: String) {
+        serverError = true
+        SdrState.message.value = message
+    }
+
+    override fun onReconnecting() {
+        SdrState.connected.value = false
+        SdrState.manualRecord.value = false
+        SdrState.message.value = "перепідключення…"
+        updateNotification("перепідключення…")
     }
 
     override fun onClosed() {
@@ -486,7 +514,7 @@ class SdrService : Service(), SdrClient.Listener {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        client.disconnect()
+        client.shutdown()
         finishRecording(null, partial = true)
         audioTrack?.release()
         audioTrack = null

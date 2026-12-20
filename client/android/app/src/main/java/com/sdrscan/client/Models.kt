@@ -162,6 +162,39 @@ data class SpectrumMsg(
     }
 }
 
+data class SpanChoice(
+    val percent: Double = 0.0,
+    val spanHz: Long = 0L,
+) {
+    companion object {
+        fun fromJson(json: JSONObject) = SpanChoice(
+            percent = json.optDouble("percent", 0.0),
+            spanHz = json.optLong("span_hz", 0L),
+        )
+    }
+}
+
+data class SdrDeviceInfo(
+    val id: String = "",
+    val name: String = "",
+    val driver: String = "",
+    val sampleRate: Int = 0,
+    val maxSampleRate: Int = 0,
+    val connected: Boolean = true,
+) {
+    companion object {
+        fun fromJson(json: JSONObject) = SdrDeviceInfo(
+            id = json.optString("id", ""),
+            name = json.optString("name", ""),
+            driver = json.optString("driver", ""),
+            sampleRate = json.optInt("sample_rate", 0),
+            maxSampleRate = json.optInt("max_sample_rate", 0),
+            connected = if (json.has("connected") && !json.isNull("connected"))
+                json.optBoolean("connected", true) else true,
+        )
+    }
+}
+
 data class Status(
     val state: String = "idle",
     val freq: Long = 0,
@@ -180,6 +213,11 @@ data class Status(
     val spectrumFlatten: Boolean? = null,
     val squelchDb: Double? = null,
     val noiseGate: Boolean? = null,
+    val multi: Boolean? = null,
+    val connectedDevices: Int? = null,
+    val multiOverlapPercent: Double? = null,
+    val spanChoices: List<SpanChoice> = emptyList(),
+    val devices: List<SdrDeviceInfo> = emptyList(),
 ) {
     companion object {
         fun fromJson(json: JSONObject): Status {
@@ -192,6 +230,18 @@ data class Status(
                 while (keys.hasNext()) {
                     val key = keys.next()
                     bws[key] = obj.optInt(key, 0)
+                }
+            }
+            val choices = mutableListOf<SpanChoice>()
+            json.optJSONArray("span_choices")?.let { array ->
+                for (index in 0 until array.length()) {
+                    array.optJSONObject(index)?.let { choices.add(SpanChoice.fromJson(it)) }
+                }
+            }
+            val devices = mutableListOf<SdrDeviceInfo>()
+            json.optJSONArray("devices")?.let { array ->
+                for (index in 0 until array.length()) {
+                    array.optJSONObject(index)?.let { devices.add(SdrDeviceInfo.fromJson(it)) }
                 }
             }
             return Status(
@@ -212,6 +262,13 @@ data class Status(
                 spectrumFlatten = if (json.has("spectrum_flatten")) json.optBoolean("spectrum_flatten", true) else null,
                 squelchDb = if (json.has("squelch_db") && !json.isNull("squelch_db")) json.optDouble("squelch_db") else null,
                 noiseGate = if (json.has("noise_gate")) json.optBoolean("noise_gate", true) else null,
+                multi = if (json.has("multi") && !json.isNull("multi")) json.optBoolean("multi", false) else null,
+                connectedDevices = if (json.has("connected_devices") && !json.isNull("connected_devices"))
+                    json.optInt("connected_devices") else null,
+                multiOverlapPercent = if (json.has("multi_overlap_percent") && !json.isNull("multi_overlap_percent"))
+                    json.optDouble("multi_overlap_percent") else null,
+                spanChoices = choices,
+                devices = devices,
             )
         }
     }
