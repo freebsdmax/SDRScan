@@ -36,7 +36,8 @@ VHF/UHF, цифрові мережі P25/DMR/NXDN. Сервер працює а�
   <li><b>Ручне керування:</b> довільна частота, крокові кнопки ▲/▼ і клавіші, Live-
       прослуховування, ручний запис.</li>
   <li><b>Спектр і водоспад:</b> відносна шкала дБ над шумом, усереднення 1–12,
-      «Рівний шум», програмний VFO (LO/VFO), панорама 240 кГц…3.2 МГц, FFT 256–2048,
+      «Рівний шум», програмний VFO (LO/VFO), панорама 240 кГц…3.2 МГц (у мульти-SDR —
+      сумарна ширина приймачів), FFT 256–2048,
       зум/контраст/зсув, RF gain, поріг SNR лінією, перетягування смуги й роздільника.</li>
   <li><b>IQ-записи:</b> запис сирого IQ-потоку з донгла (cu8), список IQ-записів,
       керування ними, налаштовувана тека IQ, перегляд і аналіз IQ-файлів.</li>
@@ -179,16 +180,22 @@ VHF/UHF, цифрові мережі P25/DMR/NXDN. Сервер працює а�
 Локальний індекс клієнта сортує записи за реальним часом (UTC) і не показує записи з
 частотою 0.</p>
 
-<h2>Джерело сигналу (донгл)</h2>
+<h2>Джерело сигналу (SDR)</h2>
 <ul>
-  <li>Windows/Linux: сервер спілкується з донглом через протокол <code>rtl_tcp</code>
-      (TCP, IQ). На Windows <code>rtl_tcp.exe</code> запускає сам сервер (галочка
-      «Запускати rtl_tcp автоматично», потрібен драйвер WinUSB через Zadig); на Linux
-      <code>rtl_tcp</code> запускається скриптом <code>run-rtl.sh</code>/сервісом.</li>
+  <li>Windows/Linux: сервер спілкується з RTL-SDR через протокол <code>rtl_tcp</code>
+      (TCP, IQ) і з SDRplay RSP напряму через SDRplay API 3.x. У типовому режимі
+      <code>auto</code> сервер сам знаходить усі RTL-SDR (запускає для кожного власний
+      <code>rtl_tcp</code>, потрібен драйвер WinUSB через Zadig) і всі SDRplay RSP.
+      Два й більше приймачів зшиваються в одну ширшу панораму: 90 % смуги RTL-SDR / 92 %
+      SDRplay, сусідні ділянки перекриваються й вирівнюються за рівнем; VFO/звук/сканер
+      веде приймач, що покриває поточну частоту. Явні режими: <code>rtltcp</code>
+      (зовнішній <code>rtl_tcp</code>), <code>sdrplay</code> (лише RSP), <code>mock</code>.</li>
   <li>Android: донгл відкривається напряму через <code>UsbManager</code> і
       <code>librtlsdr</code>: режим <b>B</b> — у процесі застосунку (рекомендовано),
-      режим <b>A</b> — вбудований <code>rtl_tcp</code> окремим процесом.</li>
-  <li>Режим <b>емулятора (mock)</b> генерує синтетичний IQ — для перевірки без заліза.</li>
+      режим <b>A</b> — вбудований <code>rtl_tcp</code> окремим процесом (один RTL-SDR).</li>
+  <li>Режим <b>емулятора (mock)</b> генерує синтетичний IQ — для перевірки без заліза;
+      використовується також як запасний, якщо в <code>auto</code> жодного SDR не вдалося
+      відкрити.</li>
 </ul>
 
 <h2>Склад дистрибутива</h2>
@@ -213,8 +220,8 @@ VHF/UHF, цифрові мережі P25/DMR/NXDN. Сервер працює а�
 <h2>Системні вимоги</h2>
 <table>
   <tr><th style="width:24%">Компонент</th><th>Вимоги</th></tr>
-  <tr><td>Сервер · Windows</td><td>Windows 10/11 x64, RTL-SDR-донгл, драйвер WinUSB (Zadig)</td></tr>
-  <tr><td>Сервер · Linux</td><td>Python 3.10+, <code>python3-venv</code>, <code>rtl-sdr</code>; systemd — за бажанням</td></tr>
+  <tr><td>Сервер · Windows</td><td>Windows 10/11 x64, RTL-SDR (драйвер WinUSB через Zadig) та/або SDRplay RSP (SDRplay API 3.15); для кількох SDR — кілька приймачів</td></tr>
+  <tr><td>Сервер · Linux</td><td>Python 3.10+, <code>python3-venv</code>, <code>rtl-sdr</code> та/або SDRplay API Linux 3.15; systemd — за бажанням</td></tr>
   <tr><td>Сервер · Android</td><td>Android 8.0+, arm64, USB OTG, RTL-SDR-донгл</td></tr>
   <tr><td>Клієнт · Windows</td><td>Windows 10/11 x64</td></tr>
   <tr><td>Клієнт · Linux</td><td>GTK4, PyGObject, GStreamer (Ubuntu 22.04+, Debian 12+, Fedora 39+)</td></tr>
@@ -224,7 +231,14 @@ VHF/UHF, цифрові мережі P25/DMR/NXDN. Сервер працює а�
 
 <h2>Обмеження версії 0.2.5</h2>
 <ul>
-  <li>Один SDR на сервер (одне сканування одночасно).</li>
+  <li>Одне активне сканування/демодуляція на сервер одночасно. На Windows/Linux кілька
+      SDR (RTL-SDR і/або SDRplay) працюють разом як одна ширша панорама: VFO/звук/сканер
+      веде приймач, що покриває поточну частоту, решта наповнює спектр і водоспад. Запис
+      сирого IQ доступний для одиночного RTL-SDR або SDRplay, у мульти-SDR режимі — ні.
+      Android-сервер працює з одним RTL-SDR.</li>
+  <li>Набір приймачів визначається під час запуску сервера; повторно підключений приймач
+      із цього набору відновлюється автоматично, а новий пристрій, підключений після
+      старту, з'явиться після перезапуску сервера.</li>
   <li>Немає автентифікації й шифрування: сервер призначений для довіреної локальної
       мережі. Для доступу через інтернет використовуйте VPN.</li>
   <li>Аудіо — PCM16 16 кГц (без стиснення); трафік ~32 КБ/с.</li>
@@ -251,16 +265,41 @@ APK і документації) та релізи розташовані у п�
       без <code>rtl_tcp</code>. Підтримуються RSP1, RSP1A, RSP1B, RSP2, RSPduo (single
       tuner), RSPdx, RSPdxR2; демодуляція, сканер, IQ-записи, аналіз і DSD-FME спільні з
       RTL-SDR.</li>
-  <li><b>Вибір backend:</b> у Windows-сервері галочка «SDRplay RSP (native API)» у
-      «Налаштуваннях» (взаємовиключна з емулятором); у <code>config.json</code>
-      <code>"backend": "sdrplay"</code>; для <code>auto</code> сервер пробує rtl_tcp,
-      потім SDRplay, потім mock. Параметри: <code>sdrplay_serial</code>,
-      <code>sdrplay_sample_rate</code> (2.0–3.2 MS/s, типово 2.4), <code>sdrplay_ppm</code>.</li>
+  <li><b>Вибір backend:</b> у Windows-сервері галочка «Лише SDRplay RSP (native API)» у
+      «Налаштуваннях» (взаємовиключна з емулятором) або автоматичний режим
+      <code>auto</code> (обидві галочки знято), який знаходить усі RTL-SDR і SDRplay RSP.
+      У <code>config.json</code> <code>"backend": "sdrplay"</code> — лише RSP,
+      <code>"backend": "auto"</code> (типово) — усі приймачі, широка панорама для 2+ SDR.
+      Параметри: <code>sdrplay_serial</code>, <code>sdrplay_sample_rate</code>
+      (2.0–3.2 MS/s, типово 2.4), <code>sdrplay_ppm</code>, <code>auto_rtl_tcp</code>,
+      <code>rtl_tcp_port</code>, <code>rtl_tcp_exe</code>.</li>
   <li><b>Драйвер в інсталяторі:</b> Windows-інсталятор сервера містить офіційний
       <code>SDRplay_RSP_API-Windows-3.15.exe</code> (задача «SDRplay API 3.15 + RSP
       driver», увімкнена типово) і запускає його приховано; встановлюються служба
       <code>SDRplayAPIService</code>, API DLL і підписані драйвери RSP. Zadig для RSP не
       потрібен.</li>
-  <li><b>Клієнт:</b> для драйвера <code>sdrplay</code> список «Огляд» містить 2.0/2.4/3.2
-      МГц; RF gain працює (auto = AGC, 0…50 дБ → gain reduction 59…20 дБ).</li>
+  <li><b>Клієнт:</b> для одиночного драйвера <code>sdrplay</code> список «Огляд» містить
+      2.0/2.4/3.2 МГц; у мульти-SDR режимі — один пункт із сумарною шириною зшитої
+      панорами. RF gain працює (auto = AGC, 0…50 дБ → gain reduction 59…20 дБ).</li>
+</ul>
+<h2>Кілька SDR (0.2.5)</h2>
+<ul>
+  <li><b>Автозапуск rtl_tcp:</b> у режимі <code>auto</code> сервер знаходить усі RTL-SDR
+      (PnP/VID 0BDA або перебором індексів) і запускає для кожного
+      <code>rtl_tcp -a 127.0.0.1 -p &lt;базовий+індекс&gt; -d &lt;індекс&gt;</code>;
+      якщо процес завершився — перезапускає його.</li>
+  <li><b>Зшита панорама:</b> приймачі шикуються навколо спільного віртуального центру;
+      для RTL-SDR використовується 90 % смуги, для SDRplay — 92 %, сусідні ділянки
+      перекриваються, рівні вирівнюються за медіаною перекриття. Непарна кількість —
+      центральний приймач у центрі; парна — два внутрішні перекриваються, щоб VFO в
+      центрі був усередині смуги. Демодуляцію/звук/сканер/записи веде приймач, чия
+      ділянка покриває VFO.</li>
+  <li><b>Протокол:</b> без змін для клієнтів — кадр <code>spectrum</code> має
+      <code>sr</code> = сумарна ширина, <code>freq</code> = спільний центр,
+      <code>offset</code>/<code>tuned</code> як раніше. <code>hello</code>,
+      <code>state</code>, <code>/api/status</code>, <code>/api/health</code> додають
+      <code>devices</code>; <code>/api/sdrs</code> повертає всі приймачі з ролями.</li>
+  <li><b>Приклади ширини:</b> 3×RTL-SDR 2.4 MS/s ≈ 6.48 МГц; 2×RTL-SDR 2.4 MS/s ≈
+      3.78 МГц; RTL-SDR 2.4 + SDRplay 2.4 MS/s ≈ 3.8 МГц; RTL-SDR 2.4 + SDRplay 3.2 MS/s
+      ≈ 4.2 МГц.</li>
 </ul>

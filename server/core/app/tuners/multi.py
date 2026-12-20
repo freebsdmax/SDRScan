@@ -1,0 +1,881 @@
+"""Multi-receiver panorama: run several SDRs as one wider receiver.
+
+Every receiver is tuned to its own slice around the common virtual centre.  A
+small pump task per receiver keeps its stream flowing and caches the latest
+raw PSD; the VFO / demodulator reads from whichever receiver covers the tuned
+frequency, while all receivers contribute their slice to one stitched
+spectrum frame.  This is what turns two or more RTL-SDR / SDRplay receivers
+into a single wide waterfall without changing the client protocol.
+"""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import dataclasses
+import inspect
+import logging
+import math
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+
+from .. import config
+from ..models import SdrInfo
+from .base import (
+    SPECTRUM_HI_DB,
+    SPECTRUM_LO_DB,
+    AudioChunk,
+    SdrDevice,
+)
+from .rtltcp import _flatten_baseline
+
+log = logging.getLogger(__name__)
+
+# Keep the outer edges of each dongle's passband out of the panorama: real
+# tuners roll off there and the adjacent receiver overlaps into the trimmed
+# region, so the seam is hidden and the two slices blend cleanly.
+_USABLE_FRACTION = {
+    "sdrplay": 0.92,
+    "rtltcp": 0.90,
+    "mock": 0.90,
+}
+_CENTER_OVERLAP_FRACTION = 0.25   # even device count: overlap of the two inner slices
+_LEVEL_EMA = 0.25                 # smoothing of per-receiver level alignment
+
+
+def usable_fraction(device: SdrDevice) -> float:
+    driver = str(getattr(getattr(device, "info", None), "driver", "") or "").lower()
+    return _USABLE_FRACTION.get(driver, 0.90)
+
+
+def compute_layout(widths: list[float], overlap_fraction: float = _CENTER_OVERLAP_FRACTION) -> tuple[list[float], float]:
+    """Place receiver slice centres around 0 and return (centres, half_span).
+
+    The returned panorama is symmetric ``[-half_span, +half_span]`` so the
+    existing clients (which draw every frame symmetrically around its centre
+    frequency) work unchanged.  Odd counts put the widest receiver in the
+    middle; even counts overlap the two innermost slices slightly so the VFO
+    at the virtual centre still sits well inside a receiver passband.
+    """
+    widths = [max(1.0, float(w)) for w in widths]
+    n = len(widths)
+    if n == 0:
+        return [], 0.0
+    if n == 1:
+        return [0.0], widths[0] / 2.0
+
+    x = [0.0] * n
+    if n % 2 == 1:
+        center = max(range(n), key=lambda i: widths[i])
+        rest = sorted((i for i in range(n) if i != center), key=lambda i: widths[i], reverse=True)
+        left: list[int] = []
+        right: list[int] = []
+        lsum = rsum = 0.0
+        for i in rest:
+            if lsum <= rsum:
+                left.append(i)
+                lsum += widths[i]
+            else:
+                right.append(i)
+                rsum += widths[i]
+        x[center] = 0.0
+        pos = -widths[center] / 2.0
+        for i in left:
+            x[i] = pos - widths[i] / 2.0
+            pos -= widths[i]
+        pos = widths[center] / 2.0
+        for i in right:
+            x[i] = pos + widths[i] / 2.0
+            pos += widths[i]
+        reach_l = widths[center] / 2.0 + lsum
+        reach_r = widths[center] / 2.0 + rsum
+        return x, min(reach_l, reach_r)
+
+    order = sorted(range(n), key=lambda i: widths[i], reverse=True)
+    left = []
+    right = []
+    lsum = rsum = 0.0
+    for i in order:
+        if lsum <= rsum:
+            left.append(i)
+            lsum += widths[i]
+        else:
+            right.append(i)
+            rsum += widths[i]
+    if not left or not right:
+        return [0.0], widths[0] / 2.0
+
+    wl = widths[left[0]]
+    wr = widths[right[0]]
+    overlap = overlap_fraction * min(wl, wr)
+    c = max(0.0, ((wl + wr) / 2.0 - overlap) / 2.0)
+
+    x[left[0]] = -c
+    edge = -c - widths[left[0]] / 2.0
+    for i in left[1:]:
+        x[i] = edge - widths[i] / 2.0
+        edge = x[i] - widths[i] / 2.0
+
+    x[right[0]] = +c
+    edge = c + widths[right[0]] / 2.0
+    for i in right[1:]:
+        x[i] = edge + widths[i] / 2.0
+        edge = x[i] + widths[i] / 2.0
+
+    reach_l = c + lsum - wl / 2.0
+    reach_r = c + rsum - wr / 2.0
+    return x, min(reach_l, reach_r)
+
+
+def _extract_psd(chunk: AudioChunk) -> np.ndarray | None:
+    """Raw PSD from a chunk, with a fallback for devices that only send bytes."""
+    if chunk.psd_db is not None:
+        try:
+            arr = np.asarray(chunk.psd_db, dtype=np.float32)
+            if arr.size > 1:
+                return arr.copy()
+        except Exception:  # noqa: BLE001
+            pass
+    if chunk.spectrum and chunk.spectrum_bins > 1:
+        raw = np.frombuffer(bytes(chunk.spectrum), dtype=np.uint8).astype(np.float32)
+        # MockDevice reports dB above floor in the usual display range.
+        rel = raw / 255.0 * (SPECTRUM_HI_DB - SPECTRUM_LO_DB) + SPECTRUM_LO_DB
+        return (rel - 80.0).astype(np.float32)
+    return None
+
+
+def _sample_psd(psd: np.ndarray, span: float, d: np.ndarray) -> np.ndarray:
+    n = len(psd)
+    if n <= 1:
+        return np.full(len(d), float(psd[0]) if n else 0.0)
+    pos = (d / (span / 2.0)) * ((n - 1) / 2.0) + (n - 1) / 2.0
+    pos = np.clip(pos, 0.0, n - 1.0)
+    return np.interp(pos, np.arange(n, dtype=np.float64), psd)
+
+
+def stitch_psd(
+    slices: list[dict[str, Any]],
+    half_span: float,
+    out_bins: int,
+    *,
+    flatten: bool = True,
+) -> bytes:
+    """Combine placed raw PSD slices into one mapped panorama (uint8 bytes).
+
+    Each slice has ``x`` (centre offset from the virtual centre), ``span``,
+    ``usable``, ``psd`` (dBFS array) and ``offset_db`` (level alignment).
+    """
+    out_bins = max(16, int(out_bins))
+    total = max(1.0, 2.0 * float(half_span))
+    ys = -half_span + (np.arange(out_bins, dtype=np.float64) + 0.5) * (total / out_bins)
+    acc = np.zeros(out_bins, dtype=np.float64)
+    wsum = np.zeros(out_bins, dtype=np.float64)
+
+    for item in slices:
+        psd = np.asarray(item["psd"], dtype=np.float64) + float(item.get("offset_db") or 0.0)
+        if len(psd) < 2:
+            continue
+        span = float(item["span"])
+        usable = float(item.get("usable") or span * 0.90)
+        if span <= 0.0:
+            continue
+        x = float(item["x"])
+        d = ys - x
+        full_half = span / 2.0
+        valid = np.abs(d) < full_half
+        if not np.any(valid):
+            continue
+        dv = d[valid]
+        vals = _sample_psd(psd, span, dv)
+        margin = max((span - usable) / 2.0, 1e-9)
+        inside = full_half - np.abs(dv)
+        if span - usable <= 1e-6:
+            weights = (inside > 0.0).astype(np.float64)
+        else:
+            weights = np.clip(inside / margin, 0.0, 1.0)
+        acc[valid] += vals * weights
+        wsum[valid] += weights
+
+    out = np.full(out_bins, np.nan, dtype=np.float64)
+    good = wsum > 1e-9
+    out[good] = acc[good] / wsum[good]
+    if not np.all(good):
+        fill = float(np.nanmedian(out[good])) - 12.0 if np.any(good) else -120.0
+        out[~good] = fill
+
+    if flatten:
+        baseline = _flatten_baseline(out)
+        rel = out - baseline
+        rel = rel - float(np.median(rel))
+    else:
+        rel = out - float(np.median(out))
+
+    scaled = (rel - SPECTRUM_LO_DB) / (SPECTRUM_HI_DB - SPECTRUM_LO_DB)
+    return np.clip(scaled * 255.0, 0.0, 255.0).astype(np.uint8).tobytes()
+
+
+@dataclass
+class _Slot:
+    device: SdrDevice
+    usable_hz: float = 0.0
+    span_hz: float = 0.0
+    x: float = 0.0
+    connected: bool = False
+    error: str = ""
+    target_center: int = 0
+    target_mode: str = "nfm"
+    physical_offset: float = 0.0
+    io_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=4))
+    psd_db: np.ndarray | None = None
+    psd_span_hz: float = 0.0
+    psd_time: float = 0.0
+    worker: asyncio.Task | None = None
+
+    @property
+    def name(self) -> str:
+        return str(getattr(self.device.info, "name", "") or self.device.info.id)
+
+
+class MultiDevice(SdrDevice):
+    """A virtual SDR made of several real receivers and a stitched panorama."""
+
+    is_multi = True
+
+    def __init__(self, devices: list[SdrDevice], *, preopened: bool = False) -> None:
+        if not devices:
+            raise ValueError("MultiDevice needs at least one receiver")
+        self.slots: list[_Slot] = [
+            _Slot(device=device, connected=bool(preopened)) for device in devices
+        ]
+        self._all_slot_count = len(self.slots)
+        self._preopened = bool(preopened)
+        self._opened = False
+        self._closed = False
+        self._center = 0
+        self._mode = "nfm"
+        self._user_offset = 0.0
+        self._active: _Slot | None = None
+        self._half_span = 0.0
+        self._workers: list[asyncio.Task] = []
+        self._rates_configured = False
+        self._base_sample_rate = 0
+        self._level_offsets: dict[int, float] | None = None
+        self._tune_gen = 0
+
+        saved = config.receiver_settings()
+        self.spectrum_bins = int(saved.get("fft") or 1024)
+        self.spectrum_avg = int(saved.get("avg") or 8)
+        self.spectrum_flatten = bool(saved.get("flatten", True))
+        self.waterfall_avg = self.spectrum_avg
+        self.waterfall_flatten = self.spectrum_flatten
+        self.bandwidth_hz: int | None = None
+        self.sample_rate = 0
+
+        self.info = SdrInfo(
+            id="multi",
+            name=f"{len(self.slots)} SDR",
+            driver="multi",
+            min_freq=max(int(getattr(s.device.info, "min_freq", 0) or 0) for s in self.slots),
+            max_freq=min(int(getattr(s.device.info, "max_freq", 2_000_000_000) or 2_000_000_000) for s in self.slots),
+            sample_rate=0,
+            tuner="",
+            max_sample_rate=0,
+            gain_db=self.slots[0].device.info.gain_db,
+        )
+        self._layout(silent=True)
+        self._update_info()
+
+    # -- helpers ---------------------------------------------------------
+    def _layout(self, silent: bool = False) -> None:
+        for slot in self.slots:
+            span = float(getattr(slot.device, "sample_rate", 0) or getattr(slot.device.info, "sample_rate", 0) or 0)
+            if span <= 0:
+                span = float(slot.device.info.sample_rate or 240_000)
+            slot.span_hz = span
+            slot.usable_hz = span * usable_fraction(slot.device)
+        widths = [slot.usable_hz for slot in self.slots]
+        xs, half = compute_layout(widths)
+        for slot, x in zip(self.slots, xs):
+            slot.x = float(x)
+        self._half_span = float(half)
+        if not silent:
+            self._update_info()
+
+    def _update_info(self) -> None:
+        n = len(self.slots)
+        self.info.id = "multi"
+        self.info.driver = "multi"
+        self.info.name = f"{n} SDR: " + " + ".join(s.name for s in self.slots)
+        self.info.tuner = " + ".join(
+            str(getattr(s.device.info, "tuner", "") or getattr(s.device.info, "name", "") or s.device.info.driver)
+            for s in self.slots
+        )
+        self.info.sample_rate = int(round(2.0 * self._half_span))
+        self.info.max_sample_rate = int(round(sum(s.usable_hz for s in self.slots)))
+        # The client uses sample_rate as the current panorama width and caps
+        # its span choices at max_sample_rate.  Report the actual stitched
+        # width for both so it draws/treats the frame as one wide receiver.
+        self.info.max_sample_rate = self.info.sample_rate
+        self.sample_rate = self.info.sample_rate
+        self.info.gain_db = next(
+            (s.device.info.gain_db for s in self.slots if s.device.info.gain_db is not None),
+            self.slots[0].device.info.gain_db,
+        )
+        self.info.connected = any(s.connected for s in self.slots)
+
+    def _sync_call(self, slot: _Slot, method: str, *args, **kwargs) -> Any:
+        fn = getattr(slot.device, method, None)
+        if not callable(fn):
+            return None
+        try:
+            return fn(*args, **kwargs)
+        except Exception:  # noqa: BLE001
+            log.exception("multi: %s.%s failed", slot.name, method)
+            return None
+
+    async def _apply_receiver_settings(self) -> None:
+        for slot in self.slots:
+            if not slot.connected:
+                continue
+            self._sync_call(slot, "set_spectrum_bins", self.spectrum_bins)
+            self._sync_call(slot, "set_waterfall_config", avg=self.spectrum_avg, flatten=self.spectrum_flatten)
+            if self.bandwidth_hz is not None:
+                self._sync_call(slot, "set_bandwidth", self.bandwidth_hz)
+
+    async def _apply_initial_rates(self) -> None:
+        if self._rates_configured:
+            return
+        self._rates_configured = True
+        saved = config.receiver_settings()
+        desired = int(saved.get("sample_rate") or 0)
+        rates: list[int] = []
+        for slot in self.slots:
+            current = int(getattr(slot.device, "sample_rate", 0) or slot.device.info.sample_rate or 240_000)
+            target = desired if desired >= 240_000 else current
+            driver = str(slot.device.info.driver or "").lower()
+            lo = 2_000_000 if driver == "sdrplay" else 240_000
+            hi = int(getattr(slot.device, "max_sample_rate", 0) or slot.device.info.max_sample_rate or 3_200_000)
+            hi = max(lo, min(3_200_000, hi))
+            target = max(lo, min(hi, int(target)))
+            setter = getattr(slot.device, "set_sample_rate", None)
+            if callable(setter) and target != current:
+                try:
+                    result = setter(target)
+                    if inspect.isawaitable(result):
+                        result = await result
+                    if not result:
+                        log.warning("multi: %s rejected sample rate %s", slot.name, target)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("multi: cannot set %s sample rate %s: %s", slot.name, target, exc)
+            rates.append(int(getattr(slot.device, "sample_rate", 0) or slot.device.info.sample_rate or target))
+        self._base_sample_rate = int(round(sum(rates) / max(1, len(rates))) if rates else 0)
+        self._layout()
+        self._update_info()
+
+    @staticmethod
+    def _drain_queue(queue: asyncio.Queue) -> None:
+        while True:
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
+
+    def _choose_slot(self, offset: float) -> _Slot | None:
+        best: _Slot | None = None
+        best_dist = float("inf")
+        for slot in self.slots:
+            if not slot.connected:
+                continue
+            dist = abs(offset - slot.x)
+            if dist <= slot.usable_hz / 2.0 + 1e-6:
+                if dist < best_dist:
+                    best = slot
+                    best_dist = dist
+        if best is not None:
+            return best
+        for slot in self.slots:
+            if not slot.connected:
+                continue
+            dist = abs(offset - slot.x)
+            if dist < best_dist:
+                best = slot
+                best_dist = dist
+        return best
+
+    # -- lifecycle -------------------------------------------------------
+    async def open(self) -> None:
+        if self._opened:
+            return
+        self._closed = False
+        preopened = self._preopened
+        self._preopened = False
+        if not preopened:
+            async def _open_one(slot: _Slot) -> bool:
+                try:
+                    if not slot.connected:
+                        await asyncio.wait_for(slot.device.open(), timeout=5.0)
+                    slot.connected = True
+                    slot.error = ""
+                    slot.device.info.connected = True
+                    return True
+                except Exception as exc:  # noqa: BLE001
+                    slot.connected = False
+                    slot.error = str(exc)
+                    with contextlib.suppress(Exception):
+                        await slot.device.close()
+                    log.warning("multi: cannot open %s: %s", slot.name, exc)
+                    return False
+
+            results = await asyncio.gather(*[_open_one(s) for s in self.slots])
+            live = [s for s, ok in zip(self.slots, results) if ok]
+            if not live:
+                raise ConnectionError("no SDR devices could be opened")
+            self.slots = live
+        else:
+            for slot in self.slots:
+                slot.connected = True
+                slot.error = ""
+                slot.device.info.connected = True
+
+        for slot in self.slots:
+            slot.psd_db = None
+            slot.psd_time = 0.0
+            self._drain_queue(slot.queue)
+
+        await self._apply_initial_rates()
+        self._layout()
+        await self._apply_receiver_settings()
+        self._opened = True
+        self._tune_gen += 1
+
+        for slot in self.slots:
+            slot.target_center = int(round(self._center + slot.x)) if self._center else 100_000_000
+            slot.target_mode = self._mode
+            slot.physical_offset = 0.0
+        self._workers = [
+            asyncio.create_task(self._pump(slot), name=f"multi-{slot.device.info.id}")
+            for slot in self.slots
+        ]
+        log.info(
+            "multi-SDR ready: %s | span %.3f MHz",
+            self.info.name,
+            self.info.sample_rate / 1e6,
+        )
+
+    async def close(self) -> None:
+        self._closed = True
+        self._opened = False
+        workers, self._workers = self._workers, []
+        for task in workers:
+            task.cancel()
+        if workers:
+            await asyncio.gather(*workers, return_exceptions=True)
+        for slot in self.slots:
+            slot.worker = None
+            slot.connected = False
+            slot.psd_db = None
+            slot.psd_time = 0.0
+            self._drain_queue(slot.queue)
+            with contextlib.suppress(Exception):
+                await slot.device.close()
+            slot.device.info.connected = False
+        self._active = None
+        self._update_info()
+
+    async def _pump(self, slot: _Slot) -> None:
+        while not self._closed:
+            try:
+                if not slot.connected:
+                    async with slot.io_lock:
+                        await asyncio.wait_for(slot.device.open(), timeout=5.0)
+                        slot.device.info.connected = True
+                        # Re-apply settings lost by the reconnect.
+                        self._sync_call(slot, "set_spectrum_bins", self.spectrum_bins)
+                        self._sync_call(slot, "set_waterfall_config", avg=self.spectrum_avg, flatten=self.spectrum_flatten)
+                        if self.bandwidth_hz is not None:
+                            self._sync_call(slot, "set_bandwidth", self.bandwidth_hz)
+                        await slot.device.tune(slot.target_center, slot.target_mode)
+                        slot.device.set_offset(slot.physical_offset)
+                    slot.connected = True
+                    slot.error = ""
+                    slot.psd_db = None
+                    log.info("multi: %s reconnected", slot.name)
+                    continue
+
+                gen = self._tune_gen
+                async with slot.io_lock:
+                    chunk = await slot.device.read()
+                if self._closed:
+                    break
+                if gen != self._tune_gen:
+                    # A retune happened while this block was in flight.
+                    continue
+                psd = _extract_psd(chunk)
+                if psd is not None:
+                    slot.psd_db = psd
+                    slot.psd_span_hz = float(chunk.psd_span_hz or chunk.spectrum_span_hz or slot.span_hz)
+                    slot.psd_time = time.monotonic()
+                if slot is self._active:
+                    self._enqueue(slot.queue, chunk)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                slot.connected = False
+                slot.error = str(exc)
+                slot.device.info.connected = False
+                if slot is self._active:
+                    self._drain_queue(slot.queue)
+                    self._enqueue(slot.queue, exc)
+                with contextlib.suppress(Exception):
+                    await slot.device.close()
+                if not self._closed:
+                    log.warning("multi: %s stream lost (%s); reconnecting", slot.name, exc)
+                    await asyncio.sleep(1.0)
+
+    @staticmethod
+    def _enqueue(queue: asyncio.Queue, item: Any) -> None:
+        try:
+            queue.put_nowait(item)
+        except asyncio.QueueFull:
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+            with contextlib.suppress(asyncio.QueueFull):
+                queue.put_nowait(item)
+
+    # -- tuning ----------------------------------------------------------
+    async def tune(self, freq: int, mode: str) -> None:
+        if not self._opened:
+            raise RuntimeError("multi device is not open")
+        self._center = int(freq)
+        self._mode = str(mode or "nfm")
+        self._user_offset = 0.0
+        self._tune_gen += 1
+        gen = self._tune_gen
+        for slot in self.slots:
+            slot.target_center = int(round(self._center + slot.x))
+            slot.target_mode = self._mode
+            slot.physical_offset = 0.0
+
+        async def _tune_slot(slot: _Slot) -> None:
+            if not slot.connected:
+                return
+            try:
+                await asyncio.wait_for(slot.io_lock.acquire(), timeout=0.5)
+            except asyncio.TimeoutError:
+                # The receiver is still reconnecting; it will pick up the
+                # latest target once it is back online.
+                return
+            try:
+                await slot.device.tune(slot.target_center, self._mode)
+                slot.device.set_offset(0.0)
+                drain = getattr(slot.device, "drain", None)
+                if callable(drain):
+                    with contextlib.suppress(Exception):
+                        result = drain(quiet=0.015, budget=0.08)
+                        if inspect.isawaitable(result):
+                            await result
+            except Exception as exc:  # noqa: BLE001
+                slot.connected = False
+                slot.error = str(exc)
+                slot.device.info.connected = False
+                log.warning("multi: tune of %s failed: %s", slot.name, exc)
+            finally:
+                slot.io_lock.release()
+
+        await asyncio.gather(*[_tune_slot(s) for s in self.slots])
+        if gen != self._tune_gen:
+            return
+        for slot in self.slots:
+            self._drain_queue(slot.queue)
+        self._active = None
+        selected = self._choose_slot(0.0)
+        if selected is not None:
+            selected.physical_offset = 0.0 - selected.x
+            selected.device.set_offset(selected.physical_offset)
+            self._active = selected
+            self._drain_queue(selected.queue)
+
+    def set_offset(self, hz: float) -> bool:
+        try:
+            value = float(hz)
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(value):
+            return False
+        limit = max(1.0, self.sample_rate * 0.47)
+        value = max(-limit, min(limit, value))
+        self._user_offset = value
+        chosen = self._choose_slot(value)
+        if chosen is None:
+            return False
+        previous = self._active
+        if previous is not None and previous is not chosen:
+            previous.physical_offset = 0.0
+            previous.device.set_offset(0.0)
+        if chosen is not previous:
+            self._drain_queue(chosen.queue)
+        chosen.physical_offset = value - chosen.x
+        result = chosen.device.set_offset(chosen.physical_offset)
+        self._active = chosen
+        return True if result is None else bool(result)
+
+    # -- data path -------------------------------------------------------
+    async def read(self) -> AudioChunk:
+        if not self._opened:
+            raise RuntimeError("multi device is not open")
+        while True:
+            slot = self._active
+            if slot is None:
+                raise ConnectionError("multi: no receiver covers the tuned frequency")
+            try:
+                item = await asyncio.wait_for(slot.queue.get(), timeout=1.5)
+            except asyncio.TimeoutError:
+                if self._closed:
+                    raise ConnectionError("multi: closed")
+                if not slot.connected:
+                    raise ConnectionError(f"multi: {slot.name} disconnected")
+                continue
+            if isinstance(item, BaseException):
+                raise ConnectionError(f"multi: {slot.name}: {item}")
+            chunk: AudioChunk = item
+            if len(self.slots) > 1:
+                self._attach_stitched_spectrum(slot, chunk)
+            return chunk
+
+    async def skip(self) -> None:
+        await asyncio.sleep(0.03)
+        if self._active is not None:
+            self._drain_queue(self._active.queue)
+
+    async def drain(self, quiet: float = 0.02, budget: float = 0.08) -> int:
+        if self._active is not None:
+            self._drain_queue(self._active.queue)
+        return 0
+
+    def _attach_stitched_spectrum(self, active: _Slot, chunk: AudioChunk) -> None:
+        # Prefer the chunk's own PSD over the cached one for the active slot.
+        psd = _extract_psd(chunk)
+        if psd is not None:
+            active.psd_db = psd
+            active.psd_span_hz = float(chunk.psd_span_hz or chunk.spectrum_span_hz or active.span_hz)
+            active.psd_time = time.monotonic()
+
+        now = time.monotonic()
+        ready = [
+            s for s in self.slots
+            if s.psd_db is not None
+            and len(s.psd_db) > 1
+            and s.span_hz > 0
+            and (s is active or (s.connected and now - s.psd_time < 3.0))
+        ]
+        if not ready:
+            return
+        ready.sort(key=lambda s: s.x)
+
+        # Align receiver levels along the overlap of adjacent slices.  Small
+        # gain/full-scale differences between RTL-SDR and SDRplay would
+        # otherwise show as a step at the seam.
+        offsets: dict[int, float] = {}
+        first = ready[0]
+        offsets[id(first)] = 0.0
+        for prev, cur in zip(ready, ready[1:]):
+            prev_off = offsets[id(prev)]
+            diff = self._overlap_diff(prev, cur, prev_off)
+            target = prev_off + (diff if diff is not None else 0.0)
+            if self._level_offsets is not None and id(cur) in self._level_offsets:
+                old = self._level_offsets[id(cur)]
+                target = old + (target - old) * _LEVEL_EMA
+            offsets[id(cur)] = target
+        # The first slice defines the reference level; smooth each follower's
+        # alignment over time so seam brightness stays stable.
+        if self._level_offsets is None:
+            self._level_offsets = {}
+        smoothed: dict[int, float] = {}
+        for slot in ready:
+            key = id(slot)
+            target = offsets[key]
+            if slot is first:
+                value = 0.0
+            elif key in self._level_offsets:
+                old = self._level_offsets[key]
+                value = old + (target - old) * _LEVEL_EMA
+            else:
+                value = target
+            smoothed[key] = value
+            self._level_offsets[key] = value
+        offsets = smoothed
+
+        slices = [
+            {
+                "x": s.x,
+                "span": float(s.psd_span_hz or s.span_hz),
+                "usable": s.usable_hz,
+                "psd": s.psd_db,
+                "offset_db": offsets.get(id(s), 0.0),
+            }
+            for s in ready
+        ]
+        panorama = stitch_psd(
+            slices,
+            self._half_span,
+            int(self.spectrum_bins),
+            flatten=self.spectrum_flatten,
+        )
+        chunk.spectrum = panorama
+        chunk.spectrum_bins = len(panorama)
+        chunk.spectrum_span_hz = 2.0 * self._half_span
+
+    @staticmethod
+    def _overlap_diff(prev: _Slot, cur: _Slot, prev_align: float) -> float | None:
+        span_p = float(prev.psd_span_hz or prev.span_hz)
+        span_c = float(cur.psd_span_hz or cur.span_hz)
+        if span_p <= 0 or span_c <= 0 or prev.psd_db is None or cur.psd_db is None:
+            return None
+        lo = max(prev.x - span_p / 2.0, cur.x - span_c / 2.0)
+        hi = min(prev.x + span_p / 2.0, cur.x + span_c / 2.0)
+        if hi - lo < max(span_p, span_c) * 0.005:
+            return None
+        eps = (hi - lo) * 0.02
+        ys = np.linspace(lo + eps, hi - eps, 33)
+        vp = _sample_psd(np.asarray(prev.psd_db, dtype=np.float64), span_p, ys - prev.x) + prev_align
+        vc = _sample_psd(np.asarray(cur.psd_db, dtype=np.float64), span_c, ys - cur.x)
+        diff = float(np.median(vp - vc))
+        if not math.isfinite(diff):
+            return None
+        return max(-40.0, min(40.0, diff))
+
+    # -- settings --------------------------------------------------------
+    def set_spectrum_bins(self, bins: int) -> None:
+        bins = int(bins)
+        if 128 <= bins <= 4096 and (bins & (bins - 1)) == 0:
+            if bins != self.spectrum_bins:
+                self.spectrum_bins = bins
+                for slot in self.slots:
+                    self._sync_call(slot, "set_spectrum_bins", bins)
+
+    def set_waterfall_config(self, avg: int | None = None, flatten: bool | None = None) -> None:
+        if avg is not None:
+            try:
+                self.spectrum_avg = max(1, min(12, int(avg)))
+            except (TypeError, ValueError):
+                pass
+        if flatten is not None:
+            self.spectrum_flatten = bool(flatten)
+        self.waterfall_avg = self.spectrum_avg
+        self.waterfall_flatten = self.spectrum_flatten
+        for slot in self.slots:
+            self._sync_call(slot, "set_waterfall_config", avg=self.spectrum_avg, flatten=self.spectrum_flatten)
+
+    def set_bandwidth(self, hz: int | None) -> None:
+        if hz is None:
+            self.bandwidth_hz = None
+        else:
+            hz = int(hz)
+            if not (500 <= hz <= 250_000):
+                return
+            self.bandwidth_hz = hz
+        for slot in self.slots:
+            self._sync_call(slot, "set_bandwidth", self.bandwidth_hz)
+
+    async def set_gain(self, db: float | None) -> bool:
+        if db is None:
+            value: float | None = None
+        else:
+            try:
+                value = float(db)
+            except (TypeError, ValueError):
+                return False
+            if not math.isfinite(value):
+                return False
+            value = max(0.0, min(50.0, value))
+        ok = False
+        for slot in self.slots:
+            setter = getattr(slot.device, "set_gain", None)
+            if not callable(setter):
+                continue
+            try:
+                result = setter(value)
+                if inspect.isawaitable(result):
+                    result = await result
+                if result:
+                    ok = True
+            except Exception as exc:  # noqa: BLE001
+                log.warning("multi: set gain on %s failed: %s", slot.name, exc)
+        if ok:
+            self.info.gain_db = value
+            self._level_offsets = None
+        return ok
+
+    async def set_sample_rate(self, hz: int) -> bool:
+        try:
+            hz = int(hz)
+        except (TypeError, ValueError):
+            return False
+        if hz < 240_000:
+            return False
+        if self.info.sample_rate and abs(hz - self.info.sample_rate) <= max(1000, 0.005 * self.info.sample_rate):
+            # Clients often echo the current stitched span back to the server.
+            return True
+        n = max(1, len(self.slots))
+        per = hz / n
+        changed = False
+        for slot in self.slots:
+            driver = str(slot.device.info.driver or "").lower()
+            lo = 2_000_000 if driver == "sdrplay" else 240_000
+            hi = int(getattr(slot.device, "max_sample_rate", 0) or slot.device.info.max_sample_rate or 3_200_000)
+            hi = max(lo, min(3_200_000, hi))
+            target = max(lo, min(hi, int(round(per))))
+            setter = getattr(slot.device, "set_sample_rate", None)
+            if not callable(setter):
+                continue
+            try:
+                result = setter(target)
+                if inspect.isawaitable(result):
+                    result = await result
+                changed = bool(result) or changed
+            except Exception as exc:  # noqa: BLE001
+                log.warning("multi: sample rate on %s failed: %s", slot.name, exc)
+        if not changed:
+            return False
+        rates = [
+            int(getattr(s.device, "sample_rate", 0) or s.device.info.sample_rate or 0)
+            for s in self.slots
+        ]
+        self._base_sample_rate = int(round(sum(rates) / max(1, len(rates))))
+        self._layout()
+        self._level_offsets = None
+        if self._center:
+            offset = self._user_offset
+            await self.tune(self._center, self._mode)
+            if offset:
+                self.set_offset(offset)
+        return True
+
+    @property
+    def base_sample_rate(self) -> int:
+        return int(self._base_sample_rate or self.info.sample_rate or 0)
+
+    # -- reporting -------------------------------------------------------
+    def describe_devices(self) -> list[dict]:
+        out: list[dict] = []
+        for slot in self.slots:
+            item = slot.device.info.model_dump()
+            item.update(
+                {
+                    "role": "active" if slot is self._active else "panorama",
+                    "connected": bool(slot.connected),
+                    "error": slot.error,
+                    "center_hz": int(round(self._center + slot.x)) if self._center else 0,
+                    "slice_offset_hz": round(slot.x, 1),
+                    "span_hz": round(slot.span_hz, 1),
+                    "usable_hz": round(slot.usable_hz, 1),
+                    "psd_age_ms": int((time.monotonic() - slot.psd_time) * 1000) if slot.psd_time else None,
+                }
+            )
+            out.append(item)
+        return out

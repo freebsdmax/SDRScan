@@ -10,12 +10,17 @@
   <tr><th style="width:16%">Метод</th><th style="width:32%">Шлях</th><th>Опис</th></tr>
   <tr><td>GET</td><td><code>/api/health</code></td>
       <td><code>ok</code>, <code>version</code>, <code>uptime_s</code>, <code>backend</code>
-          (<code>rtltcp</code>/<code>mock</code>), <code>device</code>, <code>clients</code>,
-          <code>recordings</code>, <code>engine</code>.</td></tr>
+          (<code>rtltcp</code>/<code>sdrplay</code>/<code>multi</code>/<code>mock</code>), <code>device</code>,
+          <code>devices</code>, <code>clients</code>, <code>recordings</code>, <code>engine</code>.</td></tr>
   <tr><td>GET</td><td><code>/api/status</code></td>
       <td>Поточний стан сканера: <code>state</code>, <code>freq</code>, <code>mode</code>,
-          <code>rssi</code>, <code>snr</code>, <code>noise_floor</code>, <code>manual_record</code>…</td></tr>
-  <tr><td>GET</td><td><code>/api/sdrs</code></td><td>Список доступних SDR (у v0.1 — один елемент).</td></tr>
+          <code>rssi</code>, <code>snr</code>, <code>noise_floor</code>, <code>manual_record</code>…;
+          у мульти-SDR режимі також <code>devices</code> і <code>multi: true</code>.</td></tr>
+  <tr><td>GET</td><td><code>/api/sdrs</code></td>
+      <td>Список задіяних SDR. Для кількох приймачів — по елементу на приймач із
+          <code>role</code> (<code>active</code>/<code>panorama</code>), <code>connected</code>,
+          <code>center_hz</code>, <code>slice_offset_hz</code>, <code>span_hz</code>,
+          <code>usable_hz</code>, <code>psd_age_ms</code>, <code>error</code>.</td></tr>
   <tr><td>GET</td><td><code>/api/clients</code></td><td>Підключені WebSocket-клієнти: <code>address</code>, <code>connected_at</code>.</td></tr>
   <tr><td>GET / POST</td><td><code>/api/profile</code></td>
       <td>Отримати / замінити профіль. <code>POST</code> зберігає <code>profile.json</code> і розсилає <code>profile</code> усім клієнтам.</td></tr>
@@ -47,9 +52,9 @@
   <tr><td><code>bandwidth</code></td><td><code>hz</code> (500…250000)</td>
       <td>Ширина каналу демодулятора (ФНЧ на IQ).</td></tr>
   <tr><td><code>sample_rate</code></td><td><code>hz</code> (240000…<code>max_sample_rate</code>)</td>
-      <td>Частота дискретизації донгла = ширина панорами; <code>device</code> у <code>hello</code>/<code>state</code> містить <code>tuner</code> і <code>max_sample_rate</code>.</td></tr>
+      <td>Частота дискретизації донгла = ширина панорами; <code>device</code> у <code>hello</code>/<code>state</code> містить <code>tuner</code> і <code>max_sample_rate</code>. У мульти-SDR режимі <code>sample_rate</code> і <code>sr</code> кадрів <code>spectrum</code> — сумарна ширина зшитої панорами.</td></tr>
   <tr><td><code>offset</code></td><td><code>hz</code></td>
-      <td>Зсув програмного VFO відносно апаратного центру (LO); <code>tune</code> скидає зсув. Повідомлення <code>spectrum</code> містить <code>freq</code> (LO), <code>tuned</code> (VFO) та <code>offset</code>.</td></tr>
+      <td>Зсув програмного VFO відносно спільного центру панорами (LO); <code>tune</code> скидає зсув. Повідомлення <code>spectrum</code> містить <code>freq</code> (LO), <code>tuned</code> (VFO) та <code>offset</code>. У мульти-SDR режимі VFO обслуговує той приймач, чия ділянка його покриває.</td></tr>
   <tr><td><code>profile</code></td><td><code>profile</code> (об'єкт)</td>
       <td>Замінити профіль, зберегти на диск, розіслати всім.</td></tr>
   <tr><td><code>status</code></td><td>—</td><td>Попросити поточний стан (<code>state</code>).</td></tr>
@@ -60,10 +65,10 @@
 <table>
   <tr><th style="width:18%">type</th><th>Зміст</th></tr>
   <tr><td><code>hello</code></td><td>Одразу після підключення: <code>server</code>, <code>version</code>,
-      <code>device</code>, <code>profile</code>, <code>state</code>, <code>recordings_total</code>.</td></tr>
+      <code>device</code>, <code>devices</code>, <code>profile</code>, <code>state</code>, <code>recordings_total</code>.</td></tr>
   <tr><td><code>state</code></td><td>Стан сканера (періодично під час роботи): <code>sdr</code>, <code>state</code>,
       <code>freq</code>, <code>mode</code>, <code>rssi</code>, <code>snr</code>, <code>noise_floor</code>,
-      <code>profile</code>, <code>manual_record</code>.</td></tr>
+      <code>profile</code>, <code>manual_record</code>; у мульти-SDR режимі — <code>devices</code>, <code>multi</code>.</td></tr>
   <tr><td><code>profile</code></td><td>Підтвердження застосованого профілю.</td></tr>
   <tr><td><code>signal_start</code></td><td><code>recording</code> — почався запис сигналу (або ручний запис).</td></tr>
   <tr><td><code>audio</code></td><td><code>rec_id</code>, <code>seq</code>, <code>sr</code>, <code>rssi</code> — перед кожним бінарним кадром PCM16 з тим самим <code>rec_id</code>. Для Live <code>rec_id = "live"</code>.</td></tr>
@@ -83,8 +88,10 @@
   <tr><th style="width:22%">Поле</th><th style="width:20%">Типово</th><th>Опис</th></tr>
   <tr><td><code>host</code></td><td><code>"0.0.0.0"</code></td><td>Адреса прослуховування.</td></tr>
   <tr><td><code>port</code></td><td><code>47391</code></td><td>Порт сервера.</td></tr>
-  <tr><td><code>backend</code></td><td><code>"auto"</code></td><td><code>auto</code> / <code>rtltcp</code> / <code>mock</code>.</td></tr>
-  <tr><td><code>rtl_tcp_host</code>, <code>rtl_tcp_port</code></td><td><code>"127.0.0.1"</code>, <code>1234</code></td><td>Адреса джерела <code>rtl_tcp</code>.</td></tr>
+  <tr><td><code>backend</code></td><td><code>"auto"</code></td><td><code>auto</code> / <code>rtltcp</code> / <code>sdrplay</code> / <code>mock</code>. <code>auto</code> знаходить усі RTL-SDR і SDRplay RSP і зшиває їхні спектри в одну широку панораму.</td></tr>
+  <tr><td><code>auto_rtl_tcp</code></td><td><code>true</code></td><td>У режимі <code>auto</code> запускати локальний <code>rtl_tcp</code> для кожного знайденого RTL-SDR.</td></tr>
+  <tr><td><code>rtl_tcp_exe</code></td><td><code>""</code></td><td>Шлях до <code>rtl_tcp.exe</code>/<code>rtl_tcp</code>; порожньо — пошук поруч із сервером, у <code>vendor/windows-rtlsdr</code> або в <code>PATH</code>.</td></tr>
+  <tr><td><code>rtl_tcp_host</code>, <code>rtl_tcp_port</code></td><td><code>"127.0.0.1"</code>, <code>1234</code></td><td>Адреса джерела <code>rtl_tcp</code> для явного <code>rtltcp</code>; у <code>auto</code> <code>rtl_tcp_port</code> — базовий порт для автозапущених процесів.</td></tr>
   <tr><td><code>rtl_sample_rate</code></td><td><code>240000</code></td><td>Частота дискретизації IQ.</td></tr>
   <tr><td><code>rtl_gain</code></td><td><code>"auto"</code></td><td><code>auto</code> або число (дБ), наприклад <code>"28.0"</code>.</td></tr>
   <tr><td><code>noise_gate</code></td><td><code>true</code></td><td>Фільтр спектральної пласкості.</td></tr>
@@ -94,8 +101,8 @@
   <tr><td><code>max_record_seconds</code></td><td><code>30</code></td><td>Стеля тривалості запису.</td></tr>
 </table>
 <p>Змінні середовища: <code>SDRSCAN_HOST</code>, <code>SDRSCAN_PORT</code>,
-<code>SDRSCAN_BACKEND</code>, <code>SDRSCAN_RTL_TCP_HOST</code>,
-<code>SDRSCAN_RTL_TCP_PORT</code>, <code>SDRSCAN_RTL_SAMPLE_RATE</code>,
+<code>SDRSCAN_BACKEND</code>, <code>SDRSCAN_AUTO_RTL</code>, <code>SDRSCAN_RTL_TCP_EXE</code>,
+<code>SDRSCAN_RTL_TCP_HOST</code>, <code>SDRSCAN_RTL_TCP_PORT</code>, <code>SDRSCAN_RTL_SAMPLE_RATE</code>,
 <code>SDRSCAN_RTL_GAIN</code>, <code>SDRSCAN_NOISE_GATE</code>,
 <code>SDRSCAN_NOISE_FLATNESS</code>, <code>SDRSCAN_DATA</code>,
 <code>SDRSCAN_CONFIG</code>, <code>SDRSCAN_STATE</code>,
@@ -140,7 +147,7 @@
       <td>Отримати/змінити теку IQ-записів (<code>path</code>, порожньо — типова); зберігається в <code>config.json</code> як <code>iq_recordings_dir</code>.</td></tr>
   <tr><td>GET</td><td><code>/api/iq/recordings</code></td><td>Список збережених IQ-записів.</td></tr>
   <tr><td>GET</td><td><code>/api/iq/record/status</code></td><td>Стан активного IQ-запису.</td></tr>
-  <tr><td>POST</td><td><code>/api/iq/record/start</code>, <code>/api/iq/record/stop</code></td><td>Почати/зупинити запис сирого IQ (лише rtltcp).</td></tr>
+  <tr><td>POST</td><td><code>/api/iq/record/start</code>, <code>/api/iq/record/stop</code></td><td>Почати/зупинити запис сирого IQ (одиночний RTL-SDR або SDRplay; у мульти-SDR режимі — 400).</td></tr>
   <tr><td>DELETE</td><td><code>/api/iq/recordings/{id}</code></td><td>Видалити IQ-запис.</td></tr>
   <tr><td>POST</td><td><code>/api/iq/open</code></td><td>Завантажити IQ-файл у тілі запиту (<code>name</code>, <code>format</code>, <code>sample_rate</code>, <code>center_freq</code>) і відкрити сесію аналізу.</td></tr>
   <tr><td>GET/DELETE</td><td><code>/api/iq/{id}</code></td><td>Метадані IQ-сесії / закрити сесію.</td></tr>
@@ -173,15 +180,43 @@
 <code>sdrplay/API/x64/sdrplay_api.dll</code> поруч із сервером або системні шляхи Linux.</p>
 <table>
   <tr><th style="width:34%">Поле config.json</th><th>Опис</th></tr>
-  <tr><td><code>backend</code></td><td><code>rtltcp</code> | <code>sdrplay</code> | <code>mock</code> | <code>auto</code> (auto: спершу rtl_tcp, потім SDRplay, потім mock).</td></tr>
-  <tr><td><code>sdrplay_serial</code></td><td>Серійний номер RSP; порожньо — перший валідний пристрій.</td></tr>
+  <tr><td><code>backend</code></td><td><code>auto</code> | <code>rtltcp</code> | <code>sdrplay</code> | <code>mock</code>. <code>auto</code> (типово) знаходить усі RTL-SDR і SDRplay RSP; якщо приймачів 2+, зшиває їхні спектри в одну широку панораму. Явні режими — одиночні.</td></tr>
+  <tr><td><code>auto_rtl_tcp</code></td><td>У <code>auto</code> запускати <code>rtl_tcp</code> для кожного RTL-SDR (типово <code>true</code>).</td></tr>
+  <tr><td><code>rtl_tcp_exe</code></td><td>Шлях до <code>rtl_tcp.exe</code>/<code>rtl_tcp</code>; порожньо — автопошук.</td></tr>
+  <tr><td><code>sdrplay_serial</code></td><td>Серійний номер RSP для явного режиму <code>sdrplay</code>; порожньо — перший валідний пристрій.</td></tr>
   <tr><td><code>sdrplay_sample_rate</code></td><td>Частота дискретизації RSP у Гц: 2 000 000…3 200 000, типово 2 400 000.</td></tr>
   <tr><td><code>sdrplay_ppm</code></td><td>Корекція частоти RSP у ppm (типово 0.0).</td></tr>
 </table>
-<p>Змінні середовища: <code>SDRSCAN_BACKEND=sdrplay</code>, <code>SDRSCAN_SDRPLAY_SERIAL</code>,
+<p>Змінні середовища: <code>SDRSCAN_BACKEND</code> (<code>auto</code>/<code>sdrplay</code>/…),
+<code>SDRSCAN_AUTO_RTL</code>, <code>SDRSCAN_RTL_TCP_EXE</code>,
+<code>SDRSCAN_SDRPLAY_SERIAL</code>,
 <code>SDRSCAN_SDRPLAY_SAMPLE_RATE</code>, <code>SDRSCAN_SDRPLAY_PPM</code>,
 <code>SDRSCAN_SDRPLAY_API</code>. Смуга каналу й параметри водоспаду зберігаються в
 спільних полях <code>config.json</code> і працюють однаково для RTL-SDR і SDRplay.
 <code>/api/health</code>, <code>/api/status</code> і <code>hello</code> повертають
-<code>backend: "sdrplay"</code> та <code>device.driver: "sdrplay"</code>; у
-<code>device.max_sample_rate</code> — 3200000.</p>
+<code>backend</code> (<code>sdrplay</code>, <code>multi</code>, <code>rtltcp</code> або
+<code>mock</code>), <code>device</code> і (для кількох SDR) <code>devices</code>; у
+<code>device.max_sample_rate</code> — 3200000 для одиночного RSP або сумарна ширина
+зшитої панорами для <code>multi</code>.</p>
+<h2>Мульти-SDR панорама (0.2.5)</h2>
+<p>У режимі <code>auto</code> сервер запускає один <code>rtl_tcp</code> на кожен
+знайдений RTL-SDR (<code>-d 0</code>, <code>-d 1</code>, …; порти
+<code>rtl_tcp_port</code>, <code>rtl_tcp_port + 1</code>, …) і відкриває всі SDRplay RSP
+через API. Для двох і більше приймачів формується спільна панорама:</p>
+<ul>
+  <li>кожен приймач отримує власну ділянку навколо спільного віртуального центру;</li>
+  <li>використовується 90 % смуги RTL-SDR і 92 % SDRplay; сусідні ділянки перекриваються
+      й автоматично вирівнюються за рівнем (щоб не було сходинки на шві);</li>
+  <li>VFO/Live-звук/сканер/записи обслуговує приймач, чия ділянка покриває поточний VFO,
+      решта приймачів наповнює спектр і водоспад;</li>
+  <li>кадр <code>spectrum</code> містить <code>sr</code> — сумарну ширину, <code>bins</code> —
+      FFT клієнта; <code>state.sample_rate</code> і <code>device.sample_rate</code> також
+      сумарна ширина;</li>
+  <li>якщо приймач зник, його ділянка тимчасово порожня; повторно підключений приймач із
+      початкового набору відновлюється автоматично;</li>
+  <li>якщо жодного SDR не вдалося відкрити — використовується <code>mock</code>.</li>
+</ul>
+<p>Приклади сумарної ширини: 3×RTL-SDR 2.4 MS/s ≈ 6.48 МГц; 2×RTL-SDR 2.4 MS/s ≈
+3.78 МГц; RTL-SDR 2.4 MS/s + SDRplay 2.4 MS/s ≈ 3.8 МГц (з RSP 3.2 MS/s ≈ 4.2 МГц).
+Запис сирого IQ доступний для одиночного RTL-SDR або SDRplay; у мульти-SDR режимі
+<code>/api/iq/record/start</code> повертає помилку 400.</p>

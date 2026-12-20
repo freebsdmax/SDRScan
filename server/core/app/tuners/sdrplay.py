@@ -373,6 +373,60 @@ def _bind(lib) -> None:
     lib.sdrplay_api_Update.restype = C.c_int
 
 
+def list_sdrplay_devices() -> list[dict]:
+    """Enumerate connected SDRplay RSP receivers through the API.
+
+    Returns an empty list when the API/service is not installed or no RSP is
+    connected, so automatic discovery can simply skip SDRplay.
+    """
+    path = find_sdrplay_library()
+    if not path:
+        return []
+    try:
+        lib = C.WinDLL(path) if os.name == "nt" else C.CDLL(path)
+        _bind(lib)
+        code = lib.sdrplay_api_Open()
+        if code != 0:
+            return []
+        try:
+            code = lib.sdrplay_api_LockDeviceApi()
+            if code != 0:
+                return []
+            try:
+                devices = (_DeviceT * 16)()
+                count = C.c_uint(0)
+                code = lib.sdrplay_api_GetDevices(devices, C.byref(count), 16)
+                if code != 0:
+                    return []
+                out: list[dict] = []
+                seen: set[str] = set()
+                for i in range(int(count.value)):
+                    d = devices[i]
+                    if not d.valid:
+                        continue
+                    serial = bytes(d.SerNo).split(b"\0", 1)[0].decode("utf-8", "replace").strip()
+                    key = serial or f"#{i}"
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    out.append(
+                        {
+                            "serial": serial,
+                            "hw_ver": int(d.hwVer),
+                            "tuner": int(d.tuner),
+                            "index": i,
+                        }
+                    )
+                return out
+            finally:
+                lib.sdrplay_api_UnlockDeviceApi()
+        finally:
+            lib.sdrplay_api_Close()
+    except Exception as exc:  # noqa: BLE001 - discovery must never break startup
+        log.debug("SDRplay enumeration failed: %s", exc)
+        return []
+
+
 class SdrplayDevice(RtltcpDevice):
     """SDRplay RSP receiver using the native SDRplay API."""
 

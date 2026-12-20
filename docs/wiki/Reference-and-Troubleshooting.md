@@ -6,9 +6,9 @@
 
 | Метод | Шлях | Опис |
 |---|---|---|
-| GET | `/api/health` | `ok`, `version`, `uptime_s`, `backend` (`rtltcp`/`sdrplay`/`mock`), `device`, `clients`, `recordings`, `engine` |
-| GET | `/api/status` | Поточний стан сканера: `state`, `freq`, `mode`, `rssi`, `snr`, `noise_floor`, `bandwidth_hz`, `bandwidth_by_mode`, `squelch_db`, `profile`, `device`, `decoder`, `sample_rate`, `fft`, `spectrum_avg`, `spectrum_flatten` |
-| GET | `/api/sdrs` | Список SDR |
+| GET | `/api/health` | `ok`, `version`, `uptime_s`, `backend` (`auto`-результат: `rtltcp`/`sdrplay`/`multi`/`mock`), `device`, `devices`, `clients`, `recordings`, `engine` |
+| GET | `/api/status` | Поточний стан сканера: `state`, `freq`, `mode`, `rssi`, `snr`, `noise_floor`, `bandwidth_hz`, `bandwidth_by_mode`, `squelch_db`, `profile`, `device`, `decoder`, `sample_rate`, `fft`, `spectrum_avg`, `spectrum_flatten`; для кількох SDR — `devices`, `multi: true` |
+| GET | `/api/sdrs` | Список задіяних SDR; у мульти-SDR режимі — по елементу на приймач із `role` (`active`/`panorama`), `connected`, `center_hz`, `slice_offset_hz`, `span_hz`, `usable_hz`, `psd_age_ms`, `error` |
 | GET | `/api/clients` | Підключені WebSocket-клієнти |
 | GET/POST | `/api/profile` | Отримати / замінити профіль (зберігає `profile.json`, розсилає клієнтам) |
 | GET | `/api/recordings` | Список записів (новіші зверху); `since_ms`, `since`, `limit` (200/2000) |
@@ -40,8 +40,8 @@
 | `record` | `on` | Ручний запис поточної частоти |
 | `spectrum_config` | `fft`, `avg`, `flatten` | Параметри панорами/водоспаду (спільні, зберігаються) |
 | `bandwidth` | `hz` (500…250000), `mode` | Смуга демодулятора для режиму; зберігається в `bandwidth_by_mode`; активний фільтр змінюється лише для поточного режиму |
-| `sample_rate` | `hz` (240000…`max_sample_rate`) | Частота дискретизації донгла = ширина огляду |
-| `offset` | `hz` | Зсув програмного VFO відносно LO |
+| `sample_rate` | `hz` (240000…`max_sample_rate`) | Частота дискретизації донгла = ширина огляду; у мульти-SDR режимі це сумарна ширина зшитої панорами, а кожен приймач отримує частку |
+| `offset` | `hz` | Зсув програмного VFO відносно спільного центру панорами (LO); у мульти-SDR режимі VFO обслуговує той приймач, чия ділянка його покриває |
 | `noise_gate` | `on` | Увімкнути/вимкнути фільтр шуму |
 | `gain` | `db` (0…50 або `auto`/`null`) | RF gain (rtl_tcp), зберігається в `rtl_gain` |
 | `profile` | `profile` | Замінити профіль і зберегти |
@@ -52,14 +52,14 @@
 
 | `type` | Зміст |
 |---|---|
-| `hello` | `server`, `version`, `device`, `profile`, `state`, `recordings_total` |
-| `state` | Поточний стан + `fft`, `bandwidth_hz`, `bandwidth_by_mode`, `sample_rate`, `spectrum_avg`, `spectrum_flatten`, `squelch_db`, `noise_gate`, `decoder` |
+| `hello` | `server`, `version`, `device`, `devices`, `profile`, `state`, `recordings_total` |
+| `state` | Поточний стан + `fft`, `bandwidth_hz`, `bandwidth_by_mode`, `sample_rate`, `spectrum_avg`, `spectrum_flatten`, `squelch_db`, `noise_gate`, `decoder`; у мульти-SDR режимі — `devices`, `multi` |
 | `profile` | Підтвердження застосованого профілю |
 | `signal_start` | `recording` — почався запис (сигнал або ручний) |
 | `audio` | `rec_id`, `seq`, `sr`, `rssi` — перед бінарним кадром |
 | `signal_end` | `recording` — запис завершено, файл збережено |
 | `signal_discard` | `rec_id` — запис коротший за `min_signal_ms`, файл видалено |
-| `spectrum` | `freq` (LO), `tuned` (VFO), `offset`, `mode`, `sr`, `bins`, `lo`, `hi`, `squelch_db`, `data` (base64) |
+| `spectrum` | `freq` (LO), `tuned` (VFO), `offset`, `mode`, `sr` (ширина панорами; у мульти-SDR — сумарна), `bins`, `lo`, `hi`, `squelch_db`, `data` (base64) |
 | `warn`, `error` | `message` |
 
 ## config.json (сервер)
@@ -68,12 +68,14 @@
 |---|---|---|
 | `host` | `"0.0.0.0"` | Адреса прослуховування |
 | `port` | `47391` | Порт сервера |
-| `backend` | `"rtltcp"` | `auto` / `rtltcp` / `sdrplay` / `mock` |
-| `sdrplay_serial` | `""` | Серійний номер SDRplay RSP (порожньо — перший знайдений) |
+| `backend` | `"auto"` | `auto` (усі знайдені RTL-SDR + SDRplay, широка панорама) / `rtltcp` / `sdrplay` / `mock` |
+| `auto_rtl_tcp` | `true` | У режимі `auto` запускати локальний `rtl_tcp` для кожного знайденого RTL-SDR (і перезапускати його) |
+| `rtl_tcp_exe` | `""` | Шлях до `rtl_tcp.exe` / `rtl_tcp`; порожньо — пошук поруч із сервером, у `vendor/windows-rtlsdr` або в `PATH` |
+| `sdrplay_serial` | `""` | Серійний номер SDRplay RSP для явного бекенда `sdrplay` (порожньо — перший знайдений) |
 | `sdrplay_sample_rate` | `2400000` | Частота SDRplay 2.0–3.2 MS/s |
 | `sdrplay_ppm` | `0.0` | Корекція частоти SDRplay, ppm |
-| `rtl_tcp_host`, `rtl_tcp_port` | `"127.0.0.1"`, `1234` | Адреса `rtl_tcp` |
-| `rtl_sample_rate` | `240000` | Частота IQ для rtl_tcp |
+| `rtl_tcp_host`, `rtl_tcp_port` | `"127.0.0.1"`, `1234` | Адреса `rtl_tcp` для явного `rtltcp`; у `auto` `rtl_tcp_port` — базовий порт (наступні RTL отримують +1, +2…) |
+| `rtl_sample_rate` | `240000` | Початкова частота IQ для `rtl_tcp` (далі діє спільна `sample_rate`) |
 | `rtl_gain` | `"auto"` | `auto` або число дБ |
 | `noise_gate` | `true` | Фільтр спектральної пласкості |
 | `noise_flatness` | `0.50` | Поріг пласкості |
@@ -82,13 +84,14 @@
 | `retention_hours` | `72` | Годин зберігання записів |
 | `max_record_seconds` | `300` | Серверна стеля запису (профіль 0 = це значення) |
 | `spectrum_fft` | `1024` | FFT панорами |
-| `sample_rate` | `2400000` | Ширина огляду (частота донгла) |
+| `sample_rate` | `2400000` | Ширина огляду одного приймача (у мульти-SDR — бажана частота кожного; сумарна ширина обчислюється автоматично) |
 | `bandwidth_by_mode` | `{wfm:200000, dmr:12500, nxdn:8000, nxdn96:12500}` | Смуги за режимами (Гц); решта — типові |
 | `spectrum_avg`, `spectrum_flatten` | `8`, `true` | Усереднення й «Рівний шум» |
 | `dsd_trunking`, `dsd_channel_map`, `dsd_group_list` | `true`, `""`, `""` | DSD-FME транкинг |
 
 Змінні середовища (мають вищий пріоритет): `SDRSCAN_HOST`, `SDRSCAN_PORT`,
-`SDRSCAN_BACKEND`, `SDRSCAN_RTL_TCP_HOST`, `SDRSCAN_RTL_TCP_PORT`,
+`SDRSCAN_BACKEND`, `SDRSCAN_AUTO_RTL`, `SDRSCAN_RTL_TCP_EXE`,
+`SDRSCAN_RTL_TCP_HOST`, `SDRSCAN_RTL_TCP_PORT`,
 `SDRSCAN_SDRPLAY_SERIAL`, `SDRSCAN_SDRPLAY_SAMPLE_RATE`, `SDRSCAN_SDRPLAY_PPM`,
 `SDRSCAN_SDRPLAY_API`,
 `SDRSCAN_RTL_SAMPLE_RATE`, `SDRSCAN_RTL_GAIN`, `SDRSCAN_NOISE_GATE`,
@@ -141,16 +144,23 @@
 - **SDRplay RSP (Windows):** перевірте, що інсталятор сервера встановив SDRplay API
   3.15 + драйвер (служба `SDRplayAPIService` запущена, `C:\Program Files\SDRplay\API\x64\sdrplay_api.dll`
   існує, у Диспетчері пристроїв RSP — `SDRplay RSP...`). У вікні сервера на вкладці
-  «Налаштування» має бути позначено **SDRplay RSP (native API)**, а не «Емулятор» і не
-  `rtl_tcp`; для RSP не потрібен WinUSB через Zadig. Якщо API встановлено в інше місце,
-  задайте `SDRSCAN_SDRPLAY_API` або перевстановіть SDRplay API 3.15.
+  «Налаштування» зніміть і «Емулятор», і «Лише SDRplay RSP» (тоді працює `auto` разом з
+  RTL-SDR) або позначте **«Лише SDRplay RSP (native API)»** для одиночного RSP; для RSP
+  не потрібен WinUSB через Zadig. Якщо API встановлено в інше місце, задайте
+  `SDRSCAN_SDRPLAY_API` або перевстановіть SDRplay API 3.15.
 - **RTL-SDR (Windows):** перевірте драйвер WinUSB через Zadig саме для `Bulk-In, Interface 0`;
-  зніміть «SDRplay RSP (native API)» і «Режим емулятора (mock)», увімкніть
-  «Запускати rtl_tcp автоматично», збережіть налаштування й перезапустіть сервер.
-  Спробуйте інший USB-порт (USB 2.0, без хаба). Якщо auto вимкнено — запустіть
-  `rtl_tcp.exe -a 127.0.0.1 -p 1234` вручну.
-- **Linux:** `rtl_test -t`; користувач у `plugdev`; `rtl_tcp` запущений до сервера
-  (`rtl_tcp -a 127.0.0.1 -p 1234 &`), або сервіс/`ExecStartPre`.
+  зніміть «Лише SDRplay RSP (native API)» і «Режим емулятора (mock)», увімкніть
+  «Автоматично запускати rtl_tcp для кожного RTL-SDR», збережіть налаштування й
+  перезапустіть сервер. Спробуйте інший USB-порт (USB 2.0, без хаба). Якщо автозапуск
+  вимкнено — запустіть `rtl_tcp.exe -a 127.0.0.1 -p 1234` вручну (явний бекенд `rtltcp`).
+  У журналі `auto` має бути `detected N RTL-SDR dongle(s)` і `rtl_tcp for RTL-SDR #0 ...`.
+- **Кілька SDR:** переконайтеся, що всі донгли підключені до запуску сервера (набір
+  пристроїв фіксується при старті). `/api/sdrs` показує кожен приймач, його роль
+  (`active`/`panorama`) і стан; якщо приймач зник, його ділянка панорами тимчасово
+  порожня, а після повторного підключення відновлюється.
+- **Linux:** `rtl_test -t`; користувач у `plugdev`; для `auto` достатньо `rtl_tcp` у
+  `PATH` (пакет `rtl-sdr`) — сервер запускає його сам; для ручного режиму
+  `rtl_tcp -a 127.0.0.1 -p 1234 &`, або сервіс/`ExecStartPre`.
 - **Android:** перевірте OTG-перехідник і кабель, натисніть «Оновити»; дозвольте USB
   («Завжди дозволяти»); режим **B** або **A**, не «Емулятор».
 

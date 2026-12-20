@@ -5,13 +5,46 @@
 ```bash
 sudo apt install rtl-sdr python3-venv python3-pip
 cd /path/to/sdrscan/server/linux
-chmod +x install.sh run.sh run-mock.sh run-rtl.sh
+chmod +x install.sh run.sh run-mock.sh run-rtl.sh run-sdrplay.sh
 ./install.sh
 ```
 
-For SDRplay/Airspy instead of an RTL dongle, install the matching driver and
-SoapySDR - the `rtltcp` backend expects an `rtl_tcp`-compatible server, which
-is the simplest common denominator.
+SDRplay RSP receivers are supported through the native SDRplay API 3.x
+(`libsdrplay_api.so`); install the official SDRplay API Linux package. The
+automatic `auto` mode discovers both RTL-SDR and SDRplay receivers.
+
+## Run with real SDR hardware (automatic, default)
+
+```bash
+./run.sh
+```
+
+`run.sh` uses the default `"backend": "auto"`: it starts one local `rtl_tcp`
+per detected RTL-SDR (`-d 0`, `-d 1`, …, free local ports starting at
+`rtl_tcp_port`) and opens every SDRplay RSP through the API. Two or more
+receivers are combined into one wider stitched panorama (RTL-SDR slices use
+90 % of the sample rate, SDRplay 92 %; slices overlap and are level-aligned).
+One receiver handles VFO/audio/scanning/recording while all receivers feed the
+spectrum and waterfall. If no hardware can be opened the server falls back to
+the mock generator. Set `SDRSCAN_AUTO_RTL=0` to skip RTL-SDR auto-start (for
+example SDRplay-only).
+
+## Explicit single-receiver modes (optional)
+
+RTL-SDR through an external `rtl_tcp`:
+
+```bash
+rtl_tcp -a 127.0.0.1 -p 1234 &
+./run-rtl.sh
+```
+
+Or point at `rtl_tcp` on another machine:
+
+```bash
+SDRSCAN_BACKEND=rtltcp SDRSCAN_RTL_TCP_HOST=192.168.1.50 ./run-rtl.sh
+```
+
+SDRplay RSP only: `./run-sdrplay.sh`.
 
 ## Run with the demo generator
 
@@ -21,21 +54,6 @@ is the simplest common denominator.
 
 Open the native Linux client or enter the printed LAN IP and port (default
 `47391`) in any client.
-
-## Run with a real RTL-SDR
-
-One command, with rtl_tcp in the same shell:
-
-```bash
-rtl_tcp -a 127.0.0.1 -p 1234 &
-./run-rtl.sh
-```
-
-Or point at rtl_tcp on another machine:
-
-```bash
-SDRSCAN_RTL_TCP_HOST=192.168.1.50 ./run-rtl.sh
-```
 
 ## Configure locally
 

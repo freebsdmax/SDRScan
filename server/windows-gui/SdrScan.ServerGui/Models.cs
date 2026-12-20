@@ -8,11 +8,16 @@ public sealed class ServerConfig
 {
     public string Host { get; set; } = "0.0.0.0";
     public int Port { get; set; } = 47391;
-    public string Backend { get; set; } = "rtltcp";
+    public string Backend { get; set; } = "auto";
     public string RtlTcpHost { get; set; } = "127.0.0.1";
     public int RtlTcpPort { get; set; } = 1234;
     public int RtlSampleRate { get; set; } = 240000;
     public string RtlGain { get; set; } = "auto";
+    public bool AutoRtlTcp { get; set; } = true;
+    public string RtlTcpExe { get; set; } = "";
+    public string SdrplaySerial { get; set; } = "";
+    public int SdrplaySampleRate { get; set; } = 2400000;
+    public double SdrplayPpm { get; set; }
     public string DataDir { get; set; } = "";
     public string IqRecordingsDir { get; set; } = "";
     public int RetentionHours { get; set; } = 72;

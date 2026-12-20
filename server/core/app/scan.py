@@ -259,7 +259,19 @@ class ScanEngine:
             "lo_freq": self.lo_freq,
             "offset_hz": self._offset_hz,
             "decoder": self._decoder_snapshot(),
+            **self.devices_snapshot(),
         }
+
+    def devices_snapshot(self) -> dict:
+        describe = getattr(self.device, "describe_devices", None)
+        if not callable(describe):
+            return {}
+        try:
+            devices = describe()
+        except Exception:  # noqa: BLE001
+            log.debug("cannot describe SDR devices", exc_info=True)
+            return {}
+        return {"devices": devices, "multi": len(devices) > 1}
 
     def set_spectrum_bins(self, bins: int) -> bool:
         """Waterfall FFT size requested by the client (power of two)."""
@@ -340,7 +352,9 @@ class ScanEngine:
             value = int(hz)
         except (TypeError, ValueError):
             return False
-        if value < 240_000 or value > 3_200_000:
+        max_rate = int(getattr(self.device.info, "max_sample_rate", 0) or 3_200_000)
+        max_rate = max(3_200_000, max_rate)
+        if value < 240_000 or value > max_rate:
             return False
         setter = getattr(self.device, "set_sample_rate", None)
         if not callable(setter):
@@ -350,9 +364,15 @@ class ScanEngine:
             result = await result
         if not result:
             return False
-        self._saved_sample_rate = value
+        if getattr(self.device, "is_multi", False):
+            # config.json always keeps a per-receiver rate; the stitched total
+            # is derived automatically from the connected receivers.
+            saved_rate = int(getattr(self.device, "base_sample_rate", 0) or value)
+        else:
+            saved_rate = value
+        self._saved_sample_rate = saved_rate
         self._sample_rate_applied = True
-        config.save_receiver_settings({"sample_rate": value})
+        config.save_receiver_settings({"sample_rate": saved_rate})
         return True
 
     async def set_offset(self, hz: int) -> bool:
@@ -429,7 +449,7 @@ class ScanEngine:
             return False
         if lo < 100_000 or lo > 2_000_000_000:
             return False
-        if offset < -3_200_000 or offset > 3_200_000:
+        if offset < -32_000_000 or offset > 32_000_000:
             offset = 0.0
         if mode not in ("nfm", "am", "usb", "lsb", "wfm", *DIGITAL_MODES):
             mode = "nfm"
@@ -533,9 +553,9 @@ class ScanEngine:
 
     def start_iq_recording(self, seconds: float | None = None) -> dict:
         driver = str(getattr(self.device.info, "driver", "") or "")
-        if driver != "rtltcp":
+        if driver not in ("rtltcp", "sdrplay") or getattr(self.device, "is_multi", False):
             raise ValueError(
-                "Запис IQ доступний лише з RTL-SDR (потрібен backend rtltcp, не mock)"
+                "Запис IQ доступний лише з RTL-SDR або SDRplay (один приймач, не mock і не мульти-SDR)"
             )
         if self._iq_recorder is not None:
             return self.iq_recording_status()
@@ -688,6 +708,10 @@ class ScanEngine:
         if self._sample_rate_applied:
             return
         self._sample_rate_applied = True
+        if getattr(self.device, "is_multi", False):
+            # MultiDevice.open() already configured each receiver from the
+            # saved per-receiver rate and computed the stitched span.
+            return
         hz = int(self._saved_sample_rate or 0)
         if hz < 240_000:
             return
@@ -710,7 +734,10 @@ class ScanEngine:
         warned = False
         while not self._stop.is_set():
             try:
-                await asyncio.wait_for(self.device.open(), timeout=5.0)
+                await asyncio.wait_for(
+                    self.device.open(),
+                    timeout=8.0 if getattr(self.device, "is_multi", False) else 5.0,
+                )
                 self._opened = True
                 self._apply_device_receiver_settings()
                 await self._apply_pending_sample_rate()

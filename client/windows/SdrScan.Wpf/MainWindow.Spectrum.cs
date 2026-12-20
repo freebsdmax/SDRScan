@@ -775,12 +775,34 @@ public partial class MainWindow
         var maxRate = _client.Hello?.Device.MaxSampleRate ?? 2_400_000;
         if (maxRate < 240_000) maxRate = 240_000;
         var driver = (_client.Hello?.Device.Driver ?? "").ToLowerInvariant();
+        _spanChoices.Clear();
+        var target = currentHz ?? _preferredSpanHz;
+        if (target < 240_000) target = 240_000;
+        if (driver == "multi")
+        {
+            // Several receivers stitched into one panorama: the total width
+            // is chosen automatically from the connected hardware.
+            var total = Math.Max(maxRate, _client.Hello?.Device.SampleRate ?? maxRate);
+            _spanChoices.Add((total, string.Format(CultureInfo.InvariantCulture,
+                "{0:0.##} МГц (мульти-SDR)", total / 1e6)));
+            _syncingSpan = true;
+            try
+            {
+                SpecSpanBox.ItemsSource = _spanChoices.Select(c => c.Label).ToList();
+                SpecSpanBox.SelectedIndex = 0;
+                _spanHz = total;
+            }
+            finally
+            {
+                _syncingSpan = false;
+            }
+            return;
+        }
         var rates = new[] { 240_000, 480_000, 960_000, 1_200_000, 2_000_000, 2_400_000, 3_200_000 }
             .Where(r => r <= maxRate);
         if (driver == "sdrplay")
             rates = rates.Where(r => r >= 2_000_000); // SDRplay API min rate 2 MS/s
         rates = rates.ToList();
-        _spanChoices.Clear();
         foreach (var rate in rates)
         {
             var label = rate < 1_000_000
@@ -788,8 +810,6 @@ public partial class MainWindow
                 : string.Format(CultureInfo.InvariantCulture, "{0:0.#} МГц ±{1:0.#}", rate / 1e6, rate / 2e6);
             _spanChoices.Add((rate, label));
         }
-        var target = currentHz ?? _preferredSpanHz;
-        if (target < 240_000) target = 240_000;
         var index = _spanChoices.FindIndex(c => c.Hz == target);
         if (index < 0)
             index = _spanChoices.FindLastIndex(c => c.Hz <= target);

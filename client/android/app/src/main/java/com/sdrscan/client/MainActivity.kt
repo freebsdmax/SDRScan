@@ -870,7 +870,8 @@ fun SpectrumTab(status: Status, profile: Profile) {
                 fft = fftOptions[(fftOptions.indexOf(fft).coerceAtLeast(0) + 1) % fftOptions.size]
                 sendSpectrumConfig()
             }
-            val spanOptions = listOf(240000, 480000, 960000, 1200000, 2400000, 3200000)
+            val spanOptions = (listOf(240000, 480000, 960000, 1200000, 2400000, 3200000) + span)
+                .distinct().sorted()
             CycleButton(
                 "Огляд",
                 if (span % 1000000 == 0) "${span / 1000000}М" else "${span / 1000}к",

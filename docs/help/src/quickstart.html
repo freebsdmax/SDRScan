@@ -1,15 +1,20 @@
 <h1>Швидкий старт</h1>
 
-<p class="lead">Мінімум дій, щоб почути ефір: один сервер із донглом RTL-SDR і один
-клієнт у тій самій локальній мережі. Порт за замовчуванням — <b>47391</b>.</p>
+<p class="lead">Мінімум дій, щоб почути ефір: один сервер із SDR (RTL-SDR та/або SDRplay RSP) і
+один клієнт у тій самій локальній мережі. Порт за замовчуванням — <b>47391</b>.</p>
 
-<h2>1. Підготуйте донгл</h2>
+<h2>1. Підготуйте SDR</h2>
 <ul>
-  <li><b>Windows:</b> встановіть драйвер WinUSB через Zadig (є в інсталяторі сервера
+  <li><b>Windows, RTL-SDR:</b> встановіть драйвер WinUSB через Zadig (є в інсталяторі сервера
       або в меню Пуск → «Zadig (драйвер RTL-SDR)»). У Zadig виберіть
       <code>Bulk-In, Interface 0</code> донгла RTL2838 і драйвер <b>WinUSB</b> →
-      <i>Replace Driver</i>. Детально: <a href="server-windows.html">Сервер · Windows</a>.</li>
-  <li><b>Linux:</b> <code>sudo apt install rtl-sdr</code>.</li>
+      <i>Replace Driver</i>. Можна підключити кілька донглів. Детально:
+      <a href="server-windows.html">Сервер · Windows</a>.</li>
+  <li><b>Windows, SDRplay RSP:</b> інсталятор сервера ставить офіційний SDRplay API 3.15 +
+      драйвери RSP (задача «SDRplay API 3.15 + RSP driver», типово увімкнена); Zadig для RSP
+      не потрібен — просто підключіть RSP.</li>
+  <li><b>Linux:</b> <code>sudo apt install rtl-sdr</code> (для RTL-SDR) або офіційний SDRplay
+      API Linux (для RSP).</li>
   <li><b>Android:</b> підключіть донгл через OTG-перехідник — жодних драйверів не треба,
       усе всередині APK. Детально: <a href="server-android.html">Сервер · Android</a>.</li>
 </ul>
@@ -19,10 +24,13 @@
   <tr><th style="width:22%">Платформа</th><th>Файл у дистрибутиві</th><th>Запуск</th></tr>
   <tr><td>Windows 10/11 x64</td>
       <td><code>Сервер\Windows\SDRScan-Server-Setup.exe</code></td>
-      <td>Пуск → <b>SDR Scan Server</b> → вкладка «Сервер» → <b>▶ Запустити</b></td></tr>
+      <td>Пуск → <b>SDR Scan Server</b> → вкладка «Сервер» → <b>▶ Запустити</b>.
+          Типово режим <code>auto</code>: зніміть у «Налаштуваннях» «Режим емулятора (mock)»
+          і «Лише SDRplay RSP (native API)».</td></tr>
   <tr><td>Linux</td>
       <td><code>Сервер\Linux\sdrscan-server-linux.tar.gz</code></td>
-      <td><code>tar xzf … &amp;&amp; cd sdrscan-server-linux/linux &amp;&amp; ./install.sh &amp;&amp; ./run-rtl.sh</code></td></tr>
+      <td><code>tar xzf … &amp;&amp; cd sdrscan-server-linux/linux &amp;&amp; ./install.sh &amp;&amp; ./run.sh</code>
+          (режим <code>auto</code>)</td></tr>
   <tr><td>Android 8+</td>
       <td><code>Сервер\Android\SdrScan-Server.apk</code></td>
       <td>Вкладка «USB / RTL-SDR» → режим <b>B</b> → <b>Запустити USB</b> →
@@ -85,13 +93,19 @@
 </ul>
 <p>Повний посібник українською у форматі вікі лежить у репозиторії:
 <code>docs/wiki/Home.md</code>.</p>
-<h2>SDRplay RSP (замість RTL-SDR)</h2>
+<h2>SDRplay RSP і кілька SDR (Windows/Linux)</h2>
 <ol class="steps">
   <li>Встановіть SDR Scan Server; задача <b>«SDRplay API 3.15 + RSP driver»</b> вже
       вибрана і ставить службу SDRplay API та драйвери RSP (Zadig для RSP не потрібен).</li>
-  <li>Підключіть RSP, відкрийте <b>SDR Scan Server → Налаштування</b> → позначте
-      <b>«SDRplay RSP (native API)»</b> → <b>Зберегти налаштування</b> → <b>Сервер →
-      ▶ Запустити</b>.</li>
-  <li>У клієнті підключіться за тією самою адресою й портом 47391; «Огляд» для SDRplay —
-      2.0/2.4/3.2 МГц (типово 2.4 МГц).</li>
+  <li>Підключіть усі RTL-SDR та/або SDRplay RSP. Відкрийте <b>SDR Scan Server → Налаштування</b>:
+      для автоматичного режиму <code>auto</code> зніміть обидві галочки — «Режим емулятора
+      (mock)» і «Лише SDRplay RSP (native API)» — і залиште «Автоматично запускати rtl_tcp
+      для кожного RTL-SDR». Для явно лише SDRplay позначте «Лише SDRplay RSP (native API)».
+      Натисніть <b>Зберегти налаштування</b> → <b>Сервер → ▶ Запустити</b>.</li>
+  <li>У режимі <code>auto</code> сервер сам запускає <code>rtl_tcp</code> для кожного RTL-SDR
+      і відкриває всі RSP. Два й більше приймачів дають одну ширшу панораму (напр.,
+      3×RTL-SDR 2.4 MS/s ≈ 6.48 МГц; RTL-SDR + SDRplay ≈ 3.8–4.2 МГц); <code>/api/sdrs</code>
+      показує склад приймачів. У клієнті підключіться за тією самою адресою й портом 47391;
+      «Огляд» для одиночного SDRplay — 2.0/2.4/3.2 МГц (типово 2.4 МГц), для мульти-SDR —
+      сумарна ширина.</li>
 </ol>

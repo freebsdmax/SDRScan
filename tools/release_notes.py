@@ -105,8 +105,8 @@ def main() -> None:
     lines: list[str] = []
     lines.append(f"# SDR Scan {version}")
     lines.append("")
-    lines.append("Система автоматичного сканування радіоефіру на RTL-SDR: сервер із донглом "
-                 "шукає, демодулює й записує сигнали, а нативні клієнти для Windows, Linux і "
+    lines.append("Система автоматичного сканування радіоефіру на RTL-SDR і SDRplay RSP: сервер із "
+                 "приймачами шукає, демодулює й записує сигнали, а нативні клієнти для Windows, Linux і "
                  "Android слухають ефір, керують сервером і зберігають записи.")
     lines.append("")
     lines.append("## Що нового")
@@ -140,14 +140,16 @@ def main() -> None:
     lines.append("## Як встановити (коротко)")
     lines.append("")
     lines.append("- **Сервер · Windows:** запустіть `SDRScan-Server-Setup.exe` → один раз "
-                 "задайте драйвер WinUSB через Zadig (Пуск → SDR Scan Server → Zadig, "
-                 "`Bulk-In, Interface 0` → WinUSB) → у вікні сервера зніміть «Режим емулятора», "
-                 "увімкніть «Запускати rtl_tcp автоматично», «Зберегти налаштування», "
-                 "вкладка «Сервер» → «Запустити».")
+                 "задайте драйвер WinUSB через Zadig для RTL-SDR (Пуск → SDR Scan Server → Zadig, "
+                 "`Bulk-In, Interface 0` → WinUSB; для SDRplay RSP Zadig не потрібен — API 3.15 "
+                 "ставить інсталятор) → у вікні сервера зніміть «Режим емулятора (mock)» і «Лише "
+                 "SDRplay RSP (native API)» (типовий режим `auto` для всіх RTL-SDR + SDRplay), "
+                 "«Зберегти налаштування», вкладка «Сервер» → «Запустити».")
     lines.append("- **Сервер · Linux:** `tar xzf sdrscan-server-linux.tar.gz && "
-                 "cd sdrscan-server-linux/linux && ./install.sh`, потім "
-                 "`rtl_tcp -a 127.0.0.1 -p 1234 &` і `./run-rtl.sh` "
-                 "(потрібні `python3-venv` і пакет `rtl-sdr`).")
+                 "cd sdrscan-server-linux/linux && ./install.sh && ./run.sh` "
+                 "(режим `auto`: усі RTL-SDR через власний `rtl_tcp` + усі SDRplay RSP; потрібні "
+                 "`python3-venv` і пакет `rtl-sdr`; для RSP — SDRplay API Linux 3.15). "
+                 "Явно один RTL-SDR: `rtl_tcp -a 127.0.0.1 -p 1234 & ./run-rtl.sh`.")
     lines.append("- **Сервер · Android:** встановіть `SdrScan-Server.apk`, підключіть донгл "
                  "через OTG → вкладка «USB / RTL-SDR» → режим **B** → «Запустити USB» → "
                  "вкладка «Сервер» → «Запустити». Для автозапуску після перезавантаження "

@@ -35,11 +35,13 @@ DEFAULT_PORT = 47391
 DEFAULTS: dict = {
     "host": "0.0.0.0",
     "port": DEFAULT_PORT,
-    "backend": "rtltcp",
+    "backend": "auto",
     "rtl_tcp_host": "127.0.0.1",
     "rtl_tcp_port": 1234,
     "rtl_sample_rate": 240000,
     "rtl_gain": "auto",
+    "auto_rtl_tcp": True,
+    "rtl_tcp_exe": "",
     "sdrplay_serial": "",
     "sdrplay_sample_rate": 2400000,
     "sdrplay_ppm": 0.0,
@@ -98,6 +100,7 @@ PORT = int(_get("SDRSCAN_PORT", "port"))
 BACKEND = str(_get("SDRSCAN_BACKEND", "backend")).strip().lower()
 RTL_TCP_HOST = str(_get("SDRSCAN_RTL_TCP_HOST", "rtl_tcp_host"))
 RTL_TCP_PORT = int(_get("SDRSCAN_RTL_TCP_PORT", "rtl_tcp_port"))
+RTL_TCP_EXE = str(_get("SDRSCAN_RTL_TCP_EXE", "rtl_tcp_exe") or "").strip()
 RTL_SAMPLE_RATE = int(_get("SDRSCAN_RTL_SAMPLE_RATE", "rtl_sample_rate"))
 SDRPLAY_SERIAL = str(_get("SDRSCAN_SDRPLAY_SERIAL", "sdrplay_serial") or "").strip()
 try:
@@ -149,6 +152,7 @@ def _parse_bool(raw, default: bool) -> bool:
     return default
 
 
+AUTO_RTL_TCP = _parse_bool(_get("SDRSCAN_AUTO_RTL", "auto_rtl_tcp"), True)
 NOISE_GATE = _parse_bool(_get("SDRSCAN_NOISE_GATE", "noise_gate"), True)
 try:
     NOISE_FLATNESS = float(_get("SDRSCAN_NOISE_FLATNESS", "noise_flatness"))

@@ -2,14 +2,16 @@
 
 <p class="lead">Інсталятор для Windows 10/11 x64 ставить графічне вікно сервера,
 сам сервер, <code>rtl_tcp</code>, бібліотеки <code>librtlsdr</code> /
-<code>libusb</code> і утиліту Zadig для драйвера WinUSB.</p>
+<code>libusb</code>, утиліту Zadig для драйвера WinUSB та офіційний SDRplay API 3.15
+з драйверами RSP.</p>
 
 <h2>Що потрібно</h2>
 <ul>
   <li>Windows 10 або 11, 64-бітна (x64).</li>
   <li>Права адміністратора — для встановлення та правила брандмауера.</li>
-  <li>RTL-SDR-донгл (RTL2832U з тюнером R820T / R828D або сумісний) у USB-порту.</li>
-  <li>Донгл підключайте напряму в USB-порт ПК, бажано USB 2.0 (через USB-хаб
+  <li>Один або кілька RTL-SDR-донглів (RTL2832U з тюнером R820T / R828D або сумісний)
+      та/або SDRplay RSP1/RSP1A/RSP1B/RSP2/RSPduo/RSPdx/RSPdxR2.</li>
+  <li>Донгли підключайте напряму в USB-порт ПК, бажано USB 2.0 (через USB-хаб
       можливі обриви потоку).</li>
 </ul>
 
@@ -96,11 +98,13 @@ X.Y.Z»</b> (клік відкриває завантаження у брауз�
       <td>Адреса</td><td><code>0.0.0.0</code> — слухати всі інтерфейси; можна вказати конкретний IP ПК.</td></tr>
   <tr><td>Порт</td><td>Типово <code>47391</code>.</td></tr>
   <tr><td>Режим емулятора (mock)</td><td>Увімкніть, щоб перевірити зв'язок із клієнтом без донгла.</td></tr>
-  <tr><td rowspan="4"><b>RTL-SDR / RTL_TCP</b></td>
-      <td>Хост, Порт</td><td>Адреса <code>rtl_tcp</code>: <code>127.0.0.1</code>, <code>1234</code>.</td></tr>
-  <tr><td>Підсилення, дБ</td><td><code>auto</code> — автоматичне; або число, наприклад <code>28.0</code>.</td></tr>
-  <tr><td>Запускати rtl_tcp автоматично</td><td>Сервер сам запускає <code>rtl_tcp.exe</code> для донгла на цьому ПК (потрібен драйвер WinUSB). Якщо донгл від'єднати, <code>rtl_tcp</code> перезапускатиметься автоматично, а сервер чекатиме донгл і відновить роботу.</td></tr>
-  <tr><td></td><td>Якщо галочка знята — запустіть <code>rtl_tcp.exe -a 127.0.0.1 -p 1234</code> вручну.</td></tr>
+  <tr><td rowspan="2"></td><td>Лише SDRplay RSP (native API)</td><td>Явно використовувати тільки SDRplay RSP (без <code>rtl_tcp</code>). Взаємовиключно з емулятором.</td></tr>
+  <tr><td>Обидва прапорці знято</td><td>Автоматичний режим <code>auto</code>: сервер знаходить усі RTL-SDR і SDRplay RSP, запускає <code>rtl_tcp</code> для кожного RTL-SDR і зшиває їхні спектри в одну широку панораму.</td></tr>
+  <tr><td rowspan="4"><b>RTL-SDR / RTL_TCP (автозапуск)</b></td>
+      <td>Хост (лише ручний rtltcp)</td><td>Неактивне поле: у режимі <code>auto</code> сервер завжди запускає локальні <code>rtl_tcp</code> на <code>127.0.0.1</code>. Хост задається лише для явного бекенда <code>rtltcp</code> у <code>config.json</code>.</td></tr>
+  <tr><td>Базовий порт</td><td>Типово <code>1234</code>; кожен наступний RTL-SDR отримує наступний вільний локальний порт.</td></tr>
+  <tr><td>Підсилення, дБ</td><td><code>auto</code> — автоматичне; або число, наприклад <code>28.0</code> (діє і для SDRplay: <code>auto</code> = AGC).</td></tr>
+  <tr><td>Автоматично запускати rtl_tcp для кожного RTL-SDR</td><td>Сервер сам запускає <code>rtl_tcp.exe -d &lt;індекс&gt;</code> для кожного знайденого донгла (потрібен драйвер WinUSB). Якщо <code>rtl_tcp</code> завершується, він перезапускається, а сервер чекає донгл і відновлює потік. Якщо галочка знята — RTL-SDR не запускаються (можна використати лише SDRplay).</td></tr>
   <tr><td rowspan="3"><b>ЗБЕРІГАННЯ</b></td>
       <td>Зберігати записи, год</td><td>Скільки годин сервер тримає записи, поки їх не забирали клієнти (типово 72).</td></tr>
   <tr><td>Макс. запис, с</td><td>Верхня межа одного запису (типово 30 с; захист від «залипання» на носії).</td></tr>
@@ -112,28 +116,34 @@ X.Y.Z»</b> (клік відкриває завантаження у брауз�
 <p>Кнопки внизу: <b>Зберегти налаштування</b> і <b>📂 Конфіг</b> (відкриває теку з
 <code>config.json</code>).</p>
 
-<h2>Запуск із реальним донглом</h2>
+<h2>Запуск із реальними SDR</h2>
 <ol class="steps">
-  <li>Переконайтеся, що драйвер WinUSB встановлено (крок 1), а донгл підключений.</li>
-  <li>Вкладка <b>Налаштування</b>: зніміть галочку <b>Режим емулятора (mock)</b>,
-      увімкніть <b>Запускати rtl_tcp автоматично</b>. За бажанням задайте фіксоване
-      підсилення (наприклад <code>28.0</code>) — з <code>auto</code> RSSI майже завжди
-      близький до 0 dBFS.</li>
+  <li>Переконайтеся, що драйвер WinUSB встановлено (крок 1), а донгли підключені.
+      Для SDRplay RSP Zadig не потрібен.</li>
+  <li>Вкладка <b>Налаштування</b>: зніміть <b>Режим емулятора (mock)</b> і
+      <b>Лише SDRplay RSP (native API)</b> — це автоматичний режим для всіх знайдених
+      SDR. Залиште увімкненим <b>Автоматично запускати rtl_tcp для кожного RTL-SDR</b>.
+      За бажанням задайте фіксоване підсилення (наприклад <code>28.0</code>).</li>
   <li>Натисніть <b>Зберегти налаштування</b>.</li>
-  <li>Вкладка <b>Сервер</b> → <b>▶ Запустити</b>. У журналі з'являться рядки про
-      запуск <code>rtl_tcp</code> і підключення до <code>127.0.0.1:1234</code>.</li>
+  <li>Вкладка <b>Сервер</b> → <b>▶ Запустити</b>. У журналі з'являться рядки
+      <code>auto: detected N RTL-SDR dongle(s)</code>, запуск <code>rtl_tcp</code> для
+      кожного донгла, <code>connected to SDRplay API ...</code> і
+      <code>multi-SDR ready: ... span ...</code> (або <code>auto: using ...</code> для
+      одного приймача).</li>
   <li>У блоці «АДРЕСИ ДЛЯ КЛІЄНТІВ» візьміть адресу свого ПК у локальній мережі,
       наприклад <code>192.168.0.10</code>, і порт <code>47391</code> — введіть їх у клієнті.</li>
 </ol>
 
 <div class="tip"><b>Перевірка без клієнта.</b> Відкрийте в браузері на іншому ПК
 <code>http://IP-сервера:47391/api/health</code> — сервер відповість JSON із полем
-<code>"backend": "rtltcp"</code> (або <code>"mock"</code>).</div>
+<code>"backend"</code> (<code>"multi"</code> для кількох SDR, <code>"rtltcp"</code>,
+<code>"sdrplay"</code> або <code>"mock"</code>) і списком <code>"devices"</code>.
+<code>/api/sdrs</code> показує кожен приймач, його роль і стан.</div>
 
 <h2>Де зберігаються налаштування й дані</h2>
 <table>
   <tr><th style="width:44%">Шлях</th><th>Що там</th></tr>
-  <tr><td><code>%LOCALAPPDATA%\SdrScan\config.json</code></td><td>Налаштування сервера (host, port, backend, rtl_tcp_*, rtl_gain, noise_gate, noise_flatness, retention_hours, max_record_seconds, data_dir).</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\config.json</code></td><td>Налаштування сервера (host, port, backend, auto_rtl_tcp, rtl_tcp_*, rtl_gain, sdrplay_*, noise_gate, noise_flatness, retention_hours, max_record_seconds, data_dir).</td></tr>
   <tr><td><code>%LOCALAPPDATA%\SdrScan\server-gui.json</code></td><td>Налаштування вікна (автозапуск, auto_rtl, вибрана тека тощо).</td></tr>
   <tr><td><code>%LOCALAPPDATA%\SdrScan\state.json</code></td><td>Поточний стан сервера для вікна — його читає графічна оболонка.</td></tr>
   <tr><td><code>%LOCALAPPDATA%\SdrScan\data\profile.json</code></td><td>Поточний профіль сканування (переживає перезапуск).</td></tr>
@@ -142,9 +152,11 @@ X.Y.Z»</b> (клік відкриває завантаження у брауз�
 </table>
 
 <p>Додаткові змінні середовища (необов'язково): <code>SDRSCAN_BACKEND</code>,
+<code>SDRSCAN_AUTO_RTL</code>, <code>SDRSCAN_RTL_TCP_EXE</code>,
 <code>SDRSCAN_PORT</code>, <code>SDRSCAN_RTL_TCP_HOST</code>,
 <code>SDRSCAN_RTL_TCP_PORT</code>, <code>SDRSCAN_DATA</code>,
-<code>SDRSCAN_CONFIG</code>, <code>SDRSCAN_HOME</code>.</p>
+<code>SDRSCAN_CONFIG</code>, <code>SDRSCAN_HOME</code>,
+<code>SDRSCAN_SDRPLAY_API</code>.</p>
 
 <div class="warn"><b>Брандмауер.</b> Якщо клієнти не бачать сервер, перевірте, що в
 брандмауері Windows є вхідне правило для TCP 47391 для приватної мережі. Якщо
@@ -197,3 +209,32 @@ RSP1A, RSP1B, RSP2, RSPduo, RSPdx, RSPdxR2.</p>
 <code>"sdrplay_ppm": 0.0</code>. Запуск без GUI: <code>run-sdrplay.ps1</code>. Якщо API
 встановлено в нестандартне місце — задайте <code>SDRSCAN_SDRPLAY_API</code> як повний шлях
 до <code>sdrplay_api.dll</code>.</p>
+
+<h2>Кілька SDR: автоматична широка панорама</h2>
+<p>Типовий <code>"backend": "auto"</code> знаходить усі підключені RTL-SDR і SDRplay RSP.
+Для кожного RTL-SDR запускається власний <code>rtl_tcp.exe</code>
+(<code>-d 0</code>, <code>-d 1</code>, …) на вільному локальному порту; SDRplay RSP
+відкриваються через API. Якщо приймачів два або більше, їхні смуги зшиваються в одну
+панораму:</p>
+<ul>
+  <li>кожен приймач налаштовується на свою ділянку навколо спільного центру;</li>
+  <li>використовується 90 % смуги RTL-SDR і 92 % SDRplay (краї з завалом відсікаються),
+      сусідні ділянки перекриваються й вирівнюються за рівнем;</li>
+  <li>VFO, Live-звук, сканер і записи обслуговує приймач, чия ділянка покриває поточну
+      частоту; решта приймачів наповнює спектр і водоспад;</li>
+  <li>клієнт бачить одну широку панораму: наприклад, три RTL-SDR по 2.4 MS/s —
+      близько 6.48 МГц, два RTL-SDR по 2.4 MS/s — близько 3.78 МГц, RTL-SDR 2.4 MS/s +
+      SDRplay 2.4 MS/s — близько 3.8 МГц (RTL-SDR + SDRplay 3.2 MS/s — близько 4.2 МГц).</li>
+</ul>
+<p>У Windows-клієнті перемикач смуги на вкладці «Спектр» показує для мульти-SDR один
+пункт із сумарною шириною; масштаб панорами регулюється зумом. Для перегляду складу
+приймачів використовуйте <code>GET /api/sdrs</code> або поле <code>devices</code> у
+<code>/api/status</code>. Якщо жодного SDR не вдалося відкрити, сервер переходить на
+емулятор (mock). Набір пристроїв фіксується при запуску сервера; повторно підключений
+приймач із цього набору відновлюється автоматично.</p>
+<p>Додаткові поля <code>config.json</code>: <code>"auto_rtl_tcp": true</code> (запускати
+<code>rtl_tcp</code> для кожного RTL-SDR), <code>"rtl_tcp_port": 1234</code> (базовий
+порт), <code>"rtl_tcp_exe": ""</code> (шлях до бінарника; порожньо — пошук поруч із
+сервером, у <code>vendor\windows-rtlsdr</code> або в <code>PATH</code>). Змінні
+середовища: <code>SDRSCAN_BACKEND=auto</code>, <code>SDRSCAN_AUTO_RTL=0|1</code>,
+<code>SDRSCAN_RTL_TCP_EXE</code>.</p>

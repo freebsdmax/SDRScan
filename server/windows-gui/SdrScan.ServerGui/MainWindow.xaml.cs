@@ -217,6 +217,7 @@ public partial class MainWindow : Window
         {
             MockCheck.IsChecked = string.Equals(config.Backend, "mock", StringComparison.OrdinalIgnoreCase);
             SdrplayCheck.IsChecked = string.Equals(config.Backend, "sdrplay", StringComparison.OrdinalIgnoreCase);
+            AutoRtlCheck.IsChecked = config.AutoRtlTcp;
         }
         if (MockCheck.IsChecked == true) SdrplayCheck.IsChecked = false;
 
@@ -306,6 +307,11 @@ public partial class MainWindow : Window
         config.RtlTcpHost = string.IsNullOrWhiteSpace(RtlHostBox.Text) ? "127.0.0.1" : RtlHostBox.Text.Trim();
         config.RtlTcpPort = rtlPort;
         config.RtlGain = string.IsNullOrWhiteSpace(RtlGainBox.Text) ? "auto" : RtlGainBox.Text.Trim();
+        config.AutoRtlTcp = AutoRtlCheck.IsChecked == true;
+        config.RtlTcpExe = _loadedConfig.RtlTcpExe;
+        config.SdrplaySerial = _loadedConfig.SdrplaySerial;
+        config.SdrplaySampleRate = _loadedConfig.SdrplaySampleRate;
+        config.SdrplayPpm = _loadedConfig.SdrplayPpm;
         config.RetentionHours = retention;
         config.MaxRecordSeconds = maxRecord;
         config.DataDir = DataDirBox.Text.Trim();
@@ -337,7 +343,7 @@ public partial class MainWindow : Window
     {
         if (MockCheck.IsChecked == true) return "mock";
         if (SdrplayCheck.IsChecked == true) return "sdrplay";
-        return "rtltcp";
+        return "auto";
     }
 
     private void ModeChanged(object sender, RoutedEventArgs e)
@@ -363,8 +369,10 @@ public partial class MainWindow : Window
         var mock = MockCheck.IsChecked == true;
         var sdrplay = SdrplayCheck.IsChecked == true;
         var rtl = !mock && !sdrplay;
-        RtlHostBox.IsEnabled = rtl;
-        RtlPortBox.IsEnabled = rtl;
+        // Automatic mode always starts local rtl_tcp processes itself; the
+        // host field only applies to the manual rtltcp backend in config.json.
+        RtlHostBox.IsEnabled = false;
+        RtlPortBox.IsEnabled = rtl && AutoRtlCheck.IsChecked == true;
         RtlGainBox.IsEnabled = !mock;
         AutoRtlCheck.IsEnabled = rtl;
     }
@@ -570,6 +578,7 @@ public partial class MainWindow : Window
 
         var backend = SelectedBackend();
         var autoRtl = AutoRtlCheck.IsChecked == true;
+        var rtlBasePort = int.TryParse(RtlPortBox.Text.Trim(), out var parsedRtlPort) ? parsedRtlPort : 1234;
 
         if (backend == "mock")
         {
@@ -581,16 +590,11 @@ public partial class MainWindow : Window
         }
         else
         {
-            if (autoRtl)
-            {
-                var rtlPort = int.TryParse(RtlPortBox.Text.Trim(), out var value) ? value : 1234;
-                if (!StartRtlTcp(rtlPort))
-                {
-                    SetStatus("rtl_tcp не запустився", false);
-                    return;
-                }
-            }
-            info.Environment["SDRSCAN_BACKEND"] = "rtltcp";
+            // The server core discovers every RTL-SDR / SDRplay itself and
+            // starts one rtl_tcp per RTL-SDR on base_port + index.
+            info.Environment["SDRSCAN_BACKEND"] = "auto";
+            info.Environment["SDRSCAN_AUTO_RTL"] = autoRtl ? "1" : "0";
+            info.Environment["SDRSCAN_RTL_TCP_PORT"] = rtlBasePort.ToString();
         }
 
         try

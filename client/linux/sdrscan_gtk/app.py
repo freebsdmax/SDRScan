@@ -981,8 +981,11 @@ class Window(Gtk.ApplicationWindow):
             self._fft = FFT_OPTIONS[(idx + 1) % len(FFT_OPTIONS)]
             self._send_spectrum_config()
         elif which == "span":
-            idx = SPAN_OPTIONS.index(self._span) if self._span in SPAN_OPTIONS else -1
-            self._span = SPAN_OPTIONS[(idx + 1) % len(SPAN_OPTIONS)]
+            # Multi-SDR panoramas can be wider than the fixed presets: keep
+            # the current width in the cycle instead of jumping to 240 kHz.
+            options = sorted(set(SPAN_OPTIONS + [int(self._span)]))
+            idx = options.index(self._span) if self._span in options else -1
+            self._span = options[(idx + 1) % len(options)]
             self.backend.send({"type": "sample_rate", "hz": self._span})
         elif which == "avg":
             idx = AVG_OPTIONS.index(self._avg) if self._avg in AVG_OPTIONS else -1

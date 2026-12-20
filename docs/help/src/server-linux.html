@@ -20,19 +20,26 @@ chmod +x install.sh run.sh run-rtl.sh run-mock.sh configure.sh
 <p>Скрипт <code>install.sh</code> створює <code>sdrscan-server-linux/linux/.venv</code>
 і встановлює залежності з <code>requirements.txt</code> (FastAPI, uvicorn, numpy та ін.).</p>
 
-<h2>Запуск із реальним донглом</h2>
+<h2>Запуск із реальними SDR</h2>
 <ol class="steps">
-  <li>Перевірте, що донгл бачиться: <code>rtl_test -t</code> (або <code>rtl_eeprom</code>).</li>
-  <li>Запустіть <code>rtl_tcp</code> на локальному інтерфейсі:
-<pre><code>rtl_tcp -a 127.0.0.1 -p 1234 &amp;</code></pre></li>
-  <li>Запустіть сервер у режимі реального донгла:
-<pre><code>./run-rtl.sh</code></pre>
-      Скрипт виставляє <code>SDRSCAN_BACKEND=rtltcp</code> і підключається до
-      <code>127.0.0.1:1234</code>.</li>
+  <li>Перевірте, що донгли бачаться: <code>rtl_test -t</code>; для SDRplay RSP
+      встановіть офіційний SDRplay API Linux 3.15 (файл <code>libsdrplay_api.so</code>).</li>
+  <li>У типовому режимі <code>auto</code> просто запустіть сервер:
+<pre><code>./run.sh</code></pre>
+      Сервер сам знаходить усі RTL-SDR, запускає для кожного власний
+      <code>rtl_tcp -a 127.0.0.1 -p &lt;базовий+індекс&gt; -d &lt;індекс&gt;</code>
+      (бінарник <code>rtl_tcp</code> має бути в <code>PATH</code>) і відкриває всі
+      SDRplay RSP через API. Якщо приймачів два або більше, їхні смуги зшиваються в одну
+      широку панораму; VFO/звук/сканер обслуговує приймач, що покриває поточну частоту.</li>
+  <li>Для явного одиночного <code>rtl_tcp</code> (наприклад, віддаленого) запустіть
+      <code>rtl_tcp -a 127.0.0.1 -p 1234 &amp;</code> і <code>./run-rtl.sh</code>.
+      Для явного лише SDRplay — <code>./run-sdrplay.sh</code>.</li>
 </ol>
 
 <p>Якщо <code>rtl_tcp</code> запущено на іншій машині:</p>
-<pre><code>SDRSCAN_RTL_TCP_HOST=192.168.1.50 ./run-rtl.sh</code></pre>
+<pre><code>SDRSCAN_BACKEND=rtltcp SDRSCAN_RTL_TCP_HOST=192.168.1.50 ./run-rtl.sh</code></pre>
+<p>Вимкнути автозапуск <code>rtl_tcp</code> у режимі <code>auto</code> (наприклад, щоб
+використовувати лише SDRplay): <code>SDRSCAN_AUTO_RTL=0 ./run.sh</code>.</p>
 
 <h2>Запуск без донгла (емулятор)</h2>
 <pre><code>./run-mock.sh</code></pre>
@@ -63,8 +70,10 @@ journalctl -u sdrscan -f</code></pre>
 <p>Типовий юніт розрахований на теку <code>/opt/sdrscan/server</code> і користувача
 <code>pi</code>; якщо сервер лежить в іншому місці, змініть <code>User</code>,
 <code>WorkingDirectory</code>, <code>PYTHONPATH</code> і <code>ExecStart</code>.
-<code>rtl_tcp</code> для режиму <code>rtltcp</code> має бути запущений окремо
-(окремим сервісом або рядком у <code>ExecStartPre</code>).</p>
+У режимі <code>auto</code> сервер сам запускає <code>rtl_tcp</code> для кожного RTL-SDR
+(переконайтеся, що <code>rtl_tcp</code> є в <code>PATH</code> служби). Для явного
+<code>rtltcp</code> <code>rtl_tcp</code> має бути запущений окремо (окремим сервісом або
+рядком <code>ExecStartPre</code>).</p>
 
 <h2>Мережа й дані</h2>
 <ul>
@@ -73,9 +82,10 @@ journalctl -u sdrscan -f</code></pre>
   <li>Дані: <code>sdrscan-server-linux/data/</code> (<code>profile.json</code>,
       <code>sdrscan.sqlite3</code>, <code>audio/РІК/МІСЯЦЬ/ДЕНЬ/*.wav</code>).</li>
   <li>Налаштування: <code>sdrscan-server-linux/config.json</code>.</li>
-  <li>Змінні середовища: <code>SDRSCAN_BACKEND</code>, <code>SDRSCAN_PORT</code>,
+  <li>Змінні середовища: <code>SDRSCAN_BACKEND</code>, <code>SDRSCAN_AUTO_RTL</code>,
+      <code>SDRSCAN_RTL_TCP_EXE</code>, <code>SDRSCAN_PORT</code>,
       <code>SDRSCAN_RTL_TCP_HOST</code>, <code>SDRSCAN_RTL_TCP_PORT</code>,
-      <code>SDRSCAN_DATA</code>.</li>
+      <code>SDRSCAN_DATA</code>, <code>SDRSCAN_SDRPLAY_API</code>.</li>
 </ul>
 
 <div class="tip"><b>Перевірка.</b> <code>curl http://127.0.0.1:47391/api/health</code>

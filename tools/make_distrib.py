@@ -54,11 +54,14 @@ Windows\\SDRScan-Server-Setup.exe
   і драйвери RSP1/RSP1A/RSP1B/RSP2/RSPduo/RSPdx/RSPdxR2 (задача SDRplay
   увімкнена типово).
   Після встановлення: Пуск → «SDR Scan Server».
-  RTL-SDR: один раз замінити драйвер через Zadig (Bulk-In, Interface 0 → WinUSB),
-  у вікні сервера зняти «SDRplay RSP» і «Режим емулятора», увімкнути «Запускати
-  rtl_tcp автоматично», «Зберегти налаштування», вкладка «Сервер» → «Запустити».
-  SDRplay RSP: Zadig не потрібен — позначити «SDRplay RSP (native API)»,
-  «Зберегти налаштування», «Сервер» → «Запустити».
+  Типовий режим auto: зніміть у «Налаштуваннях» галочки «Режим емулятора (mock)» і
+  «Лише SDRplay RSP (native API)», залиште «Автоматично запускати rtl_tcp для кожного
+  RTL-SDR» — сервер сам знайде всі RTL-SDR і SDRplay RSP, запустить rtl_tcp для
+  кожного RTL-SDR і зшие їхні спектри в ширшу панораму (2+ приймачі). «Зберегти
+  налаштування» → вкладка «Сервер» → «Запустити».
+  RTL-SDR: один раз замінити драйвер через Zadig (Bulk-In, Interface 0 → WinUSB).
+  SDRplay RSP: Zadig не потрібен — API 3.15 і драйвери RSP ставить інсталятор.
+  Явно лише SDRplay: галочка «Лише SDRplay RSP (native API)».
   Типовий порт — 47391. У клієнті IP і порт вводяться окремими полями.
 
 Linux\\sdrscan-server-linux.tar.gz
@@ -66,9 +69,9 @@ Linux\\sdrscan-server-linux.tar.gz
     tar xzf sdrscan-server-linux.tar.gz
     cd sdrscan-server-linux/linux
     ./install.sh
-    rtl_tcp -a 127.0.0.1 -p 1234 &
-    ./run-rtl.sh        # RTL-SDR через rtl_tcp
-    ./run-sdrplay.sh    # SDRplay RSP через native API (потрібен SDRplay API Linux 3.15)
+    ./run.sh            # auto: усі RTL-SDR (по rtl_tcp) + усі SDRplay RSP
+    ./run-rtl.sh        # явно RTL-SDR через зовнішній rtl_tcp (127.0.0.1:1234)
+    ./run-sdrplay.sh    # явно SDRplay RSP через native API (SDRplay API Linux 3.15)
     ./run-mock.sh       # без заліза (емулятор)
   Потрібні python3, python3-venv і пакет rtl-sdr (або SDRplay API Linux); деталі — в інструкції.
   systemd-юніт: linux/sdrscan.service
@@ -94,7 +97,8 @@ Android\\SdrScan-Server.apk
 
 Оновлення: кнопка «⟳ Оновлення» у вікні сервера перевіряє GitHub Releases.
 Веб-інтерфейсу немає — сервер обслуговує лише нативні клієнти SDR Scan.
-Перевірка: http://IP-сервера:47391/api/health (поле "backend": "rtltcp", "sdrplay" або "mock").
+Перевірка: http://IP-сервера:47391/api/health (поле "backend": "multi" для кількох SDR,
+"rtltcp", "sdrplay" або "mock"; "devices" — склад приймачів).
 """
 
 CLIENT_README = f"""SDR Scan Client {VERSION} — клієнт
@@ -140,8 +144,8 @@ Android\\SdrScan-Client.apk
 START_HERE = f"""SDR Scan {VERSION} — дистрибутив
 ================================
 
-SDR Scan — система автоматичного сканування радіоефіру на RTL-SDR:
-сервер із донглом шукає, демодулює й записує сигнали, а нативні клієнти
+SDR Scan — система автоматичного сканування радіоефіру на RTL-SDR і SDRplay RSP:
+сервер із приймачами шукає, демодулює й записує сигнали, а нативні клієнти
 (Windows, Linux, Android) слухають ефір, керують сервером і зберігають записи.
 
 Що в цій теці
@@ -159,10 +163,12 @@ SDR Scan — система автоматичного сканування ра
 З чого почати
 -------------
   1. Відкрийте «Інструкція_з_налаштування.pdf» → розділ «Швидкий старт».
-  2. Встановіть сервер на пристрій, до якого підключено донгл RTL-SDR:
+  2. Встановіть сервер на пристрій, до якого підключено SDR (RTL-SDR / SDRplay RSP):
        Сервер\\Windows\\SDRScan-Server-Setup.exe
        Сервер\\Linux\\sdrscan-server-linux.tar.gz
        Сервер\\Android\\SdrScan-Server.apk
+     Windows/Linux-сервер у типовому режимі auto сам знаходить усі RTL-SDR і SDRplay
+     RSP; кілька приймачів зшиваються в одну ширшу панораму.
   3. Встановіть клієнт на будь-який пристрій у тій самій мережі:
        Клієнт\\Windows\\SDRScan-Client-Setup.exe
        Клієнт\\Linux\\sdrscan-client-linux.tar.gz

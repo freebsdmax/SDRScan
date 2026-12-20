@@ -23,10 +23,15 @@ ws://<host>:<port>/ws
   "server": "sdrscan",
   "version": "0.2.5",
   "device": {
-    "id": "rtl0", "name": "RTL-SDR @ 127.0.0.1:1234", "driver": "rtltcp",
-    "min_freq": 24000000, "max_freq": 1766000000, "sample_rate": 240000,
-    "tuner": "R820T", "max_sample_rate": 2400000, "gain_db": 15.0
+    "id": "multi", "name": "2 SDR: RTL-SDR @ 127.0.0.1:1234 + SDRplay RSP 0000000001",
+    "driver": "multi", "min_freq": 24000000, "max_freq": 1766000000,
+    "sample_rate": 3780000, "tuner": "R820T + SDRplay RSP",
+    "max_sample_rate": 3780000, "gain_db": 15.0
   },
+  "devices": [
+    {"id": "rtl0", "driver": "rtltcp", "role": "active", "connected": true, "center_hz": 145600000, "span_hz": 2400000},
+    {"id": "sdrplay-0000000001", "driver": "sdrplay", "role": "panorama", "connected": true, "center_hz": 145200000}
+  ],
   "profile": {
     "name": "demo",
     "entries": [
@@ -57,9 +62,9 @@ ws://<host>:<port>/ws
 | `status` | — | попросити поточний стан |
 | `spectrum_config` | `fft` (128…4096, степінь 2), `avg` (1…8 — усереднення кадрів), `flatten` (`true`/`false` — вирівнювання шумової доріжки) | обробка RF-панорами; налаштування зберігаються на сервері (`config.json`) і спільні для всіх клієнтів |
 | `bandwidth` | `hz` (500…250000), `mode` (необов'язково, типово поточний режим) | ширина каналу демодулятора (ФНЧ на IQ); без вибору клієнта діють типові значення: nfm 12500, am 9000, usb/lsb 3000, wfm 200000, p25/dmr/nxdn96 12500, nxdn 8000; значення запам'ятовується за режимом і зберігається на сервері |
-| `sample_rate` | `hz` (240000…`max_sample_rate`) | частота дискретизації донгла = ширина панорами водоспаду (напр. 2400000 → ±1.2 МГц); для SDRplay — 2 000 000…3 200 000; демодулятор при цьому працює на 240 кГц після поліфазної децимації; зберігається на сервері й відновлюється після перезапуску |
+| `sample_rate` | `hz` (240000…`max_sample_rate`) | частота дискретизації донгла = ширина панорами водоспаду (напр. 2400000 → ±1.2 МГц); для одиночного SDRplay — 2 000 000…3 200 000; демодулятор при цьому працює на 240 кГц після поліфазної децимації; зберігається на сервері й відновлюється після перезапуску. У мульти-SDR режимі (`driver: "multi"`) `sample_rate` — сумарна ширина зшитої панорами; `config.json` зберігає частку кожного приймача |
 | `noise_gate` | `on` (`true`/`false`) | увімкнути/вимкнути спектральний фільтр шуму сканера; зберігається в `config.json` |
-| `offset` | `hz` (в межах ±0.47·`sample_rate`) | зсув програмного VFO відносно апаратного центру (LO) — перестройка кліком по водоспаду без зсуву панорами; `tune` скидає зсув у 0 |
+| `offset` | `hz` (в межах ±0.47·`sample_rate`) | зсув програмного VFO відносно апаратного центру (LO) — перестройка кліком по водоспаду без зсуву панорами; `tune` скидає зсув у 0. У мульти-SDR режимі LO — спільний віртуальний центр, а VFO обслуговує приймач, чия ділянка його покриває |
 | `gain` | `db` (0…50 або `"auto"`/`null`) | RF gain донгла (rtl_tcp `SET_GAIN_MODE`/`SET_GAIN`, крок 0.1 дБ; SDRplay — `auto`=AGC, 0…50 дБ → gain reduction 59…20 дБ); сервер оновлює `device.gain_db` у стані й зберігає значення в `config.json` (`rtl_gain`) |
 
 Приклад:
@@ -75,11 +80,11 @@ ws://<host>:<port>/ws
 | `type` | Поля | Коли |
 |---|---|---|
 | `hello` | див. вище | після підключення |
-| `state` | `sdr`, `state`, `freq`, `mode`, `rssi`, `snr`, `noise_floor`, `profile`, `decoder`, `fft`, `bandwidth_hz`, `bandwidth_by_mode`, `sample_rate`, `spectrum_avg`, `spectrum_flatten`, `squelch_db`, `noise_gate` | кожні ~0.5 с під час сканування. `mode` може бути `nfm`, `wfm`, `am`, `usb`, `lsb`, `p25`, `dmr`, `nxdn`, `nxdn96`. `decoder` для цифрових режимів: `available`, `running`, `mode`, `trunking`, `sync`, `tg`, `src`, `nac`, `ran`, `cc`, `slot`. `bandwidth_hz` — ефективна смуга поточного режиму, `bandwidth_by_mode` — збережені смуги за режимами |
+| `state` | `sdr`, `state`, `freq`, `mode`, `rssi`, `snr`, `noise_floor`, `profile`, `decoder`, `fft`, `bandwidth_hz`, `bandwidth_by_mode`, `sample_rate`, `spectrum_avg`, `spectrum_flatten`, `squelch_db`, `noise_gate`; у мульти-SDR — `devices`, `multi` | кожні ~0.5 с під час сканування. `mode` може бути `nfm`, `wfm`, `am`, `usb`, `lsb`, `p25`, `dmr`, `nxdn`, `nxdn96`. `decoder` для цифрових режимів: `available`, `running`, `mode`, `trunking`, `sync`, `tg`, `src`, `nac`, `ran`, `cc`, `slot`. `bandwidth_hz` — ефективна смуга поточного режиму, `bandwidth_by_mode` — збережені смуги за режимами. `devices` — список приймачів із ролями (`active`/`panorama`) |
 | `profile` | `profile` | після застосування профілю |
 | `signal_start` | `recording` | сигнал пробив squelch, запис почався |
 | `audio` | `rec_id`, `seq`, `sr`, `rssi` | перед кожним бінарним кадром |
-| `spectrum` | `freq` (центр LO), `tuned` (частота VFO), `offset` (Гц від LO), `mode`, `sr` (смуга, Гц), `bins`, `lo`, `hi` (дБ відносно шуму, типово −10…+30), `squelch_db`, `data` (base64) | RF-панорама навколо апаратного центру донгла під час ручного прослуховування або запису сигналу (~14 кадрів/с; 0 → `lo`, 255 → `hi`). Шкала **відносна**: 0 дБ = оцінена середня щільність шуму; сигнал, що заповнює смугу каналу з SNR S дБ, піднімає свої біни приблизно на S дБ, тому поріг сканування `squelch_db` відповідає лінії на панорамі. VFO може бути зміщений у межах смуги (`offset`), панорама при цьому не зсувається |
+| `spectrum` | `freq` (центр LO), `tuned` (частота VFO), `offset` (Гц від LO), `mode`, `sr` (смуга, Гц; у мульти-SDR — сумарна ширина зшитої панорами), `bins`, `lo`, `hi` (дБ відносно шуму, типово −10…+30), `squelch_db`, `data` (base64) | RF-панорама навколо апаратного центру донгла (у мульти-SDR — зшита з кількох приймачів навколо спільного центру) під час ручного прослуховування або запису сигналу (~14 кадрів/с; 0 → `lo`, 255 → `hi`). Шкала **відносна**: 0 дБ = оцінена середня щільність шуму; сигнал, що заповнює смугу каналу з SNR S дБ, піднімає свої біни приблизно на S дБ, тому поріг сканування `squelch_db` відповідає лінії на панорамі. VFO може бути зміщений у межах смуги (`offset`), панорама при цьому не зсувається |
 | `signal_end` | `recording` | запис завершено, файл збережено |
 | `signal_discard` | `rec_id` | сигнал коротший за `min_signal_ms`, файл видалено |
 | `warn` | `message` | некритична проблема |
@@ -134,17 +139,24 @@ ws://<host>:<port>/ws
 ### `GET /api/health`
 
 ```json
-{"ok": true, "version": "0.2.5", "uptime_s": 120, "backend": "rtltcp",
- "device": {...}, "clients": 2, "recordings": 42, "engine": "scanning"}
+{"ok": true, "version": "0.2.5", "uptime_s": 120, "backend": "multi",
+ "device": {...}, "devices": [...], "clients": 2, "recordings": 42, "engine": "scanning"}
 ```
+
+`backend` — `multi` (2+ приймачі), `rtltcp`, `sdrplay`, `mock`; `devices` — список
+приймачів (у `auto` це всі знайдені RTL-SDR і SDRplay RSP).
 
 ### `GET /api/status`
 
-Скорочений знімок стану (те саме, що `state` у WebSocket).
+Скорочений знімок стану (те саме, що `state` у WebSocket); у мульти-SDR режимі
+містить `devices` і `multi: true`.
 
 ### `GET /api/sdrs`
 
-Масив доступних SDR (у v0.1 — один елемент).
+Масив задіяних SDR. У мульти-SDR режимі — по елементу на приймач: поля `SdrInfo`
+плюс `role` (`active` або `panorama`), `connected`, `error`, `center_hz`,
+`slice_offset_hz`, `span_hz`, `usable_hz`, `psd_age_ms`. Для одиночного SDR —
+масив з одного `SdrInfo`.
 
 ### `GET /api/profile` / `POST /api/profile`
 
@@ -212,16 +224,20 @@ Content-Range: bytes 0-43/140844
 
 ## Сумісність
 
-Backend сервера (`config.json` → `backend`): `rtltcp` (RTL-SDR через `rtl_tcp`),
-`sdrplay` (native SDRplay API 3.x: `sdrplay_serial`, `sdrplay_sample_rate` 2.0–3.2 MS/s,
-`sdrplay_ppm`), `mock` (емулятор) або `auto` (rtl_tcp → SDRplay → mock).
+Backend сервера (`config.json` → `backend`): `auto` (типово: усі RTL-SDR через власний
+`rtl_tcp` + усі SDRplay RSP; 2+ приймачі — одна широка зшита панорама, якщо жодного не
+вдалося відкрити — `mock`), `rtltcp` (явно один зовнішній `rtl_tcp`), `sdrplay` (явно
+лише native SDRplay API 3.x: `sdrplay_serial`, `sdrplay_sample_rate` 2.0–3.2 MS/s,
+`sdrplay_ppm`), `mock` (емулятор). У `auto` додаткові поля: `auto_rtl_tcp` (типово
+`true`), `rtl_tcp_port` (базовий порт), `rtl_tcp_exe` (шлях або автопошук).
 
 Протокол версійований полем `version` у `hello`. Нові поля додаються без
 зміни наявних; клієнти мають ігнорувати невідомі `type` та поля.
 
 ## IQ API (0.2.4)
 
-Живий запис IQ доступний лише для backend `rtltcp`:
+Живий запис IQ доступний для одиночного RTL-SDR (`rtltcp`) або SDRplay (`sdrplay`);
+у мульти-SDR режимі (`multi`) повертає HTTP 400:
 
 | Метод | Шлях | Опис |
 |---|---|---|

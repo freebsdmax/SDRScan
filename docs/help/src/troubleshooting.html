@@ -2,24 +2,36 @@
 
 <p class="lead">Швидка діагностика: спершу перевірте <b>/api/health</b> сервера
 (<code>http://IP:47391/api/health</code> у браузері) — поле <code>"backend"</code>
-показує, чи працює реальний донгл (<code>rtltcp</code>) чи емулятор (<code>mock</code>).</p>
+показує, що працює (<code>multi</code> — кілька SDR, <code>rtltcp</code>, <code>sdrplay</code>
+або <code>mock</code>), а <code>devices</code> / <code>GET /api/sdrs</code> — склад
+приймачів, їхні ролі та стан.</p>
 
-<h2>Сервер не бачить донгл</h2>
+<h2>Сервер не бачить SDR</h2>
 <table>
   <tr><th style="width:24%">Платформа</th><th>Що перевірити</th></tr>
   <tr><td><b>Windows</b></td>
       <td>Драйвер WinUSB встановлено через Zadig саме для <code>Bulk-In, Interface 0</code>
-          донгла (не libusb-win32/libusbK). У вікні сервера: «Режим емулятора (mock)»
-          знято, «Запускати rtl_tcp автоматично» увімкнено, налаштування збережено й
-          сервер перезапущено. Спробуйте інший USB-порт (краще USB 2.0, без хаба).
-          Якщо галочку auto знято — <code>rtl_tcp.exe -a 127.0.0.1 -p 1234</code> має
-          бути запущений окремо, а порт 1234 — вільний.</td></tr>
+          донгла (не libusb-win32/libusbK). У вікні сервера зніміть «Режим емулятора (mock)»
+          і «Лише SDRplay RSP (native API)» (тоді працює <code>auto</code>), увімкніть
+          «Автоматично запускати rtl_tcp для кожного RTL-SDR», збережіть налаштування й
+          перезапустіть сервер. У журналі має бути <code>auto: detected N RTL-SDR
+          dongle(s)</code> і <code>auto: rtl_tcp for RTL-SDR #0 ...</code>. Спробуйте інший
+          USB-порт (краще USB 2.0, без хаба). Явний бекенд <code>rtltcp</code> потребує
+          запущеного <code>rtl_tcp.exe -a 127.0.0.1 -p 1234</code>.</td></tr>
   <tr><td><b>Linux</b></td>
       <td><code>rtl_test -t</code> бачить донгл? Якщо «Permission denied» — користувач не
           в групі <code>plugdev</code> або немає правил udev (див.
-          <a href="server-linux.html">Сервер · Linux</a>). <code>rtl_tcp</code> має бути
-          запущений до старту сервера; для systemd — окремий сервіс або
+          <a href="server-linux.html">Сервер · Linux</a>). Для <code>auto</code> достатньо,
+          щоб <code>rtl_tcp</code> був у <code>PATH</code> (пакет <code>rtl-sdr</code>) —
+          сервер запускає його сам. Для явного <code>rtltcp</code> <code>rtl_tcp</code>
+          має бути запущений до старту сервера; для systemd — окремий сервіс або
           <code>ExecStartPre</code>.</td></tr>
+  <tr><td><b>Кілька SDR</b></td>
+      <td>Усі приймачі мають бути підключені до запуску сервера (набір фіксується при
+          старті). <code>/api/sdrs</code> показує кожен приймач, <code>role</code>
+          (<code>active</code>/<code>panorama</code>), <code>connected</code> і
+          <code>error</code>. Якщо один приймач зник, його ділянка панорами тимчасово
+          порожня; після повторного підключення він відновлюється.</td></tr>
   <tr><td><b>Android</b></td>
       <td>У вкладці «USB / RTL-SDR» список «Пристрої USB» порожній → перевірте
           OTG-перехідник (має передавати дані), інший кабель/адаптер, кнопку «Оновити».
@@ -180,11 +192,23 @@
       <td>Для SDRplay доступні лише 2.0, 2.4 і 3.2 MS/s (менші значення API не
           підтримує). Виберіть «Огляд» 2.0/2.4/3.2 МГц.</td></tr>
   <tr><td>Не запускається після перемикання на SDRplay</td>
-      <td>Зніміть «Режим емулятора (mock)», позначте «SDRplay RSP (native API)»,
-          збережіть налаштування і запустіть сервер. Галочка «Запускати rtl_tcp
-          автоматично» для SDRplay не використовується.</td></tr>
+      <td>Зніміть «Режим емулятора (mock)», позначте «Лише SDRplay RSP (native API)»
+          (або зніміть обидві галочки для режиму <code>auto</code> разом з RTL-SDR),
+          збережіть налаштування і запустіть сервер. Галочка «Автоматично запускати
+          rtl_tcp для кожного RTL-SDR» для явного SDRplay не використовується.</td></tr>
   <tr><td>Немає звуку/сигналу з SDRplay</td>
       <td>Перевірте, що RSP не зайнятий іншою програмою (SDRuno/SDRconnect тощо),
           підключіть антену й перевірте <code>/api/health</code>: <code>backend</code>
-          має бути <code>"sdrplay"</code>, <code>device.connected</code> — true.</td></tr>
+          має бути <code>"sdrplay"</code> (або <code>"multi"</code> разом з іншими SDR),
+          <code>device.connected</code> — true, у <code>devices</code> RSP присутній.</td></tr>
+  <tr><td>Другий RTL-SDR / SDRplay не додався до панорами</td>
+      <td>Перевірте <code>GET /api/sdrs</code>: чи є приймач у списку, чи
+          <code>connected: true</code>. Якщо пристрій підключили після старту сервера —
+          перезапустіть сервер (набір фіксується при старті). Якщо RSP зайнятий іншою
+          програмою або для RTL-SDR немає драйвера WinUSB, він не відкриється; журнал
+          покаже причину.</td></tr>
+  <tr><td>Клієнт показує лише один приймач або стару ширину</td>
+      <td>У мульти-SDR режимі сервер повертає сумарну ширину в <code>state.sample_rate</code>
+          і <code>sr</code> кадрів <code>spectrum</code>; Windows-клієнт показує в «Огляд»
+          один пункт із сумарною шириною. Перепідключіть клієнт після зміни складу SDR.</td></tr>
 </table>

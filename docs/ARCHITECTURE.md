@@ -1,4 +1,4 @@
-# Архітектура SDR Scan 0.2.4
+# Архітектура SDR Scan 0.2.5
 
 ## Компоненти
 
@@ -25,6 +25,9 @@
 Ключове рішення: **сканування виконує сервер**, бо донгл фізично один і сирий IQ по
 мобільній мережі не передаси. Клієнт керує сервером (профіль, смуги, старт/стоп, ручна
 частота, запис, IQ) і отримує вже демодульоване аудіо PCM16 16 кГц моно (32 КБ/с).
+У режимі `auto` сервер може об'єднувати кілька SDR в один віртуальний широкосмуговий
+приймач (`tuners/multi.py`): демодуляцію/сканування веде приймач, що покриває VFO, а
+решта приймачів наповнює спільну зшиту панораму.
 
 ## Модулі сервера (`server/core/app`)
 
@@ -35,7 +38,9 @@
 | `tuners/base.py` | інтерфейс `SdrDevice`, типові смуги, `AudioChunk`, спектральні константи |
 | `tuners/rtltcp.py` | протокол `rtl_tcp`, демодуляція FM/AM/SSB на numpy, спектр, VFO-зсув, `drain` |
 | `tuners/mock.py` | синтетичний сигнал для розробки й перевірки без донгла |
-| `tuners/sdrplay.py` | native SDRplay API 3.x backend (RSP1/1A/1B/2/duo/dx/dxR2; Windows `sdrplay_api.dll`, Linux `libsdrplay_api.so`) |
+| `tuners/sdrplay.py` | native SDRplay API 3.x backend (RSP1/1A/1B/2/duo/dx/dxR2; Windows `sdrplay_api.dll`, Linux `libsdrplay_api.so`), перелік RSP через API |
+| `tuners/discovery.py` | режим `auto`: пошук RTL-SDR (PnP/VID або перебір індексів), автозапуск і нагляд `rtl_tcp` на кожен донгл, пошук SDRplay, вибір single/multi |
+| `tuners/multi.py` | `MultiDevice`: планування ділянок приймачів, фонові pump-задачі, перемикання активного приймача за VFO, зшивання PSD з перекриттям і вирівнюванням рівня |
 | `scan.py` | планування, очищення IQ, вимірювання, squelch, фільтр шуму, утримання, запис, ручний прийом, IQ-запис |
 | `decoder.py` | інтеграція DSD-FME (цифровий голос і транкинг) |
 | `iq.py` | читання/запис IQ (cu8/cs16/cf32/wav), спектр, водоспад, демодуляція, скан IQ-файлів |
@@ -139,7 +144,8 @@ data/
   systemd, Android-обгортку й нативні бібліотеки.
 - **SDR-доступ** — `rtl_tcp` (Windows/Linux/Android), native SDRplay API 3.x
   (Windows/Linux; RSP1/RSP1A/RSP1B/RSP2/RSPduo/RSPdx/RSPdxR2), `mock` або JNI
-  `librtlsdr` на Android.
+  `librtlsdr` на Android. Windows/Linux у режимі `auto` самі запускають `rtl_tcp` для
+  кожного RTL-SDR і зшивають кілька приймачів (RTL-SDR і/або SDRplay) в одну панораму.
 - **Windows-інсталятор сервера** містить офіційний `SDRplay_RSP_API-Windows-3.15.exe`
   і виконує його приховано (задача «SDRplay API 3.15 + RSP driver»): служба
   `SDRplayAPIService`, `sdrplay_api.dll` та підписані драйвери RSP; WinUSB через

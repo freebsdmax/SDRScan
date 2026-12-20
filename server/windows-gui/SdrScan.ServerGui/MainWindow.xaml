@@ -364,9 +364,12 @@
                                                    Foreground="{StaticResource Muted}" FontSize="10"
                                                    Margin="0,5,0,0" TextWrapping="Wrap"/>
                                         <CheckBox x:Name="SdrplayCheck" Margin="0,10,0,0"
-                                                  Content="SDRplay RSP (native API, не rtl_tcp)"
+                                                  Content="Лише SDRplay RSP (native API, не rtl_tcp)"
                                                   Checked="ModeChanged" Unchecked="ModeChanged"/>
-                                        <TextBlock Text="Взаємовиключне з емулятором. Потрібні SDRplay API та драйвер RSP — вони встановлюються інсталятором."
+                                        <TextBlock Text="Якщо обидва прапорці знято — автоматичний режим: сервер знаходить усі RTL-SDR і SDRplay RSP, запускає rtl_tcp для кожного RTL-SDR і зшиває їхні спектри."
+                                                   Foreground="{StaticResource Muted}" FontSize="10"
+                                                   Margin="0,5,0,0" TextWrapping="Wrap"/>
+                                        <TextBlock Text="SDRplay RSP: потрібні SDRplay API та драйвер RSP — вони встановлюються інсталятором."
                                                    Foreground="{StaticResource Muted}" FontSize="10"
                                                    Margin="0,5,0,0" TextWrapping="Wrap"/>
                                     </StackPanel>
@@ -374,7 +377,7 @@
 
                                 <Border Style="{StaticResource CardBorder}">
                                     <StackPanel>
-                                        <TextBlock Style="{StaticResource Section}" Text="RTL-SDR / RTL_TCP"/>
+                                        <TextBlock Style="{StaticResource Section}" Text="RTL-SDR / RTL_TCP (автозапуск)"/>
 
                                         <Grid>
                                             <Grid.ColumnDefinitions>
@@ -383,11 +386,11 @@
                                                 <ColumnDefinition Width="130"/>
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0">
-                                                <TextBlock Text="Хост" Style="{StaticResource Label}" Margin="0,0,0,5"/>
+                                                <TextBlock Text="Хост (лише ручний rtltcp)" Style="{StaticResource Label}" Margin="0,0,0,5"/>
                                                 <TextBox x:Name="RtlHostBox" Text="127.0.0.1"/>
                                             </StackPanel>
                                             <StackPanel Grid.Column="2">
-                                                <TextBlock Text="Порт" Style="{StaticResource Label}" Margin="0,0,0,5"/>
+                                                <TextBlock Text="Базовий порт" Style="{StaticResource Label}" Margin="0,0,0,5"/>
                                                 <TextBox x:Name="RtlPortBox" Text="1234"/>
                                             </StackPanel>
                                         </Grid>
@@ -409,9 +412,9 @@
                                         </Grid>
 
                                         <CheckBox x:Name="AutoRtlCheck" Margin="0,12,0,0" IsChecked="True"
-                                                  Content="Запускати rtl_tcp автоматично"
+                                                  Content="Автоматично запускати rtl_tcp для кожного RTL-SDR"
                                                   Checked="ModeChanged" Unchecked="ModeChanged"/>
-                                        <TextBlock Text="Донгл підключений до цього ПК; потрібен драйвер WinUSB (Zadig)."
+                                        <TextBlock Text="Кожен підключений RTL-SDR отримує власний rtl_tcp на вільному локальному порту (базовий + індекс). Потрібен драйвер WinUSB (Zadig)."
                                                    Foreground="{StaticResource Muted}" FontSize="10"
                                                    Margin="0,5,0,0" TextWrapping="Wrap"/>
                                     </StackPanel>

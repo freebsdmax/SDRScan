@@ -76,15 +76,21 @@
 </ul>
 <p>Повна вікі-довідка в репозиторії: <code>docs/wiki/Home.md</code>. Онлайн-версія
 довідки — у дистрибутиві (PDF/CHM) та в репозиторії (<code>docs/help/src</code>).</p>
-<h2>SDRplay RSP</h2>
+<h2>SDRplay RSP і кілька SDR</h2>
 <ul>
   <li><b>Native API 3.x:</b> підтримка RSP1/RSP1A/RSP1B/RSP2/RSPduo/RSPdx/RSPdxR2 через
       <code>sdrplay_api.dll</code> (Windows) / <code>libsdrplay_api.so</code> (Linux) —
-      без <code>rtl_tcp</code>; режим «SDRplay RSP (native API)» у налаштуваннях
+      без <code>rtl_tcp</code>; явний режим «Лише SDRplay RSP (native API)» у налаштуваннях
       Windows-сервера.</li>
+  <li><b>Автоматичний режим <code>auto</code> (типово):</b> сервер знаходить усі RTL-SDR
+      (запускає для кожного власний <code>rtl_tcp</code>) і всі SDRplay RSP. Два й більше
+      приймачів зшиваються в одну ширшу панораму: 3×RTL-SDR 2.4 MS/s ≈ 6.48 МГц,
+      RTL-SDR + SDRplay ≈ 3.8–4.2 МГц; <code>GET /api/sdrs</code> показує склад і ролі
+      приймачів.</li>
   <li><b>Драйвер в інсталяторі:</b> офіційний SDRplay API 3.15 + підписані драйвери RSP
       встановлюються задачею «SDRplay API 3.15 + RSP driver» під час установки сервера.</li>
-  <li><b>Керування:</b> <code>config.json</code> → <code>backend: "sdrplay"</code>,
+  <li><b>Керування:</b> <code>config.json</code> → <code>backend: "auto"</code> або
+      <code>"sdrplay"</code>, <code>auto_rtl_tcp</code>, <code>rtl_tcp_port</code>,
       <code>sdrplay_serial</code>, <code>sdrplay_sample_rate</code> (2.0–3.2 MS/s),
       <code>sdrplay_ppm</code>; скрипт <code>run-sdrplay.ps1</code> /
       <code>run-sdrplay.sh</code>.</li>
