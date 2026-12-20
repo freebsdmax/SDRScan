@@ -46,6 +46,7 @@ public partial class MainWindow : Window
     private bool _syncing;
     private bool _manualDisconnect;
     private bool _reconnecting;
+    private bool _serverErrorStatus;
     private bool _syncingStep;
     private bool _settingsLoaded;
     private bool _serverWasListening;
@@ -74,7 +75,11 @@ public partial class MainWindow : Window
         _client.SignalDiscarded += OnSignalDiscarded;
         _client.AudioReceived += OnAudio;
         _client.ConnectionChanged += OnConnectionChanged;
-        _client.ErrorMessage += message => SetStatus("! " + message);
+        _client.ErrorMessage += message =>
+        {
+            _serverErrorStatus = true;
+            SetStatus("! " + message);
+        };
         _audio.FilePlaybackStopped += () => Dispatcher.BeginInvoke(new Action(UpdatePauseButtons));
         _recordingTicker.Tick += (_, _) => UpdateActiveSignalRows();
         _recordingTicker.Start();
@@ -543,6 +548,19 @@ public partial class MainWindow : Window
                 ApplyRecordButton();
             }
 
+            // The server sent an error (e.g. "no receivers connected" while
+            // both dongles were out), then recovered. Once a normal state
+            // arrives again, replace the stale bottom-line error instead of
+            // leaving it there while audio/waterfall already work.
+            if (_serverErrorStatus && state.State != "error")
+            {
+                _serverErrorStatus = false;
+                var freqText = state.Freq > 0
+                    ? string.Format(CultureInfo.InvariantCulture, " · {0:0.0000} МГц", state.Freq / 1e6)
+                    : "";
+                SetStatus($"Стан: {state.State}{freqText}");
+            }
+
             if (state.State == "listening")
             {
                 if (!_serverWasListening)
@@ -602,6 +620,10 @@ public partial class MainWindow : Window
 
     private void SetStatus(string text)
     {
+        // A normal status replaces a previous server error/warning; only
+        // "! ..." messages keep the error marker active.
+        if (!text.StartsWith("!", StringComparison.Ordinal))
+            _serverErrorStatus = false;
         if (Dispatcher.CheckAccess())
             StatusText.Text = text;
         else

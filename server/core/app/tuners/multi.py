@@ -261,6 +261,7 @@ class MultiDevice(SdrDevice):
         self._active: _Slot | None = None
         self._half_span = 0.0
         self._topo_lock = asyncio.Lock()
+        self._topology_event = asyncio.Event()
         self._workers: list[asyncio.Task] = []
         self._rates_configured = False
         self._base_sample_rate = 0
@@ -487,6 +488,7 @@ class MultiDevice(SdrDevice):
     async def close(self) -> None:
         self._closed = True
         self._opened = False
+        self._topology_event.set()
         workers, self._workers = self._workers, []
         for task in workers:
             task.cancel()
@@ -677,8 +679,10 @@ class MultiDevice(SdrDevice):
                 self._tune_gen += 1
                 for slot in self.slots:
                     self._drain_queue(slot.queue)
+                self._topology_event.set()
                 return
             await self._retune_locked()
+            self._topology_event.set()
 
     async def tune(self, freq: int, mode: str) -> None:
         if not self._opened:
@@ -731,36 +735,41 @@ class MultiDevice(SdrDevice):
         if not self._opened:
             raise RuntimeError("multi device is not open")
         while True:
+            if self._closed:
+                raise ConnectionError("multi: closed")
             slot = self._active
-            if slot is None:
+            if slot is None or not slot.connected:
                 if any(s.connected for s in self.slots):
+                    # Topology change is in progress; wait until it promotes
+                    # a connected receiver.
                     await asyncio.sleep(0.05)
                     continue
-                raise ConnectionError("multi: no receivers connected")
-            if not slot.connected:
-                # Topology change is in progress: wait for it to promote
-                # another receiver instead of returning stale frames.
+                # All receivers are temporarily unplugged. Their pump tasks
+                # keep retrying; wait for the first one to return instead of
+                # tearing down the whole engine and spamming the client with
+                # "no receivers connected".
+                self._topology_event.clear()
                 if any(s.connected for s in self.slots):
-                    await asyncio.sleep(0.05)
                     continue
-                raise ConnectionError(f"multi: {slot.name} disconnected; no receivers left")
+                try:
+                    await asyncio.wait_for(self._topology_event.wait(), timeout=2.0)
+                except asyncio.TimeoutError:
+                    pass
+                continue
             try:
-                item = await asyncio.wait_for(slot.queue.get(), timeout=1.5)
+                item = await asyncio.wait_for(slot.queue.get(), timeout=0.5)
             except asyncio.TimeoutError:
                 if self._closed:
                     raise ConnectionError("multi: closed")
-                if self._active is not slot:
-                    continue
-                if not slot.connected:
-                    if any(s.connected for s in self.slots):
-                        await asyncio.sleep(0.05)
-                        continue
-                    raise ConnectionError(f"multi: {slot.name} disconnected; no receivers left")
                 continue
             if self._active is not slot or not slot.connected:
                 # Active receiver changed while this frame was queued.
                 continue
             if isinstance(item, BaseException):
+                if any(s.connected for s in self.slots):
+                    # Another receiver is available; topology change will
+                    # switch to it on the next loop iteration.
+                    continue
                 raise ConnectionError(f"multi: {slot.name}: {item}")
             chunk: AudioChunk = item
             if len([s for s in self.slots if s.connected]) > 1:
