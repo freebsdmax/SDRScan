@@ -262,12 +262,23 @@ class ScanEngine:
             **self.devices_snapshot(),
         }
 
+    def _decorate_snapshot(self, result: dict) -> dict:
+        devices = result.get("devices") or []
+        result["connected_devices"] = sum(1 for d in devices if d.get("connected"))
+        result["multi_overlap_percent"] = round(config.multi_overlap_fraction() * 100.0, 2)
+        chooser = getattr(self.device, "span_choices", None)
+        try:
+            result["span_choices"] = chooser() if callable(chooser) else []
+        except Exception:  # noqa: BLE001
+            result["span_choices"] = []
+        return result
+
     def devices_snapshot(self) -> dict:
         describe = getattr(self.device, "describe_devices", None)
         if callable(describe):
             try:
                 devices = describe()
-                return {"devices": devices, "multi": len(devices) > 1}
+                return self._decorate_snapshot({"devices": devices, "multi": len(devices) > 1})
             except Exception:  # noqa: BLE001
                 log.debug("cannot describe SDR devices", exc_info=True)
         info = self.device.info.model_dump()
@@ -289,7 +300,23 @@ class ScanEngine:
                 "psd_age_ms": None,
             }
         )
-        return {"devices": [info], "multi": False}
+        return self._decorate_snapshot({"devices": [info], "multi": False})
+
+    async def set_multi_overlap(self, percent: object) -> bool:
+        """Live-selectable two-receiver overlap percentage (0..50)."""
+        setter = getattr(self.device, "set_overlap", None)
+        if not callable(setter):
+            return False
+        try:
+            value = float(str(percent).replace(",", "."))
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(value) or value < 0.0 or value > 50.0:
+            return False
+        result = setter(value)
+        if inspect.isawaitable(result):
+            result = await result
+        return bool(result)
 
     def set_spectrum_bins(self, bins: int) -> bool:
         """Waterfall FFT size requested by the client (power of two)."""

@@ -575,6 +575,9 @@ async def _handle_ws(msg: dict) -> None:
     elif kind == "bandwidth":
         if engine.set_bandwidth(msg.get("hz"), mode=msg.get("mode")):
             await state.hub.publish_json({"type": "state", **engine.snapshot()})
+    elif kind == "multi_overlap":
+        if await engine.set_multi_overlap(msg.get("percent", msg.get("overlap_percent"))):
+            await state.hub.publish_json({"type": "state", **engine.snapshot()})
     elif kind == "sample_rate":
         if await engine.set_sample_rate(msg.get("hz")):
             await state.hub.publish_json({"type": "state", **engine.snapshot()})

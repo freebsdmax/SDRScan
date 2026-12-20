@@ -525,6 +525,46 @@ class MultiDevice(SdrDevice):
             and str(connected[0].device.info.driver or "").lower() in ("rtltcp", "sdrplay")
         )
 
+    def span_choices(self, percents: tuple[float, ...] = (0.0, 10.0, 25.0, 50.0)) -> list[dict]:
+        """Available panorama widths for each overlap percentage (2+ receivers)."""
+        connected = [s for s in self.slots if s.connected]
+        if len(connected) < 2:
+            return []
+        widths = [s.usable_hz for s in connected]
+        current = round(config.multi_overlap_fraction() * 100.0, 2)
+        values = sorted(set([float(p) for p in percents] + [current]))
+        out: list[dict] = []
+        for pct in values:
+            if pct < 0.0 or pct > 50.0:
+                continue
+            _, half = compute_layout(widths, overlap_fraction=pct / 100.0)
+            out.append({"percent": round(pct, 2), "span_hz": int(round(2.0 * half))})
+        return out
+
+    async def set_overlap(self, percent: float) -> bool:
+        """Change two-receiver centre overlap live (0..50 %) and retune."""
+        try:
+            value = float(percent)
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(value) or value < 0.0 or value > 50.0:
+            return False
+        config.save_receiver_settings({"multi_overlap_percent": value})
+        self._level_offsets = None
+        async with self._topo_lock:
+            if self._closed or not self._opened:
+                self._layout(silent=True)
+                return True
+            self._layout()
+            connected = [s for s in self.slots if s.connected]
+            if len(connected) >= 2 and self._center:
+                await self._retune_locked()
+            else:
+                self._update_info()
+                self._topology_event.set()
+        log.info("multi: overlap %.1f%% -> span %.3f MHz", value, self.info.sample_rate / 1e6)
+        return True
+
     async def close(self) -> None:
         self._closed = True
         self._opened = False

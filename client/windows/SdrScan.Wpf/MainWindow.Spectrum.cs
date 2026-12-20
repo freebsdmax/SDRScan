@@ -85,7 +85,8 @@ public partial class MainWindow
     private bool _syncingSpan;
     private int _bandwidthHz = 12_500;
     private int _spanHz = 240_000;
-    private readonly List<(int Hz, string Label)> _spanChoices = new();
+    private readonly List<SpanOption> _spanChoices = new();
+    private sealed record SpanOption(int Hz, string Label, double? OverlapPercent = null);
     private readonly Dictionary<string, double> _bandwidthByMode = new();
 
     // frequency scale cache
@@ -769,57 +770,32 @@ public partial class MainWindow
 
     /* ----------------------------------------------------- panorama span */
 
-    private void UpdateSpanChoices(int? currentHz = null)
+    private static string FormatSpanRate(int rate) =>
+        rate < 1_000_000
+            ? string.Format(CultureInfo.InvariantCulture, "{0} кГц ±{1:0.#}", rate / 1000, rate / 2000.0)
+            : string.Format(CultureInfo.InvariantCulture, "{0:0.#} МГц ±{1:0.#}", rate / 1e6, rate / 2e6);
+
+    private List<SpanOption> BuildRateOptions(int maxRate, string driver)
     {
-        if (!_spectrumReady || SpecSpanBox == null) return;
-        var maxRate = _client.Hello?.Device.MaxSampleRate ?? 2_400_000;
         if (maxRate < 240_000) maxRate = 240_000;
-        var driver = (_client.Hello?.Device.Driver ?? "").ToLowerInvariant();
-        _spanChoices.Clear();
-        var target = currentHz ?? _preferredSpanHz;
-        if (target < 240_000) target = 240_000;
-        if (driver == "multi")
-        {
-            // Several receivers stitched into one panorama: the total width
-            // is chosen automatically from the connected hardware.
-            var total = Math.Max(maxRate, _client.Hello?.Device.SampleRate ?? maxRate);
-            _spanChoices.Add((total, string.Format(CultureInfo.InvariantCulture,
-                "{0:0.##} МГц (мульти-SDR)", total / 1e6)));
-            _syncingSpan = true;
-            try
-            {
-                SpecSpanBox.ItemsSource = _spanChoices.Select(c => c.Label).ToList();
-                SpecSpanBox.SelectedIndex = 0;
-                _spanHz = total;
-            }
-            finally
-            {
-                _syncingSpan = false;
-            }
-            return;
-        }
         var rates = new[] { 240_000, 480_000, 960_000, 1_200_000, 2_000_000, 2_400_000, 3_200_000 }
             .Where(r => r <= maxRate);
         if (driver == "sdrplay")
             rates = rates.Where(r => r >= 2_000_000); // SDRplay API min rate 2 MS/s
-        rates = rates.ToList();
-        foreach (var rate in rates)
-        {
-            var label = rate < 1_000_000
-                ? string.Format(CultureInfo.InvariantCulture, "{0} кГц ±{1:0.#}", rate / 1000, rate / 2000.0)
-                : string.Format(CultureInfo.InvariantCulture, "{0:0.#} МГц ±{1:0.#}", rate / 1e6, rate / 2e6);
-            _spanChoices.Add((rate, label));
-        }
-        var index = _spanChoices.FindIndex(c => c.Hz == target);
-        if (index < 0)
-            index = _spanChoices.FindLastIndex(c => c.Hz <= target);
-        if (index < 0) index = 0;
+        var result = rates.Select(r => new SpanOption(r, FormatSpanRate(r))).ToList();
+        if (result.Count == 0)
+            result.Add(new SpanOption(maxRate, FormatSpanRate(maxRate)));
+        return result;
+    }
+
+    private void ApplySpanSelection(int index, int hz)
+    {
         _syncingSpan = true;
         try
         {
             SpecSpanBox.ItemsSource = _spanChoices.Select(c => c.Label).ToList();
             SpecSpanBox.SelectedIndex = index;
-            _spanHz = _spanChoices[index].Hz;
+            _spanHz = hz;
         }
         finally
         {
@@ -827,18 +803,100 @@ public partial class MainWindow
         }
     }
 
+    private void UpdateSpanChoices(int? currentHz = null)
+    {
+        if (!_spectrumReady || SpecSpanBox == null) return;
+        var helloDevice = _client.Hello?.Device;
+        var driver = (helloDevice?.Driver ?? "").ToLowerInvariant();
+        _spanChoices.Clear();
+        var target = currentHz ?? _preferredSpanHz;
+        if (target < 240_000) target = 240_000;
+
+        if (driver == "multi")
+        {
+            var connected = _stateDevices.Where(d => d.Connected).ToList();
+            if (connected.Count >= 2)
+            {
+                // Two or more receivers: the menu selects the centre overlap
+                // (0/10/25/50 %), labels show the resulting total width.
+                foreach (var choice in _stateSpanChoices
+                             .Where(c => c.Percent >= 0 && c.Percent <= 50 && c.SpanHz > 0)
+                             .OrderBy(c => c.Percent))
+                {
+                    var label = string.Format(CultureInfo.InvariantCulture,
+                        "{0:0.##} МГц (мульти, {1:0.#}%)", choice.SpanHz / 1e6, choice.Percent);
+                    _spanChoices.Add(new SpanOption((int)choice.SpanHz, label, choice.Percent));
+                }
+                if (_spanChoices.Count == 0)
+                {
+                    var total = Math.Max(target, helloDevice?.SampleRate ?? target);
+                    _spanChoices.Add(new SpanOption(total, string.Format(CultureInfo.InvariantCulture,
+                        "{0:0.##} МГц (мульти)", total / 1e6), _multiOverlapPercent));
+                }
+                var index = _spanChoices.FindIndex(c =>
+                    c.OverlapPercent.HasValue &&
+                    Math.Abs(c.OverlapPercent.Value - _multiOverlapPercent) < 0.01);
+                if (index < 0) index = 0;
+                ApplySpanSelection(index, _spanChoices[index].Hz);
+                return;
+            }
+
+            if (connected.Count == 1)
+            {
+                // Only one receiver is currently connected: classic span
+                // choices (sample rate) for that receiver are available.
+                var dev = connected[0];
+                var devDriver = (dev.Driver ?? "").ToLowerInvariant();
+                var maxRate = Math.Max(dev.MaxSampleRate, dev.SampleRate);
+                _spanChoices.AddRange(BuildRateOptions(maxRate, devDriver));
+                var wanted = currentHz ?? (dev.SampleRate >= 240_000 ? dev.SampleRate : target);
+                var index = _spanChoices.FindIndex(c => c.Hz == wanted);
+                if (index < 0)
+                    index = _spanChoices.FindLastIndex(c => c.Hz <= wanted);
+                if (index < 0) index = 0;
+                ApplySpanSelection(index, _spanChoices[index].Hz);
+                return;
+            }
+
+            var waitWidth = target;
+            _spanChoices.Add(new SpanOption(waitWidth, string.Format(CultureInfo.InvariantCulture,
+                "{0:0.##} МГц (очікування SDR)", waitWidth / 1e6)));
+            ApplySpanSelection(0, waitWidth);
+            return;
+        }
+
+        // Single explicit receiver (non-multi driver): old rate menu.
+        var singleMax = helloDevice?.MaxSampleRate ?? 2_400_000;
+        _spanChoices.AddRange(BuildRateOptions(singleMax, driver));
+        var idx = _spanChoices.FindIndex(c => c.Hz == target);
+        if (idx < 0)
+            idx = _spanChoices.FindLastIndex(c => c.Hz <= target);
+        if (idx < 0) idx = 0;
+        ApplySpanSelection(idx, _spanChoices[idx].Hz);
+    }
+
     private async void SpecSpan_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (!_spectrumReady || _syncingSpan || _applyingServerSettings) return;
         if (SpecSpanBox.SelectedIndex < 0 || SpecSpanBox.SelectedIndex >= _spanChoices.Count) return;
-        var hz = _spanChoices[SpecSpanBox.SelectedIndex].Hz;
+        var option = _spanChoices[SpecSpanBox.SelectedIndex];
+        var hz = option.Hz;
         _spanHz = hz;
         _preferredSpanHz = hz;
         _spectrumSpan = hz; // optimistic: next spectrum frame carries the real sr
         UpdateBandwidthOverlay();
         SaveSettings();
-        if (_client.Connected)
+        if (!_client.Connected) return;
+        if (option.OverlapPercent.HasValue)
+        {
+            // Multi receiver: changing overlap recomputes the stitched width
+            // on the server (the combined sample_rate is not a hardware rate).
+            await SendSafe(new { type = "multi_overlap", percent = option.OverlapPercent.Value });
+        }
+        else if (hz >= 240_000)
+        {
             await SendSafe(new { type = "sample_rate", hz });
+        }
     }
 
     private int SelectedSpecFft()
@@ -881,7 +939,8 @@ public partial class MainWindow
     {
         await SendSpectrumConfigAsync();
         await SendBandwidthAsync();
-        if (_client.Connected && _spanHz >= 240_000)
+        var isMulti = string.Equals(_client.Hello?.Device.Driver, "multi", StringComparison.OrdinalIgnoreCase);
+        if (_client.Connected && _spanHz >= 240_000 && !(isMulti && _connectedDevices >= 2))
             await SendSafe(new { type = "sample_rate", hz = _spanHz });
     }
 

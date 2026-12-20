@@ -66,6 +66,13 @@ public sealed class SdrDevice
     public string Tuner { get; set; } = "";
     public int MaxSampleRate { get; set; } = 2_400_000;
     public double? GainDb { get; set; }
+    public bool Connected { get; set; } = true;
+}
+
+public sealed class SpanChoice
+{
+    public double Percent { get; set; }
+    public long SpanHz { get; set; }
 }
 
 public sealed class ScanEntry
@@ -151,6 +158,10 @@ public sealed class StateMsg
     public double? SquelchDb { get; set; }
     public bool? NoiseGate { get; set; }
     public bool? Multi { get; set; }
+    public int? ConnectedDevices { get; set; }
+    public double? MultiOverlapPercent { get; set; }
+    public List<SpanChoice>? SpanChoices { get; set; }
+    public List<SdrDevice>? Devices { get; set; }
 }
 
 public sealed class HelloMsg

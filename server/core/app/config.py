@@ -161,6 +161,8 @@ try:
 except (TypeError, ValueError):
     MULTI_OVERLAP_PERCENT = 25.0
 MULTI_OVERLAP_PERCENT = max(0.0, min(50.0, MULTI_OVERLAP_PERCENT))
+# Runtime changes (client selector / GUI) update this in-memory value too.
+_config["multi_overlap_percent"] = MULTI_OVERLAP_PERCENT
 
 
 def multi_overlap_fraction() -> float:
@@ -172,9 +174,6 @@ def multi_overlap_fraction() -> float:
         )
     except (TypeError, ValueError):
         raw = 25.0
-    # Environment override wins when it was supplied at startup.
-    if "SDRSCAN_MULTI_OVERLAP" in os.environ:
-        raw = MULTI_OVERLAP_PERCENT
     return max(0.0, min(50.0, raw)) / 100.0
 
 

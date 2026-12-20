@@ -51,6 +51,11 @@ public partial class MainWindow : Window
     private bool _settingsLoaded;
     private bool _serverWasListening;
     private int _preferredSpanHz = 2_400_000;
+    private List<SdrDevice> _stateDevices = new();
+    private List<SpanChoice> _stateSpanChoices = new();
+    private double _multiOverlapPercent = 25;
+    private int _connectedDevices;
+    private string _spanTopologyKey = "";
     private UpdateInfo? _updateInfo;
     private bool _checkingUpdate;
     private readonly DispatcherTimer _recordingTicker = new() { Interval = TimeSpan.FromMilliseconds(500) };
@@ -388,6 +393,8 @@ public partial class MainWindow : Window
             HostBox.Text = host;
             PortBox.Text = port.Value.ToString();
             var initialState = _client.Hello?.State;
+            if (initialState != null)
+                ApplySpanTopology(initialState);
             var appliedServerSettings = initialState != null &&
                                         ApplyServerReceiverSettings(initialState);
             if (initialState != null && (initialState.State == "listening" || initialState.State == "recording"))
@@ -509,18 +516,18 @@ public partial class MainWindow : Window
                 _ => Muted,
             };
 
-            // A multi-SDR panorama grows/shrinks when receivers are plugged
-            // or unplugged. Keep the "Огляд" selector and SDR info in sync
-            // with the new total width reported by state.sample_rate.
-            if (state.Multi == true && state.SampleRate is int dynSr && dynSr >= 240_000 &&
-                _client.Hello?.Device is { } dynamicDevice)
+            // Multi-SDR panorama changes shape when receivers are plugged or
+            // unplugged, when the user picks a span/overlap, or when overlap
+            // is changed from another client. Remember the latest topology
+            // (devices, overlap, span choices) and rebuild the "Огляд" menu
+            // only when it actually changed.
+            if (string.Equals(_client.Hello?.Device.Driver, "multi", StringComparison.OrdinalIgnoreCase))
             {
-                if (dynamicDevice.SampleRate != dynSr || dynamicDevice.MaxSampleRate != dynSr)
+                var topologyChanged = ApplySpanTopology(state);
+                if (topologyChanged && state.SampleRate is int newSr && newSr >= 240_000)
                 {
-                    dynamicDevice.SampleRate = dynSr;
-                    dynamicDevice.MaxSampleRate = dynSr;
-                    _preferredSpanHz = dynSr;
-                    UpdateSpanChoices(dynSr);
+                    _preferredSpanHz = newSr;
+                    UpdateSpanChoices(newSr);
                     _spectrumSpan = _spanHz;
                 }
             }
@@ -616,6 +623,28 @@ public partial class MainWindow : Window
             MaxRecordBox.Text = profile.MaxRecordSeconds.ToString(CultureInfo.InvariantCulture);
             ProfileStatus.Text = $"профіль «{profile.Name}», точок: {profile.Entries.Count}";
         }));
+    }
+
+    /// <summary>Stores the latest multi-SDR topology; returns true if the
+    /// span menu has to be rebuilt.</summary>
+    private bool ApplySpanTopology(StateMsg state)
+    {
+        var devices = state.Devices ?? new List<SdrDevice>();
+        var connected = devices
+            .Where(d => d.Connected)
+            .OrderBy(d => d.Id, StringComparer.Ordinal)
+            .Select(d => $"{d.Id}:{d.Driver}:{d.SampleRate}:{d.MaxSampleRate}");
+        var choices = (state.SpanChoices ?? new List<SpanChoice>())
+            .OrderBy(c => c.Percent)
+            .Select(c => $"{c.Percent:0.##}:{c.SpanHz}");
+        var key = $"{state.SampleRate}|{state.MultiOverlapPercent}|{string.Join(",", connected)}|{string.Join(",", choices)}";
+        var changed = key != _spanTopologyKey;
+        _spanTopologyKey = key;
+        _stateDevices = devices;
+        _stateSpanChoices = state.SpanChoices ?? new List<SpanChoice>();
+        _multiOverlapPercent = state.MultiOverlapPercent ?? _multiOverlapPercent;
+        _connectedDevices = state.ConnectedDevices ?? devices.Count(d => d.Connected);
+        return changed;
     }
 
     private void SetStatus(string text)
