@@ -154,6 +154,9 @@
                     <RadioButton x:Name="TabScan" Content="Сканування" Style="{StaticResource TitleTab}"
                                  GroupName="MainTabsNav" Checked="TitleTab_Checked"
                                  ToolTip="Профілі сканування ProScan"/>
+                    <RadioButton x:Name="TabDevices" Content="Пристрої" Style="{StaticResource TitleTab}"
+                                 GroupName="MainTabsNav" Checked="TitleTab_Checked"
+                                 ToolTip="Виявлені SDR і що кожен зараз робить"/>
                     <RadioButton x:Name="TabSettings" Content="Налаштування" Style="{StaticResource TitleTab}"
                                  GroupName="MainTabsNav" Checked="TitleTab_Checked"
                                  ToolTip="Налаштування сервера та автозапуску"/>
@@ -309,6 +312,93 @@
                 </Grid>
             </TabItem>
 
+            <!-- ============================ ПРИСТРОЇ ============================ -->
+            <TabItem Header="  Пристрої  ">
+                <Grid Margin="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" Style="{StaticResource CardBorder}" Margin="0,0,0,10">
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource Section}" Text="ВИЯВЛЕННЯ ПРИСТРОЇВ"/>
+                            <TextBlock x:Name="DiscoverySummaryText" Foreground="{StaticResource Text}"
+                                       FontSize="13" TextWrapping="Wrap"
+                                       Text="Сервер зупинено — запустіть сервер, щоб побачити виявлені SDR."/>
+                            <TextBlock Foreground="{StaticResource Muted}" FontSize="11" Margin="0,5,0,0"
+                                       TextWrapping="Wrap"
+                                       Text="Автоматичне виявлення працює завжди: RTL-SDR обслуговуються через власний rtl_tcp, SDRplay RSP — через native API. Таблиця оновлюється щосекунди."/>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Grid.Row="1" Style="{StaticResource CardBorder}">
+                        <DockPanel>
+                            <Grid DockPanel.Dock="Top" Margin="8,6,8,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="2.2*"/>
+                                    <ColumnDefinition Width="95"/>
+                                    <ColumnDefinition Width="115"/>
+                                    <ColumnDefinition Width="2.4*"/>
+                                    <ColumnDefinition Width="115"/>
+                                    <ColumnDefinition Width="95"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Style="{StaticResource Section}" Text="ПРИСТРІЙ" Margin="0"/>
+                                <TextBlock Grid.Column="1" Style="{StaticResource Section}" Text="ДРАЙВЕР" Margin="0"/>
+                                <TextBlock Grid.Column="2" Style="{StaticResource Section}" Text="СТАН" Margin="0"/>
+                                <TextBlock Grid.Column="3" Style="{StaticResource Section}" Text="ВИКОРИСТОВУЄТЬСЯ ЗАРАЗ" Margin="0"/>
+                                <TextBlock Grid.Column="4" Style="{StaticResource Section}" Text="ЦЕНТР" Margin="0"/>
+                                <TextBlock Grid.Column="5" Style="{StaticResource Section}" Text="СМУГА" Margin="0"/>
+                            </Grid>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <ItemsControl x:Name="DevicesList">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0"
+                                                    Padding="8,8">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="2.2*"/>
+                                                        <ColumnDefinition Width="95"/>
+                                                        <ColumnDefinition Width="115"/>
+                                                        <ColumnDefinition Width="2.4*"/>
+                                                        <ColumnDefinition Width="115"/>
+                                                        <ColumnDefinition Width="95"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" Margin="0,0,8,0">
+                                                        <TextBlock Text="{Binding Name}" Foreground="{StaticResource Text}"
+                                                                   FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                                        <TextBlock Text="{Binding Id}" Foreground="{StaticResource Muted}"
+                                                                   FontSize="10" FontFamily="Consolas"/>
+                                                        <TextBlock Text="{Binding Error}" Foreground="#FF5D5D"
+                                                                   FontSize="10" TextWrapping="Wrap"/>
+                                                    </StackPanel>
+                                                    <TextBlock Grid.Column="1" Text="{Binding Driver}"
+                                                               Foreground="{StaticResource Muted}" FontSize="11"
+                                                               VerticalAlignment="Top" TextWrapping="Wrap"/>
+                                                    <TextBlock Grid.Column="2" Text="{Binding Status}"
+                                                               Foreground="{StaticResource Text}" FontSize="11"
+                                                               VerticalAlignment="Top" TextWrapping="Wrap"/>
+                                                    <TextBlock Grid.Column="3" Text="{Binding Usage}"
+                                                               Foreground="#39D98A" FontSize="11"
+                                                               VerticalAlignment="Top" TextWrapping="Wrap"
+                                                               Margin="0,0,8,0"/>
+                                                    <TextBlock Grid.Column="4" Text="{Binding Center}"
+                                                               Foreground="{StaticResource Muted}" FontSize="11"
+                                                               FontFamily="Consolas" VerticalAlignment="Top"/>
+                                                    <TextBlock Grid.Column="5" Text="{Binding Span}"
+                                                               Foreground="{StaticResource Muted}" FontSize="11"
+                                                               FontFamily="Consolas" VerticalAlignment="Top"/>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </TabItem>
+
             <!-- ============================ НАЛАШТУВАННЯ ============================ -->
             <TabItem Header="  Налаштування  ">
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
@@ -357,19 +447,13 @@
 
                                         <Border Height="1" Background="{StaticResource Line}" Margin="0,14,0,12"/>
 
-                                        <CheckBox x:Name="MockCheck"
-                                                  Content="Режим емулятора (mock) — без донгла"
+                                        <CheckBox x:Name="DemoCheck"
+                                                  Content="Демо-режим (емулятор) — без реальних SDR"
                                                   Checked="ModeChanged" Unchecked="ModeChanged"/>
-                                        <TextBlock Text="Увімкніть, щоб перевірити зв'язок із клієнтом без SDR."
+                                        <TextBlock Text="Автоматичне виявлення SDR працює завжди. Реальні RTL-SDR і SDRplay RSP використовуються, якщо знайдені; якщо реальних пристроїв немає — сервер сам переходить на демо-режим. Увімкніть цю галочку лише щоб примусово працювати без SDR."
                                                    Foreground="{StaticResource Muted}" FontSize="10"
                                                    Margin="0,5,0,0" TextWrapping="Wrap"/>
-                                        <CheckBox x:Name="SdrplayCheck" Margin="0,10,0,0"
-                                                  Content="Лише SDRplay RSP (native API, не rtl_tcp)"
-                                                  Checked="ModeChanged" Unchecked="ModeChanged"/>
-                                        <TextBlock Text="Якщо обидва прапорці знято — автоматичний режим: сервер знаходить усі RTL-SDR і SDRplay RSP, запускає rtl_tcp для кожного RTL-SDR і зшиває їхні спектри."
-                                                   Foreground="{StaticResource Muted}" FontSize="10"
-                                                   Margin="0,5,0,0" TextWrapping="Wrap"/>
-                                        <TextBlock Text="SDRplay RSP: потрібні SDRplay API та драйвер RSP — вони встановлюються інсталятором."
+                                        <TextBlock Text="RTL-SDR: для кожного донгла автоматично запускається власний rtl_tcp (потрібен драйвер WinUSB через Zadig). SDRplay RSP відкриваються через SDRplay API (Zadig для RSP не потрібен) — драйвери ставить інсталятор."
                                                    Foreground="{StaticResource Muted}" FontSize="10"
                                                    Margin="0,5,0,0" TextWrapping="Wrap"/>
                                     </StackPanel>
@@ -377,46 +461,26 @@
 
                                 <Border Style="{StaticResource CardBorder}">
                                     <StackPanel>
-                                        <TextBlock Style="{StaticResource Section}" Text="RTL-SDR / RTL_TCP (автозапуск)"/>
-
+                                        <TextBlock Style="{StaticResource Section}" Text="RTL-SDR / RTL_TCP"/>
                                         <Grid>
                                             <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="12"/>
                                                 <ColumnDefinition Width="130"/>
+                                                <ColumnDefinition Width="12"/>
+                                                <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0">
-                                                <TextBlock Text="Хост (лише ручний rtltcp)" Style="{StaticResource Label}" Margin="0,0,0,5"/>
-                                                <TextBox x:Name="RtlHostBox" Text="127.0.0.1"/>
-                                            </StackPanel>
-                                            <StackPanel Grid.Column="2">
                                                 <TextBlock Text="Базовий порт" Style="{StaticResource Label}" Margin="0,0,0,5"/>
                                                 <TextBox x:Name="RtlPortBox" Text="1234"/>
                                             </StackPanel>
-                                        </Grid>
-
-                                        <Grid Margin="0,10,0,0">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="12"/>
-                                                <ColumnDefinition Width="130"/>
-                                            </Grid.ColumnDefinitions>
-                                            <StackPanel Grid.Column="0">
+                                            <StackPanel Grid.Column="2">
                                                 <TextBlock Text="Підсилення, дБ" Style="{StaticResource Label}"
                                                            Margin="0,0,0,5"/>
                                                 <TextBox x:Name="RtlGainBox" Text="auto"/>
-                                                <TextBlock Text="auto — автоматичне; число, наприклад 28.0"
-                                                           Foreground="{StaticResource Muted}" FontSize="10"
-                                                           Margin="0,4,0,0" TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </Grid>
-
-                                        <CheckBox x:Name="AutoRtlCheck" Margin="0,12,0,0" IsChecked="True"
-                                                  Content="Автоматично запускати rtl_tcp для кожного RTL-SDR"
-                                                  Checked="ModeChanged" Unchecked="ModeChanged"/>
-                                        <TextBlock Text="Кожен підключений RTL-SDR отримує власний rtl_tcp на вільному локальному порту (базовий + індекс). Потрібен драйвер WinUSB (Zadig)."
+                                        <TextBlock Text="auto — автоматичне підсилення; число, наприклад 28.0. Кожен знайдений RTL-SDR отримує власний rtl_tcp на вільному локальному порту (базовий + індекс); якщо процес завершився — він перезапускається."
                                                    Foreground="{StaticResource Muted}" FontSize="10"
-                                                   Margin="0,5,0,0" TextWrapping="Wrap"/>
+                                                   Margin="0,6,0,0" TextWrapping="Wrap"/>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>

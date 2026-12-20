@@ -225,11 +225,13 @@ Content-Range: bytes 0-43/140844
 ## Сумісність
 
 Backend сервера (`config.json` → `backend`): `auto` (типово: усі RTL-SDR через власний
-`rtl_tcp` + усі SDRplay RSP; 2+ приймачі — одна широка зшита панорама, якщо жодного не
-вдалося відкрити — `mock`), `rtltcp` (явно один зовнішній `rtl_tcp`), `sdrplay` (явно
-лише native SDRplay API 3.x: `sdrplay_serial`, `sdrplay_sample_rate` 2.0–3.2 MS/s,
-`sdrplay_ppm`), `mock` (емулятор). У `auto` додаткові поля: `auto_rtl_tcp` (типово
-`true`), `rtl_tcp_port` (базовий порт), `rtl_tcp_exe` (шлях або автопошук).
+`rtl_tcp` + усі SDRplay RSP; 2+ приймачі — одна широка зшита панорама; якщо пристрій
+знайдено, але він зайнятий/недоступний, він лишається в списку як `connected: false` і
+підключення повторюється, `mock` не вмикається), `mock` (демо: галочка в GUI або коли
+реальних SDR зовсім не знайдено), `rtltcp` (явно один зовнішній `rtl_tcp`), `sdrplay`
+(явно лише native SDRplay API 3.x: `sdrplay_serial`, `sdrplay_sample_rate` 2.0–3.2 MS/s,
+`sdrplay_ppm`). У `auto` додаткові поля: `auto_rtl_tcp` (типово `true`), `rtl_tcp_port`
+(базовий порт), `rtl_tcp_exe` (шлях або автопошук).
 
 Протокол версійований полем `version` у `hello`. Нові поля додаються без
 зміни наявних; клієнти мають ігнорувати невідомі `type` та поля.

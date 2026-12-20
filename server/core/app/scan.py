@@ -264,14 +264,32 @@ class ScanEngine:
 
     def devices_snapshot(self) -> dict:
         describe = getattr(self.device, "describe_devices", None)
-        if not callable(describe):
-            return {}
-        try:
-            devices = describe()
-        except Exception:  # noqa: BLE001
-            log.debug("cannot describe SDR devices", exc_info=True)
-            return {}
-        return {"devices": devices, "multi": len(devices) > 1}
+        if callable(describe):
+            try:
+                devices = describe()
+                return {"devices": devices, "multi": len(devices) > 1}
+            except Exception:  # noqa: BLE001
+                log.debug("cannot describe SDR devices", exc_info=True)
+        info = self.device.info.model_dump()
+        connected = bool(info.get("connected", True))
+        span = float(
+            getattr(self.device, "sample_rate", 0)
+            or info.get("sample_rate", 0)
+            or 0
+        )
+        info.update(
+            {
+                "role": "active" if connected else "waiting",
+                "connected": connected,
+                "error": str(getattr(self.device, "last_error", "") or ""),
+                "center_hz": int(self.lo_freq or self.current_freq or 0) if connected else 0,
+                "slice_offset_hz": 0.0,
+                "span_hz": round(span, 1),
+                "usable_hz": round(span, 1),
+                "psd_age_ms": None,
+            }
+        )
+        return {"devices": [info], "multi": False}
 
     def set_spectrum_bins(self, bins: int) -> bool:
         """Waterfall FFT size requested by the client (power of two)."""
@@ -739,6 +757,9 @@ class ScanEngine:
                     timeout=8.0 if getattr(self.device, "is_multi", False) else 5.0,
                 )
                 self._opened = True
+                self.device.info.connected = True
+                with contextlib.suppress(Exception):
+                    setattr(self.device, "last_error", "")
                 self._apply_device_receiver_settings()
                 await self._apply_pending_sample_rate()
                 if warned:
@@ -749,6 +770,9 @@ class ScanEngine:
             except Exception as exc:  # noqa: BLE001
                 with contextlib.suppress(Exception):
                     await self.device.close()
+                self.device.info.connected = False
+                with contextlib.suppress(Exception):
+                    setattr(self.device, "last_error", str(exc))
                 if not warned:
                     # rtl_tcp serves one client and needs a moment to return to
                     # accept() after the previous connection closes, so the first

@@ -10,28 +10,37 @@ their own packages in the distribution).
 
 1. RTL-SDR: install the WinUSB driver with Zadig (Bulk-In, Interface 0 →
    WinUSB). SDRplay RSP: no Zadig; the API/driver installer handles it.
-2. In SDR Scan Server → Налаштування leave **both** "Режим емулятора (mock)"
-   and "Лише SDRplay RSP (native API)" unchecked. `auto` is then used: the
-   server finds every connected RTL-SDR and SDRplay RSP, starts one local
-   `rtl_tcp.exe -d <index>` per RTL-SDR (base port + index, restarted if it
-   exits) and combines two or more receivers into one wide stitched panorama.
-3. Keep "Автоматично запускати rtl_tcp для кожного RTL-SDR" enabled when
-   RTL-SDR dongles are present. Save and start the server → **▶ Запустити**.
-4. The log shows `auto: detected N RTL-SDR dongle(s)`, one `rtl_tcp` line per
-   dongle, `connected to SDRplay API ...` for RSPs and
-   `multi-SDR ready: ... span ...` for several receivers.
+2. In SDR Scan Server → Налаштування make sure the single **"Демо-режим
+   (емулятор)"** checkbox is unchecked (it is off by default). Real SDR detection
+   is always automatic: the server finds every connected RTL-SDR and SDRplay RSP,
+   starts one local `rtl_tcp.exe -d <index>` per RTL-SDR (base port + index,
+   restarted if it exits) and combines two or more receivers into one wide
+   stitched panorama.
+3. The **"Пристрої"** tab lists every detected receiver with driver, state
+   (working / waiting / error), what it is doing right now (VFO/demod/scanner or
+   panorama slice), centre frequency, span and any error text.
+4. Save and start the server → **▶ Запустити**. The log shows
+   `auto: detected N RTL-SDR dongle(s)`, one `rtl_tcp` line per dongle,
+   `connected to SDRplay API ...` for RSPs and `multi-SDR ready: ... span ...`
+   for several receivers.
 
-## Run with a single receiver (optional explicit modes)
+The demo (mock) receiver is used only when the "Демо-режим (емулятор)" checkbox
+is checked or when no real SDR hardware is detected at all. If hardware is
+detected but temporarily busy (for example an RSP is held by SDRuno or another
+server), it is shown as "очікування" and retried — the server does **not**
+silently switch to demo.
 
-- RTL-SDR only, external `rtl_tcp`: set `"backend": "rtltcp"` (or
+## Optional explicit modes (config.json only, no GUI checkboxes)
+
+- External/manual `rtl_tcp`: set `"backend": "rtltcp"` (or
   `SDRSCAN_BACKEND=rtltcp`) and start `rtl_tcp.exe -a 127.0.0.1 -p 1234`
   manually; `rtl_tcp_host`/`rtl_tcp_port` point to it.
-- SDRplay RSP only: check **Лише SDRplay RSP (native API)** in the GUI or set
-  `"backend": "sdrplay"`. `sdrplay_serial` (optional, default first RSP),
+- SDRplay-only: set `"backend": "sdrplay"` (or `SDRSCAN_BACKEND=sdrplay` /
+  `run-sdrplay.ps1`). `sdrplay_serial` (optional, default first RSP),
   `sdrplay_sample_rate` (2.0–3.2 MS/s, default 2.4 MS/s), `sdrplay_ppm`.
-  Environment overrides: `SDRSCAN_BACKEND=sdrplay`,
-  `SDRSCAN_SDRPLAY_SERIAL`, `SDRSCAN_SDRPLAY_SAMPLE_RATE`,
-  `SDRSCAN_SDRPLAY_PPM`, `SDRSCAN_SDRPLAY_API` (path to `sdrplay_api.dll`).
+  Environment overrides: `SDRSCAN_SDRPLAY_SERIAL`,
+  `SDRSCAN_SDRPLAY_SAMPLE_RATE`, `SDRSCAN_SDRPLAY_PPM`, `SDRSCAN_SDRPLAY_API`
+  (path to `sdrplay_api.dll`).
 - The server installer bundles the official SDRplay API 3.15 installer and runs
   it silently when the "SDRplay API 3.15 + RSP driver" task is selected
   (selected by default). It installs `SDRplayAPIService`, the RSP drivers and
@@ -39,14 +48,15 @@ their own packages in the distribution).
 - The client's RF gain slider/field is used for both backends (`auto` = AGC for
   SDRplay, 0…50 dB maps to SDRplay gain reduction).
 
-`auto` fields: `"backend": "auto"`, `"auto_rtl_tcp": true`,
-`"rtl_tcp_port": 1234` (base port), `"rtl_tcp_exe": ""` (auto-detect
-`rtl_tcp.exe` beside the server, in `vendor\windows-rtlsdr` or in `PATH`).
-Environment overrides: `SDRSCAN_BACKEND=auto`, `SDRSCAN_AUTO_RTL=0|1`,
+`auto` fields: `"backend": "auto"` (or `"mock"` for the demo checkbox),
+`"auto_rtl_tcp": true`, `"rtl_tcp_port": 1234` (base port), `"rtl_tcp_exe": ""`
+(auto-detect `rtl_tcp.exe` beside the server, in `vendor\windows-rtlsdr` or in
+`PATH`). Environment overrides: `SDRSCAN_BACKEND=auto`, `SDRSCAN_AUTO_RTL=0|1`,
 `SDRSCAN_RTL_TCP_EXE`. `GET /api/sdrs` lists every receiver, its role
-(`active` / `panorama`), slice span and connection state. The receiver set is
-detected when the server starts; already listed receivers reconnect
-automatically after a replug.
+(`active` / `panorama`), slice span and connection state; `/api/status` and
+`state.json` include the same `devices` array (used by the "Пристрої" tab).
+The receiver set is detected when the server starts; already listed receivers
+reconnect automatically after a replug or after another program releases them.
 
 ## Run with the built-in demo signal generator (no hardware)
 

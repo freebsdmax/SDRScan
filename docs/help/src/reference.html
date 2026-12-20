@@ -88,7 +88,7 @@
   <tr><th style="width:22%">Поле</th><th style="width:20%">Типово</th><th>Опис</th></tr>
   <tr><td><code>host</code></td><td><code>"0.0.0.0"</code></td><td>Адреса прослуховування.</td></tr>
   <tr><td><code>port</code></td><td><code>47391</code></td><td>Порт сервера.</td></tr>
-  <tr><td><code>backend</code></td><td><code>"auto"</code></td><td><code>auto</code> / <code>rtltcp</code> / <code>sdrplay</code> / <code>mock</code>. <code>auto</code> знаходить усі RTL-SDR і SDRplay RSP і зшиває їхні спектри в одну широку панораму.</td></tr>
+  <tr><td><code>backend</code></td><td><code>"auto"</code></td><td><code>auto</code> (завжди: усі RTL-SDR + SDRplay RSP; широка панорама для 2+) або <code>"mock"</code> (галочка «Демо-режим (емулятор)»; також автоматично, коли реальних SDR немає). Явні <code>rtltcp</code>/<code>sdrplay</code> — лише вручну в config.json.</td></tr>
   <tr><td><code>auto_rtl_tcp</code></td><td><code>true</code></td><td>У режимі <code>auto</code> запускати локальний <code>rtl_tcp</code> для кожного знайденого RTL-SDR.</td></tr>
   <tr><td><code>rtl_tcp_exe</code></td><td><code>""</code></td><td>Шлях до <code>rtl_tcp.exe</code>/<code>rtl_tcp</code>; порожньо — пошук поруч із сервером, у <code>vendor/windows-rtlsdr</code> або в <code>PATH</code>.</td></tr>
   <tr><td><code>rtl_tcp_host</code>, <code>rtl_tcp_port</code></td><td><code>"127.0.0.1"</code>, <code>1234</code></td><td>Адреса джерела <code>rtl_tcp</code> для явного <code>rtltcp</code>; у <code>auto</code> <code>rtl_tcp_port</code> — базовий порт для автозапущених процесів.</td></tr>
@@ -212,9 +212,12 @@
   <li>кадр <code>spectrum</code> містить <code>sr</code> — сумарну ширину, <code>bins</code> —
       FFT клієнта; <code>state.sample_rate</code> і <code>device.sample_rate</code> також
       сумарна ширина;</li>
-  <li>якщо приймач зник, його ділянка тимчасово порожня; повторно підключений приймач із
-      початкового набору відновлюється автоматично;</li>
-  <li>якщо жодного SDR не вдалося відкрити — використовується <code>mock</code>.</li>
+  <li>якщо приймач зник або зайнятий іншою програмою, його ділянка тимчасово порожня, а на
+      вкладці «Пристрої» він показується як «очікування»; після звільнення/повторного
+      підключення приймач відновлюється автоматично;</li>
+  <li>демо-режим (<code>mock</code>) вмикається лише галочкою «Демо-режим (емулятор)» або
+      коли реальних SDR зовсім не знайдено; якщо пристрій знайдено, але не відкрився,
+      <code>mock</code> не використовується.</li>
 </ul>
 <p>Приклади сумарної ширини: 3×RTL-SDR 2.4 MS/s ≈ 6.48 МГц; 2×RTL-SDR 2.4 MS/s ≈
 3.78 МГц; RTL-SDR 2.4 MS/s + SDRplay 2.4 MS/s ≈ 3.8 МГц (з RSP 3.2 MS/s ≈ 4.2 МГц).

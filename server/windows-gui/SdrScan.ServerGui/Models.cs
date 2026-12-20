@@ -51,6 +51,19 @@ public sealed class GuiSettings
     public string? CloseAction { get; set; }
 }
 
+public sealed class DeviceRow
+{
+    public string Name { get; set; } = "";
+    public string Id { get; set; } = "";
+    public string Driver { get; set; } = "";
+    public string Status { get; set; } = "";
+    public string Usage { get; set; } = "";
+    public string Center { get; set; } = "—";
+    public string Span { get; set; } = "—";
+    public string Error { get; set; } = "";
+    public bool Connected { get; set; }
+}
+
 public sealed class ClientInfo
 {
     public string Address { get; set; } = "";
@@ -82,8 +95,16 @@ public sealed class ScanProfileDto
 
 public static class AppPaths
 {
-    public static readonly string Dir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SdrScan");
+    public static readonly string Dir = ResolveDir();
+
+    private static string ResolveDir()
+    {
+        // Optional override for portable/isolated runs (tests, USB copies).
+        var custom = Environment.GetEnvironmentVariable("SDRSCAN_GUI_HOME");
+        if (!string.IsNullOrWhiteSpace(custom)) return custom.Trim();
+        return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SdrScan");
+    }
 
     public static readonly string ConfigPath = Path.Combine(Dir, "config.json");
     public static readonly string GuiPath = Path.Combine(Dir, "server-gui.json");

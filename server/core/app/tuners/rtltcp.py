@@ -179,6 +179,7 @@ class RtltcpDevice(SdrDevice):
             if self.ppm:
                 await self._cmd(self.CMD_SET_PPM, self.ppm)
             await asyncio.sleep(0.05)
+            self.info.connected = True
         except Exception:
             await self.close()
             raise
@@ -201,6 +202,7 @@ class RtltcpDevice(SdrDevice):
                 await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
             except Exception:  # noqa: BLE001
                 pass
+        self.info.connected = False
 
     async def _cmd(self, cmd: int, param: int) -> None:
         if self._writer is None:

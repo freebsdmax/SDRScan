@@ -23,11 +23,7 @@ public partial class MainWindow : Window
 
     private readonly bool _autoStart;
     private Process? _process;
-    private Process? _rtlProcess;
-    private DateTime _rtlStartedAt;
-    private int _rtlFastFailures;
     private bool _loadingSettings;
-    private bool _syncingBackendChoice;
     private UpdateInfo? _updateInfo;
     private bool _checkingUpdate;
     private string? _closeAction;
@@ -35,10 +31,7 @@ public partial class MainWindow : Window
     private const string RunValue = "SdrScanServer";
     private readonly DispatcherTimer _stateTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _addressTimer = new() { Interval = TimeSpan.FromSeconds(5) };
-    private readonly DispatcherTimer _rtlWatchdogTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     private string? _lastEngineState;
-    private DateTime _rtlUnhealthySince = DateTime.MinValue;
-    private DateTime _lastRtlRestartUtc = DateTime.MinValue;
     private ServerConfig _loadedConfig = new();
 
     public MainWindow(bool autoStart)
@@ -60,9 +53,6 @@ public partial class MainWindow : Window
 
         _addressTimer.Tick += (_, _) => UpdateAddress();
         _addressTimer.Start();
-
-        _rtlWatchdogTimer.Tick += (_, _) => CheckRtlWatchdog();
-        _rtlWatchdogTimer.Start();
 
         Loaded += (_, _) =>
         {
@@ -186,7 +176,6 @@ public partial class MainWindow : Window
         _loadedConfig = config;
         HostBox.Text = config.Host;
         PortBox.Text = config.Port.ToString();
-        RtlHostBox.Text = config.RtlTcpHost;
         RtlPortBox.Text = config.RtlTcpPort.ToString();
         RtlGainBox.Text = string.IsNullOrWhiteSpace(config.RtlGain) ? "auto" : config.RtlGain;
         RetentionBox.Text = config.RetentionHours.ToString();
@@ -194,7 +183,10 @@ public partial class MainWindow : Window
         DataDirBox.Text = config.DataDir;
         IqRecordingsDirBox.Text = config.IqRecordingsDir;
 
-        var hasGuiSettings = false;
+        // Real SDR detection is always automatic now. The demo checkbox is
+        // driven by the saved backend: only an explicit "mock" keeps it on.
+        DemoCheck.IsChecked = string.Equals(config.Backend, "mock", StringComparison.OrdinalIgnoreCase);
+
         try
         {
             if (File.Exists(AppPaths.GuiPath))
@@ -202,24 +194,12 @@ public partial class MainWindow : Window
                 var gui = JsonSerializer.Deserialize<GuiSettings>(File.ReadAllText(AppPaths.GuiPath), AppPaths.Json);
                 if (gui != null)
                 {
-                    MockCheck.IsChecked = gui.Mock;
-                    SdrplayCheck.IsChecked = gui.Sdrplay;
                     AutoStartCheck.IsChecked = gui.AutoStart;
-                    AutoRtlCheck.IsChecked = gui.AutoRtl;
                     _closeAction = gui.CloseAction;
-                    hasGuiSettings = true;
                 }
             }
         }
         catch { /* defaults */ }
-
-        if (!hasGuiSettings)
-        {
-            MockCheck.IsChecked = string.Equals(config.Backend, "mock", StringComparison.OrdinalIgnoreCase);
-            SdrplayCheck.IsChecked = string.Equals(config.Backend, "sdrplay", StringComparison.OrdinalIgnoreCase);
-            AutoRtlCheck.IsChecked = config.AutoRtlTcp;
-        }
-        if (MockCheck.IsChecked == true) SdrplayCheck.IsChecked = false;
 
         StartWithWindowsCheck.IsChecked = IsStartWithWindowsEnabled();
         _loadingSettings = false;
@@ -273,10 +253,10 @@ public partial class MainWindow : Window
             Directory.CreateDirectory(AppPaths.Dir);
             File.WriteAllText(AppPaths.GuiPath, JsonSerializer.Serialize(new GuiSettings
             {
-                Mock = MockCheck.IsChecked == true,
-                Sdrplay = SdrplayCheck.IsChecked == true,
+                Mock = DemoCheck.IsChecked == true,
+                Sdrplay = false,
                 AutoStart = AutoStartCheck.IsChecked == true,
-                AutoRtl = AutoRtlCheck.IsChecked == true,
+                AutoRtl = true,
                 CloseAction = _closeAction,
             }, AppPaths.Json));
         }
@@ -304,10 +284,10 @@ public partial class MainWindow : Window
         config.Host = string.IsNullOrWhiteSpace(HostBox.Text) ? "0.0.0.0" : HostBox.Text.Trim();
         config.Port = port;
         config.Backend = SelectedBackend();
-        config.RtlTcpHost = string.IsNullOrWhiteSpace(RtlHostBox.Text) ? "127.0.0.1" : RtlHostBox.Text.Trim();
+        config.RtlTcpHost = string.IsNullOrWhiteSpace(_loadedConfig.RtlTcpHost) ? "127.0.0.1" : _loadedConfig.RtlTcpHost;
         config.RtlTcpPort = rtlPort;
         config.RtlGain = string.IsNullOrWhiteSpace(RtlGainBox.Text) ? "auto" : RtlGainBox.Text.Trim();
-        config.AutoRtlTcp = AutoRtlCheck.IsChecked == true;
+        config.AutoRtlTcp = true;
         config.RtlTcpExe = _loadedConfig.RtlTcpExe;
         config.SdrplaySerial = _loadedConfig.SdrplaySerial;
         config.SdrplaySampleRate = _loadedConfig.SdrplaySampleRate;
@@ -339,42 +319,19 @@ public partial class MainWindow : Window
     /* ------------------------------------------------------------------ */
     /* ui                                                                  */
     /* ------------------------------------------------------------------ */
-    private string SelectedBackend()
-    {
-        if (MockCheck.IsChecked == true) return "mock";
-        if (SdrplayCheck.IsChecked == true) return "sdrplay";
-        return "auto";
-    }
+    private string SelectedBackend() => DemoCheck.IsChecked == true ? "mock" : "auto";
 
     private void ModeChanged(object sender, RoutedEventArgs e)
     {
-        if (_loadingSettings || _syncingBackendChoice) return;
-        _syncingBackendChoice = true;
-        try
-        {
-            if (ReferenceEquals(sender, MockCheck) && MockCheck.IsChecked == true)
-                SdrplayCheck.IsChecked = false;
-            else if (ReferenceEquals(sender, SdrplayCheck) && SdrplayCheck.IsChecked == true)
-                MockCheck.IsChecked = false;
-        }
-        finally
-        {
-            _syncingBackendChoice = false;
-        }
+        if (_loadingSettings) return;
         UpdateMode();
     }
 
     private void UpdateMode()
     {
-        var mock = MockCheck.IsChecked == true;
-        var sdrplay = SdrplayCheck.IsChecked == true;
-        var rtl = !mock && !sdrplay;
-        // Automatic mode always starts local rtl_tcp processes itself; the
-        // host field only applies to the manual rtltcp backend in config.json.
-        RtlHostBox.IsEnabled = false;
-        RtlPortBox.IsEnabled = rtl && AutoRtlCheck.IsChecked == true;
-        RtlGainBox.IsEnabled = !mock;
-        AutoRtlCheck.IsEnabled = rtl;
+        var demo = DemoCheck.IsChecked == true;
+        RtlPortBox.IsEnabled = !demo;
+        RtlGainBox.IsEnabled = !demo;
     }
 
     private void UpdateAddress()
@@ -432,10 +389,122 @@ public partial class MainWindow : Window
         var running = _process is { HasExited: false };
         StartBtn.IsEnabled = !running;
         StopBtn.IsEnabled = running;
-        MockCheck.IsEnabled = !running;
-        SdrplayCheck.IsEnabled = !running;
+        DemoCheck.IsEnabled = !running;
         if (!running)
             ClientsText.Text = "сервер зупинено";
+    }
+
+    private void SetDevicesUnavailable(string summary)
+    {
+        if (DiscoverySummaryText != null) DiscoverySummaryText.Text = summary;
+        if (DevicesList != null) DevicesList.ItemsSource = Array.Empty<DeviceRow>();
+    }
+
+    private static string FormatMhz(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var hz) || hz <= 0)
+            return "—";
+        return string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:0.0000} МГц", hz / 1e6);
+    }
+
+    private static string FormatSpanMhz(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var hz) || hz <= 0)
+            return "—";
+        return string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:0.##} МГц", hz / 1e6);
+    }
+
+    private void RefreshDevicesPanel(JsonElement root)
+    {
+        var rows = new List<DeviceRow>();
+        var backend = "";
+        if (root.TryGetProperty("device", out var device)
+            && device.ValueKind == JsonValueKind.Object
+            && device.TryGetProperty("driver", out var drv))
+        {
+            backend = drv.GetString() ?? "";
+        }
+
+        if (root.TryGetProperty("devices", out var devices) && devices.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in devices.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                string Str(string key) =>
+                    item.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String
+                        ? (v.GetString() ?? "")
+                        : "";
+                var name = Str("name");
+                var id = Str("id");
+                var driver = Str("driver");
+                var role = Str("role");
+                var error = Str("error");
+                var connected = !item.TryGetProperty("connected", out var cv)
+                                || cv.ValueKind != JsonValueKind.False;
+                var center = item.TryGetProperty("center_hz", out var cz) ? FormatMhz(cz) : "—";
+                var span = item.TryGetProperty("span_hz", out var sz) ? FormatSpanMhz(sz) : "—";
+                var multi = root.TryGetProperty("multi", out var mv)
+                            && mv.ValueKind == JsonValueKind.True;
+
+                string status;
+                string usage;
+                if (string.Equals(driver, "mock", StringComparison.OrdinalIgnoreCase))
+                {
+                    status = "демо";
+                    usage = "демо-режим: синтетичний сигнал (реальні SDR не використовуються)";
+                }
+                else if (!connected)
+                {
+                    status = string.IsNullOrWhiteSpace(error) ? "очікування" : "очікування / помилка";
+                    usage = string.IsNullOrWhiteSpace(error)
+                        ? "не використовується: очікує підключення"
+                        : "не використовується (повторна спроба підключення)";
+                }
+                else if (role == "active")
+                {
+                    status = "працює";
+                    usage = multi
+                        ? "прийом (VFO), демодуляція, сканер, записи"
+                        : "прийом, демодуляція, сканер, записи, спектр";
+                }
+                else
+                {
+                    status = "працює";
+                    usage = "панорама: додає смугу у спектр і водоспад";
+                }
+
+                rows.Add(new DeviceRow
+                {
+                    Name = string.IsNullOrWhiteSpace(name) ? id : name,
+                    Id = id,
+                    Driver = driver,
+                    Status = status,
+                    Usage = usage,
+                    Center = center,
+                    Span = span,
+                    Error = error,
+                    Connected = connected,
+                });
+            }
+        }
+
+        DevicesList.ItemsSource = rows;
+
+        if (string.Equals(backend, "mock", StringComparison.OrdinalIgnoreCase))
+        {
+            DiscoverySummaryText.Text = rows.Count == 0
+                ? "Демо-режим (емулятор): реальні SDR не використовуються."
+                : "Демо-режим (емулятор): реальні SDR не використовуються (увімкнено галочку «Демо-режим» або реальних пристроїв не знайдено).";
+            return;
+        }
+
+        var connectedCount = rows.Count(r => r.Connected);
+        var waiting = rows.Count(r => !r.Connected);
+        DiscoverySummaryText.Text = rows.Count == 0
+            ? "Пристрої ще не виявлено (сервер запускається або не повернув список)."
+            : waiting > 0
+                ? $"Автоматичне виявлення: знайдено {rows.Count}, підключено {connectedCount}, очікують {waiting}. Реальні пристрої не замінюються демо-режимом."
+                : $"Автоматичне виявлення: знайдено {rows.Count}, підключено {connectedCount}. Демо-режим не використовується.";
     }
 
     private void RefreshState()
@@ -447,6 +516,7 @@ public partial class MainWindow : Window
             ProfileText.Text = "";
             ServerSignalState.Text = "сервер зупинено";
             ServerSignalText.Text = "Сигнал: —";
+            SetDevicesUnavailable("Сервер зупинено — запустіть сервер, щоб побачити виявлені SDR.");
             return;
         }
 
@@ -459,6 +529,7 @@ public partial class MainWindow : Window
                 ProfileText.Text = "";
                 ServerSignalState.Text = "очікування…";
                 ServerSignalText.Text = "Сигнал: —";
+                SetDevicesUnavailable("Сервер запускається — очікування списку пристроїв…");
                 return;
             }
 
@@ -476,12 +547,14 @@ public partial class MainWindow : Window
                 : $"Стан: {state}";
             ServerSignalState.Text = freq > 0
                 ? $"{state} · {freq / 1e6:0.0000} MHz {currentMode}"
-                : state ?? "—";
+                : state ?? "-";
             ServerSignalText.Text = state is "idle" or "error"
                 ? "Сигнал: —"
                 : string.Format(
                     System.Globalization.CultureInfo.InvariantCulture,
                     "Сигнал: {0:0.0} dBFS · SNR {1:0.0} дБ", rssi, Math.Max(0.0, snr));
+
+            RefreshDevicesPanel(root);
 
             var clients = root.TryGetProperty("clients", out var c) && c.ValueKind == JsonValueKind.Array
                 ? c
@@ -550,9 +623,7 @@ public partial class MainWindow : Window
     {
         if (_process is { HasExited: false }) return;
 
-        _rtlFastFailures = 0;
         _lastEngineState = null;
-        _rtlUnhealthySince = DateTime.MinValue;
         SaveConfig();
         SaveGuiSettings();
 
@@ -577,25 +648,10 @@ public partial class MainWindow : Window
         info.Environment["SDRSCAN_STATE"] = AppPaths.StatePath;
 
         var backend = SelectedBackend();
-        var autoRtl = AutoRtlCheck.IsChecked == true;
         var rtlBasePort = int.TryParse(RtlPortBox.Text.Trim(), out var parsedRtlPort) ? parsedRtlPort : 1234;
-
-        if (backend == "mock")
-        {
-            info.Environment["SDRSCAN_BACKEND"] = "mock";
-        }
-        else if (backend == "sdrplay")
-        {
-            info.Environment["SDRSCAN_BACKEND"] = "sdrplay";
-        }
-        else
-        {
-            // The server core discovers every RTL-SDR / SDRplay itself and
-            // starts one rtl_tcp per RTL-SDR on base_port + index.
-            info.Environment["SDRSCAN_BACKEND"] = "auto";
-            info.Environment["SDRSCAN_AUTO_RTL"] = autoRtl ? "1" : "0";
-            info.Environment["SDRSCAN_RTL_TCP_PORT"] = rtlBasePort.ToString();
-        }
+        info.Environment["SDRSCAN_BACKEND"] = backend;
+        info.Environment["SDRSCAN_RTL_TCP_PORT"] = rtlBasePort.ToString();
+        info.Environment["SDRSCAN_AUTO_RTL"] = "1";
 
         try
         {
@@ -626,145 +682,14 @@ public partial class MainWindow : Window
     {
         _process = null;
         _lastEngineState = null;
-        _rtlUnhealthySince = DateTime.MinValue;
-        StopRtlTcp();
         SetStatus("зупинено", false);
         UpdateControls();
     }
 
-    /// <summary>Restart rtl_tcp when it stays alive but the server cannot get
-    /// samples from it (e.g. the dongle was unplugged and the USB handle is
-    /// stuck).  Fresh rtl_tcp then picks the dongle up after re-plug.</summary>
     private void CheckRtlWatchdog()
     {
-        if (_process is not { HasExited: false } ||
-            !string.Equals(SelectedBackend(), "rtltcp", StringComparison.OrdinalIgnoreCase) ||
-            AutoRtlCheck.IsChecked != true)
-        {
-            _rtlUnhealthySince = DateTime.MinValue;
-            return;
-        }
-        if (!string.Equals(_lastEngineState, "error", StringComparison.OrdinalIgnoreCase))
-        {
-            _rtlUnhealthySince = DateTime.MinValue;
-            return;
-        }
-        var now = DateTime.UtcNow;
-        if (_rtlUnhealthySince == DateTime.MinValue)
-        {
-            _rtlUnhealthySince = now;
-            return;
-        }
-        if ((now - _rtlUnhealthySince).TotalSeconds < 12 ||
-            (now - _lastRtlRestartUtc).TotalSeconds < 6)
-            return;
-        _rtlUnhealthySince = DateTime.MinValue;
-        _lastRtlRestartUtc = now;
-        var port = int.TryParse(RtlPortBox.Text.Trim(), out var value) ? value : 1234;
-        AppendLog("[rtl_tcp] сервер не отримує даних від донгла — перезапуск rtl_tcp");
-        StartRtlTcp(port);
-    }
-
-    private bool StartRtlTcp(int port)
-    {
-        StopRtlTcp();
-
-        var exe = Path.Combine(AppContext.BaseDirectory, "rtl_tcp.exe");
-        if (!File.Exists(exe))
-        {
-            AppendLog("[rtl_tcp] не знайдено rtl_tcp.exe поруч із програмою");
-            MessageBox.Show(this,
-                "Не знайдено rtl_tcp.exe.\nВін має лежати в теці встановлення разом із DLL.",
-                "SDR Scan Server", MessageBoxButton.OK, MessageBoxImage.Error);
-            return false;
-        }
-
-        try
-        {
-            var info = new ProcessStartInfo(exe, $"-a 127.0.0.1 -p {port}")
-            {
-                WorkingDirectory = AppContext.BaseDirectory,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-            };
-
-            var process = new Process { StartInfo = info, EnableRaisingEvents = true };
-            process.OutputDataReceived += (_, e) => AppendLog("[rtl_tcp] " + e.Data);
-            process.ErrorDataReceived += (_, e) => AppendLog("[rtl_tcp] " + e.Data);
-            process.Exited += (_, _) => Dispatcher.BeginInvoke(() =>
-            {
-                AppendLog("[rtl_tcp] процес завершився");
-                if (!ReferenceEquals(_rtlProcess, process)) return;
-                _rtlProcess = null;
-
-                if (_process is not { HasExited: false } || AutoRtlCheck.IsChecked != true)
-                    return;
-
-                // The dongle may have been unplugged or the USB stack reset it.
-                // Bring rtl_tcp back so the server can reconnect on its own.
-                if ((DateTime.Now - _rtlStartedAt).TotalSeconds < 3)
-                {
-                    _rtlFastFailures++;
-                    if (_rtlFastFailures <= 3 || _rtlFastFailures % 20 == 0)
-                        AppendLog("[rtl_tcp] завершився одразу — чекаю підключення донгла, повтор через 3 с");
-                }
-                else
-                {
-                    _rtlFastFailures = 0;
-                    AppendLog("[rtl_tcp] перезапуск через 3 с");
-                }
-
-                // Never give up: when the dongle is unplugged rtl_tcp exits
-                // immediately, so keep probing until the dongle comes back.
-                var restartPort = int.TryParse(RtlPortBox.Text.Trim(), out var value) ? value : 1234;
-                var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-                timer.Tick += (_, _) =>
-                {
-                    timer.Stop();
-                    if (_process is { HasExited: false } && AutoRtlCheck.IsChecked == true)
-                    {
-                        AppendLog("[rtl_tcp] перезапуск…");
-                        StartRtlTcp(restartPort);
-                    }
-                };
-                timer.Start();
-            });
-
-            _rtlProcess = process;
-            process.Start();
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-            _rtlStartedAt = DateTime.Now;
-
-            AppendLog($"[rtl_tcp] запущено на 127.0.0.1:{port}");
-            Thread.Sleep(800);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            AppendLog("[rtl_tcp] " + ex.Message);
-            MessageBox.Show(this, ex.Message, "rtl_tcp", MessageBoxButton.OK, MessageBoxImage.Error);
-            return false;
-        }
-    }
-
-    private void StopRtlTcp()
-    {
-        var process = _rtlProcess;
-        _rtlProcess = null;
-        if (process == null) return;
-
-        try
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-                process.WaitForExit(2000);
-            }
-        }
-        catch { /* already gone */ }
+        // rtl_tcp processes are owned and restarted by the server core in
+        // automatic mode; the GUI no longer starts a competing copy.
     }
 
     private void StopServer()
@@ -783,7 +708,6 @@ public partial class MainWindow : Window
             }
             catch { /* already gone */ }
         }
-        StopRtlTcp();
         SetStatus("зупинено", false);
         UpdateControls();
     }

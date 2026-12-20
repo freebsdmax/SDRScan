@@ -227,6 +227,7 @@ class _Slot:
     target_center: int = 0
     target_mode: str = "nfm"
     physical_offset: float = 0.0
+    desired_rate: int = 0
     io_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=4))
     psd_db: np.ndarray | None = None
@@ -291,7 +292,7 @@ class MultiDevice(SdrDevice):
     # -- helpers ---------------------------------------------------------
     def _layout(self, silent: bool = False) -> None:
         for slot in self.slots:
-            span = float(getattr(slot.device, "sample_rate", 0) or getattr(slot.device.info, "sample_rate", 0) or 0)
+            span = float(slot.desired_rate or getattr(slot.device, "sample_rate", 0) or getattr(slot.device.info, "sample_rate", 0) or 0)
             if span <= 0:
                 span = float(slot.device.info.sample_rate or 240_000)
             slot.span_hz = span
@@ -360,8 +361,9 @@ class MultiDevice(SdrDevice):
             hi = int(getattr(slot.device, "max_sample_rate", 0) or slot.device.info.max_sample_rate or 3_200_000)
             hi = max(lo, min(3_200_000, hi))
             target = max(lo, min(hi, int(target)))
+            slot.desired_rate = target
             setter = getattr(slot.device, "set_sample_rate", None)
-            if callable(setter) and target != current:
+            if slot.connected and callable(setter) and target != current:
                 try:
                     result = setter(target)
                     if inspect.isawaitable(result):
@@ -370,7 +372,7 @@ class MultiDevice(SdrDevice):
                         log.warning("multi: %s rejected sample rate %s", slot.name, target)
                 except Exception as exc:  # noqa: BLE001
                     log.warning("multi: cannot set %s sample rate %s: %s", slot.name, target, exc)
-            rates.append(int(getattr(slot.device, "sample_rate", 0) or slot.device.info.sample_rate or target))
+            rates.append(int(target))
         self._base_sample_rate = int(round(sum(rates) / max(1, len(rates))) if rates else 0)
         self._layout()
         self._update_info()
@@ -414,6 +416,7 @@ class MultiDevice(SdrDevice):
         self._preopened = False
         if not preopened:
             async def _open_one(slot: _Slot) -> bool:
+                previous_error = slot.error
                 try:
                     if not slot.connected:
                         await asyncio.wait_for(slot.device.open(), timeout=5.0)
@@ -424,16 +427,18 @@ class MultiDevice(SdrDevice):
                 except Exception as exc:  # noqa: BLE001
                     slot.connected = False
                     slot.error = str(exc)
+                    slot.device.info.connected = False
                     with contextlib.suppress(Exception):
                         await slot.device.close()
-                    log.warning("multi: cannot open %s: %s", slot.name, exc)
+                    if slot.error != previous_error:
+                        log.warning("multi: cannot open %s: %s", slot.name, exc)
                     return False
 
             results = await asyncio.gather(*[_open_one(s) for s in self.slots])
-            live = [s for s, ok in zip(self.slots, results) if ok]
-            if not live:
-                raise ConnectionError("no SDR devices could be opened")
-            self.slots = live
+            if not any(results):
+                # Keep every detected receiver in the list: ScanEngine will
+                # call open() again and the GUI keeps showing them as waiting.
+                raise ConnectionError("no SDR devices could be opened yet")
         else:
             for slot in self.slots:
                 slot.connected = True
@@ -492,6 +497,15 @@ class MultiDevice(SdrDevice):
                     async with slot.io_lock:
                         await asyncio.wait_for(slot.device.open(), timeout=5.0)
                         slot.device.info.connected = True
+                        if slot.desired_rate:
+                            setter = getattr(slot.device, "set_sample_rate", None)
+                            if callable(setter):
+                                try:
+                                    res = setter(slot.desired_rate)
+                                    if inspect.isawaitable(res):
+                                        await res
+                                except Exception as exc:  # noqa: BLE001
+                                    log.warning("multi: cannot set %s sample rate on reconnect: %s", slot.name, exc)
                         # Re-apply settings lost by the reconnect.
                         self._sync_call(slot, "set_spectrum_bins", self.spectrum_bins)
                         self._sync_call(slot, "set_waterfall_config", avg=self.spectrum_avg, flatten=self.spectrum_flatten)
@@ -502,7 +516,7 @@ class MultiDevice(SdrDevice):
                     slot.connected = True
                     slot.error = ""
                     slot.psd_db = None
-                    log.info("multi: %s reconnected", slot.name)
+                    log.info("multi: %s connected", slot.name)
                     continue
 
                 gen = self._tune_gen
@@ -523,8 +537,10 @@ class MultiDevice(SdrDevice):
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
+                error_text = str(exc)
+                first_failure = slot.error != error_text
                 slot.connected = False
-                slot.error = str(exc)
+                slot.error = error_text
                 slot.device.info.connected = False
                 if slot is self._active:
                     self._drain_queue(slot.queue)
@@ -532,7 +548,10 @@ class MultiDevice(SdrDevice):
                 with contextlib.suppress(Exception):
                     await slot.device.close()
                 if not self._closed:
-                    log.warning("multi: %s stream lost (%s); reconnecting", slot.name, exc)
+                    if first_failure:
+                        log.warning("multi: %s unavailable (%s); retrying", slot.name, exc)
+                    else:
+                        log.debug("multi: %s still unavailable: %s", slot.name, exc)
                     await asyncio.sleep(1.0)
 
     @staticmethod
@@ -830,6 +849,9 @@ class MultiDevice(SdrDevice):
             hi = int(getattr(slot.device, "max_sample_rate", 0) or slot.device.info.max_sample_rate or 3_200_000)
             hi = max(lo, min(3_200_000, hi))
             target = max(lo, min(hi, int(round(per))))
+            slot.desired_rate = target
+            if not slot.connected:
+                continue
             setter = getattr(slot.device, "set_sample_rate", None)
             if not callable(setter):
                 continue
@@ -841,11 +863,10 @@ class MultiDevice(SdrDevice):
             except Exception as exc:  # noqa: BLE001
                 log.warning("multi: sample rate on %s failed: %s", slot.name, exc)
         if not changed:
+            # Nothing was connected to apply the new rate to; keep the old
+            # live rate so layout and reported width stay consistent.
             return False
-        rates = [
-            int(getattr(s.device, "sample_rate", 0) or s.device.info.sample_rate or 0)
-            for s in self.slots
-        ]
+        rates = [int(s.desired_rate or 0) for s in self.slots]
         self._base_sample_rate = int(round(sum(rates) / max(1, len(rates))))
         self._layout()
         self._level_offsets = None
@@ -870,7 +891,7 @@ class MultiDevice(SdrDevice):
                     "role": "active" if slot is self._active else "panorama",
                     "connected": bool(slot.connected),
                     "error": slot.error,
-                    "center_hz": int(round(self._center + slot.x)) if self._center else 0,
+                    "center_hz": int(round(self._center + slot.x)) if self._center else int(slot.target_center or 0),
                     "slice_offset_hz": round(slot.x, 1),
                     "span_hz": round(slot.span_hz, 1),
                     "usable_hz": round(slot.usable_hz, 1),

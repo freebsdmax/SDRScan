@@ -193,9 +193,10 @@ VHF/UHF, цифрові мережі P25/DMR/NXDN. Сервер працює а�
   <li>Android: донгл відкривається напряму через <code>UsbManager</code> і
       <code>librtlsdr</code>: режим <b>B</b> — у процесі застосунку (рекомендовано),
       режим <b>A</b> — вбудований <code>rtl_tcp</code> окремим процесом (один RTL-SDR).</li>
-  <li>Режим <b>емулятора (mock)</b> генерує синтетичний IQ — для перевірки без заліза;
-      використовується також як запасний, якщо в <code>auto</code> жодного SDR не вдалося
-      відкрити.</li>
+  <li>Режим <b>емулятора (mock)</b> генерує синтетичний IQ — вмикається галочкою «Демо-режим
+      (емулятор)» або автоматично, коли реальних SDR зовсім не знайдено. Якщо пристрій
+      знайдено, але він тимчасово зайнятий/недоступний, сервер не переходить на демо, а
+      показує його як «очікування» на вкладці «Пристрої» і повторює підключення.</li>
 </ul>
 
 <h2>Склад дистрибутива</h2>
@@ -265,14 +266,15 @@ APK і документації) та релізи розташовані у п�
       без <code>rtl_tcp</code>. Підтримуються RSP1, RSP1A, RSP1B, RSP2, RSPduo (single
       tuner), RSPdx, RSPdxR2; демодуляція, сканер, IQ-записи, аналіз і DSD-FME спільні з
       RTL-SDR.</li>
-  <li><b>Вибір backend:</b> у Windows-сервері галочка «Лише SDRplay RSP (native API)» у
-      «Налаштуваннях» (взаємовиключна з емулятором) або автоматичний режим
-      <code>auto</code> (обидві галочки знято), який знаходить усі RTL-SDR і SDRplay RSP.
-      У <code>config.json</code> <code>"backend": "sdrplay"</code> — лише RSP,
-      <code>"backend": "auto"</code> (типово) — усі приймачі, широка панорама для 2+ SDR.
-      Параметри: <code>sdrplay_serial</code>, <code>sdrplay_sample_rate</code>
-      (2.0–3.2 MS/s, типово 2.4), <code>sdrplay_ppm</code>, <code>auto_rtl_tcp</code>,
-      <code>rtl_tcp_port</code>, <code>rtl_tcp_exe</code>.</li>
+  <li><b>Вибір backend:</b> автоматичне виявлення SDR працює завжди (окремих галочок SDRplay
+      чи автозапуску <code>rtl_tcp</code> немає). У Windows-сервері єдина галочка
+      <b>«Демо-режим (емулятор)»</b>; вона, як і відсутність реальних пристроїв, вмикає
+      <code>"backend": "mock"</code>. Типово <code>"backend": "auto"</code> — усі RTL-SDR
+      і SDRplay RSP, широка панорама для 2+ SDR; явні <code>rtltcp</code>/<code>sdrplay</code>
+      можна задати лише в <code>config.json</code>. Параметри: <code>sdrplay_serial</code>,
+      <code>sdrplay_sample_rate</code> (2.0–3.2 MS/s, типово 2.4), <code>sdrplay_ppm</code>,
+      <code>auto_rtl_tcp</code>, <code>rtl_tcp_port</code>, <code>rtl_tcp_exe</code>.
+      Вкладка <b>«Пристрої»</b> показує виявлені SDR, стан і поточне використання.</li>
   <li><b>Драйвер в інсталяторі:</b> Windows-інсталятор сервера містить офіційний
       <code>SDRplay_RSP_API-Windows-3.15.exe</code> (задача «SDRplay API 3.15 + RSP
       driver», увімкнена типово) і запускає його приховано; встановлюються служба

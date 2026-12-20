@@ -142,8 +142,9 @@ def main() -> None:
     lines.append("- **Сервер · Windows:** запустіть `SDRScan-Server-Setup.exe` → один раз "
                  "задайте драйвер WinUSB через Zadig для RTL-SDR (Пуск → SDR Scan Server → Zadig, "
                  "`Bulk-In, Interface 0` → WinUSB; для SDRplay RSP Zadig не потрібен — API 3.15 "
-                 "ставить інсталятор) → у вікні сервера зніміть «Режим емулятора (mock)» і «Лише "
-                 "SDRplay RSP (native API)» (типовий режим `auto` для всіх RTL-SDR + SDRplay), "
+                 "ставить інсталятор) → у вікні сервера переконайтеся, що галочка «Демо-режим "
+                 "(емулятор)» знята: автоматичне виявлення всіх RTL-SDR + SDRplay працює завжди, "
+                 "окремих галочок більше немає, вкладка «Пристрої» показує склад і стан. "
                  "«Зберегти налаштування», вкладка «Сервер» → «Запустити».")
     lines.append("- **Сервер · Linux:** `tar xzf sdrscan-server-linux.tar.gz && "
                  "cd sdrscan-server-linux/linux && ./install.sh && ./run.sh` "
