@@ -61,9 +61,13 @@ The panorama width is dynamic: when a receiver disappears it is removed from
 the stitched layout and the width shrinks (one remaining receiver shows its
 full single-device span, e.g. 2.4 MHz); when it returns, `rtl_tcp` is restarted
 if stuck and the receiver is added back, widening the panorama again without a
-server restart. A brand-new device that was not present at server start is
-picked up after a server restart. The Windows client retries a lost server
-connection every 5 seconds.
+server restart. A new receiver plugged in after startup (RTL-SDR or SDRplay
+RSP) is detected by a background watcher (poll every 2 s) and added to the
+running panorama live; only a server started with no real SDR at all (demo
+mode) needs a restart after the first receiver appears. Two-receiver overlap is
+configurable with `"multi_overlap_percent"` (0–50, default 25): lower = wider
+but centre VFO closer to tuner band edge; 0 % gives 4.32 MHz for 2×RTL 2.4 MS/s.
+The Windows client retries a lost server connection every 5 seconds.
 
 ## Run with the built-in demo signal generator (no hardware)
 

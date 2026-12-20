@@ -8,6 +8,7 @@
   "rtl_gain": "auto",
   "auto_rtl_tcp": true,
   "rtl_tcp_exe": "",
+  "multi_overlap_percent": 25.0,
   "sdrplay_serial": "",
   "sdrplay_sample_rate": 2400000,
   "sdrplay_ppm": 0.0,

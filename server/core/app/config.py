@@ -42,6 +42,7 @@ DEFAULTS: dict = {
     "rtl_gain": "auto",
     "auto_rtl_tcp": True,
     "rtl_tcp_exe": "",
+    "multi_overlap_percent": 25.0,
     "sdrplay_serial": "",
     "sdrplay_sample_rate": 2400000,
     "sdrplay_ppm": 0.0,
@@ -153,6 +154,30 @@ def _parse_bool(raw, default: bool) -> bool:
 
 
 AUTO_RTL_TCP = _parse_bool(_get("SDRSCAN_AUTO_RTL", "auto_rtl_tcp"), True)
+try:
+    MULTI_OVERLAP_PERCENT = float(
+        str(_get("SDRSCAN_MULTI_OVERLAP", "multi_overlap_percent") or 25).replace(",", ".")
+    )
+except (TypeError, ValueError):
+    MULTI_OVERLAP_PERCENT = 25.0
+MULTI_OVERLAP_PERCENT = max(0.0, min(50.0, MULTI_OVERLAP_PERCENT))
+
+
+def multi_overlap_fraction() -> float:
+    """Overlap of the two inner slices for an even receiver count (0..0.5)."""
+    try:
+        raw = float(
+            str(_config.get("multi_overlap_percent", DEFAULTS["multi_overlap_percent"]))
+            .replace(",", ".")
+        )
+    except (TypeError, ValueError):
+        raw = 25.0
+    # Environment override wins when it was supplied at startup.
+    if "SDRSCAN_MULTI_OVERLAP" in os.environ:
+        raw = MULTI_OVERLAP_PERCENT
+    return max(0.0, min(50.0, raw)) / 100.0
+
+
 NOISE_GATE = _parse_bool(_get("SDRSCAN_NOISE_GATE", "noise_gate"), True)
 try:
     NOISE_FLATNESS = float(_get("SDRSCAN_NOISE_FLATNESS", "noise_flatness"))

@@ -478,6 +478,22 @@
                                                 <TextBox x:Name="RtlGainBox" Text="auto"/>
                                             </StackPanel>
                                         </Grid>
+                                        <Grid Margin="0,10,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="130"/>
+                                                <ColumnDefinition Width="12"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="Перекриття панорами, %" Style="{StaticResource Label}"
+                                                           Margin="0,0,0,5" TextWrapping="Wrap"/>
+                                                <TextBox x:Name="MultiOverlapBox" Text="25"/>
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="2" VerticalAlignment="Center"
+                                                       Foreground="{StaticResource Muted}" FontSize="10"
+                                                       TextWrapping="Wrap"
+                                                       Text="Для двох приймачів: 0–50 % (типово 25 %). Менше значення — ширша панорама, але VFO в центрі ближче до краю смуги тюнерів; 0 % дає максимум (2×RTL 2.4 ≈ 4.32 МГц)."/>
+                                        </Grid>
                                         <TextBlock Text="auto — автоматичне підсилення; число, наприклад 28.0. Кожен знайдений RTL-SDR отримує власний rtl_tcp на вільному локальному порту (базовий + індекс); якщо процес завершився — він перезапускається."
                                                    Foreground="{StaticResource Muted}" FontSize="10"
                                                    Margin="0,6,0,0" TextWrapping="Wrap"/>

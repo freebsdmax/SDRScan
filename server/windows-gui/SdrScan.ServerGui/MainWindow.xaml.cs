@@ -178,6 +178,8 @@ public partial class MainWindow : Window
         PortBox.Text = config.Port.ToString();
         RtlPortBox.Text = config.RtlTcpPort.ToString();
         RtlGainBox.Text = string.IsNullOrWhiteSpace(config.RtlGain) ? "auto" : config.RtlGain;
+        MultiOverlapBox.Text = config.MultiOverlapPercent.ToString(
+            System.Globalization.CultureInfo.InvariantCulture);
         RetentionBox.Text = config.RetentionHours.ToString();
         MaxRecordBox.Text = config.MaxRecordSeconds.ToString();
         DataDirBox.Text = config.DataDir;
@@ -289,6 +291,14 @@ public partial class MainWindow : Window
         config.RtlGain = string.IsNullOrWhiteSpace(RtlGainBox.Text) ? "auto" : RtlGainBox.Text.Trim();
         config.AutoRtlTcp = true;
         config.RtlTcpExe = _loadedConfig.RtlTcpExe;
+        var overlap = 25.0;
+        if (double.TryParse(
+                MultiOverlapBox.Text.Trim().Replace(',', '.'),
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var parsedOverlap))
+            overlap = parsedOverlap;
+        config.MultiOverlapPercent = Math.Clamp(overlap, 0.0, 50.0);
         config.SdrplaySerial = _loadedConfig.SdrplaySerial;
         config.SdrplaySampleRate = _loadedConfig.SdrplaySampleRate;
         config.SdrplayPpm = _loadedConfig.SdrplayPpm;
@@ -332,6 +342,7 @@ public partial class MainWindow : Window
         var demo = DemoCheck.IsChecked == true;
         RtlPortBox.IsEnabled = !demo;
         RtlGainBox.IsEnabled = !demo;
+        MultiOverlapBox.IsEnabled = !demo;
     }
 
     private void UpdateAddress()

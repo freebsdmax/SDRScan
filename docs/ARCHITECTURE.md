@@ -39,7 +39,7 @@
 | `tuners/rtltcp.py` | протокол `rtl_tcp`, демодуляція FM/AM/SSB на numpy, спектр, VFO-зсув, `drain` |
 | `tuners/mock.py` | синтетичний сигнал для розробки й перевірки без донгла |
 | `tuners/sdrplay.py` | native SDRplay API 3.x backend (RSP1/1A/1B/2/duo/dx/dxR2; Windows `sdrplay_api.dll`, Linux `libsdrplay_api.so`), перелік RSP через API |
-| `tuners/discovery.py` | режим `auto`: пошук RTL-SDR (PnP/VID або перебір індексів), автозапуск і нагляд `rtl_tcp` на кожен донгл, пошук SDRplay, вибір single/multi |
+| `tuners/discovery.py` | режим `auto`: пошук RTL-SDR (PnP/VID або перебір індексів), автозапуск і нагляд `rtl_tcp` на кожен донгл, пошук SDRplay, вибір single/multi; `AutoDiscovery` кожні 2 с додає нові приймачі в працюючий `MultiDevice` |
 | `tuners/multi.py` | `MultiDevice`: планування ділянок приймачів, фонові pump-задачі, перемикання активного приймача за VFO, зшивання PSD з перекриттям і вирівнюванням рівня |
 | `scan.py` | планування, очищення IQ, вимірювання, squelch, фільтр шуму, утримання, запис, ручний прийом, IQ-запис |
 | `decoder.py` | інтеграція DSD-FME (цифровий голос і транкинг) |

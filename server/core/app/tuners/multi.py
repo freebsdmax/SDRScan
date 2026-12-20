@@ -313,7 +313,9 @@ class MultiDevice(SdrDevice):
             self._half_span = connected[0].span_hz / 2.0
         else:
             widths = [slot.usable_hz for slot in connected]
-            xs, half = compute_layout(widths)
+            xs, half = compute_layout(
+                widths, overlap_fraction=config.multi_overlap_fraction()
+            )
             for slot, x in zip(connected, xs):
                 slot.x = float(x)
             self._half_span = float(half)
@@ -483,6 +485,44 @@ class MultiDevice(SdrDevice):
             "multi-SDR ready: %s | span %.3f MHz",
             self.info.name,
             self.info.sample_rate / 1e6,
+        )
+
+    async def add_device(self, device: SdrDevice, sample_rate: int | None = None) -> bool:
+        """Hot-add a newly plugged receiver to this virtual device."""
+        if self._closed:
+            return False
+        dev_id = str(device.info.id or "")
+        if any(s.device.info.id == dev_id for s in self.slots):
+            return False
+        slot = _Slot(device=device, connected=False)
+        driver = str(device.info.driver or "").lower()
+        lo = 2_000_000 if driver == "sdrplay" else 240_000
+        hi = int(getattr(device, "max_sample_rate", 0) or device.info.max_sample_rate or 3_200_000)
+        hi = max(lo, min(3_200_000, hi))
+        saved = int(
+            sample_rate
+            or self._base_sample_rate
+            or config.receiver_settings().get("sample_rate")
+            or 2_400_000
+        )
+        slot.desired_rate = max(lo, min(hi, saved))
+        slot.target_center = int(round(self._center)) if self._center else 100_000_000
+        slot.target_mode = self._mode
+        self.slots.append(slot)
+        self._layout()
+        if not self._opened:
+            return True
+        slot.worker = asyncio.create_task(self._pump(slot), name=f"multi-{dev_id}")
+        self._workers.append(slot.worker)
+        log.info("multi: hot-added %s (waiting for connection)", slot.name)
+        return True
+
+    def iq_capable(self) -> bool:
+        """Single connected RTL-SDR / SDRplay in auto mode can record raw IQ."""
+        connected = [s for s in self.slots if s.connected]
+        return (
+            len(connected) == 1
+            and str(connected[0].device.info.driver or "").lower() in ("rtltcp", "sdrplay")
         )
 
     async def close(self) -> None:

@@ -571,9 +571,15 @@ class ScanEngine:
 
     def start_iq_recording(self, seconds: float | None = None) -> dict:
         driver = str(getattr(self.device.info, "driver", "") or "")
-        if driver not in ("rtltcp", "sdrplay") or getattr(self.device, "is_multi", False):
+        capable = driver in ("rtltcp", "sdrplay")
+        if getattr(self.device, "is_multi", False):
+            checker = getattr(self.device, "iq_capable", None)
+            capable = bool(checker()) if callable(checker) else False
+            if capable:
+                driver = "rtltcp/sdrplay"
+        if not capable:
             raise ValueError(
-                "Запис IQ доступний лише з RTL-SDR або SDRplay (один приймач, не mock і не мульти-SDR)"
+                "Запис IQ доступний лише з одним підключеним RTL-SDR або SDRplay (не mock і не кілька SDR)"
             )
         if self._iq_recorder is not None:
             return self.iq_recording_status()

@@ -687,6 +687,10 @@ class SdrplayDevice(RtltcpDevice):
             self._closing = False
             serial = self._selected.SerNo.split(b"\0", 1)[0].decode("utf-8", "replace").strip()
             self.info.name = f"SDRplay RSP {serial}".strip()
+            if serial:
+                # Upgrade a generic/placeholder id once the real serial is known
+                # (also lets hot-plug detection avoid adding duplicates).
+                self.info.id = f"sdrplay-{serial}"
             self.info.sample_rate = int(self.sample_rate)
             self.info.max_sample_rate = SDRPLAY_MAX_RATE
             self.info.gain_db = round(self._gain_db, 1) if self._gain_db is not None else None

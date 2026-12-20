@@ -15,6 +15,7 @@ public sealed class ServerConfig
     public string RtlGain { get; set; } = "auto";
     public bool AutoRtlTcp { get; set; } = true;
     public string RtlTcpExe { get; set; } = "";
+    public double MultiOverlapPercent { get; set; } = 25;
     public string SdrplaySerial { get; set; } = "";
     public int SdrplaySampleRate { get; set; } = 2400000;
     public double SdrplayPpm { get; set; }
