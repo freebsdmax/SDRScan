@@ -7,6 +7,7 @@ same server code run on Windows, Linux and Android (Termux + rtl_tcp).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import math
 import struct
@@ -146,6 +147,15 @@ class RtltcpDevice(SdrDevice):
         self.waterfall_flatten = True
         self._noise_profile: np.ndarray | None = None
         self._avg_psd: np.ndarray | None = None
+        # Set by automatic discovery: restarts this receiver's rtl_tcp process
+        # when the stream or USB handle gets stuck.
+        self.restart_source = None
+
+    def notify_failure(self) -> None:
+        callback = self.restart_source
+        if callable(callback):
+            with contextlib.suppress(Exception):
+                callback()
 
     @staticmethod
     def _block_bytes(sample_rate: int) -> int:

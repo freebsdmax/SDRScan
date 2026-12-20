@@ -260,6 +260,7 @@ class MultiDevice(SdrDevice):
         self._user_offset = 0.0
         self._active: _Slot | None = None
         self._half_span = 0.0
+        self._topo_lock = asyncio.Lock()
         self._workers: list[asyncio.Task] = []
         self._rates_configured = False
         self._base_sample_rate = 0
@@ -297,11 +298,24 @@ class MultiDevice(SdrDevice):
                 span = float(slot.device.info.sample_rate or 240_000)
             slot.span_hz = span
             slot.usable_hz = span * usable_fraction(slot.device)
-        widths = [slot.usable_hz for slot in self.slots]
-        xs, half = compute_layout(widths)
-        for slot, x in zip(self.slots, xs):
-            slot.x = float(x)
-        self._half_span = float(half)
+        connected = [slot for slot in self.slots if slot.connected]
+        connected_ids = {id(slot) for slot in connected}
+        for slot in self.slots:
+            if id(slot) not in connected_ids:
+                slot.x = 0.0
+        if not connected:
+            self._half_span = 0.0
+        elif len(connected) == 1:
+            # With a single remaining receiver the panorama is its normal
+            # full-width capture (not the trimmed multi-device slice).
+            connected[0].x = 0.0
+            self._half_span = connected[0].span_hz / 2.0
+        else:
+            widths = [slot.usable_hz for slot in connected]
+            xs, half = compute_layout(widths)
+            for slot, x in zip(connected, xs):
+                slot.x = float(x)
+            self._half_span = float(half)
         if not silent:
             self._update_info()
 
@@ -517,6 +531,9 @@ class MultiDevice(SdrDevice):
                     slot.error = ""
                     slot.psd_db = None
                     log.info("multi: %s connected", slot.name)
+                    # Recompute panorama width (grow when a receiver returns)
+                    # and retune all connected receivers to the new slices.
+                    await self._on_topology_change()
                     continue
 
                 gen = self._tune_gen
@@ -539,19 +556,27 @@ class MultiDevice(SdrDevice):
             except Exception as exc:  # noqa: BLE001
                 error_text = str(exc)
                 first_failure = slot.error != error_text
+                was_active = slot is self._active
                 slot.connected = False
                 slot.error = error_text
                 slot.device.info.connected = False
-                if slot is self._active:
-                    self._drain_queue(slot.queue)
-                    self._enqueue(slot.queue, exc)
                 with contextlib.suppress(Exception):
                     await slot.device.close()
+                notify = getattr(slot.device, "notify_failure", None)
+                if callable(notify):
+                    with contextlib.suppress(Exception):
+                        notify()
                 if not self._closed:
                     if first_failure:
                         log.warning("multi: %s unavailable (%s); retrying", slot.name, exc)
                     else:
                         log.debug("multi: %s still unavailable: %s", slot.name, exc)
+                    # Shrink the panorama immediately and switch audio to a
+                    # receiver that is still connected if one exists.
+                    await self._on_topology_change()
+                    if was_active:
+                        self._drain_queue(slot.queue)
+                        self._enqueue(slot.queue, exc)
                     await asyncio.sleep(1.0)
 
     @staticmethod
@@ -567,57 +592,105 @@ class MultiDevice(SdrDevice):
                 queue.put_nowait(item)
 
     # -- tuning ----------------------------------------------------------
-    async def tune(self, freq: int, mode: str) -> None:
-        if not self._opened:
-            raise RuntimeError("multi device is not open")
-        self._center = int(freq)
-        self._mode = str(mode or "nfm")
-        self._user_offset = 0.0
+    async def _tune_slot(self, slot: _Slot) -> None:
+        if not slot.connected:
+            return
+        try:
+            await asyncio.wait_for(slot.io_lock.acquire(), timeout=0.5)
+        except asyncio.TimeoutError:
+            # The receiver is still busy/reconnecting; its pump will pick up
+            # the latest target once it is back online.
+            return
+        try:
+            await slot.device.tune(slot.target_center, self._mode)
+            slot.device.set_offset(0.0)
+            drain = getattr(slot.device, "drain", None)
+            if callable(drain):
+                with contextlib.suppress(Exception):
+                    result = drain(quiet=0.015, budget=0.08)
+                    if inspect.isawaitable(result):
+                        await result
+        except Exception as exc:  # noqa: BLE001
+            slot.connected = False
+            slot.error = str(exc)
+            slot.device.info.connected = False
+            with contextlib.suppress(Exception):
+                await slot.device.close()
+            log.warning("multi: tune of %s failed: %s", slot.name, exc)
+            notify = getattr(slot.device, "notify_failure", None)
+            if callable(notify):
+                with contextlib.suppress(Exception):
+                    notify()
+        finally:
+            slot.io_lock.release()
+
+    async def _retune_locked(self) -> None:
+        """Apply current layout positions to connected receivers (lock held)."""
+        connected = [s for s in self.slots if s.connected]
+        if not connected:
+            self._active = None
+            self._user_offset = 0.0
+            self._update_info()
+            return
         self._tune_gen += 1
         gen = self._tune_gen
         for slot in self.slots:
-            slot.target_center = int(round(self._center + slot.x))
+            if slot.connected:
+                slot.target_center = int(round(self._center + slot.x)) if self._center else slot.target_center
             slot.target_mode = self._mode
             slot.physical_offset = 0.0
-
-        async def _tune_slot(slot: _Slot) -> None:
-            if not slot.connected:
-                return
-            try:
-                await asyncio.wait_for(slot.io_lock.acquire(), timeout=0.5)
-            except asyncio.TimeoutError:
-                # The receiver is still reconnecting; it will pick up the
-                # latest target once it is back online.
-                return
-            try:
-                await slot.device.tune(slot.target_center, self._mode)
-                slot.device.set_offset(0.0)
-                drain = getattr(slot.device, "drain", None)
-                if callable(drain):
-                    with contextlib.suppress(Exception):
-                        result = drain(quiet=0.015, budget=0.08)
-                        if inspect.isawaitable(result):
-                            await result
-            except Exception as exc:  # noqa: BLE001
-                slot.connected = False
-                slot.error = str(exc)
-                slot.device.info.connected = False
-                log.warning("multi: tune of %s failed: %s", slot.name, exc)
-            finally:
-                slot.io_lock.release()
-
-        await asyncio.gather(*[_tune_slot(s) for s in self.slots])
+        await asyncio.gather(*[self._tune_slot(s) for s in self.slots])
         if gen != self._tune_gen:
             return
+        if any(s.connected for s in self.slots) is False:
+            self._layout()
+            self._active = None
+            self._user_offset = 0.0
+            return
+        # A tune failure may have removed a receiver from the layout.
+        if len([s for s in self.slots if s.connected]) != len(connected):
+            self._layout()
         for slot in self.slots:
             self._drain_queue(slot.queue)
         self._active = None
-        selected = self._choose_slot(0.0)
+        limit = max(1.0, self.sample_rate * 0.47) if self.sample_rate > 0 else 0.0
+        offset = max(-limit, min(limit, self._user_offset)) if limit > 0 else 0.0
+        self._user_offset = offset
+        selected = self._choose_slot(offset)
         if selected is not None:
-            selected.physical_offset = 0.0 - selected.x
+            selected.physical_offset = offset - selected.x
             selected.device.set_offset(selected.physical_offset)
             self._active = selected
             self._drain_queue(selected.queue)
+
+    async def _on_topology_change(self) -> None:
+        """Recompute panorama width and retune when a receiver appears/disappears."""
+        if self._closed or not self._opened:
+            return
+        async with self._topo_lock:
+            if self._closed or not self._opened:
+                return
+            self._layout()
+            if not any(s.connected for s in self.slots):
+                self._active = None
+                self._user_offset = 0.0
+                self._tune_gen += 1
+                for slot in self.slots:
+                    self._drain_queue(slot.queue)
+                return
+            await self._retune_locked()
+
+    async def tune(self, freq: int, mode: str) -> None:
+        if not self._opened:
+            raise RuntimeError("multi device is not open")
+        async with self._topo_lock:
+            if not self._opened:
+                raise RuntimeError("multi device is not open")
+            self._center = int(freq)
+            self._mode = str(mode or "nfm")
+            self._user_offset = 0.0
+            self._layout()
+            await self._retune_locked()
 
     def set_offset(self, hz: float) -> bool:
         try:
@@ -644,25 +717,53 @@ class MultiDevice(SdrDevice):
         return True if result is None else bool(result)
 
     # -- data path -------------------------------------------------------
+    def notify_failure(self) -> None:
+        """Ask all currently disconnected backends to restart their source."""
+        for slot in self.slots:
+            if slot.connected:
+                continue
+            notify = getattr(slot.device, "notify_failure", None)
+            if callable(notify):
+                with contextlib.suppress(Exception):
+                    notify()
+
     async def read(self) -> AudioChunk:
         if not self._opened:
             raise RuntimeError("multi device is not open")
         while True:
             slot = self._active
             if slot is None:
-                raise ConnectionError("multi: no receiver covers the tuned frequency")
+                if any(s.connected for s in self.slots):
+                    await asyncio.sleep(0.05)
+                    continue
+                raise ConnectionError("multi: no receivers connected")
+            if not slot.connected:
+                # Topology change is in progress: wait for it to promote
+                # another receiver instead of returning stale frames.
+                if any(s.connected for s in self.slots):
+                    await asyncio.sleep(0.05)
+                    continue
+                raise ConnectionError(f"multi: {slot.name} disconnected; no receivers left")
             try:
                 item = await asyncio.wait_for(slot.queue.get(), timeout=1.5)
             except asyncio.TimeoutError:
                 if self._closed:
                     raise ConnectionError("multi: closed")
+                if self._active is not slot:
+                    continue
                 if not slot.connected:
-                    raise ConnectionError(f"multi: {slot.name} disconnected")
+                    if any(s.connected for s in self.slots):
+                        await asyncio.sleep(0.05)
+                        continue
+                    raise ConnectionError(f"multi: {slot.name} disconnected; no receivers left")
+                continue
+            if self._active is not slot or not slot.connected:
+                # Active receiver changed while this frame was queued.
                 continue
             if isinstance(item, BaseException):
                 raise ConnectionError(f"multi: {slot.name}: {item}")
             chunk: AudioChunk = item
-            if len(self.slots) > 1:
+            if len([s for s in self.slots if s.connected]) > 1:
                 self._attach_stitched_spectrum(slot, chunk)
             return chunk
 
@@ -840,41 +941,37 @@ class MultiDevice(SdrDevice):
         if self.info.sample_rate and abs(hz - self.info.sample_rate) <= max(1000, 0.005 * self.info.sample_rate):
             # Clients often echo the current stitched span back to the server.
             return True
-        n = max(1, len(self.slots))
-        per = hz / n
+        active_count = max(1, len([s for s in self.slots if s.connected]))
+        per = hz / active_count
         changed = False
-        for slot in self.slots:
-            driver = str(slot.device.info.driver or "").lower()
-            lo = 2_000_000 if driver == "sdrplay" else 240_000
-            hi = int(getattr(slot.device, "max_sample_rate", 0) or slot.device.info.max_sample_rate or 3_200_000)
-            hi = max(lo, min(3_200_000, hi))
-            target = max(lo, min(hi, int(round(per))))
-            slot.desired_rate = target
-            if not slot.connected:
-                continue
-            setter = getattr(slot.device, "set_sample_rate", None)
-            if not callable(setter):
-                continue
-            try:
-                result = setter(target)
-                if inspect.isawaitable(result):
-                    result = await result
-                changed = bool(result) or changed
-            except Exception as exc:  # noqa: BLE001
-                log.warning("multi: sample rate on %s failed: %s", slot.name, exc)
-        if not changed:
-            # Nothing was connected to apply the new rate to; keep the old
-            # live rate so layout and reported width stay consistent.
-            return False
-        rates = [int(s.desired_rate or 0) for s in self.slots]
-        self._base_sample_rate = int(round(sum(rates) / max(1, len(rates))))
-        self._layout()
-        self._level_offsets = None
-        if self._center:
-            offset = self._user_offset
-            await self.tune(self._center, self._mode)
-            if offset:
-                self.set_offset(offset)
+        async with self._topo_lock:
+            for slot in self.slots:
+                driver = str(slot.device.info.driver or "").lower()
+                lo = 2_000_000 if driver == "sdrplay" else 240_000
+                hi = int(getattr(slot.device, "max_sample_rate", 0) or slot.device.info.max_sample_rate or 3_200_000)
+                hi = max(lo, min(3_200_000, hi))
+                target = max(lo, min(hi, int(round(per))))
+                slot.desired_rate = target
+                if not slot.connected:
+                    continue
+                setter = getattr(slot.device, "set_sample_rate", None)
+                if not callable(setter):
+                    continue
+                try:
+                    result = setter(target)
+                    if inspect.isawaitable(result):
+                        result = await result
+                    changed = bool(result) or changed
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("multi: sample rate on %s failed: %s", slot.name, exc)
+            if not changed:
+                return False
+            rates = [int(s.desired_rate or 0) for s in self.slots]
+            self._base_sample_rate = int(round(sum(rates) / max(1, len(rates))))
+            self._layout()
+            self._level_offsets = None
+            if self._center and any(s.connected for s in self.slots):
+                await self._retune_locked()
         return True
 
     @property

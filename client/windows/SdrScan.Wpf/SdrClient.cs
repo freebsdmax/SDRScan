@@ -42,6 +42,8 @@ public sealed class SdrClient : IAsyncDisposable
 
         _cts = new CancellationTokenSource();
         _ws = new ClientWebSocket();
+        // Detect a dead network/server even when no frames are arriving.
+        _ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(10);
         _hello = new TaskCompletionSource<HelloMsg>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         var wsUri = new Uri(

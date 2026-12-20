@@ -378,7 +378,8 @@ public partial class MainWindow : Window
         SetStatus("підключення…");
         try
         {
-            await _client.ConnectAsync($"http://{host}:{port}");
+            using var connectCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await _client.ConnectAsync($"http://{host}:{port}", connectCts.Token);
             HostBox.Text = host;
             PortBox.Text = port.Value.ToString();
             var initialState = _client.Hello?.State;
@@ -435,7 +436,10 @@ public partial class MainWindow : Window
         {
             FinishRecording(null, partial: true);
             if (!_manualDisconnect)
+            {
+                SetStatus("Зв'язок із сервером втрачено — перепідключення через 5 с…");
                 _ = AutoReconnectAsync();
+            }
         }
     }
 
@@ -453,6 +457,7 @@ public partial class MainWindow : Window
 
                 try
                 {
+                    SetStatus("Сервер недоступний — спроба перепідключення…");
                     await Dispatcher.InvokeAsync(() => ToggleConnectionAsync(false));
                 }
                 catch { /* keep trying */ }
@@ -498,6 +503,22 @@ public partial class MainWindow : Window
                 "error" => Red,
                 _ => Muted,
             };
+
+            // A multi-SDR panorama grows/shrinks when receivers are plugged
+            // or unplugged. Keep the "Огляд" selector and SDR info in sync
+            // with the new total width reported by state.sample_rate.
+            if (state.Multi == true && state.SampleRate is int dynSr && dynSr >= 240_000 &&
+                _client.Hello?.Device is { } dynamicDevice)
+            {
+                if (dynamicDevice.SampleRate != dynSr || dynamicDevice.MaxSampleRate != dynSr)
+                {
+                    dynamicDevice.SampleRate = dynSr;
+                    dynamicDevice.MaxSampleRate = dynSr;
+                    _preferredSpanHz = dynSr;
+                    UpdateSpanChoices(dynSr);
+                    _spectrumSpan = _spanHz;
+                }
+            }
 
             FreqText.Text = state.Freq > 0 ? $"{state.Freq / 1e6:0.0000} MHz" : "—";
             ModeText.Text = state.Mode.ToUpperInvariant();

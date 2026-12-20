@@ -269,6 +269,22 @@ class RtlProcessManager:
     def endpoints(self) -> list[tuple[str, int, int]]:
         return [(LOCAL_HOST, entry.port, entry.index) for entry in self.entries]
 
+    async def restart_index(self, index: int) -> None:
+        """Kill a live-but-stuck rtl_tcp so the monitor spawns it fresh."""
+        if self._closing:
+            return
+        entry = next((e for e in self.entries if e.index == index), None)
+        if entry is None:
+            return
+        proc, entry.process = entry.process, None
+        if proc is None:
+            return
+        entry.last_start = time.monotonic()
+        await asyncio.to_thread(_kill_process, proc)
+        # Allow the monitor to respawn on its next tick.
+        entry.last_start = 0.0
+        log.info("auto: restarting rtl_tcp for RTL-SDR #%d after stream failure", index)
+
     async def start(self) -> list[tuple[str, int, int]]:
         if not config.AUTO_RTL_TCP:
             log.info("auto: rtl_tcp auto-start disabled")
@@ -336,7 +352,7 @@ class RtlProcessManager:
 
     async def _monitor_loop(self) -> None:
         while not self._closing:
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(1.0)
             if self._closing:
                 return
             now = time.monotonic()
@@ -400,15 +416,22 @@ async def _build_auto() -> tuple[SdrDevice, RtlProcessManager | None]:
     candidates: list[SdrDevice] = []
     gain = _rtl_gain_tenths()
     for host, port, index in endpoints:
-        candidates.append(
-            RtltcpDevice(
-                host,
-                port,
-                dev_id=f"rtl{index}",
-                sample_rate=config.RTL_SAMPLE_RATE,
-                gain=gain,
-            )
+        rtl = RtltcpDevice(
+            host,
+            port,
+            dev_id=f"rtl{index}",
+            sample_rate=config.RTL_SAMPLE_RATE,
+            gain=gain,
         )
+
+        def _restart_source(rtl_index: int = index) -> None:
+            if manager._closing:
+                return
+            with contextlib.suppress(RuntimeError):
+                asyncio.get_running_loop().create_task(manager.restart_index(rtl_index))
+
+        rtl.restart_source = _restart_source
+        candidates.append(rtl)
 
     api_items = await asyncio.to_thread(list_sdrplay_devices)
     for item in api_items:

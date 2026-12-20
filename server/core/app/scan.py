@@ -773,6 +773,11 @@ class ScanEngine:
                 self.device.info.connected = False
                 with contextlib.suppress(Exception):
                     setattr(self.device, "last_error", str(exc))
+                if not getattr(self.device, "is_multi", False):
+                    notify = getattr(self.device, "notify_failure", None)
+                    if callable(notify):
+                        with contextlib.suppress(Exception):
+                            notify()
                 if not warned:
                     # rtl_tcp serves one client and needs a moment to return to
                     # accept() after the previous connection closes, so the first
@@ -831,6 +836,10 @@ class ScanEngine:
                         log.exception("scan loop error")
                     self.state = "error"
                     await self.publish_json({"type": "error", "message": str(exc)})
+                    notify = getattr(self.device, "notify_failure", None)
+                    if callable(notify):
+                        with contextlib.suppress(Exception):
+                            notify()
                     await self._safe_close()
                     await asyncio.sleep(3.0)
         except asyncio.CancelledError:

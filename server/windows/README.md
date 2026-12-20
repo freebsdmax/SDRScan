@@ -57,6 +57,13 @@ silently switch to demo.
 `state.json` include the same `devices` array (used by the "Пристрої" tab).
 The receiver set is detected when the server starts; already listed receivers
 reconnect automatically after a replug or after another program releases them.
+The panorama width is dynamic: when a receiver disappears it is removed from
+the stitched layout and the width shrinks (one remaining receiver shows its
+full single-device span, e.g. 2.4 MHz); when it returns, `rtl_tcp` is restarted
+if stuck and the receiver is added back, widening the panorama again without a
+server restart. A brand-new device that was not present at server start is
+picked up after a server restart. The Windows client retries a lost server
+connection every 5 seconds.
 
 ## Run with the built-in demo signal generator (no hardware)
 

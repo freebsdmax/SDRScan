@@ -150,6 +150,7 @@ public sealed class StateMsg
     public bool? SpectrumFlatten { get; set; }
     public double? SquelchDb { get; set; }
     public bool? NoiseGate { get; set; }
+    public bool? Multi { get; set; }
 }
 
 public sealed class HelloMsg
