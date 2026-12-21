@@ -580,7 +580,7 @@ class Window(Gtk.ApplicationWindow):
         self.data_dir_entry = entry(cfg.get("data_dir", ""))
         browse_data = Gtk.Button(label="Огляд…")
         browse_data.connect(
-            clicked=lambda *_: self._browse_folder(self.data_dir_entry, "Тека даних сервера")
+            "clicked", lambda *_: self._browse_folder(self.data_dir_entry, "Тека даних сервера")
         )
         row.append(self.data_dir_entry)
         row.append(browse_data)
@@ -592,7 +592,7 @@ class Window(Gtk.ApplicationWindow):
         self.iq_dir_entry = entry(cfg.get("iq_recordings_dir", ""))
         browse_iq = Gtk.Button(label="Огляд…")
         browse_iq.connect(
-            clicked=lambda *_: self._browse_folder(self.iq_dir_entry, "Тека IQ-записів сервера")
+            "clicked", lambda *_: self._browse_folder(self.iq_dir_entry, "Тека IQ-записів сервера")
         )
         row.append(self.iq_dir_entry)
         row.append(browse_iq)
