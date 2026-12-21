@@ -55,12 +55,32 @@ class BootReceiver : BroadcastReceiver() {
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(ctx: Context?, event: Intent?) {
                     val action = event?.action ?: return
-                    if (!UsbSdr.running) {
-                        bootLog(app, "подія $action → пробую USB")
-                        retryUsb(app)
-                    } else if (action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
-                        bootLog(app, "донгл від'єднано, USB-стрім зупиняю")
-                        UsbSdr.stopStream()
+                    val usbSession = UsbSdr.sessionActive ||
+                        (ServerState.running.value && ServerService.liveBackend() == "rtltcp")
+                    when (action) {
+                        UsbManager.ACTION_USB_DEVICE_ATTACHED,
+                        UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                            if (usbSession) {
+                                val autoUsb = prefs(app).getBoolean("usb_auto", false) &&
+                                    UsbPermissionService.isEnabled(app)
+                                bootLog(app, "подія $action → оновлюю USB-стріми")
+                                reconcileUsb(app, action, askPermission = autoUsb)
+                            } else if (!UsbSdr.running) {
+                                bootLog(app, "подія $action → пробую USB")
+                                retryUsb(app)
+                            }
+                        }
+                        else -> {
+                            if (usbSession) {
+                                if (!UsbSdr.running) {
+                                    bootLog(app, "подія $action → перевіряю USB після розблокування")
+                                    reconcileUsb(app, action, askPermission = true)
+                                }
+                            } else if (!UsbSdr.running) {
+                                bootLog(app, "подія $action → пробую USB")
+                                retryUsb(app)
+                            }
+                        }
                     }
                 }
             }
@@ -72,7 +92,23 @@ class BootReceiver : BroadcastReceiver() {
             }
         }
 
-        /** Starts the dongle and, when it works, moves the server onto it. */
+        /** Reconciles all RTL-SDR streams after a USB topology change. */
+        private fun reconcileUsb(app: Context, reason: String, askPermission: Boolean) {
+            Thread {
+                try {
+                    UsbSdr.init(app)
+                    val ok = runBlocking { UsbSdr.reconcile(askPermission = askPermission) }
+                    bootLog(
+                        app,
+                        "USB $reason: ${if (ok) "ок (${UsbSdr.endpointSummary()})" else "немає активних"}",
+                    )
+                } catch (error: Exception) {
+                    bootLog(app, "USB reconcile: ${error.message}")
+                }
+            }.start()
+        }
+
+        /** Starts the dongle(s) and, when it works, moves the server onto them. */
         fun retryUsb(context: Context) {
             if (!retrying.compareAndSet(false, true)) return
             val app = context.applicationContext
@@ -115,7 +151,7 @@ class BootReceiver : BroadcastReceiver() {
             val port = prefs.getInt("port", 47391)
             val rtlPort = prefs.getInt("rtlport", UsbSdr.DEFAULT_PORT)
             startServer(context, port, "rtltcp", rtlPort)
-            bootLog(context, "сервер перемкнувся на USB (rtl_tcp :$rtlPort)")
+            bootLog(context, "сервер перемкнувся на USB (${UsbSdr.endpointSummary()})")
         }
 
         fun startServer(context: Context, port: Int, backend: String, rtlPort: Int) {
@@ -207,7 +243,10 @@ class BootReceiver : BroadcastReceiver() {
                 started = runBlocking {
                     UsbSdr.startStream(mode, rtlPort, askPermission = usbAuto)
                 }
-                bootLog(context, "USB спроба $attempt: ${if (started) "ок" else "немає"}")
+                bootLog(
+                    context,
+                    "USB спроба $attempt: ${if (started) "ок (${UsbSdr.endpointSummary()})" else "немає"}",
+                )
                 if (started) break
                 Thread.sleep(6_000)
             }

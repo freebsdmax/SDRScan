@@ -51,10 +51,15 @@ _thread = None
 
 def start(data_dir: str, port: int = 47391, backend: str = "mock",
           rtl_host: str = "127.0.0.1", rtl_port: int = 1234,
-          dsd_path: str = "") -> str:
+          rtl_endpoints: str = "", dsd_path: str = "") -> str:
     global _server, _thread
     if _server is not None and not _server.should_exit:
         return "already running"
+
+    endpoint_file = os.path.join(os.path.dirname(os.path.abspath(data_dir)), "rtl_endpoints.txt")
+    endpoints = str(rtl_endpoints or "").strip()
+    if not endpoints:
+        endpoints = f"{rtl_host}:{int(rtl_port)}" if backend == "rtltcp" else ""
 
     os.environ["SDRSCAN_DATA"] = data_dir
     os.environ["SDRSCAN_BACKEND"] = backend
@@ -62,6 +67,8 @@ def start(data_dir: str, port: int = 47391, backend: str = "mock",
     os.environ["SDRSCAN_PORT"] = str(int(port))
     os.environ["SDRSCAN_RTL_TCP_HOST"] = rtl_host
     os.environ["SDRSCAN_RTL_TCP_PORT"] = str(int(rtl_port))
+    os.environ["SDRSCAN_RTL_TCP_ENDPOINTS"] = endpoints
+    os.environ["SDRSCAN_RTL_TCP_ENDPOINTS_FILE"] = endpoint_file
     os.environ["SDRSCAN_RTL_SAMPLE_RATE"] = "240000"
     # DSD-FME is bundled in the APK as libsdr_dsd_fme.so inside
     # nativeLibraryDir (the only app directory Android allows exec()).
@@ -79,6 +86,8 @@ def start(data_dir: str, port: int = 47391, backend: str = "mock",
     app_config.BACKEND = backend
     app_config.RTL_TCP_HOST = rtl_host
     app_config.RTL_TCP_PORT = int(rtl_port)
+    app_config.RTL_TCP_ENDPOINTS = endpoints
+    app_config.RTL_TCP_ENDPOINTS_FILE = endpoint_file
     app_config.RTL_SAMPLE_RATE = 240000
 
     import uvicorn

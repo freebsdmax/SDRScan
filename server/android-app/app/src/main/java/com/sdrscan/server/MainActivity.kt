@@ -158,8 +158,8 @@ private fun TabButton(text: String, active: Boolean, onClick: () -> Unit) {
 }
 
 private fun modeLabel(mode: String): String = when (mode) {
-    UsbSdr.MODE_A -> "A: rtl_tcp (окремий процес)"
-    UsbSdr.MODE_B -> "B: JNI (librtlsdr у застосунку)"
+    UsbSdr.MODE_A -> "A: rtl_tcp (окремий процес на кожен донгл)"
+    UsbSdr.MODE_B -> "B: JNI (librtlsdr; 1 донгл, 2+ — rtl_tcp)"
     else -> "емулятор (mock)"
 }
 
@@ -254,7 +254,9 @@ fun ServerTab() {
                                 .putExtra(ServerService.EXTRA_BACKEND, effective)
                                 .putExtra(ServerService.EXTRA_RTL_PORT, rtlPort)
                         )
-                        UsbSdr.appendLog("сервер: mode=$mode → backend=$effective (rtl $rtlPort)")
+                        UsbSdr.appendLog(
+                            "сервер: mode=$mode → backend=$effective (${UsbSdr.endpointSummary()})"
+                        )
                         delay(1500)
                         busy = false
                     }
@@ -438,6 +440,7 @@ fun UsbTab() {
         context.getSharedPreferences("sdrscan", Context.MODE_PRIVATE)
     }
     val devices by UsbSdr.devices.collectAsState()
+    val activeStreams by UsbSdr.streams.collectAsState()
     val statusText by UsbSdr.status.collectAsState()
     val usbLog by UsbSdr.log.collectAsState()
     val active by UsbSdr.active.collectAsState()
@@ -481,6 +484,18 @@ fun UsbTab() {
                 .background(Color(0xFF1B2532), RoundedCornerShape(8.dp))
                 .padding(horizontal = 10.dp, vertical = 4.dp),
         )
+        if (activeStreams.isNotEmpty()) {
+            Text(
+                activeStreams.joinToString("\n") { stream ->
+                    "${stream.name} → 127.0.0.1:${stream.port} " +
+                        "(${if (stream.transport == "jni") "JNI" else "rtl_tcp"})"
+                },
+                color = Accent,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
 
         Row(
             Modifier.padding(top = 10.dp),
@@ -496,9 +511,10 @@ fun UsbTab() {
                     scope.launch {
                         val started = UsbSdr.startStream(mode, target)
                         details = if (started) {
-                            "локальний rtl_tcp: 127.0.0.1:$target"
+                            "локальні rtl_tcp: ${UsbSdr.endpointSummary()} " +
+                                "(донглів: ${UsbSdr.streams.value.size})"
                         } else {
-                            NativeUsb.lastError().ifBlank { "не вдалося запустити" }
+                            UsbSdr.status.value.ifBlank { NativeUsb.lastError().ifBlank { "не вдалося запустити" } }
                         }
                         busy = false
                     }
@@ -666,11 +682,19 @@ fun UsbTab() {
                 mode = UsbSdr.MODE_A
                 prefs.edit().putString("backend", mode).apply()
             }
-            ModeRow("B — librtlsdr через JNI (у процесі)", mode == UsbSdr.MODE_B) {
+            ModeRow("B — librtlsdr через JNI (у процесі; 1 донгл)", mode == UsbSdr.MODE_B) {
                 mode = UsbSdr.MODE_B
                 prefs.edit().putString("backend", mode).apply()
             }
         }
+        Text(
+            "Усі підключені RTL-SDR автоматично зшиваються в одну панораму. " +
+                "З 2+ донглами режим B запускає окремі rtl_tcp процеси (як A), " +
+                "бо JNI-стрім розрахований на один пристрій.",
+            color = Muted,
+            fontSize = 10.sp,
+            modifier = Modifier.padding(top = 6.dp),
+        )
 
         Row(
             Modifier.padding(top = 12.dp),

@@ -38,6 +38,7 @@ DEFAULTS: dict = {
     "backend": "auto",
     "rtl_tcp_host": "127.0.0.1",
     "rtl_tcp_port": 1234,
+    "rtl_tcp_endpoints": "",
     "rtl_sample_rate": 240000,
     "rtl_gain": "auto",
     "auto_rtl_tcp": True,
@@ -101,6 +102,10 @@ PORT = int(_get("SDRSCAN_PORT", "port"))
 BACKEND = str(_get("SDRSCAN_BACKEND", "backend")).strip().lower()
 RTL_TCP_HOST = str(_get("SDRSCAN_RTL_TCP_HOST", "rtl_tcp_host"))
 RTL_TCP_PORT = int(_get("SDRSCAN_RTL_TCP_PORT", "rtl_tcp_port"))
+RTL_TCP_ENDPOINTS = str(_get("SDRSCAN_RTL_TCP_ENDPOINTS", "rtl_tcp_endpoints") or "").strip()
+RTL_TCP_ENDPOINTS_FILE = str(
+    os.environ.get("SDRSCAN_RTL_TCP_ENDPOINTS_FILE", "") or ""
+).strip()
 RTL_TCP_EXE = str(_get("SDRSCAN_RTL_TCP_EXE", "rtl_tcp_exe") or "").strip()
 RTL_SAMPLE_RATE = int(_get("SDRSCAN_RTL_SAMPLE_RATE", "rtl_sample_rate"))
 SDRPLAY_SERIAL = str(_get("SDRSCAN_SDRPLAY_SERIAL", "sdrplay_serial") or "").strip()

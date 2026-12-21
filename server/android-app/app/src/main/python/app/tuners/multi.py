@@ -323,6 +323,17 @@ class MultiDevice(SdrDevice):
             self._update_info()
 
     def _update_info(self) -> None:
+        self.info.connected = False
+        if not self.slots:
+            self.info.id = "multi"
+            self.info.driver = "multi"
+            self.info.name = "0 SDR"
+            self.info.tuner = ""
+            self.info.sample_rate = 0
+            self.info.max_sample_rate = 0
+            self.info.gain_db = None
+            self.sample_rate = 0
+            return
         n = len(self.slots)
         self.info.id = "multi"
         self.info.driver = "multi"
@@ -515,6 +526,41 @@ class MultiDevice(SdrDevice):
         slot.worker = asyncio.create_task(self._pump(slot), name=f"multi-{dev_id}")
         self._workers.append(slot.worker)
         log.info("multi: hot-added %s (waiting for connection)", slot.name)
+        return True
+
+    async def remove_device(self, dev_id: str) -> bool:
+        """Remove a hot-unplugged receiver from the pool without stopping the rest."""
+        if self._closed:
+            return False
+        slot = next((s for s in self.slots if str(s.device.info.id) == str(dev_id)), None)
+        if slot is None:
+            return False
+        worker = slot.worker
+        slot.worker = None
+        if worker is not None:
+            worker.cancel()
+            self._workers = [task for task in self._workers if task is not worker]
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await worker
+        self.slots.remove(slot)
+        slot.connected = False
+        slot.device.info.connected = False
+        slot.psd_db = None
+        slot.psd_time = 0.0
+        self._drain_queue(slot.queue)
+        async with slot.io_lock:
+            with contextlib.suppress(Exception):
+                await slot.device.close()
+        if self._active is slot:
+            self._active = None
+        if self._level_offsets is not None:
+            self._level_offsets.pop(id(slot), None)
+        self._workers = [task for task in self._workers if not task.done()]
+        self._layout()
+        self._update_info()
+        log.info("multi: removed %s", slot.name)
+        if self._opened:
+            await self._on_topology_change()
         return True
 
     def iq_capable(self) -> bool:

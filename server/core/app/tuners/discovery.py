@@ -13,6 +13,7 @@ import contextlib
 import dataclasses
 import logging
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -233,6 +234,42 @@ def _enumerate_usb_counts() -> tuple[int, int]:
             return 0, 0
         return rtl, rsp
     return 0, 0
+
+
+def parse_rtl_endpoints(raw: str | None) -> list[tuple[str, int]]:
+    """Parse ``host:port,host:port`` endpoint lists (also shorthand ``1234``)."""
+    result: list[tuple[str, int]] = []
+    seen: set[tuple[str, int]] = set()
+    for token in re.split(r"[,;\s]+", str(raw or "").strip()):
+        token = token.strip()
+        if not token or token.startswith("#"):
+            continue
+        host = "127.0.0.1"
+        port_text = token
+        if ":" in token:
+            host, _, port_text = token.rpartition(":")
+            host = host.strip() or "127.0.0.1"
+        try:
+            port = int(port_text)
+        except ValueError:
+            continue
+        if not (1 <= port <= 65535):
+            continue
+        key = (host, port)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(key)
+    return result
+
+
+def _read_rtl_endpoints_file(path: Path) -> list[tuple[str, int]] | None:
+    """Endpoint list from the Android USB layer; None when the file is missing."""
+    try:
+        text = path.read_text("utf-8")
+    except OSError:
+        return None
+    return parse_rtl_endpoints(text)
 
 
 def _free_port(start: int, used: set[int]) -> int:
@@ -571,6 +608,86 @@ class AutoDiscovery:
 
 
 # ---------------------------------------------------------------------------
+# Android: fixed endpoint list updated by the Kotlin USB layer
+# ---------------------------------------------------------------------------
+class AndroidEndpointWatcher:
+    """Reconcile MultiDevice slots with ``rtl_endpoints.txt`` from Android.
+
+    The Android app starts one local rtl_tcp-compatible stream per attached
+    RTL-SDR and rewrites the endpoint file whenever a dongle is attached or
+    detached.  This watcher adds/removes receivers without restarting the
+    Python server, so the panorama grows/shrinks just like on desktop.
+    """
+
+    def __init__(self, device: MultiDevice, endpoint_file: Path) -> None:
+        self.device = device
+        self.path = Path(endpoint_file)
+        self._task: asyncio.Task | None = None
+        self._closing = False
+        self._endpoints: dict[str, str] = {}
+        for slot in device.slots:
+            key = str(getattr(slot.device, "_rtl_endpoint", "") or "")
+            if key:
+                self._endpoints[key] = str(slot.device.info.id)
+
+    def start(self) -> None:
+        if self._task is None and str(self.path):
+            self._closing = False
+            self._task = asyncio.create_task(self._loop(), name="android-endpoints")
+
+    async def close(self) -> None:
+        self._closing = True
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+    async def _loop(self) -> None:
+        while not self._closing:
+            await asyncio.sleep(1.0)
+            if self._closing:
+                return
+            try:
+                await self._sync_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                log.exception("android: endpoint reconcile failed")
+
+    async def _sync_once(self) -> None:
+        endpoints = await asyncio.to_thread(_read_rtl_endpoints_file, self.path)
+        if endpoints is None:
+            return
+        wanted = {f"{host}:{port}": (host, port) for host, port in endpoints}
+        if set(wanted) == set(self._endpoints):
+            return
+
+        # Remove receivers that are no longer in the endpoint file.
+        for key, dev_id in list(self._endpoints.items()):
+            if key in wanted and any(
+                str(slot.device.info.id) == str(dev_id) for slot in self.device.slots
+            ):
+                continue
+            self._endpoints.pop(key, None)
+            with contextlib.suppress(Exception):
+                await self.device.remove_device(dev_id)
+            log.info("android: removed RTL-SDR endpoint %s", key)
+
+        # Add newly attached receivers.
+        for key, (host, port) in wanted.items():
+            if key in self._endpoints:
+                continue
+            dev = _make_rtl_endpoint_device(host, port)
+            if await self.device.add_device(dev):
+                self._endpoints[key] = str(dev.info.id)
+                log.info("android: hot-added RTL-SDR endpoint %s", key)
+            else:
+                with contextlib.suppress(Exception):
+                    await dev.close()
+
+
+# ---------------------------------------------------------------------------
 # factories
 # ---------------------------------------------------------------------------
 def _rtl_gain_tenths() -> int | None:
@@ -585,6 +702,38 @@ def _make_sdrplay(serial: str = "", dev_id: str = "sdrplay0") -> SdrplayDevice:
         serial=serial,
         ppm=config.SDRPLAY_PPM,
     )
+
+
+def _make_rtl_endpoint_device(host: str, port: int) -> RtltcpDevice:
+    rtl = RtltcpDevice(
+        host,
+        port,
+        dev_id=f"rtl{port}",
+        sample_rate=config.RTL_SAMPLE_RATE,
+        gain=_rtl_gain_tenths(),
+    )
+    rtl._rtl_endpoint = f"{host}:{port}"  # type: ignore[attr-defined]
+    return rtl
+
+
+async def _build_rtl_endpoints(
+    endpoints: list[tuple[str, int]], endpoint_file: str = ""
+) -> tuple[SdrDevice, AndroidEndpointWatcher | None]:
+    devices: list[SdrDevice] = [
+        _make_rtl_endpoint_device(host, port) for host, port in endpoints
+    ]
+    if not devices:
+        devices.append(_make_rtl_endpoint_device(config.RTL_TCP_HOST, config.RTL_TCP_PORT))
+    multi = MultiDevice(devices)
+    watcher = AndroidEndpointWatcher(multi, Path(endpoint_file)) if endpoint_file else None
+    if watcher is not None:
+        watcher.start()
+    log.info(
+        "using %d RTL-SDR endpoint(s): %s",
+        len(devices),
+        ", ".join(f"{host}:{port}" for host, port in endpoints),
+    )
+    return multi, watcher
 
 
 def _make_rtl_device(manager: RtlProcessManager, host: str, port: int, index: int) -> RtltcpDevice:
@@ -682,6 +831,23 @@ async def create_devices(kind: str | None = None) -> tuple[SdrDevice, object | N
         return device, None
 
     if kind == "rtltcp":
+        # Android (and manual multi-endpoint setups) pass a list of local
+        # rtl_tcp endpoints.  This always creates a MultiDevice, even for a
+        # single endpoint, so a later USB attach can grow the panorama without
+        # restarting the Python server; the Android endpoint watcher reconciles
+        # slots from rtl_endpoints.txt.
+        if config.RTL_TCP_ENDPOINTS:
+            endpoints = parse_rtl_endpoints(config.RTL_TCP_ENDPOINTS)
+            endpoint_file = getattr(config, "RTL_TCP_ENDPOINTS_FILE", "") or ""
+            if endpoint_file:
+                file_endpoints = await asyncio.to_thread(
+                    _read_rtl_endpoints_file, Path(endpoint_file)
+                )
+                if file_endpoints:
+                    endpoints = file_endpoints
+            if not endpoints:
+                endpoints = [(config.RTL_TCP_HOST, config.RTL_TCP_PORT)]
+            return await _build_rtl_endpoints(endpoints, endpoint_file)
         device = RtltcpDevice(
             config.RTL_TCP_HOST,
             config.RTL_TCP_PORT,

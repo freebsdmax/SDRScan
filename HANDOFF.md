@@ -1,8 +1,9 @@
 # SDR Scan — памятка для следующей сессии (Linux / все платформы)
 
 Обновлено: 2026-12-21. Версия проекта: `0.2.5`, ветка `main`.
-Последний коммит перед этой работой: `85acff1`; изменения из этого файла закоммичены
-следующим локальным коммитом (push/релиз не делались).
+Последний коммит перед Android-мульти: `63fd1d5`; изменения Android-мульти и этих
+документов закоммичены следующим локальным коммитом (push/релиз не делались).
+Дистрибутив в `Дистрибутив/` и `dist/` пересобран, Android APK подписаны.
 
 Эта памятка нужна, чтобы в новой сессии на Linux не начинать с нуля: контекст прошлого
 диалога не переносится, но исходники и этот файл — переносятся. Если пользователь указал
@@ -54,33 +55,51 @@
   лежит в `.secrets/keypass.txt` — не выводить в чат и не коммитить).
   Release: `client/android/app/build/outputs/apk/release/app-release.apk`.
 
-### Android-сервер (`server/android-app/app/src/main/python/app/`)
+### Android-сервер (`server/android-app/app/src/main/python/app/` и `java/com/sdrscan/server/`)
 - Python-ядро синхронизировано с `server/core/app`: `config.py`, `scan.py`, `main.py`,
   `tuners/{__init__,base,rtltcp,multi,discovery,sdrplay}.py`.
   - В `main.py` сохранена Android-совместимая ветка импорта
     `WebSocketDisconnect as WebSocketDisconnected` для Starlette 0.27.
-  - `models.py` намеренно оставлен Android-версией на pydantic v1 (`CompatModel`);
-    `server_launcher.py` не менялся (backend `rtltcp`/`mock`, Chaquopy).
-  - Протокол теперь отдаёт `devices`, `connected_devices`, `multi_overlap_percent`,
-    `span_choices`, принимает `multi_overlap`; исправления звука/переподключений из
-    ядра тоже попали.
-- **Ограничение железа Android-сервера (не сделано):** `UsbSdr.kt` / `NativeUsb`
-  по-прежнему открывают **один** RTL-SDR и один `rtl_tcp`/native stream. Реального
-  мульти-SDR (несколько USB-донглов одновременно) и SDRplay на Android нет: SDRplay
-  native API в APK не поставляется. Для полноценного мульти на Android нужна отдельная
-  работа с JNI/`UsbSdr`: список устройств, несколько fd/потоков и портов, отсутствие
-  SDRplay-библиотеки. Backend на Android стартует как `rtltcp`/`mock`, поэтому
-  `discovery._build_auto()` там не вызывается.
+  - `models.py` намеренно оставлен Android-версией на pydantic v1 (`CompatModel`).
+  - `server_launcher.py` принимает `rtl_endpoints`, выставляет
+    `SDRSCAN_RTL_TCP_ENDPOINTS`, `SDRSCAN_RTL_TCP_ENDPOINTS_FILE` и патчит
+    одноимённые поля `app.config` (Chaquopy переиспользует модуль между стартами).
+  - `discovery.py`: `parse_rtl_endpoints`, `AndroidEndpointWatcher` — читает
+    `filesDir/rtl_endpoints.txt` каждую секунду и добавляет/удаляет слоты
+    `MultiDevice` (без перезапуска сервера). `create_devices("rtltcp")` при
+    непустом `RTL_TCP_ENDPOINTS` всегда создаёт `MultiDevice` (даже с одним
+    endpoint) и watcher. `MultiDevice.remove_device(dev_id)` добавлен в общее ядро.
+- **Мульти-SDR на Android (RTL-SDR) реализован:**
+  - `UsbSdr.kt` переписан на список `ActiveStream` / `UsbStreamInfo`: один
+    `UsbDeviceConnection`, отдельный порт (`base`, `base+1`, …) и отдельный
+    транспорт на каждый RTL-SDR. `endpointString()` отдаёт список
+    `127.0.0.1:port` в `ServerBridge` → `server_launcher`.
+  - Режим A (`rtl_tcp`): один дочерний `rtl_tcp` процесс на донгл (существующий
+    `NativeUsb.rtlTcpStart`).
+  - Режим B (JNI): для **одного** донгла — прежний in-process `NativeUsb.nativeStart`;
+    для **2+** донглов автоматически используется процессный транспорт (как A),
+    потому что `native_stream.c` — single-device singleton. Нативный C-код не менялся.
+  - `BootReceiver`: attach/detach/unlock при активной USB-сессии запускают
+    `UsbSdr.reconcile()` (остановить/поднять стріми под текущий состав донглов и
+    перезаписать `rtl_endpoints.txt`); новый донгл без разрешения добавляется после
+    тапа по нему в списке USB (`requestDevicePermission` сам вызывает reconcile).
+  - UI Android-сервера показывает список активных стрімів `донгл → 127.0.0.1:port`,
+    подсказку про режим B и мульти-панораму.
+  - Ограничение: SDRplay RSP на Android по-прежнему не поддерживается (native API
+    в APK не поставляется); мульти относится к RTL-SDR. Для нескольких донглов
+    нужен USB-хаб с питанием; на реальном устройстве не проверялось.
 - Release APK собран и подписан тем же ключом:
   `server/android-app/app/build/outputs/apk/release/app-release.apk`.
 
 ### Документация
 - Обновлены `docs/releases/v0.2.5.md`, `docs/wiki/Clients.md`,
-  `docs/wiki/Spectrum-and-IQ.md`, `docs/help/src/client-linux.html`,
-  `docs/help/src/client-android.html`, `README.md` (описание всех клиентов и честное
-  ограничение Android-сервера).
-- После правок нужно пересобрать `tools/build_docs.py` и `tools/make_distrib.py`
-  (см. ниже).
+  `docs/wiki/Spectrum-and-IQ.md`, `docs/wiki/Server.md`, `docs/wiki/Quick-Start.md`,
+  `docs/help/src/client-linux.html`, `docs/help/src/client-android.html`,
+  `docs/help/src/server-android.html`, `README.md` (описание всех клиентов, меню,
+  мульти-RTL на Android-сервере и ограничение по SDRplay на Android).
+- Документация (`tools/build_docs.py`), Windows-сервер/инсталляторы, Android APK и
+  `Дистрибутив/` уже пересобраны после этих правок; при новых изменениях повторить
+  `tools/build_docs.py` и `tools/make_distrib.py --skip-docs`.
 
 ## Проверки, которые уже прошли
 - `py_compile` Linux-клиента и Android-сервера — OK.
@@ -90,9 +109,11 @@
   (240 кГц…2.4 МГц), 3 приёмника (один пункт), SDRplay (2.0/2.4/3.2 МГц), ожидание — OK.
 - Android: `client\android\gradlew.bat assembleDebug` — BUILD SUCCESSFUL;
   `assembleRelease` (client и server, подписанные) — BUILD SUCCESSFUL.
-- Android-сервер: Chaquopy release содержит новые `multi.py`, `discovery.py`,
-  `sdrplay.py`, обновлённые `scan.py`/`main.py`; `_ctypes.so` есть в APK-зависимостях
-  Chaquopy. На реальном Android-устройстве/эмуляторе не запускалось (adb devices пуст).
+- Android-сервер (мульти-RTL): временный `test_android_endpoints.py` проверяет
+  `AndroidEndpointWatcher` + `MultiDevice.remove_device`/`add_device` на 2→1→3→0→1
+  приёмниках (ширина 3.78→2.4→6.48→ожидание→2.4 МГц); `test_android_create_devices.py`
+  проверяет ветку `create_devices("rtltcp")` с `RTL_TCP_ENDPOINTS`/файлом. Оба — OK.
+  На реальном Android-устройстве/эмуляторе APK не запускался (`adb devices` пуст).
 - Linux-клиент GUI и Linux-сервер на Linux живьём не запускались (эта машина Windows).
 
 ## Что сделать в следующей Linux-сессии
@@ -113,9 +134,14 @@
    «Відключитись», меню «Огляд» (1 приёмник / 2 / 3 / 0), выбор 0/10/25/50 %.
    Убедиться, что PyGObject `Gtk.StringList.new(labels)` и `Gtk.DropDown.set_model`
    работают в целевой версии GTK4.
-5. При желании — Android-сервер: запустить APK на устройстве/эмуляторе, проверить
-   запуск Python-ядра (pydantic v1 + Starlette fallback) и протокол. Для реального
-   мульти-SDR на Android — отдельная задача по `UsbSdr.kt`/JNI (см. ограничение выше).
+5. Проверить Android-сервер на реальном устройстве/эмуляторе:
+   - один RTL-SDR, режим B — прежний JNI-стрім;
+   - два RTL-SDR через OTG-хаб, режим B → два `rtl_tcp` процесса на 1234/1235,
+     в клиенте мульти-панорама 3.78 МГц (25 %);
+   - attach/detach при работающем сервере — панорама 2.4↔3.78/6.48 МГц без
+     перезапуска сервера; донгл без разрешения после тапа появляется в панораме;
+   - проверить лог `rtl_endpoints.txt` и `USB журнал`.
+   SDRplay на Android не поддерживается (отдельная задача native API, если нужно).
 6. Не перезаписывать установленные `C:\Program Files\...` без явной просьбы; для
    Windows-сборок использовать `server\windows\.venv\Scripts\python.exe` и
    `tools\build_windows.ps1`; для документации — системный Python (PyMuPDF).

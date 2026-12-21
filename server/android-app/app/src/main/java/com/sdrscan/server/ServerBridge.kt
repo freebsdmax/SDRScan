@@ -29,6 +29,10 @@ object ServerBridge {
 
             val dataDir = File(context.filesDir, "server-data").apply { mkdirs() }
             val pythonBackend = if (backend == "rtltcp") "rtltcp" else "mock"
+            val endpoints = if (backend == "rtltcp") UsbSdr.endpointString(rtlHost) else ""
+            if (endpoints.isNotBlank()) {
+                UsbSdr.appendLog("Python: RTL-SDR endpoints = $endpoints")
+            }
             val dsdExe = File(context.applicationInfo.nativeLibraryDir, "libsdr_dsd_fme.so")
             if (!dsdExe.isFile) {
                 UsbSdr.appendLog("DSD-FME: немає ${dsdExe.absolutePath}")
@@ -40,6 +44,7 @@ object ServerBridge {
                 pythonBackend,
                 rtlHost,
                 rtlPort,
+                endpoints,
                 dsdExe.absolutePath,
             )
 
