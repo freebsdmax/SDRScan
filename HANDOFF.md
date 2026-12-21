@@ -10,12 +10,126 @@
 диалога не переносится, но исходники и этот файл — переносятся. Если пользователь указал
 папку с исходниками, сначала прочитать `HANDOFF.md`, затем `git status`, `git log -5`.
 
-> **Следующая сессия — Linux/Debian:** пользователь загрузит Debian и укажет папку
-> с проектом, после чего нужно проверить работу **сервера и GTK4-клиента на Linux**.
-> Подробный чек-лист и команды — в `LINUX_VERIFY.md` в корне проекта (копия лежит
-> также в `Дистрибутив/LINUX_VERIFY.md`). Прочитать его сразу после этого файла.
-> Локальные коммиты, которых нет на GitHub: `8bbc2a6`, `851a61d`, `d425c44`
-> (`origin/main` = `671460b`); на Linux нужна копия проекта с ними.
+> **Linux/Debian — проверка уже выполнена (2026-12-21).** Результаты, исправления
+> и оставшиеся пункты — в разделе «Linux/Debian — результаты проверки» ниже.
+> Чек-лист `LINUX_VERIFY.md` пройден не полностью: реальный RTL-SDR не проверен
+> (донгла нет), клиентский `install.sh` не запускался, есть аппаратный power overload
+> RSP1. Подробный чек-лист и команды — в `LINUX_VERIFY.md` в корне проекта (копия
+> лежит также в `Дистрибутив/LINUX_VERIFY.md`). Локальные коммиты, которых нет на
+> GitHub: `8bbc2a6`, `851a61d`, `d425c44`, `2b9e5d9`, `55b6bce` и коммит с этим
+> разделом (`origin/main` = `671460b`); на Linux нужна копия проекта с ними.
+
+## Linux/Debian — результаты проверки (2026-12-21)
+
+**Состояние git:** ветка `main`, версия `0.2.5a`, HEAD `55b6bce` (локальный коммит,
+не запушен) поверх `2b9e5d9`. Следующий коммит — обновление этого HANDOFF.
+Push/релиз не делались.
+
+**Окружение:** Debian forky/sid, kernel 7.2.5-x64v3-xanmod1, Python 3.14.11,
+GTK 4.24.1, PyGObject 3.58.1, websockets 17.4, fastapi 0.168.4, uvicorn 0.58.0,
+numpy 2.5.5. Установлены apt: `python3.14-venv`, `xvfb`, `xdotool` (sudo).
+Клиентский venv создан вручную: `python3 -m venv --system-site-packages .venv` +
+`pip install websockets` (без `install.sh`, чтобы не трогать `~/.local/...`).
+Серверный venv — `server/linux/install.sh` (создал `.venv`).
+
+**SDRplay API:** установлен официальный Linux API 3.15.2 из
+`/tmp/opencode/SDRplay_RSP_API-Linux-3.15.2.run` (интерактив пройден pty-скриптом):
+`/usr/local/lib/libsdrplay_api.so.3.15`, `/opt/sdrplay_api/sdrplay_apiService`,
+udev rules, systemd `sdrplay.service` active. `lsusb`: `1df7:2500 SDRplay RSP1`.
+Ссылка `libsdrplay_api.so.3 -> .so.3.15`.
+
+**Сервер (изолированные temp-каталоги, рабочие данные не трогались):**
+- mock (порт 48391, `SDRSCAN_CONFIG/DATA/STATE/HOME` в `mktemp`): `install.sh` OK;
+  `/api/health` -> `ok:true, backend:"mock", connected:true`; `/api/status`,
+  `/api/sdrs`, `/api/profile` OK; `/` -> 410, `/docs` -> 404. `server/tests/smoke_test.py`
+  против mock: `OK` (audio frames 51, signal_end 1, recordings 1).
+- WS mock: `hello`, `state`, `spectrum` (1024 байта base64), `audio` + бинарные PCM;
+  команды `tune`, `sample_rate` (1024k<->2400k), `spectrum_config` (fft 2048, avg 12),
+  `bandwidth`, `noise_gate`; неизвестный `type` -> `warn`; `multi_overlap` на 1 приёмнике игнорируется.
+- multi-rtltcp (порт 48392, fake `rtl_tcp` на 12341/12342, `SDRSCAN_RTL_TCP_ENDPOINTS`):
+  2 SDR, `span_choices` 0/10/25/50 % -> 4.32/4.10/3.78/3.24 МГц.
+- auto до установки API: RSP найден, API отсутствует -> `state:"error"`, `connected:false`,
+  `"SDRplay API not installed"`, mock не включается.
+- auto после установки API (порт 48395):
+  - при занятом RSP (другой сервер держит устройство) -> `auto: detected 1 SDRplay RSP
+    (1 busy/unavailable, will keep retrying)`, `connected:false`/waiting, в демо НЕ падает;
+  - при свободном RSP -> `connected to SDRplay API 3.15: SDRplay RSP 0000000001`,
+    `backend:"multi"`, `device.name:"1 SDR: SDRplay RSP 0000000001"`, `connected:true`.
+- `run-sdrplay.sh` (порт 48394, `backend=sdrplay`): `SDRplay RSP 0000000001 (2.4 MS/s)`;
+  WS: spectrum 1024, audio-кадры; `sample_rate` 3.2M/2.0M/2.4M OK; `gain` 20/auto OK.
+- Симуляция Linux-тарбола (`sdrscan-server-linux/{config.json,core,linux,requirements.txt}`):
+  config/data/state создаются внутри `sdrscan-server-linux/`, а не в родительской папке.
+
+**Клиент GTK4 (Xvfb :99, harness в `/tmp/opencode/gtk_harness*.py`; скриншоты в
+`/tmp/opencode/shots` — `/tmp` может пропасть после перезагрузки):**
+- mock (48391): окно 900x720, online, спектр 2048 точек, водопад растёт, audio-кадры идут;
+  меню «Огляд» для 1 приёмника — 7 частот 240к–3.2М; `Gtk.StringList.new`/`set_model` работают;
+  ручной «Відключитись» -> «відключено», без реконнекта; kill сервера -> «перепідключення…»,
+  после рестарта авто-восстановление online; GStreamer-ошибок нет.
+- multi (48392): 2 приёмника, меню 4 пункта 0/10/25/50 %; выбор 50 % -> сервер
+  `multi_overlap_percent=50`, `span=3.24M`; 0 % -> `0`, `4.32M`; FFT 1024->2048; tune
+  через UI `101.5 MHz wfm`; ошибок нет.
+- реальный RSP1 (48394, клиент запущен от пользователя `max` с
+  `XDG_RUNTIME_DIR=/run/user/1000 DISPLAY=:99 GDK_BACKEND=x11`, чтобы был PipeWire):
+  online, driver `sdrplay`, меню «Огляд» `2 / 2.4 / 3.2 МГц`; выбор 3.2M -> сервер
+  `sample_rate=3200000`, 2.0M -> `2000000`; tune 103.9 MHz WFM -> сервер `freq=103900000`,
+  `rssi≈-66`, `snr≈10.7`; спектр 1024, водопад 160 строк; **Live-аудио**: `player_state
+  "playing"`, в PipeWire появился sink-input `s16le 1кан. 16000Гц`, ошибок GStreamer
+  нет. Скриншоты `20_rsp_online.png`, `21_rsp_live.png`, `22_rsp_tuned.png`.
+  Примечание: скриншоты из-под `max` снимал root-наблюдатель через trigger-файл
+  (Xvfb root grab работает только от root).
+
+**Найденные баги и исправления (коммит `55b6bce`):**
+1. `client/linux/sdrscan_gtk/app.py` (`Player`):
+   - симптом: при включении Live GStreamer падал в `paused` с ошибкой
+     `Filter caps do not completely specify the output format` (не указан `layout`),
+     звука не было;
+   - исправлено: caps перенесены в `appsrc` с `layout=interleaved`, добавлен `queue`
+     перед `autoaudiosink` (убрано предупреждение «please add queues»);
+   - исправлена длительность буфера: было `len(pcm)/32 * SECOND` (в 1000 раз больше),
+     стало `len(pcm) * (SECOND // 32000)` (PCM16 mono 16 kHz = 32000 байт/с).
+2. `server/core/app/tuners/sdrplay.py` (и синхронно
+   `server/android-app/app/src/main/python/app/tuners/sdrplay.py`), `SdrplayDevice.read`:
+   - симптом: при смене `sample_rate` (например 2.4M -> 3.2M) во время ожидания
+     колбэка API приходил блок старого размера, затем broadcast error numpy;
+   - исправлено: блоки неверной длины отбрасываются до совпадения с `_block_samples`,
+     `n = len(ib) // 2`, пустой поток -> `ConnectionError`.
+3. `server/core/app/config.py` (и Android-копия):
+   - `BASE_DIR = SERVER_DIR` вместо `PROJECT_DIR` для не-frozen запуска;
+   - причина: `run.sh`/документация/`server/config.json` и Linux-тарбол ожидают
+     настройки/данные рядом с сервером (`server/` в репозитории, `sdrscan-server-linux/`
+     в тарболе), а раньше по умолчанию брались из родительской папки.
+4. `server/linux/run.sh`: печать `Settings:` учитывает `SDRSCAN_CONFIG`.
+5. `server/linux/README.md`: убраны устаревшие `D:\sdrscan\data` и текст про fallback mock;
+   описано фактическое поведение (mock только если физических SDR нет; при найденном,
+   но занятом/недоступном SDR — ожидание и ретраи) и пути config/data/state.
+
+**Оставшиеся проблемы / что проверить во второй сессии:**
+- **RSP1: периодический `SDRplay power overload notification`** (наблюдалось примерно
+  через 17 с после подключения и позже ~через 3 мин во время smoke-test): сервер пишет
+  `SDR connection lost (SDRplay stream timeout); reconnecting` и автоматически
+  восстанавливается после `SDR connection restored`; во время overload устройство
+  недоступно (в smoke-test на RSP из-за этого пришёл 1 audio frame и упал assert на
+  recording — это следствие overload, не регрессия). Вероятно питание USB/кабель/порт;
+  проверить с powered USB hub / другим портом. Код не менялся.
+- **Реальный RTL-SDR не проверен:** в `lsusb` сейчас только `1df7:2500` (RTL2832U
+  раньше мелькал в dmesg, сейчас отсутствует), `rtl_tcp` не установлен (пакет `rtl-sdr`
+  не ставился). Проверена только multi-панорама на двух fake `rtl_tcp`.
+  Для проверки: `sudo apt install rtl-sdr`, `lsusb | grep 0bda`, `usermod -aG plugdev $USER`,
+  `./run.sh` с temp env, `./run.sh` должен сам поднять `rtl_tcp`.
+- **`client/linux/sdrscan_gtk/install.sh` не запускался** (venv создан вручную, чтобы не
+  трогать `~/.local/share/icons|applications`); проверить его в чистом окружении/VM.
+- После перезагрузки временные процессы/каталоги (`/tmp/opencode`, `/tmp/sdrscan-*`,
+  `Xvfb :99`, fake rtl_tcp) могут исчезнуть — это нормально; SDRplay API и systemd
+  `sdrplay.service` установлены в систему. Рабочие данные проекта не менялись.
+- Push/релиз не делались (по правилам — только по запросу). В `main` локально:
+  `55b6bce` (исправления + README), следующий коммит — этот HANDOFF.
+
+**Полезные команды/скрипты из сессии (в `/tmp/opencode`, могут не пережить reboot):**
+- `start_mock.sh`, `start_multi.sh`, `start_sdrplay.sh`, `start_auto.sh`; harness
+  `gtk_harness.py` (mock), `gtk_harness2.py` (multi), `gtk_harness3.py` (RSP + live).
+- Проверка WS/API: `ws_test.py`, `ws_ctl_test.py`, `ws_rate_test.py`, `rsp_ws_test.py`.
+- Фейковые rtl_tcp: `fake_rtl_tcp.py`.
 
 ## Что уже сделано (в этой рабочей копии)
 
