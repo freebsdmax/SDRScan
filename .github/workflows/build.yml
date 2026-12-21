@@ -127,8 +127,21 @@ jobs:
           kill "$SERVER_PID" 2>/dev/null || true
           wait "$SERVER_PID" 2>/dev/null || true
 
-      - name: Syntax-check Linux client
-        run: python3 -m py_compile client/linux/sdrscan_gtk/app.py
+      - name: Syntax-check Linux client and server GUI
+        run: |
+          python3 -m py_compile \
+            client/linux/sdrscan_gtk/app.py \
+            client/linux/sdrscan_gtk/analysis_tab.py \
+            client/linux/sdrscan_gtk/players.py \
+            client/linux/sdrscan_gtk/analysis.py \
+            client/linux/sdrscan_gtk/iq_api.py \
+            client/linux/sdrscan_gtk/local_iq.py \
+            server/linux/sdrscan_server_gtk/app.py \
+            server/linux/sdrscan_server_gtk/logic.py \
+            shared/proscan.py
+
+      - name: Unit-test Linux helper modules
+        run: server/linux/.venv/bin/python tests/test_linux_helpers.py
 
       - name: Pack Linux tarballs
         run: python3 tools/make_linux_packages.py dist/linux

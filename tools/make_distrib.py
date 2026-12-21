@@ -82,6 +82,10 @@ Linux\\sdrscan-server-linux.tar.gz
     ./run-rtl.sh        # явно RTL-SDR через зовнішній rtl_tcp (127.0.0.1:1234)
     ./run-sdrplay.sh    # явно SDRplay RSP через native API (SDRplay API Linux 3.15)
     ./run-mock.sh       # без заліза (емулятор)
+  Вікно сервера GTK4 (як у Windows-сервері, 4 вкладки «Сервер», «Сканування»,
+  «Пристрої», «Налаштування», журнал, ProScan, автозапуск):
+    ./install-gui.sh    # python3-gi, GTK4, значок і .desktop
+    ./run-gui.sh        # або ./run-gui.sh --start
   Потрібні python3, python3-venv і пакет rtl-sdr (або SDRplay API Linux); деталі — в інструкції.
   systemd-юніт: linux/sdrscan.service
 
@@ -99,7 +103,7 @@ Android\\SdrScan-Server.apk
   (див. інструкцію: «Дозволити обмежені налаштування» + «Спеціальні можливості»).
   Без донгла можна натиснути «Тест стріму» (синтетичний IQ).
 
-Списки частот ProScan (вкладка «Сканування» у Windows-сервері)
+Списки частот ProScan (сервер Linux/Windows, клієнт Linux/Windows)
   «Імпорт ProScan…» читає CSV або HTML, експортовані ProScan, і ДОДАЄ нові
   частоти до профілю; «Експорт ProScan…» зберігає профіль у CSV або HTML;
   «Очистити список» видаляє всі точки профілю.
@@ -129,7 +133,14 @@ Linux\\sdrscan-client-linux.tar.gz
     cd sdrscan-client-linux/sdrscan_gtk
     ./install.sh
     ./run.sh
-  Потрібні GTK4, PyGObject і GStreamer (див. інструкцію, розділ «Клієнт · Linux»).
+  Вкладки: «Сканер» (скани, Live, частота/крок, ручний запис, останні сигнали),
+  «Спектр» (панорама, водоспад, VFO, смуги, поріг, запис IQ), «Аналіз записів»
+  (WAV: осцилограма, спектрограма, відтворення, зум; IQ-файли та IQ-записи:
+  панорама, водоспад, демодуляція, сканування, керування записами, тека IQ),
+  «Профіль» (редактор, ProScan, смуги за режимами, макс. запис),
+  «Записи» (сервер/локально, синхронізація, пауза, тека).
+  Потрібні GTK4, PyGObject, GStreamer і python3-numpy (локальний IQ без сервера;
+  з підключеним сервером IQ-файл завантажується на сервер). Деталі — в інструкції.
 
 Android\\SdrScan-Client.apk
   Нативний клієнт Kotlin / Jetpack Compose для Android 8+.
@@ -144,8 +155,9 @@ Android\\SdrScan-Client.apk
     натисніть «Налаштувати». Кнопки ◀ / ▶ змінюють частоту на крок із поля «кГц».
   - «Live» — слухати ефір наживо.
   - «● Запис» — ручний запис поточної частоти; повторне натискання зупиняє запис.
-  - «▸ Налаштування частот» (Windows): профіль, пороги, імпорт/експорт ProScan
-    (CSV/HTML, імпорт додає частоти й пропускає дублікати), «Очистити список».
+  - «▸ Налаштування частот» / вкладка «Профіль» (Linux): профіль, пороги, макс. запис,
+    смуги за режимами, імпорт/експорт ProScan (CSV/HTML, імпорт додає частоти й
+    пропускає дублікати), «Очистити список».
   - «⟳ Синхронізувати» — завантажити записи з сервера; галочка «Видаляти з сервера
     після синхронізації» типово вимкнена.
 """
@@ -251,6 +263,25 @@ def fresh_linux_server_tarball(dest: Path) -> None:
                 continue
             mode = 0o755 if item.suffix == ".sh" else 0o644
             _add_tar_entry(tar, item, f"{top}/linux/{item.name}", mode)
+        gui_src = ROOT / "server" / "linux" / "sdrscan_server_gtk"
+        if gui_src.is_dir():
+            _add_dir_entry(tar, f"{top}/linux/sdrscan_server_gtk")
+            for item in sorted(gui_src.rglob("*")):
+                if not item.is_file() or "__pycache__" in item.parts or item.suffix == ".pyc":
+                    continue
+                if item.name.startswith(".") and item.suffix not in (".desktop",):
+                    continue
+                rel = item.relative_to(gui_src).as_posix()
+                if rel.startswith(".venv/"):
+                    continue
+                mode = 0o755 if item.suffix == ".sh" else 0o644
+                _add_tar_entry(
+                    tar, item, f"{top}/linux/sdrscan_server_gtk/{rel}", mode
+                )
+        _add_dir_entry(tar, f"{top}/common")
+        _add_tar_entry(
+            tar, ROOT / "shared" / "proscan.py", f"{top}/common/proscan.py", 0o644
+        )
 
 
 def fresh_linux_client_tarball(dest: Path) -> None:
@@ -263,9 +294,16 @@ def fresh_linux_client_tarball(dest: Path) -> None:
         for item in sorted(src.rglob("*")):
             if not item.is_file() or "__pycache__" in item.parts or item.suffix == ".pyc":
                 continue
-            rel = item.relative_to(src).as_posix()
+            rel_path = item.relative_to(src)
+            if any(part == ".venv" or part.startswith(".") for part in rel_path.parts):
+                continue
+            rel = rel_path.as_posix()
             mode = 0o755 if item.suffix in (".sh", ".desktop") or item.name == "run.sh" else 0o644
             _add_tar_entry(tar, item, f"{top}/sdrscan_gtk/{rel}", mode)
+        _add_dir_entry(tar, f"{top}/common")
+        _add_tar_entry(
+            tar, ROOT / "shared" / "proscan.py", f"{top}/common/proscan.py", 0o644
+        )
 
 
 def sha256(path: Path) -> str:

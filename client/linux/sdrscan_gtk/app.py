@@ -10,13 +10,18 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import math
 import os
 import re
 import struct
+import subprocess
+import sys
+import tempfile
 import threading
+import time
 import urllib.request
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 import cairo
@@ -30,9 +35,25 @@ from gi.repository import Gio, GLib, Gst, Gtk  # noqa: E402
 import websockets  # noqa: E402
 
 try:
-    from .span_menu import SPAN_OPTIONS, build_span_options
+    from .span_menu import build_span_options
 except ImportError:
-    from span_menu import SPAN_OPTIONS, build_span_options
+    from span_menu import build_span_options
+
+_APP_FILE = Path(__file__).resolve()
+for _helper_dir in (
+    _APP_FILE.parent,
+    _APP_FILE.parent.parent / "common",
+    _APP_FILE.parents[3] / "shared" if len(_APP_FILE.parents) > 3 else None,
+):
+    if _helper_dir is not None and Path(_helper_dir).is_dir():
+        if str(_helper_dir) not in sys.path:
+            sys.path.insert(0, str(_helper_dir))
+
+import analysis  # noqa: E402
+import iq_api  # noqa: E402
+import proscan  # noqa: E402
+from analysis_tab import AnalysisPanel  # noqa: E402
+from players import FilePlayer  # noqa: E402
 
 APP_ID = "org.sdrscan.Client"
 APP_VERSION = "0.2.5a"
@@ -114,6 +135,10 @@ WF_H = 160
 SPEC_MODES = ["nfm", "am", "usb", "lsb", "wfm", "p25", "dmr", "nxdn", "nxdn96"]
 FFT_OPTIONS = [256, 512, 1024, 2048]
 AVG_OPTIONS = [1, 2, 3, 4, 6, 8, 10, 12]
+DEFAULT_BANDWIDTH_KHZ = {
+    "nfm": 12.5, "am": 9.0, "usb": 3.0, "lsb": 3.0, "wfm": 200.0,
+    "p25": 12.5, "dmr": 12.5, "nxdn": 8.0, "nxdn96": 12.5,
+}
 
 
 def _build_palette() -> list[tuple[int, int, int]]:
@@ -147,7 +172,32 @@ CSS = """
 .state.scanning { color: #39d98a; }
 .error { color: #ff5d5d; }
 .ticks { font-size: 8px; color: #8b98a5; }
+.recording { background: #ff5d5d; color: #ffffff; }
+.recording-iq { background: #ffb020; color: #04110a; }
 """
+
+
+def show_message(parent, title: str, text: str, warn: bool = False,
+                 confirm: bool = False, on_yes=None) -> None:
+    dialog = Gtk.MessageDialog(
+        transient_for=parent,
+        modal=True,
+        message_type=Gtk.MessageType.WARNING if warn else Gtk.MessageType.INFO,
+        buttons=Gtk.ButtonsType.YES_NO if confirm else Gtk.ButtonsType.OK,
+        text=title,
+    )
+    try:
+        dialog.format_secondary_text(text)
+    except Exception:  # noqa: BLE001
+        pass
+
+    def on_response(dialog_window, response):
+        dialog_window.destroy()
+        if confirm and response == Gtk.ResponseType.YES and on_yes is not None:
+            on_yes()
+
+    dialog.connect("response", on_response)
+    dialog.present()
 
 
 # ---------------------------------------------------------------------------
@@ -713,9 +763,19 @@ class Window(Gtk.ApplicationWindow):
             self.set_icon_name("sdrscan")
         except Exception:
             pass
-        self.set_default_size(900, 720)
+        self.set_default_size(1060, 860)
 
         self.player = Player()
+        self.record_player = FilePlayer()
+        self._record_source: str | None = None
+        self._recording_paused = False
+        self._manual_recording = False
+        self._bandwidth_by_mode: dict[str, float] = dict(DEFAULT_BANDWIDTH_KHZ)
+        self._mode_syncing = False
+        self._step_syncing = False
+        self._ui_state_syncing = False
+        self._pause_label_ready = False
+        self._manual_record_btn = None
         settings = load_client_settings()
 
         old_index = REC_DIR / "index.json"
@@ -760,6 +820,16 @@ class Window(Gtk.ApplicationWindow):
         self._span_options: list[dict] = []
         self._span_topology_key = ""
         self._status_error = False
+        self._spec_hover: tuple[float, float] | None = None
+        self._spec_drag_start: tuple[float, float] | None = None
+        self._spec_mode = "wfm"
+        self._syncing = False
+        self._syncing_records = False
+        self._iq_recording_active = False
+        self._iq_record_started = 0.0
+        self._last_offset_send = 0.0
+        self._pending_offset: float | None = None
+        self._offset_timer = 0
 
         self.writer: WavWriter | None = None
         self.writer_path: Path | None = None
@@ -768,9 +838,40 @@ class Window(Gtk.ApplicationWindow):
 
         self._update_info: dict | None = None
         self._build()
+        self.connect("close-request", self._on_close_request)
+        GLib.timeout_add(200, self._record_tick)
 
         self.connect("notify::is-active", self._on_active)
         threading.Thread(target=self._check_updates, args=(True,), daemon=True).start()
+
+    def _on_close_request(self, *_args) -> bool:
+        try:
+            self.analysis_tab.cleanup()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.record_player.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.player.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if self.writer is not None:
+                self._finish_recording(None, partial=True)
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+    def _on_switch_page(self, _notebook, _page, page_num: int) -> None:
+        if hasattr(self, "analysis_tab"):
+            if page_num == 2:
+                self.analysis_tab.refresh_local_combo()
+                if self.connected:
+                    self.analysis_tab.iq_refresh_recordings()
+            elif page_num == 4:
+                self._refresh_local()
 
     def _on_active(self, *args) -> None:
         if self.is_active():
@@ -864,8 +965,11 @@ class Window(Gtk.ApplicationWindow):
         self.notebook.set_vexpand(True)
         self.notebook.append_page(self._build_scanner(), Gtk.Label(label="Сканер"))
         self.notebook.append_page(self._build_spectrum(), Gtk.Label(label="Спектр"))
+        self.analysis_tab = AnalysisPanel(self)
+        self.notebook.append_page(self.analysis_tab.widget, Gtk.Label(label="Аналіз записів"))
         self.notebook.append_page(self._build_profile(), Gtk.Label(label="Профіль"))
         self.notebook.append_page(self._build_recordings(), Gtk.Label(label="Записи"))
+        self.notebook.connect("switch-page", self._on_switch_page)
 
         self.status_label = Gtk.Label(label="Готово")
         self.status_label.add_css_class("muted")
@@ -922,28 +1026,49 @@ class Window(Gtk.ApplicationWindow):
         self.decoder_label.set_wrap(True)
         self.decoder_label.set_visible(False)
 
-        controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
         start = Gtk.Button(label="▶ Сканувати")
         start.connect("clicked", lambda *_: self.backend.send({"type": "start"}))
         stop = Gtk.Button(label="■ Стоп")
-        stop.connect("clicked", lambda *_: self.backend.send({"type": "stop"}))
+        stop.connect("clicked", lambda *_: self._stop_scanning())
         self.live_button = Gtk.Button(label="🔇 Live")
         self.live_button.connect("clicked", lambda *_: self._toggle_live())
         self.tune_entry = Gtk.Entry()
         self.tune_entry.set_width_chars(9)
         self.tune_entry.set_text("103.8856")
+        self.tune_entry.connect("activate", lambda *_: self._on_tune())
+        self.step_entry = Gtk.Entry()
+        self.step_entry.set_width_chars(4)
+        self.step_entry.set_text(str(load_client_settings().get("step_khz", 5.0)))
+        self.step_entry.connect("changed", self._on_step_changed)
+        tune_up = Gtk.Button(label="▲")
+        tune_up.set_tooltip_text("Крок вгору")
+        tune_up.connect("clicked", lambda *_: self._step_tune(self.tune_entry, +1, "tune"))
+        tune_down = Gtk.Button(label="▼")
+        tune_down.set_tooltip_text("Крок вниз")
+        tune_down.connect("clicked", lambda *_: self._step_tune(self.tune_entry, -1, "tune"))
         self.tune_mode = Gtk.DropDown.new_from_strings(SPEC_MODES)
         self.tune_mode.set_selected(4)  # wfm
+        self.tune_mode.connect("notify::selected", self._on_tune_mode_changed)
         tune_button = Gtk.Button(label="Налаштувати")
         tune_button.connect("clicked", lambda *_: self._on_tune())
+        self._manual_record_btn = Gtk.Button(label="● Запис")
+        self._manual_record_btn.set_tooltip_text("Ручний запис поточного сигналу")
+        self._manual_record_btn.connect("clicked", lambda *_: self._toggle_manual_record())
         controls.append(start)
         controls.append(stop)
         controls.append(self.live_button)
         controls.append(Gtk.Label(label="Частота"))
         controls.append(self.tune_entry)
         controls.append(Gtk.Label(label="MHz"))
+        controls.append(Gtk.Label(label="Крок"))
+        controls.append(self.step_entry)
+        controls.append(Gtk.Label(label="кГц"))
+        controls.append(tune_down)
+        controls.append(tune_up)
         controls.append(self.tune_mode)
         controls.append(tune_button)
+        controls.append(self._manual_record_btn)
 
         self.signals_list = Gtk.ListBox()
         scroller = Gtk.ScrolledWindow()
@@ -953,9 +1078,13 @@ class Window(Gtk.ApplicationWindow):
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         play = Gtk.Button(label="▶ Відтворити")
         play.connect("clicked", lambda *_: self._play_server_selected())
+        self._pause_signal_btn = Gtk.Button(label="⏸ Пауза")
+        self._pause_signal_btn.set_tooltip_text("Пауза / продовжити відтворення запису")
+        self._pause_signal_btn.connect("clicked", lambda *_: self._toggle_pause_playback("server"))
         save = Gtk.Button(label="⬇ Зберегти")
         save.connect("clicked", lambda *_: self._save_server_selected())
         actions.append(play)
+        actions.append(self._pause_signal_btn)
         actions.append(save)
 
         box.append(row)
@@ -965,7 +1094,7 @@ class Window(Gtk.ApplicationWindow):
         box.append(snr_row)
         box.append(self.decoder_label)
         box.append(controls)
-        box.append(Gtk.Label(label="Останні сигнали", xalign=0))
+        box.append(Gtk.Label(label="Останні сигнали (з сервера)", xalign=0))
         box.append(scroller)
         box.append(actions)
         return box
@@ -973,9 +1102,9 @@ class Window(Gtk.ApplicationWindow):
     # ---------------------------------------------------------- spectrum
     def _build_spectrum(self) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
-        box.set_margin_top(10)
-        box.set_margin_start(10)
-        box.set_margin_end(10)
+        box.set_margin_top(8)
+        box.set_margin_start(8)
+        box.set_margin_end(8)
 
         self.spec_info = Gtk.Label(label="Спектр · очікування даних…", xalign=0)
         self.spec_info.add_css_class("muted")
@@ -984,11 +1113,72 @@ class Window(Gtk.ApplicationWindow):
         )
         self.spec_signal.add_css_class("accent")
 
+        # Tuning row (same controls as the Windows spectrum tab).
+        row0 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        row0.append(Gtk.Label(label="Частота"))
+        self.spec_tune_entry = Gtk.Entry()
+        self.spec_tune_entry.set_width_chars(9)
+        self.spec_tune_entry.set_text("103.8856")
+        self.spec_tune_entry.connect("activate", lambda *_: self._on_spec_tune_clicked())
+        row0.append(self.spec_tune_entry)
+        row0.append(Gtk.Label(label="MHz"))
+        spec_up = Gtk.Button(label="▲")
+        spec_up.set_tooltip_text("Крок вгору")
+        spec_up.connect("clicked", lambda *_: self._step_tune(self.spec_tune_entry, +1, "spec"))
+        spec_down = Gtk.Button(label="▼")
+        spec_down.set_tooltip_text("Крок вниз")
+        spec_down.connect("clicked", lambda *_: self._step_tune(self.spec_tune_entry, -1, "spec"))
+        row0.append(spec_down)
+        row0.append(spec_up)
+        row0.append(Gtk.Label(label="Крок"))
+        self.spec_step_entry = Gtk.Entry()
+        self.spec_step_entry.set_width_chars(4)
+        self.spec_step_entry.set_text(self.step_entry.get_text())
+        self.spec_step_entry.connect("changed", self._on_step_changed)
+        row0.append(self.spec_step_entry)
+        row0.append(Gtk.Label(label="кГц"))
+        row0.append(Gtk.Label(label="Режим"))
+        self.spec_mode_dd = Gtk.DropDown.new_from_strings(SPEC_MODES)
+        self.spec_mode_dd.set_selected(4)
+        self.spec_mode_dd.connect("notify::selected", self._on_spec_mode_changed)
+        row0.append(self.spec_mode_dd)
+        row0.append(Gtk.Label(label="Смуга"))
+        self.spec_bw_entry = Gtk.Entry()
+        self.spec_bw_entry.set_width_chars(5)
+        self.spec_bw_entry.set_text("200")
+        self.spec_bw_entry.connect("activate", lambda *_: self._on_spec_bw_committed())
+        bw_focus = Gtk.EventControllerFocus()
+        bw_focus.connect("leave", lambda *_: self._on_spec_bw_committed())
+        self.spec_bw_entry.add_controller(bw_focus)
+        row0.append(self.spec_bw_entry)
+        row0.append(Gtk.Label(label="кГц"))
+        spec_tune = Gtk.Button(label="Налаштувати")
+        spec_tune.connect("clicked", lambda *_: self._on_spec_tune_clicked())
+        row0.append(spec_tune)
+        self.spec_live_button = Gtk.Button(label="🔇 Live")
+        self.spec_live_button.connect("clicked", lambda *_: self._toggle_live())
+        row0.append(self.spec_live_button)
+        self.iq_record_button = Gtk.Button(label="● Запис IQ")
+        self.iq_record_button.set_tooltip_text("Записати сирий потік IQ з приймача на сервері")
+        self.iq_record_button.connect("clicked", lambda *_: self._toggle_iq_record())
+        row0.append(self.iq_record_button)
+
         self.spec_area = Gtk.DrawingArea()
         self.spec_area.set_vexpand(True)
-        self.spec_area.set_size_request(-1, 320)
+        self.spec_area.set_size_request(-1, 380)
         self.spec_area.set_draw_func(self._draw_spectrum)
         self.spec_area.set_hexpand(True)
+        spec_click = Gtk.GestureClick()
+        spec_click.connect("pressed", self._on_spec_click)
+        self.spec_area.add_controller(spec_click)
+        spec_drag = Gtk.GestureDrag()
+        spec_drag.connect("drag-begin", self._on_spec_drag_begin)
+        spec_drag.connect("drag-update", self._on_spec_drag_update)
+        self.spec_area.add_controller(spec_drag)
+        spec_motion = Gtk.EventControllerMotion()
+        spec_motion.connect("motion", self._on_spec_motion)
+        spec_motion.connect("leave", self._on_spec_leave)
+        self.spec_area.add_controller(spec_motion)
 
         row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.fft_btn = Gtk.Button(label=f"FFT: {self._fft}")
@@ -1005,10 +1195,13 @@ class Window(Gtk.ApplicationWindow):
         self.flatten_check = Gtk.CheckButton(label="Рівний шум")
         self.flatten_check.set_active(self._flatten)
         self.flatten_check.connect("toggled", self._on_flatten_toggled)
+        self.iq_record_label = Gtk.Label(label="")
+        self.iq_record_label.add_css_class("muted")
         row1.append(self.fft_btn)
         row1.append(self.span_dropdown)
         row1.append(self.avg_btn)
         row1.append(self.flatten_check)
+        row1.append(self.iq_record_label)
 
         def add_scalar(parent: Gtk.Box, name: str, label: str, lo: float, hi: float,
                        step: float, value: float, digits: int):
@@ -1054,12 +1247,13 @@ class Window(Gtk.ApplicationWindow):
         row4.append(self.threshold_label)
         row4.append(minus)
         row4.append(plus)
-        hint = Gtk.Label(label="Шкала −10…+30 дБ над шумом; 0 дБ = шумова доріжка", xalign=0)
+        hint = Gtk.Label(label="Клік/перетягування по панорамі — VFO; 0 дБ = шумова доріжка", xalign=0)
         hint.add_css_class("muted")
         row4.append(hint)
 
         box.append(self.spec_info)
         box.append(self.spec_signal)
+        box.append(row0)
         box.append(self.spec_area)
         box.append(row1)
         box.append(row2)
@@ -1089,6 +1283,40 @@ class Window(Gtk.ApplicationWindow):
         )
         self.fft_btn.set_label(f"FFT: {self._fft}")
         self.avg_btn.set_label(f"Усередн.: {self._avg}")
+        spec = self._spec
+        if spec and spec.get("data"):
+            sr = float(spec.get("sr") or self._state_sample_rate or 240000.0)
+            zoom = max(0.1, self._zoom)
+            visible = sr / zoom
+            lo = float(spec.get("freq") or 0.0)
+            offset = float(spec.get("offset") or 0.0)
+            tuned = float(spec.get("tuned") or 0.0) or lo + offset
+            mode = str(spec.get("mode") or self._spec_mode or "nfm").lower()
+            bw_khz = self._current_bandwidth_khz(mode)
+            zoom_suffix = f" · зум ×{zoom:.2f}" if zoom > 1.001 else ""
+            self.spec_info.set_text(
+                f"VFO {tuned / 1e6:.4f} МГц · LO {lo / 1e6:.4f} МГц · "
+                f"видима ±{visible / 2000:.2f} кГц{zoom_suffix} · "
+                f"{len(spec['data'])} FFT · {bw_khz:g} кГц · {mode.upper()}"
+            )
+        self._refresh_iq_record_labels()
+
+    def _refresh_iq_record_labels(self) -> None:
+        if not hasattr(self, "iq_record_button"):
+            return
+        if self._iq_recording_active:
+            elapsed = max(0.0, time.monotonic() - self._iq_record_started)
+            self.iq_record_label.set_text(f"IQ: запис {elapsed:.1f} с")
+        else:
+            self.iq_record_label.set_text("")
+        try:
+            self.iq_record_button.set_label("■ Зупинити IQ" if self._iq_recording_active else "● Запис IQ")
+            if self._iq_recording_active:
+                self.iq_record_button.add_css_class("recording-iq")
+            else:
+                self.iq_record_button.remove_css_class("recording-iq")
+        except Exception:  # noqa: BLE001
+            pass
 
     def _update_span_menu(self) -> None:
         if not hasattr(self, "span_dropdown"):
@@ -1245,25 +1473,322 @@ class Window(Gtk.ApplicationWindow):
         finally:
             self._syncing_ui = False
 
+    # -- tuning / modulation / bandwidth ---------------------------------
+    def _entry_has_focus(self, entry) -> bool:
+        try:
+            return self.get_focus() is entry
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _current_bandwidth_khz(self, mode: str) -> float:
+        value = self._bandwidth_by_mode.get(str(mode).lower())
+        return float(value) if value and value > 0 else DEFAULT_BANDWIDTH_KHZ.get(str(mode).lower(), 12.5)
+
+    def _spec_span_hz(self) -> float:
+        spec = self._spec
+        if spec:
+            try:
+                sr = float(spec.get("sr") or 0.0)
+                if sr > 0:
+                    return sr
+            except (TypeError, ValueError):
+                pass
+        return float(self._state_sample_rate or self._span or 240000.0)
+
+    def _visible_span_hz(self) -> float:
+        return self._spec_span_hz() / max(0.1, self._zoom)
+
+    def _update_spec_bw_entry(self) -> None:
+        if not hasattr(self, "spec_bw_entry"):
+            return
+        if self._entry_has_focus(self.spec_bw_entry):
+            return
+        text = f"{self._current_bandwidth_khz(self._spec_mode):g}"
+        if self.spec_bw_entry.get_text() != text:
+            self.spec_bw_entry.set_text(text)
+
+    def _sync_mode_dropdowns(self, mode: str) -> None:
+        if mode not in SPEC_MODES:
+            return
+        self._mode_syncing = True
+        try:
+            index = SPEC_MODES.index(mode)
+            if self.tune_mode.get_selected() != index:
+                self.tune_mode.set_selected(index)
+            if self.spec_mode_dd.get_selected() != index:
+                self.spec_mode_dd.set_selected(index)
+        finally:
+            self._mode_syncing = False
+        self._spec_mode = mode
+        self._update_spec_bw_entry()
+
+    def _current_spec_mode(self) -> str:
+        index = self.spec_mode_dd.get_selected()
+        if 0 <= index < len(SPEC_MODES):
+            return SPEC_MODES[index]
+        return self._spec_mode
+
+    def _current_tune_mode(self) -> str:
+        index = self.tune_mode.get_selected()
+        if 0 <= index < len(SPEC_MODES):
+            return SPEC_MODES[index]
+        return "nfm"
+
+    def _send_bandwidth_for_mode(self, mode: str) -> None:
+        if not self.connected:
+            return
+        hz = int(round(self._current_bandwidth_khz(mode) * 1000.0))
+        self.backend.send({"type": "bandwidth", "hz": max(500, min(250000, hz)), "mode": mode})
+
+    def _send_all_bandwidths(self) -> None:
+        if not self.connected:
+            return
+        active = self._spec_mode
+        order = [mode for mode in SPEC_MODES if mode != active] + [active]
+        for mode in order:
+            self._send_bandwidth_for_mode(mode)
+
+    def _sync_bandwidth_fields(self) -> None:
+        if not hasattr(self, "bw_entries"):
+            return
+        for mode, entry in self.bw_entries.items():
+            if self._entry_has_focus(entry):
+                continue
+            text = f"{self._current_bandwidth_khz(mode):g}"
+            if entry.get_text() != text:
+                entry.set_text(text)
+        self._update_spec_bw_entry()
+
+    def _read_bandwidth_fields(self) -> bool:
+        if not hasattr(self, "bw_entries"):
+            return True
+        for mode, entry in self.bw_entries.items():
+            try:
+                bw = float(entry.get_text().strip().replace(",", "."))
+            except Exception:  # noqa: BLE001
+                bw = -1.0
+            if not math.isfinite(bw) or not (0.5 <= bw <= 250.0):
+                label = mode.upper()
+                self.profile_status_label.set_text(f"Некоректна смуга {label}: 0.5–250 кГц")
+                self._status(f"Некоректна смуга для {label} (0.5–250 кГц)")
+                try:
+                    entry.grab_focus()
+                except Exception:  # noqa: BLE001
+                    pass
+                return False
+            self._bandwidth_by_mode[mode] = bw
+        self._update_spec_bw_entry()
+        return True
+
+    def _apply_bandwidth_fields_only(self) -> None:
+        if not self._read_bandwidth_fields():
+            return
+        self._send_all_bandwidths()
+        self._sync_bandwidth_fields()
+        self._refresh_spectrum_labels()
+        self.profile_status_label.set_text("Смуги застосовано")
+        self._status("Смуги демодулятора надіслано")
+
+    def _on_tune_mode_changed(self, dropdown, _pspec) -> None:
+        if self._mode_syncing:
+            return
+        index = dropdown.get_selected()
+        if not (0 <= index < len(SPEC_MODES)):
+            return
+        mode = SPEC_MODES[index]
+        self._sync_mode_dropdowns(mode)
+        self._send_bandwidth_for_mode(mode)
+        self._refresh_spectrum_labels()
+
+    def _on_spec_mode_changed(self, dropdown, _pspec) -> None:
+        if self._mode_syncing:
+            return
+        index = dropdown.get_selected()
+        if not (0 <= index < len(SPEC_MODES)):
+            return
+        mode = SPEC_MODES[index]
+        self._sync_mode_dropdowns(mode)
+        self._send_bandwidth_for_mode(mode)
+        self._refresh_spectrum_labels()
+        self.spec_area.queue_draw()
+
+    def _on_spec_bw_committed(self) -> None:
+        if not hasattr(self, "spec_bw_entry"):
+            return
+        mode = self._current_spec_mode()
+        try:
+            bw = float(self.spec_bw_entry.get_text().strip().replace(",", "."))
+        except Exception:  # noqa: BLE001
+            bw = -1.0
+        if not math.isfinite(bw) or not (0.5 <= bw <= 250.0):
+            self.spec_bw_entry.set_text(f"{self._current_bandwidth_khz(mode):g}")
+            self._status("Некоректна смуга демодулятора (0.5–250 кГц)")
+            return
+        self._bandwidth_by_mode[mode] = bw
+        self._sync_bandwidth_fields()
+        self._send_bandwidth_for_mode(mode)
+        self._refresh_spectrum_labels()
+        self.spec_area.queue_draw()
+
+    def _current_step_khz(self) -> float:
+        for entry in (getattr(self, "step_entry", None), getattr(self, "spec_step_entry", None)):
+            if entry is None:
+                continue
+            try:
+                value = float(entry.get_text().strip().replace(",", "."))
+            except Exception:  # noqa: BLE001
+                continue
+            if value > 0 and math.isfinite(value):
+                return value
+        return 5.0
+
+    def _on_step_changed(self, entry) -> None:
+        if self._step_syncing:
+            return
+        text = entry.get_text()
+        other = self.spec_step_entry if entry is self.step_entry else self.step_entry
+        self._step_syncing = True
+        try:
+            if other.get_text() != text:
+                other.set_text(text)
+        finally:
+            self._step_syncing = False
+        try:
+            value = float(text.strip().replace(",", "."))
+        except Exception:  # noqa: BLE001
+            return
+        if value > 0 and math.isfinite(value):
+            settings = load_client_settings()
+            settings["step_khz"] = value
+            save_client_settings(settings)
+
+    def _step_tune(self, entry, direction: int, source: str) -> None:
+        mhz = None
+        fallback_entry = self.spec_tune_entry if entry is self.tune_entry else self.tune_entry
+        for candidate in (entry, fallback_entry):
+            try:
+                value = float(candidate.get_text().strip().replace(",", "."))
+            except Exception:  # noqa: BLE001
+                continue
+            if value > 0:
+                mhz = value
+                break
+        if mhz is None:
+            self._status("Некоректна частота")
+            return
+        mhz = max(0.1, min(2000.0, mhz + direction * self._current_step_khz() / 1000.0))
+        mode = self._current_spec_mode() if source == "spec" else self._current_tune_mode()
+        self._tune_manual(mhz, mode)
+
+    def _tune_manual(self, mhz: float, mode: str) -> None:
+        if mode not in SPEC_MODES:
+            mode = "nfm"
+        mhz = max(0.1, min(2000.0, float(mhz)))
+        text = f"{mhz:.4f}"
+        self.tune_entry.set_text(text)
+        self.spec_tune_entry.set_text(text)
+        self._sync_mode_dropdowns(mode)
+        self._manual_recording = False
+        self._update_manual_record_button()
+        if self.connected:
+            self.backend.send({"type": "tune", "freq": int(round(mhz * 1e6)), "mode": mode})
+            self._send_bandwidth_for_mode(mode)
+        self._refresh_spectrum_labels()
+        self.spec_area.queue_draw()
+        self._status(f"Налаштовано {mhz:.4f} МГц")
+
+    def _on_spec_tune_clicked(self) -> None:
+        try:
+            mhz = float(self.spec_tune_entry.get_text().strip().replace(",", "."))
+        except Exception:  # noqa: BLE001
+            self._status("Некоректна частота")
+            return
+        self._tune_manual(mhz, self._current_spec_mode())
+
+    # -- spectrum pointer / VFO interaction ------------------------------
+    def _on_spec_click(self, _gesture, _n_press, x: float, y: float) -> None:
+        width = self.spec_area.get_width()
+        self._tune_from_spectrum_x(x, width)
+
+    def _on_spec_drag_begin(self, _gesture, start_x: float, start_y: float) -> None:
+        self._spec_drag_start = (float(start_x), float(start_y))
+        self._tune_from_spectrum_x(start_x, self.spec_area.get_width())
+
+    def _on_spec_drag_update(self, _gesture, offset_x: float, _offset_y: float) -> None:
+        if self._spec_drag_start is None:
+            return
+        self._tune_from_spectrum_x(self._spec_drag_start[0] + offset_x, self.spec_area.get_width())
+
+    def _on_spec_motion(self, _controller, x: float, y: float) -> None:
+        self._spec_hover = (float(x), float(y))
+        self.spec_area.queue_draw()
+
+    def _on_spec_leave(self, _controller) -> None:
+        self._spec_hover = None
+        self.spec_area.queue_draw()
+
+    def _tune_from_spectrum_x(self, x: float, width: int) -> None:
+        spec = self._spec
+        if not spec or width <= 0 or not self.connected:
+            return
+        try:
+            lo_freq = float(spec.get("freq") or 0.0)
+            total_span = float(spec.get("sr") or 0.0)
+        except (TypeError, ValueError):
+            return
+        if lo_freq <= 0.0 or total_span <= 0.0:
+            return
+        visible = total_span / max(0.1, self._zoom)
+        frac = max(0.0, min(1.0, float(x) / float(width)))
+        offset = (frac - 0.5) * visible
+        limit = visible * 0.47
+        offset = max(-limit, min(limit, offset))
+        target = max(100_000, int(round((lo_freq + offset) / 100.0)) * 100)
+        off = target - lo_freq
+        # Optimistically update the overlay; the server confirms via state.
+        spec["offset"] = float(off)
+        spec["tuned"] = target
+        self._manual_recording = False
+        self._update_manual_record_button()
+        text = f"{target / 1e6:.4f}"
+        if not self._entry_has_focus(self.tune_entry):
+            self.tune_entry.set_text(text)
+        if not self._entry_has_focus(self.spec_tune_entry):
+            self.spec_tune_entry.set_text(text)
+        now = time.monotonic()
+        self._pending_offset = float(off)
+        if now - self._last_offset_send >= 0.045:
+            self._flush_offset()
+        elif not self._offset_timer:
+            self._offset_timer = GLib.timeout_add(50, self._flush_offset_timer)
+        self._refresh_spectrum_labels()
+        self.spec_area.queue_draw()
+        self._status(f"Налаштовано {target / 1e6:.4f} МГц")
+
+    def _flush_offset(self) -> None:
+        if self._pending_offset is None:
+            return
+        value = self._pending_offset
+        self._pending_offset = None
+        self._last_offset_send = time.monotonic()
+        if self.connected:
+            self.backend.send({"type": "offset", "hz": int(round(value))})
+
+    def _flush_offset_timer(self) -> bool:
+        self._offset_timer = 0
+        self._flush_offset()
+        return False
+
     def _threshold_step(self, delta: float):
         self._squelch = min(60.0, max(0.0, round((self._squelch + delta) * 2.0) / 2.0))
+        if not self._entry_has_focus(self.squelch_entry):
+            self.squelch_entry.set_text(f"{self._squelch:.1f}")
         self._refresh_spectrum_labels()
         self.spec_area.queue_draw()
         if self.connected:
-            payload = {
-                "type": "profile",
-                "profile": {
-                    **self.profile,
-                    "name": "default",
-                    "entries": self.editor.collect(),
-                    "squelch_db": self._squelch,
-                    "min_signal_ms": int(self.profile.get("min_signal_ms", 400)),
-                    "hang_ms": int(self.profile.get("hang_ms", 1200)),
-                    "settle_ms": int(self.profile.get("settle_ms", 60)),
-                    "measure_ms": int(self.profile.get("measure_ms", 80)),
-                },
-            }
-            self.backend.send(payload)
+            profile = self._profile_payload()
+            profile["squelch_db"] = self._squelch
+            self.backend.send({"type": "profile", "profile": profile})
 
     def _on_spectrum(self, message: dict):
         try:
@@ -1284,10 +1809,7 @@ class Window(Gtk.ApplicationWindow):
             "data": data,
         }
         self._spec = spec
-        lut = [
-            max(0, min(255, int(round(max(0.0, min(1.0, (i / 255.0 - self._offset) * self._contrast)) * 255.0))))
-            for i in range(256)
-        ]
+        lut = analysis.build_lut(self._contrast, self._offset)
         row = bytearray(WF_W * 4)
         n = len(data)
         for x in range(WF_W):
@@ -1303,50 +1825,80 @@ class Window(Gtk.ApplicationWindow):
             row[x * 4 + 3] = 0
         self._wf_rows.appendleft(bytes(row))
         if hasattr(self, "spec_area"):
+            self._refresh_spectrum_labels()
             self.spec_area.queue_draw()
+
+    # -- cairo helpers ---------------------------------------------------
+    @staticmethod
+    def _draw_canvas_text(cr, text: str, x: float, y: float, size: float = 10.0,
+                          color=(0.66, 0.72, 0.78), align: str = "left") -> None:
+        try:
+            cr.select_font_face("Sans")
+            cr.set_font_size(size)
+            ext = cr.text_extents(text)
+            width = ext[2] if len(ext) > 2 else 0.0
+            if align == "center":
+                x -= width / 2.0
+            elif align == "right":
+                x -= width
+            cr.set_source_rgb(*color)
+            cr.move_to(x, y)
+            cr.show_text(text)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _draw_spectrum(self, area, cr, width, height):
         cr.set_source_rgb(0.055, 0.082, 0.113)
         cr.paint()
+        if width <= 2 or height <= 2:
+            return
         spec = self._spec
         if not spec or not spec.get("data"):
+            self._draw_canvas_text(
+                cr, "Очікування даних спектра…", width / 2.0, height / 2.0,
+                12.0, (0.55, 0.6, 0.66), "center",
+            )
             return
         data = spec["data"]
+        n = len(data)
         lo = float(spec.get("lo", -10.0))
         hi = float(spec.get("hi", 30.0))
         if hi <= lo:
             hi = lo + 40.0
-        spec_h = int(height * 0.44)
+        spec_h = max(60, int(height * 0.42))
         wf_top = spec_h + 8
-        lut = [
-            max(0, min(255, int(round(max(0.0, min(1.0, (i / 255.0 - self._offset) * self._contrast)) * 255.0))))
-            for i in range(256)
-        ]
-        # grid
+        wf_h = max(0, height - wf_top)
+        lut = analysis.build_lut(self._contrast, self._offset)
+        zoom = max(0.1, self._zoom)
+        sr = float(spec.get("sr") or self._state_sample_rate or 240000.0)
+        visible = sr / zoom
+        lo_freq = float(spec.get("freq") or 0.0)
+
+        # spectrum plot grid
         cr.set_source_rgb(0.12, 0.16, 0.22)
         cr.set_line_width(1)
         for i in range(1, 4):
             x = width * i / 4.0
             cr.move_to(x, 0)
             cr.line_to(x, spec_h)
-            cr.stroke()
         for i in range(1, 4):
             y = spec_h * i / 4.0
             cr.move_to(0, y)
             cr.line_to(width, y)
-            cr.stroke()
-        # spectrum trace (horizontal zoom around centre)
-        n = len(data)
-        zoom = max(0.1, self._zoom)
-        cr.set_source_rgb(0.224, 0.85, 0.54)
-        cr.set_line_width(2.0)
-        cr.set_line_join(cairo.LINE_JOIN_ROUND)
-        started = False
+        cr.stroke()
+        # centre marker (dashed)
+        cr.set_source_rgb(0.74, 0.78, 0.82)
+        cr.set_dash([3, 5])
+        cr.move_to(width / 2.0, 0)
+        cr.line_to(width / 2.0, spec_h)
+        cr.stroke()
+        cr.set_dash([])
+
+        # spectrum trace with horizontal zoom around centre
+        points: list[tuple[float, float]] = []
         for x in range(max(1, int(width))):
             frac = 0.5 + (x / max(1, width - 1) - 0.5) / zoom
             if frac < 0.0 or frac > 1.0:
-                if started:
-                    started = False
                 continue
             pos = frac * (n - 1)
             i0 = min(n - 1, max(0, int(pos)))
@@ -1354,13 +1906,25 @@ class Window(Gtk.ApplicationWindow):
             f = pos - i0
             raw = min(255, max(0, int(round(data[i0] * (1 - f) + data[i1] * f))))
             y = spec_h * (1.0 - lut[raw] / 255.0)
-            if not started:
-                cr.move_to(x, y)
-                started = True
-            else:
+            y = max(1.0, min(spec_h - 1.0, y))
+            points.append((x + 0.5, y))
+        if points:
+            cr.set_source_rgb(0.063, 0.243, 0.188)
+            cr.move_to(points[0][0], spec_h)
+            for x, y in points:
                 cr.line_to(x, y)
-        cr.stroke()
-        # threshold line (positioned through the same display LUT)
+            cr.line_to(points[-1][0], spec_h)
+            cr.close_path()
+            cr.fill()
+            cr.set_source_rgb(0.224, 0.851, 0.541)
+            cr.set_line_width(2.0)
+            cr.set_line_join(cairo.LINE_JOIN_ROUND)
+            cr.move_to(points[0][0], points[0][1])
+            for x, y in points[1:]:
+                cr.line_to(x, y)
+            cr.stroke()
+
+        # threshold line (placed through the same display LUT)
         raw_frac = max(0.0, min(1.0, (self._squelch - lo) / (hi - lo)))
         idx = min(255, max(0, int(round(raw_frac * 255.0))))
         ty = spec_h * (1.0 - lut[idx] / 255.0)
@@ -1371,8 +1935,12 @@ class Window(Gtk.ApplicationWindow):
         cr.line_to(width, ty)
         cr.stroke()
         cr.set_dash([])
+        self._draw_canvas_text(
+            cr, f"Поріг SNR {self._squelch:.1f} дБ", 8, max(12.0, min(spec_h - 4.0, ty - 4)),
+            10.0, (1.0, 0.82, 0.4),
+        )
+
         # waterfall
-        wf_h = height - wf_top
         if wf_h > 2 and self._wf_rows:
             wf_data = bytearray().join(self._wf_rows)
             rows = len(self._wf_rows)
@@ -1384,13 +1952,93 @@ class Window(Gtk.ApplicationWindow):
                 cr.rectangle(0, wf_top, width, wf_h)
                 cr.clip()
                 cr.translate(0, wf_top)
-                cr.scale(width / WF_W, wf_h / WF_H)
+                src_span = WF_W / zoom
+                src_left = (WF_W - src_span) / 2.0
+                scale_x = width / src_span
+                cr.translate(-src_left * scale_x, 0)
+                cr.scale(scale_x, wf_h / WF_H)
                 cr.set_source_surface(surf, 0, 0)
                 cr.get_source().set_filter(cairo.FILTER_BILINEAR)
                 cr.paint()
                 cr.restore()
-            except Exception:
+            except Exception:  # noqa: BLE001
                 pass
+
+        # VFO / pass-band overlay (white VFO, orange bandwidth edges)
+        offset_hz = float(spec.get("offset") or 0.0)
+        mode = str(spec.get("mode") or self._spec_mode or "nfm").lower()
+        half_bw = self._current_bandwidth_khz(mode) * 500.0
+        for delta, color, line_w in (
+            (-half_bw, (1.0, 0.69, 0.125), 1.2),
+            (half_bw, (1.0, 0.69, 0.125), 1.2),
+            (0.0, (0.95, 0.96, 0.98), 1.5),
+        ):
+            frac = 0.5 + (offset_hz + delta) / visible if visible > 0 else -1.0
+            if 0.0 <= frac <= 1.0:
+                x = frac * width
+                cr.set_source_rgb(*color)
+                cr.set_line_width(line_w)
+                cr.move_to(x, 0)
+                cr.line_to(x, spec_h)
+                cr.move_to(x, wf_top)
+                cr.line_to(x, height)
+                cr.stroke()
+
+        # frequency scale over the lower part of the waterfall
+        if wf_h > 24 and visible > 0:
+            cr.set_source_rgba(0.03, 0.045, 0.07, 0.78)
+            cr.rectangle(0, height - 18, width, 18)
+            cr.fill()
+            ticks = 6
+            decimals = 3 if visible >= 1_000_000 else 4
+            for i in range(ticks + 1):
+                frac = i / float(ticks)
+                x = frac * width
+                cr.set_source_rgb(0.36, 0.42, 0.49)
+                cr.set_line_width(1)
+                cr.move_to(x, height - 18)
+                cr.line_to(x, height - 14)
+                cr.stroke()
+                offset = (frac - 0.5) * visible
+                if lo_freq > 0:
+                    text = f"{(lo_freq + offset) / 1e6:.{decimals}f}"
+                else:
+                    text = f"{offset / 1000.0:+.1f} кГц"
+                if i == 0:
+                    self._draw_canvas_text(cr, text, 4, height - 5, 9, (0.66, 0.72, 0.78), "left")
+                elif i == ticks:
+                    self._draw_canvas_text(cr, text, width - 4, height - 5, 9, (0.66, 0.72, 0.78), "right")
+                else:
+                    self._draw_canvas_text(cr, text, x, height - 5, 9, (0.66, 0.72, 0.78), "center")
+
+        # labels
+        self._draw_canvas_text(
+            cr, f"Панорама · {mode.upper()} · BW {self._current_bandwidth_khz(mode):g} кГц",
+            8, 14, 10, (0.66, 0.72, 0.78),
+        )
+        if lo_freq > 0:
+            self._draw_canvas_text(
+                cr, f"LO {lo_freq / 1e6:.4f} МГц", width / 2.0, 14, 10,
+                (0.66, 0.72, 0.78), "center",
+            )
+        hover = self._spec_hover
+        if hover is not None and width > 0:
+            hx, hy = hover
+            frac = max(0.0, min(1.0, hx / float(width)))
+            offset = (frac - 0.5) * visible
+            if lo_freq > 0:
+                text = f"{(lo_freq + offset) / 1e6:.4f} МГц"
+            else:
+                text = f"{offset / 1000.0:+.1f} кГц"
+            self._draw_canvas_text(
+                cr, text, width - 8, 14, 10, (0.224, 0.851, 0.541), "right"
+            )
+            cr.set_source_rgba(0.66, 0.72, 0.78, 0.35)
+            cr.set_line_width(1)
+            cr.move_to(hx, 0)
+            cr.line_to(hx, spec_h)
+            cr.stroke()
+
         cr.set_source_rgb(0.24, 0.32, 0.42)
         cr.set_line_width(1)
         cr.rectangle(0.5, 0.5, width - 1, height - 1)
@@ -1407,32 +2055,88 @@ class Window(Gtk.ApplicationWindow):
         add_freq.connect("clicked", lambda *_: self.editor.add_freq())
         add_range = Gtk.Button(label="＋ Діапазон")
         add_range.connect("clicked", lambda *_: self.editor.add_range())
+        import_btn = Gtk.Button(label="📂 Імпорт ProScan:")
+        import_btn.set_tooltip_text("Імпорт списку каналів ProScan (CSV або HTML)")
+        import_btn.connect("clicked", lambda *_: self._import_proscan())
+        export_btn = Gtk.Button(label="Експорт ProScan:")
+        export_btn.set_tooltip_text("Експорт профілю у CSV або HTML для ProScan")
+        export_btn.connect("clicked", lambda *_: self._export_proscan())
+        clear_btn = Gtk.Button(label="Очистити профіль")
+        clear_btn.connect("clicked", lambda *_: self._clear_profile())
         add_row.append(add_freq)
         add_row.append(add_range)
+        add_row.append(import_btn)
+        add_row.append(export_btn)
+        add_row.append(clear_btn)
+        box.append(add_row)
+
+        hint = Gtk.Label(
+            label="Рядок: увімкнено, тип (freq/range), частота (МГц) або початок–кінець (МГц) "
+                  "і крок (кГц), режим, назва. Зміни застосовуються кнопкою «Застосувати профіль».",
+            xalign=0,
+        )
+        hint.add_css_class("muted")
+        hint.set_wrap(True)
+        box.append(hint)
 
         self.editor = ProfileEditor()
         scroller = Gtk.ScrolledWindow()
         scroller.set_vexpand(True)
         scroller.set_child(self.editor.box)
 
+        self.proscan_status_label = Gtk.Label(label="", xalign=0)
+        self.proscan_status_label.add_css_class("muted")
+        self.proscan_status_label.set_wrap(True)
+
         params = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.squelch_entry = Gtk.Entry(); self.squelch_entry.set_text("8.5")
-        self.min_entry = Gtk.Entry(); self.min_entry.set_text("400")
-        self.hang_entry = Gtk.Entry(); self.hang_entry.set_text("1200")
-        params.append(Gtk.Label(label="Поріг, дБ"))
+        self.squelch_entry = Gtk.Entry(); self.squelch_entry.set_width_chars(5)
+        self.squelch_entry.set_text("8.5")
+        self.min_entry = Gtk.Entry(); self.min_entry.set_width_chars(5)
+        self.min_entry.set_text("400")
+        self.hang_entry = Gtk.Entry(); self.hang_entry.set_width_chars(5)
+        self.hang_entry.set_text("1200")
+        self.max_record_entry = Gtk.Entry(); self.max_record_entry.set_width_chars(5)
+        self.max_record_entry.set_text("0")
+        self.max_record_entry.set_tooltip_text("0 — використовувати значення з налаштувань сервера")
+        params.append(Gtk.Label(label="Поріг SNR, дБ"))
         params.append(self.squelch_entry)
         params.append(Gtk.Label(label="Мін. сигнал, мс"))
         params.append(self.min_entry)
         params.append(Gtk.Label(label="Утримання, мс"))
         params.append(self.hang_entry)
+        params.append(Gtk.Label(label="Макс. запис, с"))
+        params.append(self.max_record_entry)
+        params.append(Gtk.Label(label="(0 — з налаштувань сервера)"))
 
+        bw_label = Gtk.Label(label="Смуги демодулятора за режимами, кГц (0.5–250):", xalign=0)
+        bw_label.add_css_class("muted")
+        bw_grid = Gtk.Grid(column_spacing=8, row_spacing=4)
+        self.bw_entries: dict[str, Gtk.Entry] = {}
+        for index, mode in enumerate(SPEC_MODES):
+            col = (index % 5) * 2
+            row_i = index // 5
+            bw_grid.attach(Gtk.Label(label=mode.upper()), col, row_i, 1, 1)
+            entry = Gtk.Entry()
+            entry.set_width_chars(6)
+            entry.set_text(f"{DEFAULT_BANDWIDTH_KHZ.get(mode, 12.5):g}")
+            entry.connect("activate", lambda *_: self._apply_bandwidth_fields_only())
+            bw_grid.attach(entry, col + 1, row_i, 1, 1)
+            self.bw_entries[mode] = entry
+
+        apply_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         apply_button = Gtk.Button(label="Застосувати профіль")
         apply_button.connect("clicked", lambda *_: self._apply_profile())
+        self.profile_status_label = Gtk.Label(label="", xalign=0)
+        self.profile_status_label.add_css_class("muted")
+        apply_row.append(apply_button)
+        apply_row.append(self.profile_status_label)
 
-        box.append(add_row)
         box.append(scroller)
+        box.append(self.proscan_status_label)
         box.append(params)
-        box.append(apply_button)
+        box.append(bw_label)
+        box.append(bw_grid)
+        box.append(apply_row)
         return box
 
     def _build_recordings(self) -> Gtk.Widget:
@@ -1443,7 +2147,7 @@ class Window(Gtk.ApplicationWindow):
 
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         sync = Gtk.Button(label="⟳ Синхронізувати з сервером")
-        sync.connect("clicked", lambda *_: self._sync())
+        sync.connect("clicked", lambda *_: self._start_sync())
         choose = Gtk.Button(label="📂 Тека записів…")
         choose.connect("clicked", lambda *_: self._choose_folder())
         self.sync_label = Gtk.Label(label="")
@@ -1459,8 +2163,15 @@ class Window(Gtk.ApplicationWindow):
             bool(load_client_settings().get("delete_after_sync", False))
         )
         self.delete_after_check.connect("toggled", self._on_delete_after_toggled)
-        box_top = box
-        box_top.append(self.delete_after_check)
+
+        folder_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        folder_caption = Gtk.Label(label="Тека:")
+        folder_caption.add_css_class("muted")
+        self.folder_label = Gtk.Label(label=str(self.store.dir), xalign=0)
+        self.folder_label.add_css_class("muted")
+        self.folder_label.set_hexpand(True)
+        folder_row.append(folder_caption)
+        folder_row.append(self.folder_label)
 
         columns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         columns.set_vexpand(True)
@@ -1473,6 +2184,17 @@ class Window(Gtk.ApplicationWindow):
         server_scroller.set_vexpand(True)
         server_scroller.set_child(self.server_list)
         server_box.append(server_scroller)
+        server_buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        play_server = Gtk.Button(label="▶ Відтворити")
+        play_server.connect("clicked", lambda *_: self._play_server_selected())
+        pause_server = Gtk.Button(label="⏸ Пауза")
+        pause_server.connect("clicked", lambda *_: self._toggle_pause_playback("server"))
+        save_server = Gtk.Button(label="⬇ Зберегти")
+        save_server.connect("clicked", lambda *_: self._save_server_selected())
+        server_buttons.append(play_server)
+        server_buttons.append(pause_server)
+        server_buttons.append(save_server)
+        server_box.append(server_buttons)
 
         local_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         local_box.set_hexpand(True)
@@ -1484,15 +2206,18 @@ class Window(Gtk.ApplicationWindow):
         local_box.append(local_scroller)
 
         local_buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        play = Gtk.Button(label="▶")
+        play = Gtk.Button(label="▶ Відтворити")
         play.connect("clicked", lambda *_: self._play_local_selected())
-        folder = Gtk.Button(label="📂")
-        folder.connect("clicked", lambda *_: os.system(f'xdg-open "{self.store.dir}" &'))
-        delete = Gtk.Button(label="✕")
+        self._pause_local_btn = Gtk.Button(label="⏸ Пауза")
+        self._pause_local_btn.connect("clicked", lambda *_: self._toggle_pause_playback("local"))
+        folder = Gtk.Button(label="📂 Відкрити")
+        folder.connect("clicked", lambda *_: self._open_recordings_folder())
+        delete = Gtk.Button(label="✕ Видалити")
         delete.connect("clicked", lambda *_: self._delete_local_selected())
-        clear = Gtk.Button(label="🗑")
+        clear = Gtk.Button(label="🗑 Очистити")
         clear.connect("clicked", lambda *_: self._clear_local())
         local_buttons.append(play)
+        local_buttons.append(self._pause_local_btn)
         local_buttons.append(folder)
         local_buttons.append(delete)
         local_buttons.append(clear)
@@ -1502,8 +2227,489 @@ class Window(Gtk.ApplicationWindow):
         columns.append(local_box)
 
         box.append(top)
+        box.append(self.delete_after_check)
+        box.append(folder_row)
         box.append(columns)
         return box
+
+    # -- profile form / ProScan ------------------------------------------
+    def _message(self, title: str, text: str, warn: bool = False,
+                 confirm: bool = False, on_yes=None) -> None:
+        show_message(self, title, text, warn=warn, confirm=confirm, on_yes=on_yes)
+
+    def _apply_profile_form(self, profile: dict) -> None:
+        if not isinstance(profile, dict):
+            return
+        self.profile = profile
+        entries = profile.get("entries") if isinstance(profile.get("entries"), list) else []
+        self.editor.set_entries(entries)
+        self.squelch_entry.set_text(str(profile.get("squelch_db", 8.5)))
+        self.min_entry.set_text(str(profile.get("min_signal_ms", 400)))
+        self.hang_entry.set_text(str(profile.get("hang_ms", 1200)))
+        self.max_record_entry.set_text(str(profile.get("max_record_seconds", 0)))
+        try:
+            self._squelch = float(profile.get("squelch_db", self._squelch))
+        except (TypeError, ValueError):
+            pass
+        self.profile_status_label.set_text(
+            f"Профіль <{profile.get('name') or 'default'}>, записів: {len(entries)}"
+        )
+        self._refresh_spectrum_labels()
+        if hasattr(self, "spec_area"):
+            self.spec_area.queue_draw()
+
+    def _profile_payload(self) -> dict:
+        fallback_squelch = float(self.profile.get("squelch_db", 8.5) or 8.5)
+        squelch = max(0.0, min(60.0, self._read_float_entry(self.squelch_entry, fallback_squelch)))
+        min_signal = int(max(0.0, min(60_000.0, self._read_float_entry(
+            self.min_entry, float(self.profile.get("min_signal_ms", 400) or 400)))))
+        hang = int(max(0.0, min(60_000.0, self._read_float_entry(
+            self.hang_entry, float(self.profile.get("hang_ms", 1200) or 1200)))))
+        max_record = int(max(0.0, min(3600.0, self._read_float_entry(
+            self.max_record_entry, float(self.profile.get("max_record_seconds", 0) or 0)))))
+        try:
+            settle = int(self.profile.get("settle_ms", 60))
+            measure = int(self.profile.get("measure_ms", 80))
+        except (TypeError, ValueError):
+            settle, measure = 60, 80
+        return {
+            "name": str(self.profile.get("name") or "default"),
+            "entries": self.editor.collect(),
+            "squelch_db": squelch,
+            "min_signal_ms": min_signal,
+            "hang_ms": hang,
+            "settle_ms": settle,
+            "measure_ms": measure,
+            "max_record_seconds": max_record,
+        }
+
+    @staticmethod
+    def _read_float_entry(entry, fallback: float) -> float:
+        try:
+            value = float(entry.get_text().strip().replace(",", "."))
+            if math.isfinite(value):
+                return value
+        except Exception:  # noqa: BLE001
+            pass
+        return fallback
+
+    def _import_proscan(self) -> None:
+        dialog = Gtk.FileChooserDialog(
+            title="Імпорт списку ProScan",
+            transient_for=self,
+            action=Gtk.FileChooserAction.OPEN,
+        )
+        dialog.add_button("Скасувати", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Відкрити", Gtk.ResponseType.ACCEPT)
+        flt = Gtk.FileFilter()
+        flt.set_name("ProScan (*.csv, *.html, *.htm)")
+        for pattern in ("*.csv", "*.html", "*.htm"):
+            flt.add_pattern(pattern)
+        dialog.add_filter(flt)
+        allf = Gtk.FileFilter()
+        allf.set_name("Усі файли (*.*)")
+        allf.add_pattern("*")
+        dialog.add_filter(allf)
+
+        def on_response(dialog_window, response):
+            path = None
+            if response == Gtk.ResponseType.ACCEPT:
+                selected = dialog_window.get_file()
+                path = selected.get_path() if selected is not None else None
+            dialog_window.destroy()
+            if path:
+                self._do_import_proscan(path)
+
+        dialog.connect("response", on_response)
+        dialog.present()
+
+    def _do_import_proscan(self, path: str) -> None:
+        try:
+            channels = proscan.import_channels(path)
+        except Exception as exc:  # noqa: BLE001
+            self._message("Імпорт ProScan", str(exc), warn=True)
+            return
+        entries = self.editor.collect()
+        added, count, duplicates = proscan.merge_import(entries, channels)
+        if count:
+            self.editor.set_entries(entries + added)
+        text = f"Додано {count}" + (f", вже є {duplicates}" if duplicates else "")
+        self.proscan_status_label.set_text(text)
+        self._status(f"ProScan: {text} — натисніть «Застосувати профіль»")
+
+    def _export_proscan(self) -> None:
+        dialog = Gtk.FileChooserDialog(
+            title="Експорт списку ProScan",
+            transient_for=self,
+            action=Gtk.FileChooserAction.SAVE,
+        )
+        dialog.add_button("Скасувати", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Зберегти", Gtk.ResponseType.ACCEPT)
+        try:
+            dialog.set_do_overwrite_confirmation(True)
+        except Exception:  # noqa: BLE001
+            pass
+        dialog.set_current_name("sdrscan-proscan.csv")
+        csv_filter = Gtk.FileFilter()
+        csv_filter.set_name("ProScan CSV (*.csv)")
+        csv_filter.add_pattern("*.csv")
+        dialog.add_filter(csv_filter)
+        html_filter = Gtk.FileFilter()
+        html_filter.set_name("ProScan HTML (*.html)")
+        html_filter.add_pattern("*.html")
+        html_filter.add_pattern("*.htm")
+        dialog.add_filter(html_filter)
+
+        def on_response(dialog_window, response):
+            path = None
+            if response == Gtk.ResponseType.ACCEPT:
+                selected = dialog_window.get_file()
+                path = selected.get_path() if selected is not None else None
+            dialog_window.destroy()
+            if path:
+                if not Path(path).suffix:
+                    path += ".csv"
+                self._do_export_proscan(path)
+
+        dialog.connect("response", on_response)
+        dialog.present()
+
+    def _do_export_proscan(self, path: str) -> None:
+        entries = self.editor.collect()
+        channels, skipped = proscan.expand(entries)
+        try:
+            proscan.export_channels(
+                path, str(self.profile.get("name") or "sdrscan"), channels, datetime.now()
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._message("Експорт ProScan", str(exc), warn=True)
+            return
+        text = f"Експортовано {len(channels)}"
+        if skipped:
+            text += f", пропущено діапазонів: {skipped}"
+        self.proscan_status_label.set_text(text)
+        self._status("ProScan: " + text)
+
+    def _clear_profile(self) -> None:
+        entries = self.editor.collect()
+        if not entries:
+            self.proscan_status_label.set_text("Список уже порожній")
+            return
+
+        def confirmed() -> None:
+            self.editor.set_entries([])
+            self.proscan_status_label.set_text(
+                "Список очищено — натисніть «Застосувати профіль»"
+            )
+            self._status("Список профілю очищено")
+
+        self._message(
+            "Очистити список",
+            f"Очистити всі записи із списку ({len(entries)})?",
+            warn=True,
+            confirm=True,
+            on_yes=confirmed,
+        )
+
+    # -- scanner controls / manual recording ------------------------------
+    def _update_manual_record_button(self) -> None:
+        if self._manual_record_btn is None:
+            return
+        try:
+            self._manual_record_btn.set_label(
+                "■ Стоп запису" if self._manual_recording else "● Запис"
+            )
+            if self._manual_recording:
+                self._manual_record_btn.add_css_class("recording")
+            else:
+                self._manual_record_btn.remove_css_class("recording")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _toggle_manual_record(self) -> None:
+        if not self.connected:
+            self._status("немає з'єднання")
+            return
+        self._manual_recording = not self._manual_recording
+        self._update_manual_record_button()
+        self.backend.send({"type": "record", "on": bool(self._manual_recording)})
+        self._status(
+            "Ручний запис: увімкнено" if self._manual_recording else "Ручний запис: вимкнено"
+        )
+
+    def _stop_scanning(self) -> None:
+        self._manual_recording = False
+        self._update_manual_record_button()
+        self.backend.send({"type": "stop"})
+
+    def _sync_tuning_from_state(self, state: dict) -> None:
+        try:
+            freq = int(state.get("freq") or 0)
+        except (TypeError, ValueError):
+            freq = 0
+        if freq <= 0:
+            return
+        mode = str(state.get("mode") or "").strip().lower()
+        if mode not in SPEC_MODES:
+            mode = "nfm"
+        changed_mode = mode != self._spec_mode
+        self._sync_mode_dropdowns(mode)
+        text = f"{freq / 1e6:.4f}"
+        if not self._entry_has_focus(self.tune_entry) and not self._entry_has_focus(self.spec_tune_entry):
+            if self.tune_entry.get_text() != text:
+                self.tune_entry.set_text(text)
+            if self.spec_tune_entry.get_text() != text:
+                self.spec_tune_entry.set_text(text)
+        if isinstance(state.get("bandwidth_by_mode"), dict):
+            for key, value in state["bandwidth_by_mode"].items():
+                key_l = str(key).lower()
+                if key_l in SPEC_MODES:
+                    try:
+                        khz = float(value) / 1000.0
+                    except (TypeError, ValueError):
+                        continue
+                    if 0.5 <= khz <= 250.0:
+                        self._bandwidth_by_mode[key_l] = khz
+        try:
+            active_bw_hz = float(state.get("bandwidth_hz") or 0.0)
+        except (TypeError, ValueError):
+            active_bw_hz = 0.0
+        if active_bw_hz > 0:
+            self._bandwidth_by_mode[mode] = active_bw_hz / 1000.0
+        self._sync_bandwidth_fields()
+        if changed_mode:
+            self._refresh_spectrum_labels()
+            if hasattr(self, "spec_area"):
+                self.spec_area.queue_draw()
+
+    # -- IQ recording button (spectrum tab) --------------------------------
+    def _iq_api(self) -> iq_api.IqApi | None:
+        if not self.connected or not self.backend.url:
+            return None
+        return iq_api.IqApi(self.backend.url)
+
+    def _bg_iq_ok(self, callback, result) -> bool:
+        try:
+            callback(result)
+        except Exception as exc:  # noqa: BLE001
+            self._status(f"Помилка: {exc}")
+        return False
+
+    def _bg_iq_error(self, callback, exc) -> bool:
+        try:
+            if callback is not None:
+                callback(exc)
+            else:
+                self._status(f"Помилка: {exc}")
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+    def _bg_iq(self, work, on_ok, on_error=None) -> None:
+        def worker() -> None:
+            try:
+                result = work()
+            except Exception as exc:  # noqa: BLE001
+                GLib.idle_add(self._bg_iq_error, on_error, exc)
+            else:
+                GLib.idle_add(self._bg_iq_ok, on_ok, result)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _set_iq_recording_ui(self, active: bool) -> None:
+        changed = bool(active) != bool(self._iq_recording_active)
+        self._iq_recording_active = bool(active)
+        if active and (changed or not self._iq_record_started):
+            self._iq_record_started = time.monotonic()
+        if not active:
+            self._iq_record_started = 0.0
+        if hasattr(self, "iq_record_button"):
+            try:
+                self.iq_record_button.set_sensitive(self.connected)
+            except Exception:  # noqa: BLE001
+                pass
+        self._refresh_iq_record_labels()
+
+    def _sync_iq_record_status(self) -> None:
+        api = self._iq_api()
+        if api is None:
+            return
+
+        def done(status) -> None:
+            if not self.connected or not isinstance(status, dict):
+                return
+            active = bool(status.get("active"))
+            if active and not self._iq_recording_active:
+                self._iq_record_started = time.monotonic()
+                self._iq_recording_active = True
+                if self.status_label.get_text() in ("підключено", "онлайн", ""):
+                    self._status("Запис IQ активний на сервері")
+            elif not active:
+                self._iq_recording_active = False
+                self._iq_record_started = 0.0
+            self._refresh_iq_record_labels()
+
+        self._bg_iq(api.record_status, done, lambda exc: None)
+
+    def _toggle_iq_record(self) -> None:
+        api = self._iq_api()
+        if api is None:
+            self._status("немає з'єднання")
+            return
+        if hasattr(self, "iq_record_button"):
+            self.iq_record_button.set_sensitive(False)
+        if not self._iq_recording_active:
+            def ok(info) -> None:
+                if hasattr(self, "iq_record_button"):
+                    self.iq_record_button.set_sensitive(self.connected)
+                active = bool(info.get("active", True)) if isinstance(info, dict) else False
+                if not active:
+                    self._status("Сервер не почав запис IQ")
+                    self._set_iq_recording_ui(False)
+                    return
+                self._set_iq_recording_ui(True)
+                self._status("Запис IQ розпочато (сирий потік приймача)")
+
+            def fail(exc) -> None:
+                if hasattr(self, "iq_record_button"):
+                    self.iq_record_button.set_sensitive(self.connected)
+                self._status(f"IQ запис: {exc}")
+                self._sync_iq_record_status()
+
+            self._status("Запуск запису IQ…")
+            self._bg_iq(api.start_record, ok, fail)
+        else:
+            def ok(result) -> None:
+                if hasattr(self, "iq_record_button"):
+                    self.iq_record_button.set_sensitive(self.connected)
+                self._set_iq_recording_ui(False)
+                rec = result.get("recording") if isinstance(result, dict) else None
+                if isinstance(rec, dict) and rec.get("id"):
+                    rec_id = str(rec["id"])
+                    self._status("IQ-запис збережено: " + str(rec.get("name") or rec_id))
+                    if hasattr(self, "analysis_tab"):
+                        self.analysis_tab.iq_refresh_recordings(select_id=rec_id)
+                        self.analysis_tab._open_iq_recording(rec_id)
+                else:
+                    self._status("Запис IQ зупинено (файл порожній)")
+
+            def fail(exc) -> None:
+                if hasattr(self, "iq_record_button"):
+                    self.iq_record_button.set_sensitive(self.connected)
+                self._status(f"IQ запис: {exc}")
+                self._sync_iq_record_status()
+
+            self._status("Зупинка запису IQ…")
+            self._bg_iq(api.stop_record, ok, fail)
+
+    # -- recording playback (server + local WAV) ---------------------------
+    def _play_record_file(self, path: str, source: str) -> None:
+        try:
+            self.record_player.set_volume(1.0)
+            self.record_player.play(path)
+        except Exception as exc:  # noqa: BLE001
+            self._status(f"Відтворення: {exc}")
+            return
+        self._record_source = source
+        self._recording_paused = False
+        self._update_pause_buttons()
+        self._status(f"Відтворення: {Path(path).name}")
+
+    def _play_local_selected(self) -> None:
+        index = self._selected(self.local_list)
+        items = self.store.all()
+        if 0 <= index < len(items):
+            path = items[index].get("path")
+            if path and Path(str(path)).exists():
+                self._play_record_file(str(path), "local")
+            else:
+                self._status("файл запису не знайдено")
+
+    def _play_server_selected(self) -> None:
+        index = self._selected(self.server_list)
+        if not (0 <= index < len(self.signals)):
+            return
+        rec = self.signals[index]
+        rec_id = str(rec.get("id") or "")
+        if not rec_id:
+            return
+        folder = Path(tempfile.gettempdir()) / "sdrscan"
+        folder.mkdir(parents=True, exist_ok=True)
+        safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", rec_id)
+        path = folder / f"{safe_id}.wav"
+        try:
+            if path.exists() and path.stat().st_size > 1024:
+                self._play_record_file(str(path), "server")
+                return
+        except OSError:
+            pass
+        url = f"{self.backend.url}/api/recordings/{rec_id}/audio"
+        self._status("Завантаження запису…")
+
+        def worker() -> None:
+            try:
+                data = urllib.request.urlopen(url, timeout=30).read()
+                if not data:
+                    raise RuntimeError("порожній файл")
+                path.write_bytes(data)
+            except Exception as exc:  # noqa: BLE001
+                GLib.idle_add(lambda err=exc: (self._status(f"помилка: {err}"), False)[1])
+                return
+            GLib.idle_add(lambda p=path: (self._play_record_file(str(p), "server"), False)[1])
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _toggle_pause_playback(self, source: str) -> None:
+        if not self.record_player.playing or self._record_source != source:
+            self._status("Спочатку відтворіть запис")
+            return
+        if self._recording_paused:
+            self.record_player.resume()
+            self._recording_paused = False
+            self._status("Відтворення продовжено")
+        else:
+            self.record_player.pause()
+            self._recording_paused = True
+            self._status("Пауза")
+        self._update_pause_buttons()
+
+    def _update_pause_buttons(self) -> None:
+        label = (
+            "▶ Продовжити"
+            if self.record_player.playing and self._recording_paused
+            else "⏸ Пауза"
+        )
+        for attr in ("_pause_signal_btn", "_pause_local_btn"):
+            button = getattr(self, attr, None)
+            if button is not None:
+                try:
+                    button.set_label(label)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _record_tick(self) -> bool:
+        try:
+            if self.record_player.playing and self.record_player.poll_eos():
+                self.record_player.stop()
+                self._record_source = None
+                self._recording_paused = False
+                self._update_pause_buttons()
+                self._status("Відтворення завершено")
+            if self._iq_recording_active:
+                self._refresh_iq_record_labels()
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+
+    def _open_recordings_folder(self) -> None:
+        try:
+            self.store.dir.mkdir(parents=True, exist_ok=True)
+            Gio.AppInfo.launch_default_for_uri(self.store.dir.resolve().as_uri(), None)
+        except Exception:  # noqa: BLE001
+            try:
+                subprocess.Popen(["xdg-open", str(self.store.dir)])
+            except Exception as exc:  # noqa: BLE001
+                self._status(f"Не вдалося відкрити теку: {exc}")
 
     # -- networking ------------------------------------------------------
     def _incoming(self, message: dict) -> None:
@@ -1518,15 +2724,13 @@ class Window(Gtk.ApplicationWindow):
             device = message.get("device")
             if isinstance(device, dict):
                 self._hello_device = dict(device)
-            self.profile = message.get("profile", self.profile)
-            self.editor.set_entries(self.profile.get("entries", []))
-            self.squelch_entry.set_text(str(self.profile.get("squelch_db", 8.5)))
-            self.min_entry.set_text(str(self.profile.get("min_signal_ms", 400)))
-            self.hang_entry.set_text(str(self.profile.get("hang_ms", 1200)))
-            self._squelch = float(self.profile.get("squelch_db", self._squelch))
+            self._apply_profile_form(message.get("profile", self.profile))
             self._apply_state(message.get("state", {}))
             self._status_error = False
             self._status("підключено")
+            if hasattr(self, "analysis_tab"):
+                self.analysis_tab.on_connected()
+            threading.Thread(target=self._sync_iq_record_status, daemon=True).start()
             threading.Thread(target=self._sync, daemon=True).start()
         elif kind == "state":
             self._apply_state(message)
@@ -1534,15 +2738,7 @@ class Window(Gtk.ApplicationWindow):
                 self._status_error = False
                 self._status("онлайн")
         elif kind == "profile":
-            self.profile = message.get("profile", self.profile)
-            self.editor.set_entries(self.profile.get("entries", []))
-            self.squelch_entry.set_text(str(self.profile.get("squelch_db", 8.5)))
-            self.min_entry.set_text(str(self.profile.get("min_signal_ms", 400)))
-            self.hang_entry.set_text(str(self.profile.get("hang_ms", 1200)))
-            self._squelch = float(self.profile.get("squelch_db", self._squelch))
-            self._refresh_spectrum_labels()
-            if hasattr(self, "spec_area"):
-                self.spec_area.queue_draw()
+            self._apply_profile_form(message.get("profile", self.profile))
             self._status("профіль застосовано")
         elif kind == "spectrum":
             self._on_spectrum(message)
@@ -1578,6 +2774,25 @@ class Window(Gtk.ApplicationWindow):
         self.conn_label.set_text("online" if connected else "offline")
         self.conn_label.set_css_classes(["muted"] if not connected else [])
         self.connect_button.set_label("Відключитись" if connected else "Підключитись")
+        if not connected:
+            self._manual_recording = False
+            self._update_manual_record_button()
+            self._iq_recording_active = False
+            self._iq_record_started = 0.0
+        if hasattr(self, "iq_record_button"):
+            try:
+                self.iq_record_button.set_sensitive(connected)
+            except Exception:  # noqa: BLE001
+                pass
+        if self._manual_record_btn is not None:
+            try:
+                self._manual_record_btn.set_sensitive(connected)
+            except Exception:  # noqa: BLE001
+                pass
+        if not connected and hasattr(self, "analysis_tab"):
+            self.analysis_tab.on_disconnected()
+        if hasattr(self, "spec_signal"):
+            self._refresh_spectrum_labels()
 
     def _status(self, text: str) -> None:
         if not text.startswith("!"):
@@ -1607,32 +2822,35 @@ class Window(Gtk.ApplicationWindow):
             self._status("некоректний порт")
             return
 
-        save_client_settings({"host": host, "port": port})
+        settings = load_client_settings()
+        settings["host"] = host
+        settings["port"] = port
+        save_client_settings(settings)
         self._status("підключення…")
         self.backend.connect(f"http://{host}:{port}")
 
     def _on_tune(self) -> None:
         try:
-            hz = int(float(self.tune_entry.get_text()) * 1e6)
+            mhz = float(self.tune_entry.get_text().strip().replace(",", "."))
         except ValueError:
+            self._status("Некоректна частота")
             return
-        mode = ["nfm", "am", "usb", "lsb", "wfm", "p25", "dmr", "nxdn", "nxdn96"][self.tune_mode.get_selected()]
-        self.backend.send({"type": "tune", "freq": hz, "mode": mode})
+        self._tune_manual(mhz, self._current_tune_mode())
 
     def _apply_profile(self) -> None:
-        payload = {
-            "type": "profile",
-            "profile": {
-                "name": "default",
-                "entries": self.editor.collect(),
-                "squelch_db": float(self.squelch_entry.get_text() or 8.5),
-                "min_signal_ms": int(self.min_entry.get_text() or 400),
-                "hang_ms": int(self.hang_entry.get_text() or 1200),
-                "settle_ms": 60,
-                "measure_ms": 80,
-            },
-        }
-        self.backend.send(payload)
+        if not self._read_bandwidth_fields():
+            return
+        profile = self._profile_payload()
+        self._squelch = float(profile["squelch_db"])
+        if not self.connected:
+            self._status("немає з'єднання")
+            return
+        self.backend.send({"type": "profile", "profile": profile})
+        self._send_all_bandwidths()
+        self.profile_status_label.set_text("Профіль застосовано")
+        self._refresh_spectrum_labels()
+        if hasattr(self, "spec_area"):
+            self.spec_area.queue_draw()
         self._status("профіль надіслано")
 
     # -- state -----------------------------------------------------------
@@ -1759,7 +2977,14 @@ class Window(Gtk.ApplicationWindow):
                     f"Спектр · {str(spec.get('mode', mode)).upper()} · "
                     f"{float(spec.get('freq', state.get('freq', 0))) / 1e6:.4f} MHz"
                 )
+            self._sync_tuning_from_state(state)
+            if isinstance(state.get("manual_record"), bool):
+                if bool(state["manual_record"]) != self._manual_recording:
+                    self._manual_recording = bool(state["manual_record"])
+                    self._update_manual_record_button()
             self._refresh_spectrum_labels()
+            if hasattr(self, "spec_area"):
+                self.spec_area.queue_draw()
 
     # -- recording -------------------------------------------------------
     def _begin_recording(self, info: dict) -> None:
@@ -1856,43 +3081,73 @@ class Window(Gtk.ApplicationWindow):
             row = Gtk.ListBoxRow()
             row.set_child(Gtk.Label(label=_display(rec, f"   {rec.get('source')}"), xalign=0))
             self.local_list.append(row)
+        if hasattr(self, "folder_label"):
+            self.folder_label.set_text(str(self.store.dir))
+        if hasattr(self, "analysis_tab"):
+            self.analysis_tab.refresh_local_combo()
 
     def _selected(self, listbox: Gtk.ListBox) -> int:
         row = listbox.get_selected_row()
         return row.get_index() if row is not None else -1
-
-    def _play_server_selected(self) -> None:
-        index = self._selected(self.server_list)
-        if 0 <= index < len(self.signals):
-            rec = self.signals[index]
-            self._play_url(f"{self.backend.url}/api/recordings/{rec['id']}/audio")
 
     def _save_server_selected(self) -> None:
         index = self._selected(self.server_list)
         if not (0 <= index < len(self.signals)):
             return
         rec = self.signals[index]
+        rec_id = str(rec.get("id") or "")
+        if not rec_id:
+            return
+        dialog = Gtk.FileChooserDialog(
+            title="Зберегти запис",
+            transient_for=self,
+            action=Gtk.FileChooserAction.SAVE,
+        )
+        dialog.add_button("Скасувати", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Зберегти", Gtk.ResponseType.ACCEPT)
         try:
-            data = self.backend.download(rec["id"])
-            target = Path.home() / f"{rec['id']}.wav"
-            target.write_bytes(data)
-            self._status(f"збережено: {target}")
-        except Exception as exc:  # noqa: BLE001
-            self._status(f"помилка: {exc}")
+            dialog.set_do_overwrite_confirmation(True)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            freq = float(rec.get("freq") or 0) / 1e6
+            dialog.set_current_name(f"{freq:.4f}MHz_{rec_id}.wav")
+        except Exception:  # noqa: BLE001
+            dialog.set_current_name(f"{rec_id}.wav")
 
-    def _play_local_selected(self) -> None:
-        index = self._selected(self.local_list)
-        items = self.store.all()
-        if 0 <= index < len(items):
-            path = items[index].get("path")
-            if path:
-                self.player.play_file(path)
+        def on_response(dialog_window, response):
+            selected = dialog_window.get_file() if response == Gtk.ResponseType.ACCEPT else None
+            path = selected.get_path() if selected is not None else None
+            dialog_window.destroy()
+            if not path:
+                return
+            self._status("Збереження запису…")
+
+            def worker() -> None:
+                try:
+                    data = self.backend.download(rec_id)
+                    Path(path).write_bytes(data)
+                except Exception as exc:  # noqa: BLE001
+                    GLib.idle_add(lambda err=exc: (self._status(f"помилка: {err}"), False)[1])
+                    return
+                GLib.idle_add(lambda p=path: (self._status(f"збережено: {p}"), False)[1])
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        dialog.connect("response", on_response)
+        dialog.present()
 
     def _delete_local_selected(self) -> None:
         index = self._selected(self.local_list)
         items = self.store.all()
         if 0 <= index < len(items):
-            self.store.delete(items[index]["id"])
+            rec = items[index]
+            if self._record_source == "local" and self.record_player.playing:
+                self.record_player.stop()
+                self._record_source = None
+                self._recording_paused = False
+                self._update_pause_buttons()
+            self.store.delete(rec["id"])
             self._refresh_local()
 
     def _clear_local(self) -> None:
@@ -1918,18 +3173,6 @@ class Window(Gtk.ApplicationWindow):
 
         dialog.connect("response", on_response)
         dialog.present()
-
-    def _play_url(self, url: str) -> None:
-        def download_and_play() -> None:
-            try:
-                data = urllib.request.urlopen(url, timeout=30).read()
-                path = Path("/tmp") / f"{abs(hash(url))}.wav"
-                path.write_bytes(data)
-                GLib.idle_add(lambda: (self.player.play_file(str(path)), False)[1])
-            except Exception as exc:  # noqa: BLE001
-                GLib.idle_add(lambda: (self._status(f"помилка: {exc}"), False)[1])
-
-        threading.Thread(target=download_and_play, daemon=True).start()
 
     # -- sync ------------------------------------------------------------
     def _on_delete_after_toggled(self, check: Gtk.CheckButton) -> None:
@@ -1966,13 +3209,26 @@ class Window(Gtk.ApplicationWindow):
         dialog.connect("response", on_response)
         dialog.present()
 
+    def _start_sync(self) -> None:
+        if not self.connected:
+            self._status("немає з'єднання")
+            return
+        self.sync_label.set_text("Синхронізація…")
+        threading.Thread(target=self._sync, daemon=True).start()
+
     def _sync(self) -> None:
+        if getattr(self, "_syncing_records", False):
+            return
+        self._syncing_records = True
         try:
             delete_after = bool(load_client_settings().get("delete_after_sync", False))
             items = self.backend.fetch_recordings(0)
-            GLib.idle_add(lambda: (self._set_signals(items), False)[1])
             added = 0
+            removed = 0
+            remaining: list[dict] = []
             for rec in items:
+                if not isinstance(rec, dict) or not rec.get("id"):
+                    continue
                 if not self.store.has(rec["id"]):
                     data = self.backend.download(rec["id"])
                     path = self.store.new_path(
@@ -1995,11 +3251,27 @@ class Window(Gtk.ApplicationWindow):
                 if delete_after:
                     try:
                         self.backend.delete_recording(rec["id"])
-                    except Exception:
+                        removed += 1
+                        continue
+                    except Exception:  # noqa: BLE001
                         pass
-            GLib.idle_add(lambda: (self._refresh_local(), self._status(f"синхронізовано: {added}"), False)[2])
+                remaining.append(rec)
+            GLib.idle_add(self._after_sync, remaining, added, removed)
         except Exception as exc:  # noqa: BLE001
-            GLib.idle_add(lambda: (self._status(f"синхронізація: {exc}"), False)[1])
+            GLib.idle_add(lambda err=exc: (self._status(f"синхронізація: {err}"), False)[1])
+        finally:
+            self._syncing_records = False
+
+    def _after_sync(self, remaining: list[dict], added: int, removed: int) -> bool:
+        self.signals = remaining
+        self._refresh_signals()
+        self._refresh_local()
+        text = f"синхронізовано: {added}"
+        if removed:
+            text += f", видалено з сервера: {removed}"
+        self.sync_label.set_text(text)
+        self._status(text)
+        return False
 
     def _set_signals(self, items: list[dict]) -> None:
         self.signals = items
@@ -2009,6 +3281,15 @@ class Window(Gtk.ApplicationWindow):
     def _toggle_live(self) -> None:
         self.live = not self.live
         self.live_button.set_label("🔊 Live" if self.live else "🔇 Live")
+        if hasattr(self, "spec_live_button"):
+            try:
+                self.spec_live_button.set_label("🔊 Live" if self.live else "🔇 Live")
+                if self.live:
+                    self.spec_live_button.add_css_class("accent")
+                else:
+                    self.spec_live_button.remove_css_class("accent")
+            except Exception:  # noqa: BLE001
+                pass
         if not self.live:
             self.player.stop()
 

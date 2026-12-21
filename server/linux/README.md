@@ -1,5 +1,9 @@
 # SDR Scan server - Linux
 
+The server core is shared with the Windows/Android server; on Linux it can be
+run headless (`./run.sh`, systemd) or controlled from the native GTK4 window
+(`./run-gui.sh`, see «Server window (GTK4)» below).
+
 ## Install the SDR tools and Python dependencies
 
 ```bash
@@ -57,6 +61,32 @@ SDRplay RSP only: `./run-sdrplay.sh`.
 
 Open the native Linux client or enter the printed LAN IP and port (default
 `47391`) in any client.
+
+## Server window (GTK4)
+
+The native server window mirrors the Windows/Android server tabs: «Сервер»
+(start/stop, signal state, connected clients, addresses, journal/log),
+«Сканування» (profile view, ProScan import/export, clear profile),
+«Пристрої» (automatically discovered SDRs with driver/status/role/panorama
+details) and «Налаштування» (host/port, explicit demo mode, RTL-SDR `rtl_tcp`
+port/gain/multi-overlap, retention, max recording seconds, data folder, IQ
+recordings folder, auto-start on app start and at login).
+
+```bash
+sudo apt install python3-gi gir1.2-gtk-4.0    # or ./install-gui.sh
+./install-gui.sh        # installs GTK4/PyGObject + desktop entry and icon
+./run-gui.sh            # opens the window; starts the server automatically
+./run-gui.sh --start    # starts the server immediately (used by autostart)
+```
+
+The window starts the same core (`core/app/main.py`) from `server/linux/.venv`
+with the same `config.json`; do not run it at the same time as the headless
+service on the same port. When the server is stopped, ProScan changes are
+saved to `data/profile.json` and loaded on the next start; when running they
+are applied through `POST /api/profile`. Window settings are kept in
+`~/.config/sdrscan/server-gui.json`; login autostart creates
+`~/.config/autostart/sdrscan-server-gui.desktop`. Details:
+`sdrscan_server_gtk/README.md`.
 
 ## Configure locally
 

@@ -102,6 +102,13 @@ VHF/UHF, цифрові мережі P25/DMR/NXDN. Сервер працює а�
       <td>Вікно сервера: запуск/зупинка, клієнти, адреси, журнал, профіль і ProScan,
           налаштування (зокрема тека IQ), автозапуск <code>rtl_tcp</code>, читання
           <code>state.json</code>, робота в треї.</td></tr>
+  <tr><td><b>Сервер Linux (GUI)</b></td>
+      <td>Python, GTK4</td>
+      <td>Вікно сервера з вкладками «Сервер», «Сканування», «Пристрої»,
+          «Налаштування»: запуск/зупинка ядра, стан сигналу, клієнти, адреси, журнал,
+          ProScan імпорт/експорт/очищення профілю, список SDR, редагування
+          <code>config.json</code>, автозапуск застосунку й при вході в систему,
+          перевірка оновлень. Ядро сервера спільне з Windows.</td></tr>
   <tr><td><b>Сервер Android</b></td>
       <td>Kotlin, Jetpack Compose, Chaquopy, JNI → <code>librtlsdr</code>, <code>rtl_tcp</code>, вбудований DSD-FME</td>
       <td>USB-донгл через <code>UsbManager</code> без root; режими A (<code>rtl_tcp</code>
@@ -113,15 +120,19 @@ VHF/UHF, цифрові мережі P25/DMR/NXDN. Сервер працює а�
           і смуги за режимами, ProScan, записи сервера й локальні (пауза, сортування,
           синхронізація), спектр/водоспад, IQ-записи, аналіз WAV/IQ, офлайн-аналіз.</td></tr>
   <tr><td><b>Клієнт Linux</b></td>
-      <td>Python, GTK4, GStreamer, websockets</td>
-      <td>Сканер, профіль, записи сервера й локальні, синхронізація, відтворення.</td></tr>
+      <td>Python, GTK4, GStreamer, websockets, NumPy</td>
+      <td>Сканер, крок частоти, ручний запис, Live, профіль, смуги за режимами, ProScan,
+          спектр/водоспад із VFO/смугами/порогом і налаштуванням кліком/перетягуванням,
+          IQ-записи, аналіз WAV та IQ (офлайн з NumPy), керування IQ-записами й тека IQ,
+          записи сервера й локальні (пауза, синхронізація).</td></tr>
   <tr><td><b>Клієнт Android</b></td>
       <td>Kotlin, Jetpack Compose, AudioTrack, foreground service</td>
       <td>Адаптивний інтерфейс, Live-звук із сервера, профіль, записи, синхронізація
           (сортування за UTC), фонова робота.</td></tr>
   <tr><td><b>ProScan-сумісність</b></td>
-      <td>C# (спільна бібліотека)</td>
-      <td>Читання/запис CSV і HTML списків ProScan, дедуплікація, евристика режимів.</td></tr>
+      <td>C# (Windows), Python (Linux, <code>shared/proscan.py</code>)</td>
+      <td>Читання/запис CSV і HTML списків ProScan, дедуплікація, евристика режимів;
+          спільний код для Windows-клієнта/сервера та Linux-клієнта/сервера.</td></tr>
   <tr><td><b>Документація</b></td>
       <td>HTML → Edge PDF, CHM (chmkit), Markdown-вікі</td>
       <td>Ця довідка, опис програми, інструкція, вікі в <code>docs/wiki</code>,
@@ -222,10 +233,10 @@ VHF/UHF, цифрові мережі P25/DMR/NXDN. Сервер працює а�
 <table>
   <tr><th style="width:24%">Компонент</th><th>Вимоги</th></tr>
   <tr><td>Сервер · Windows</td><td>Windows 10/11 x64, RTL-SDR (драйвер WinUSB через Zadig) та/або SDRplay RSP (SDRplay API 3.15); для кількох SDR — кілька приймачів</td></tr>
-  <tr><td>Сервер · Linux</td><td>Python 3.10+, <code>python3-venv</code>, <code>rtl-sdr</code> та/або SDRplay API Linux 3.15; systemd — за бажанням</td></tr>
+  <tr><td>Сервер · Linux</td><td>Python 3.10+, <code>python3-venv</code>, <code>rtl-sdr</code> та/або SDRplay API Linux 3.15; для вікна сервера — GTK4/PyGObject (<code>./install-gui.sh</code>); systemd — за бажанням</td></tr>
   <tr><td>Сервер · Android</td><td>Android 8.0+, arm64, USB OTG, RTL-SDR-донгл</td></tr>
   <tr><td>Клієнт · Windows</td><td>Windows 10/11 x64</td></tr>
-  <tr><td>Клієнт · Linux</td><td>GTK4, PyGObject, GStreamer (Ubuntu 22.04+, Debian 12+, Fedora 39+)</td></tr>
+  <tr><td>Клієнт · Linux</td><td>GTK4, PyGObject, GStreamer, <code>websockets</code>; <code>python3-numpy</code> — для локального IQ-аналізу без сервера (Ubuntu 22.04+, Debian 12+, Fedora 39+)</td></tr>
   <tr><td>Клієнт · Android</td><td>Android 8.0+</td></tr>
   <tr><td>Мережа</td><td>Локальна мережа (Wi-Fi/LAN), TCP-порт 47391 (типово)</td></tr>
 </table>
@@ -237,7 +248,8 @@ VHF/UHF, цифрові мережі P25/DMR/NXDN. Сервер працює а�
       веде приймач, що покриває поточну частоту, решта наповнює спектр і водоспад. Запис
       сирого IQ доступний для одиночного RTL-SDR або SDRplay, у мульти-SDR режимі — ні.
       Android-сервер (0.2.5a) теж зшиває кілька RTL-SDR в одну панораму (кожен донгл —
-      окремий локальний rtl_tcp-стрім); SDRplay RSP на Android поки не підтримується.</li>
+      окремий локальний rtl_tcp-стрім) і підтримує SDRplay RSP1 через вбудований
+      arm64 Linux API 3.15.</li>
   <li>Панорама динамічна: коли приймач витягнути, він одразу виключається зі зшивання
       і ширина зменшується (один приймач — його повна смуга, напр. 2.4 МГц); після
       повторного підключення сервер сам перезапускає «завислий» <code>rtl_tcp</code> /

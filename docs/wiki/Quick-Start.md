@@ -25,7 +25,7 @@
 | Платформа | Файл у дистрибутиві | Запуск |
 |---|---|---|
 | Windows | `Сервер\Windows\SDRScan-Server-Setup.exe` | Пуск → SDR Scan Server → вкладка «Сервер» → **▶ Запустити**. Автоматичне виявлення SDR працює завжди; переконайтеся, що на вкладці «Налаштування» знято галочку «Демо-режим (емулятор)» |
-| Linux | `Сервер\Linux\sdrscan-server-linux.tar.gz` | `tar xzf … && cd sdrscan-server-linux/linux && ./install.sh && ./run.sh` (режим `auto`) |
+| Linux | `Сервер\Linux\sdrscan-server-linux.tar.gz` | `tar xzf … && cd sdrscan-server-linux/linux && ./install.sh && ./run.sh` (режим `auto`); вікно сервера: `./install-gui.sh && ./run-gui.sh` |
 | Android | `Сервер\Android\SdrScan-Server.apk` | Вкладка «Пристрої» → режим **B** (для RTL-SDR) → **▶ Запустити USB** → вкладка «Сервер» → **Запустити**; SDRplay RSP стартує автоматично |
 
 Сервер покаже адресу для клієнтів у вигляді `192.168.x.x:47391`. На Android адреса
@@ -38,7 +38,7 @@
 | Платформа | Файл у дистрибутиві | Запуск |
 |---|---|---|
 | Windows | `Клієнт\Windows\SDRScan-Client-Setup.exe` | Пуск → SDR Scan Client |
-| Linux | `Клієнт\Linux\sdrscan-client-linux.tar.gz` | `tar xzf … && cd sdrscan-client-linux/sdrscan_gtk && ./install.sh && ./run.sh` |
+| Linux | `Клієнт\Linux\sdrscan-client-linux.tar.gz` | `tar xzf … && cd sdrscan-client-linux/sdrscan_gtk && ./install.sh && ./run.sh` (вкладки: Сканер, Спектр, Аналіз записів, Профіль, Записи) |
 | Android | `Клієнт\Android\SdrScan-Client.apk` | Відкрити застосунок SDR Scan |
 
 ## 4. Підключіться й увімкніть скан

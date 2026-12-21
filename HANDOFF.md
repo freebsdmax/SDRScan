@@ -19,6 +19,85 @@
 > GitHub: `8bbc2a6`, `851a61d`, `d425c44`, `2b9e5d9`, `55b6bce` и коммит с этим
 > разделом (`origin/main` = `671460b`); на Linux нужна копия проекта с ними.
 
+## Linux parity 0.2.5a — сервер GTK4 и клиент (2026-12-21, Windows-сессия)
+
+**Запрос пользователя:** перенести на Linux-версии сервера и клиента весь
+функционал, который есть в Windows (Linux-клиент выглядел как 0.1.0 и не имел
+анализа записей, IQ, ProScan, обновлённого спектра и т.д.). Реализовано на
+Windows-машине; живой GTK4-прогон здесь невозможен (нет Linux/GTK), нужна
+проверка по новому разделу 4 в `LINUX_VERIFY.md` на Debian-сессии.
+
+**Что добавлено/изменено (не запушено, закоммитить локально):**
+- `shared/proscan.py` — Python-порт `shared/ProScanList.cs` (CSV/HTML импорт,
+  экспорт, разворот диапазонов, дедупликация, `guess_mode`), используется
+  Linux-клиентом и окном сервера.
+- `client/linux/sdrscan_gtk/`:
+  - `analysis.py` — WAV PCM16 (моно/стерео), осциллограмма, спектрограмма
+    (NumPy-ускорение + чистый Python fallback), LUT/палитра, форматирование;
+  - `iq_api.py` — REST-клиент IQ (`/api/iq/...`), форматтеры IQ-записей/сигналов;
+  - `players.py` — `FilePlayer` (playbin: play/seek/pause/volume/position/EOS)
+    и `StreamPlayer` (appsrc PCM16 16 кГц + `volume`);
+  - `analysis_tab.py` — вкладка «Аналіз записів»: WAV (осциллограмма,
+    спектрограмма, зум/контраст/сдвиг/громкость, FFT 256–2048, воспроизведение/
+    стоп, клик/перетаскивание курсора) и IQ (панорама, водопад, VFO/полоса/время,
+    демодуляция AM/NFM/WFM/USB/LSB с потоковым воспроизведением, перемотка,
+    сканирование файла, менеджер IQ-записей, папка IQ, загрузка файла на сервер);
+  - `local_iq.py` — копия `server/core/app/iq.py` + `open_local_iq()` для
+    локального офлайн-анализа IQ без сервера (нужен `python3-numpy`; при
+    отсутствии numpy — понятное сообщение, при подключённом сервере файл
+    загружается на сервер, как в Windows);
+  - `app.py` — клиент расширен до паритета с Windows: 5 вкладок (Сканер, Спектр,
+    Аналіз записів, Профіль, Записи); в «Сканері» — шаг ▲/▼ с запоминанием,
+    ручной запис, пауза/продолжение/сохранение серверных записей; в «Спектре» —
+    рядок настройки (частота/шаг/режим/полоса/«Запис IQ»), VFO/полоса/порог,
+    шкала частот, наведение, настройка кликом/перетаскиванием; в «Профілі» —
+    ProScan импорт/экспорт/очистка, макс. запись, полосы по режимам с отправкой
+    `bandwidth` для всех режимов; в «Записях» — пауза, диалог сохранения,
+    открытие папки, исправлено сохранение настроек при подключении;
+  - `install.sh` — добавлены `python3-numpy` и `gstreamer1.0-plugins-base`.
+- `server/linux/sdrscan_server_gtk/` — новое нативное окно сервера GTK4:
+  вкладки «Сервер» (старт/стоп ядра `core/app/main.py`, состояние сигнала,
+  клиенты, адреса, журнал), «Сканування» (профиль, ProScan импорт/экспорт/
+  очистка; при запущенном сервере — `POST /api/profile`, при остановленном —
+  `data/profile.json`), «Пристрої» (список SDR, статус/роль/центр/полоса),
+  «Налаштування» (хост/порт, явный демо-режим, `rtl_tcp` порт/усиление,
+  перекрытие, хранение, макс. запись, папки данных/IQ, автозапуск приложения и
+  при входе в систему, сохранение `config.json` без потери ключей ядра,
+  проверка обновлений). `logic.py` — чистые функции (конфиг, профиль, устройства,
+  IP-адреса); `run.sh`/`install.sh`, `.desktop`, иконка, README.
+- `server/linux/run-gui.sh`, `install-gui.sh` — обёртки в `linux/`.
+- `tools/make_distrib.py` — Linux-архивы теперь включают `sdrscan_server_gtk/`
+  и `common/proscan.py` (клиент и сервер); исправлено исключение `.venv/` и
+  скрытых файлов из клиентского архива (раньше `.venv` попадал в tar).
+- `.github/workflows/build.yml` — `py_compile` всех новых модулей + запуск
+  `tests/test_linux_helpers.py` в Linux-job.
+- `tests/test_linux_helpers.py` — 18 юнит-тестов (ProScan, WAV/спектрограмма
+  NumPy vs Python, IQ REST на локальном HTTP-сервере, локальный IQ-движок,
+  логика окна сервера). Локально: `Ran 18 tests ... OK` (Python 3.14 venv
+  `server/windows/.venv`, numpy 2.5.5), `pyflakes` — 0 замечаний.
+- Документация: `README.md`, `client/linux/sdrscan_gtk/README.md`,
+  `server/linux/README.md`, `server/linux/sdrscan_server_gtk/README.md`,
+  `docs/help/src/{client-linux,server-linux,description,quickstart}.html`,
+  `docs/wiki/{Clients,Server,Quick-Start,Reference-and-Troubleshooting}.md`,
+  `tools/make_distrib.py` README-тексты, `LINUX_VERIFY.md` (новый раздел 4).
+- `tools/make_linux_packages.py` проверен: server tar 216 КБ (43 записи),
+  client tar 130 КБ (16 записей); режимы `.sh` = 755.
+
+**Что осталось / риски:**
+- Живой запуск нового GTK4-кода (вкладка анализа, жесты, `FilePlayer`/
+  `StreamPlayer`, окно сервера) не выполнялся — только `py_compile`, `pyflakes`,
+  AST-проверки и юнит-тесты чистых модулей. Прогнать раздел 4 `LINUX_VERIFY.md`
+  на Debian/Xvfb; особое внимание `Gtk.GestureDrag`, `playbin.query_position`/
+  `pop_filtered`, `volume` в пайплайне, `Gtk.FileChooserDialog` и
+  `Gtk.Window.get_focus`.
+- `Дистрибутив/` нужно пересобрать (`tools/make_distrib.py --skip-docs` с
+  имеющимися Windows/Android артефактами) и вернуть туда `LINUX_VERIFY.md`;
+  PDF/CHM в `Дистрибутив/` могут остаться старыми, если не пересобрать
+  `tools/build_docs.py`.
+- `local_iq.py` — синхронная копия `server/core/app/iq.py`; при правках DSP
+  синхронизировать оба файла (или вынести в общий модуль).
+- Push/релиз не выполнялись (по договорённости).
+
 ## Linux/Debian — результаты проверки (2026-12-21)
 
 **Состояние git:** ветка `main`, версия `0.2.5a`, HEAD `55b6bce` (локальный коммит,

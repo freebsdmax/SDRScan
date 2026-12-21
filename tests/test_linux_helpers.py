@@ -1,0 +1,503 @@
+"""Unit tests for shared Python helpers used by the Linux client/server GUI.
+
+Run from the repository root:
+    python tests/test_linux_helpers.py
+"""
+from __future__ import annotations
+
+import json
+import math
+import struct
+import sys
+import tempfile
+import threading
+import unittest
+import wave
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+import base64
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "shared"))
+sys.path.insert(0, str(ROOT / "client" / "linux" / "sdrscan_gtk"))
+sys.path.insert(0, str(ROOT / "server" / "linux" / "sdrscan_server_gtk"))
+
+import analysis  # noqa: E402
+import iq_api  # noqa: E402
+import local_iq  # noqa: E402
+import logic as server_logic  # noqa: E402
+import proscan  # noqa: E402
+
+
+CSV_SAMPLE = '''ProScan
+
+Date Generated: 13/12/26  15:30:00
+Scanner Type: SDS200
+Database File: test.cfg
+
+Channel Name,Avoid,Frequency
+"Tower, Main","Off","112.300000"
+"Ground","On","118.900000"
+"Marine 16","Off","156.800000"
+'''
+
+HTML_SAMPLE = '''<html><body>
+<table><tr><th>Channel Name</th><th>Avoid</th><th>Frequency</th></tr>
+<tr><td>Tower, Main</td><td>Off</td><td>112.300000</td></tr>
+<tr><td>Ground</td><td>On</td><td>118.900000</td></tr>
+<tr><td>Marine 16</td><td>Off</td><td>156.800000</td></tr>
+</table></body></html>
+'''
+
+
+class ProScanTests(unittest.TestCase):
+    def test_import_csv(self):
+        channels = proscan.import_channels(CSV_SAMPLE)
+        self.assertEqual(len(channels), 3)
+        self.assertEqual(channels[0].name, "Tower, Main")
+        self.assertEqual(channels[0].frequency_hz, 112_300_000)
+        self.assertFalse(channels[0].avoid)
+        self.assertTrue(channels[1].avoid)
+
+    def test_import_html_matches_csv(self):
+        csv_channels = proscan.import_channels(CSV_SAMPLE)
+        html_channels = proscan.import_channels(HTML_SAMPLE)
+        self.assertEqual(csv_channels, html_channels)
+
+    def test_export_roundtrip_csv_and_html(self):
+        channels = proscan.import_channels(CSV_SAMPLE)
+        when = datetime(2026, 12, 13, 15, 30, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            for ext in ("csv", "html"):
+                path = Path(tmp) / f"out.{ext}"
+                proscan.export_channels(path, "test", channels, when)
+                raw = path.read_bytes()
+                self.assertTrue(raw.startswith(b"\xef\xbb\xbf"), "UTF-8 BOM expected")
+                back = proscan.import_channels(path)
+                self.assertEqual(back, channels, ext)
+
+    def test_expand_covers_merge(self):
+        entries = [
+            {"kind": "freq", "freq": 145_500_000, "name": "VHF"},
+            {
+                "kind": "range", "start": 446_006_250, "end": 446_031_250,
+                "step": 12_500, "name": "dPMR", "enabled": True,
+            },
+            {"kind": "range", "start": 10, "end": 5, "step": 1000},
+        ]
+        channels, skipped = proscan.expand(entries)
+        self.assertEqual(skipped, 1)
+        self.assertEqual(len(channels), 4)
+        self.assertEqual(channels[0].name, "VHF")
+        self.assertEqual(channels[1].name, "dPMR 446.0063")
+        self.assertEqual(channels[1].frequency_hz, 446_006_250)
+        self.assertTrue(proscan.covers(entries, 446_018_750))
+        self.assertFalse(proscan.covers(entries, 446_011_250))
+        self.assertTrue(proscan.covers(entries, 145_500_000))
+
+        imported = [
+            proscan.ProScanChannel("New", 145_500_000, False),
+            proscan.ProScanChannel("New2", 121_500_000, True),
+        ]
+        added, count, duplicates = proscan.merge_import(entries, imported)
+        self.assertEqual(count, 1)
+        self.assertEqual(duplicates, 1)
+        self.assertEqual(added[0]["freq"], 121_500_000)
+        self.assertEqual(added[0]["mode"], "am")
+        self.assertFalse(added[0]["enabled"])
+
+    def test_guess_mode_boundaries(self):
+        self.assertEqual(proscan.guess_mode(108_000_000), "am")
+        self.assertEqual(proscan.guess_mode(137_000_000), "am")
+        self.assertEqual(proscan.guess_mode(137_100_000), "nfm")
+        self.assertEqual(proscan.guess_mode(225_000_000), "am")
+        self.assertEqual(proscan.guess_mode(400_100_000), "nfm")
+
+    def test_invalid_input_raises(self):
+        with self.assertRaises(ValueError):
+            proscan.import_channels("nothing useful here")
+
+
+def _write_wav(path: Path, rate: int, channels: int, frames: list[list[int]], width: int = 2):
+    with wave.open(str(path), "wb") as writer:
+        writer.setnchannels(channels)
+        writer.setsampwidth(width)
+        writer.setframerate(rate)
+        if channels == 1:
+            data = b"".join(struct.pack("<h", f[0]) for f in frames)
+        else:
+            data = b"".join(struct.pack("<" + "h" * channels, *f) for f in frames)
+        writer.writeframes(data)
+
+
+class AnalysisTests(unittest.TestCase):
+    def test_read_wav_mono_and_stereo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mono = Path(tmp) / "mono.wav"
+            stereo = Path(tmp) / "stereo.wav"
+            frames = [[int(12000 * math.sin(2 * math.pi * 1000 * i / 16000))] for i in range(800)]
+            _write_wav(mono, 16000, 1, frames)
+            _write_wav(stereo, 16000, 2, [f * 2 for f in frames])
+            a = analysis.read_wav_pcm16(mono)
+            b = analysis.read_wav_pcm16(stereo)
+            self.assertEqual(a.sample_rate, 16000)
+            self.assertEqual(a.channels, 1)
+            self.assertEqual(b.channels, 2)
+            self.assertAlmostEqual(a.duration_s, 0.05, places=5)
+            self.assertEqual(len(a.samples), len(b.samples))
+            for x, y in zip(a.samples[:100], b.samples[:100]):
+                self.assertLessEqual(abs(x - y), 1)
+            self.assertGreater(a.peak_db, -20.0)
+            self.assertGreater(a.rms_db, -30.0)
+
+    def test_bad_wav_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.wav"
+            with wave.open(str(path), "wb") as writer:
+                writer.setnchannels(1)
+                writer.setsampwidth(1)
+                writer.setframerate(8000)
+                writer.writeframes(b"\x80" * 100)
+            with self.assertRaises(ValueError):
+                analysis.read_wav_pcm16(path)
+
+    def test_waveform_and_spectrogram_numpy_vs_python(self):
+        rate = 16000
+        samples = analysis.array("h", [int(20000 * math.sin(2 * math.pi * 1000 * i / rate)) for i in range(4096)])
+        columns = analysis.waveform_columns(samples, 64)
+        self.assertEqual(len(columns), 64)
+        self.assertLess(min(c[0] for c in columns), -0.4)
+        self.assertGreater(max(c[1] for c in columns), 0.4)
+
+        fft = 256
+        width, height = 48, 24
+        np_backup = analysis._np
+        try:
+            analysis._np = None
+            pure = analysis.build_spectrogram(samples, fft, width, height)
+            if np_backup is not None:
+                analysis._np = np_backup
+                fast = analysis.build_spectrogram(samples, fft, width, height)
+                self.assertEqual(len(fast), width * height)
+                diffs = [abs(a - b) for a, b in zip(fast, pure)]
+                self.assertLessEqual(max(diffs), 1)
+            else:
+                fast = pure
+            self.assertEqual(len(fast), width * height)
+            # The 1 kHz tone at Fs=16 kHz must light up a row ~1/8 from the bottom.
+            peak_row = max(
+                range(height),
+                key=lambda y: sum(fast[y * width + x] for x in range(width)),
+            )
+            self.assertGreaterEqual(peak_row, height * 5 // 8)
+            self.assertLessEqual(peak_row, height * 7 // 8)
+            lut = analysis.build_lut(1.0, 0.0)
+            bgrx = analysis.spectrogram_to_bgrx(fast, width, height, lut)
+            self.assertEqual(len(bgrx), width * height * 4)
+        finally:
+            analysis._np = np_backup
+
+    def test_format_time_and_lut(self):
+        self.assertEqual(analysis.format_time(0), "0:00.0")
+        self.assertEqual(analysis.format_time(75.25), "1:15.2")
+        self.assertEqual(analysis.format_time(-5), "0:00.0")
+        lut = analysis.build_lut(1.0, 0.0)
+        self.assertEqual(lut[0], 0)
+        self.assertEqual(lut[255], 255)
+        lut = analysis.build_lut(2.0, 0.25)
+        self.assertEqual(lut[64], 0)
+        self.assertEqual(lut[255], 255)
+
+
+class _FakeIqHandler(BaseHTTPRequestHandler):
+    requests_seen: list[tuple[str, str, dict]] = []
+
+    def log_message(self, *args):  # noqa: D401
+        return
+
+    def _handle(self):
+        parsed = urlparse(self.path)
+        type(self).requests_seen.append((self.command, parsed.path, parse_qs(parsed.query)))
+        if parsed.path == "/api/iq/recordings":
+            body = json.dumps([
+                {"id": "r1", "name": "a.cu8", "center_freq": 2_400_000.0, "sample_rate": 2_400_000.0,
+                 "duration_s": 65.4, "size_bytes": 12_345_678.0, "created_at": "2026-12-13T12:30:00+00:00"}
+            ]).encode()
+            self.send_response(200)
+        elif parsed.path == "/api/iq/rec1/spectrum":
+            body = json.dumps({"iq_id": "rec1", "fft": 512, "data": ""}).encode()
+            self.send_response(200)
+        elif parsed.path == "/api/iq/bad":
+            body = json.dumps({"detail": "IQ сесія не знайдена"}).encode()
+            self.send_response(404)
+        elif parsed.path == "/api/iq/rec1/audio":
+            body = b"\x01\x02\x03\x04"
+            self.send_response(200)
+        elif parsed.path == "/api/iq/open":
+            length = int(self.headers.get("Content-Length") or 0)
+            payload = self.rfile.read(length)
+            body = json.dumps({"iq_id": "up1", "samples": len(payload) // 2}).encode()
+            self.send_response(200)
+        else:
+            body = b"{}"
+            self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = _handle
+    do_POST = _handle
+    do_DELETE = _handle
+
+
+class IqApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _FakeIqHandler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        _FakeIqHandler.requests_seen.clear()
+
+    def test_formatting(self):
+        self.assertEqual(iq_api.normalize_base_url("127.0.0.1:47391/"), "http://127.0.0.1:47391")
+        label = iq_api.format_iq_recording({
+            "name": "a.cu8", "created_at": "2026-12-13T12:30:00+00:00",
+            "center_freq": 2_400_000.0, "sample_rate": 2_400_000.0,
+            "duration_s": 65.4, "size_bytes": 12_345_678.0,
+        })
+        self.assertIn("2.4000 МГц", label)
+        self.assertIn("2.40 МГц/с", label)
+        self.assertIn("1:05.4", label)
+        sig = iq_api.format_iq_scan_signal(
+            {"offset_hz": -30_000.0, "freq_hz": 2_370_000.0, "db": 18.25, "bandwidth_hz": 12_500.0},
+            2_400_000.0,
+        )
+        self.assertEqual(sig, "2.3700 МГц  +18.2 дБ  ~12.5 кГц")
+
+    def test_requests_and_errors(self):
+        api = iq_api.IqApi(self.base)
+        items = api.list_recordings()
+        self.assertEqual(items[0]["id"], "r1")
+        data = api.spectrum("rec1", 1.25, 512, 4, False)
+        self.assertEqual(data["fft"], 512)
+        method, path, query = _FakeIqHandler.requests_seen[-1]
+        self.assertEqual((method, path), ("GET", "/api/iq/rec1/spectrum"))
+        self.assertEqual(query["time"], ["1.250"])
+        self.assertEqual(query["fft"], ["512"])
+        self.assertEqual(query["avg"], ["4"])
+        self.assertEqual(query["flatten"], ["false"])
+
+        audio = api.audio("rec1", 0.5, 1.0, -12500.123, "nfm", 12500.0)
+        self.assertEqual(audio, b"\x01\x02\x03\x04")
+        _, _, audio_q = _FakeIqHandler.requests_seen[-1]
+        self.assertEqual(audio_q["bw"], ["12500.00"])
+        self.assertEqual(audio_q["mode"], ["nfm"])
+
+        with self.assertRaises(iq_api.IqApiError) as ctx:
+            api.close_session("bad")
+        self.assertEqual(ctx.exception.status, 404)
+        self.assertIn("IQ сесія не знайдена", str(ctx.exception))
+
+    def test_upload_streams_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cap.cu8"
+            path.write_bytes(b"\x00\x01" * 100)
+            api = iq_api.IqApi(self.base)
+            api.upload(path, "cu8", 2_400_000, 1_450_000.0)
+            method, url_path, query = _FakeIqHandler.requests_seen[-1]
+            self.assertEqual((method, url_path), ("POST", "/api/iq/open"))
+            self.assertEqual(query["name"], ["cap.cu8"])
+            self.assertEqual(query["format"], ["cu8"])
+            self.assertEqual(query["sample_rate"], ["2400000"])
+            self.assertEqual(query["center_freq"], ["1450000.000"])
+
+
+class LocalIqTests(unittest.TestCase):
+    def test_local_iq_engine(self):
+        if local_iq is None or getattr(local_iq, "np", None) is None:
+            self.skipTest("numpy/local_iq unavailable")
+        import numpy as np
+
+        rate = 240_000.0
+        count = 24_000  # 0.1 s
+        tone_hz = 30_000.0
+        n = np.arange(count, dtype=np.float64)
+        i = 127.5 + 90.0 * np.cos(2 * np.pi * tone_hz * n / rate)
+        q = 127.5 + 90.0 * np.sin(2 * np.pi * tone_hz * n / rate)
+        raw = np.empty(count * 2, dtype=np.uint8)
+        raw[0::2] = np.clip(np.rint(i), 0, 255).astype(np.uint8)
+        raw[1::2] = np.clip(np.rint(q), 0, 255).astype(np.uint8)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tone.cu8"
+            path.write_bytes(raw.tobytes())
+            sess = local_iq.open_local_iq(path, "cu8", rate, 433_920_000.0)
+            self.assertEqual(sess.format, "cu8")
+            self.assertEqual(sess.kind, "u8")
+            self.assertEqual(sess.total_samples, count)
+            self.assertAlmostEqual(sess.duration_s, 0.1, places=5)
+            info = sess.to_json()
+            self.assertEqual(info["center_freq"], 433_920_000.0)
+            self.assertTrue(info["iq_id"].startswith("local-"))
+
+            spec = local_iq.spectrum_frame(sess, 0.05, fft=1024, avg=2, flatten=True)
+            data = base64.b64decode(spec["data"])
+            self.assertEqual(len(data), 1024)
+            self.assertGreater(spec["peak_db"], 10.0)
+            self.assertAlmostEqual(spec["peak_offset_hz"], tone_hz, delta=2000.0)
+
+            wf = local_iq.waterfall_frame(sess, rows=32, fft=512, avg=2, flatten=True)
+            self.assertEqual(wf["rows"], 32)
+            self.assertEqual(wf["fft"], 512)
+            self.assertEqual(len(base64.b64decode(wf["data"])), 32 * 512)
+
+            audio = local_iq.demod_chunk(sess, 0.0, 0.05, 0.0, "nfm", 12_500.0)
+            self.assertGreater(len(audio), 100)
+            self.assertEqual(len(audio) % 2, 0)
+            scanned = local_iq.scan_file(sess, fft=4096, threshold_db=10.0)
+            self.assertIsInstance(scanned.get("signals"), list)
+
+            with self.assertRaises(ValueError):
+                local_iq.open_local_iq(Path(tmp) / "missing.cu8", "cu8", rate, 0.0)
+            with self.assertRaises(ValueError):
+                local_iq.open_local_iq(path, "bogus", rate, 0.0)
+
+
+class ServerLogicTests(unittest.TestCase):
+    def test_build_config_preserves_core_keys_and_validates(self):
+        current = {
+            "backend": "sdrplay",
+            "port": 47391,
+            "spectrum_fft": 2048,
+            "bandwidth_by_mode": {"wfm": 180000},
+            "dsd_channel_map": "test.map",
+            "rtl_tcp_exe": "/opt/rtl_tcp",
+        }
+        config, errors = server_logic.build_config(
+            current,
+            {
+                "host": " 127.0.0.1 ",
+                "port": "48000",
+                "demo": False,
+                "rtl_tcp_port": "1235",
+                "rtl_gain": " 28.0 ",
+                "multi_overlap_percent": "75",
+                "retention_hours": "0",
+                "max_record_seconds": "abc",
+                "data_dir": " /tmp/data ",
+                "iq_recordings_dir": "",
+            },
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(config["host"], "127.0.0.1")
+        self.assertEqual(config["port"], 48000)
+        self.assertEqual(config["backend"], "sdrplay")
+        self.assertEqual(config["spectrum_fft"], 2048)
+        self.assertEqual(config["bandwidth_by_mode"], {"wfm": 180000})
+        self.assertEqual(config["dsd_channel_map"], "test.map")
+        self.assertEqual(config["rtl_tcp_exe"], "/opt/rtl_tcp")
+        self.assertEqual(config["rtl_tcp_port"], 1235)
+        self.assertEqual(config["rtl_gain"], "28.0")
+        self.assertEqual(config["multi_overlap_percent"], 50.0)
+        self.assertEqual(config["retention_hours"], 72)
+        self.assertEqual(config["max_record_seconds"], 300)
+        self.assertEqual(config["data_dir"], "/tmp/data")
+
+        demo_config, errors = server_logic.build_config(
+            {"backend": "sdrplay"}, {"port": "1", "demo": True}
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(demo_config["backend"], "mock")
+        auto_config, _ = server_logic.build_config(
+            demo_config, {"port": "47391", "demo": False}
+        )
+        self.assertEqual(auto_config["backend"], "auto")
+
+        _, errors = server_logic.build_config(
+            {"backend": "auto"}, {"port": "70000", "demo": False}
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("порт", errors[0])
+
+    def test_paths_and_formatting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            server_dir = Path(tmp)
+            core_dir = server_dir / "core"
+            self.assertEqual(
+                server_logic.data_dir_for({"data_dir": ""}, server_dir, core_dir),
+                (server_dir / "data").resolve(),
+            )
+            self.assertEqual(
+                server_logic.data_dir_for({"data_dir": "custom"}, server_dir, core_dir),
+                (core_dir / "custom").resolve(),
+            )
+            custom = (server_dir / "customdata").resolve()
+            self.assertEqual(
+                server_logic.profile_path_for({"data_dir": str(custom)}, server_dir, core_dir),
+                custom / "profile.json",
+            )
+        self.assertEqual(server_logic.format_mhz(145_500_000), "145.5000 МГц")
+        self.assertEqual(server_logic.format_mhz(0), "-")
+        self.assertEqual(server_logic.format_span(2_400_000), "2.40 МГц")
+        self.assertEqual(
+            server_logic.strip_log_timestamp("2026-12-13 15:12:07,411 INFO app: hello"),
+            "INFO app: hello",
+        )
+
+    def test_profile_text(self):
+        text = server_logic.profile_text(
+            {
+                "name": "default",
+                "entries": [
+                    {"kind": "freq", "freq": 112_300_000, "mode": "am", "name": "Tower", "enabled": True},
+                    {
+                        "kind": "range", "start": 144_000_000, "end": 146_000_000,
+                        "step": 12_500, "mode": "nfm", "name": "VHF", "enabled": False,
+                    },
+                ],
+            }
+        )
+        self.assertIn("Профіль: default   записів: 2", text)
+        self.assertIn("✓  112.3000 МГц  AM  Tower", text)
+        self.assertIn("✗  144.0000-146.0000 МГц, крок 12.5 кГц  NFM  VHF", text)
+
+    def test_device_rows_and_summary(self):
+        root = {
+            "device": {"driver": "multi"},
+            "multi": True,
+            "devices": [
+                {"name": "RTL-SDR #0", "id": "rtl0", "driver": "rtltcp", "role": "active",
+                 "connected": True, "center_hz": 1_000_000_000, "span_hz": 2_160_000},
+                {"name": "RSP1", "id": "sdrplay:1", "driver": "sdrplay", "role": "panorama",
+                 "connected": False, "error": "API not running"},
+            ],
+        }
+        rows = server_logic.device_rows(root)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["status"], "Активний")
+        self.assertEqual(rows[0]["center"], "1000.0000 МГц")
+        self.assertEqual(rows[0]["span"], "2.16 МГц")
+        self.assertEqual(rows[1]["status"], "Очікування / помилка")
+        self.assertEqual(rows[1]["error"], "API not running")
+        summary = server_logic.discovery_summary(root, rows, True)
+        self.assertIn("знайдено 2", summary)
+        self.assertIn("очікування 1", summary)
+        mock_root = {"device": {"driver": "mock"}, "devices": [{"id": "mock", "driver": "mock"}]}
+        mock_rows = server_logic.device_rows(mock_root)
+        self.assertEqual(mock_rows[0]["status"], "Демо")
+        self.assertIn("Демо-режим", server_logic.discovery_summary(mock_root, mock_rows, True))
+        self.assertIn("зупинено", server_logic.discovery_summary({}, [], False))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -8,6 +8,8 @@
 <ul>
   <li>Python 3.10+ (на Ubuntu 22.04+/Debian 12+ — штатний), пакет <code>python3-venv</code> і <code>python3-pip</code>.</li>
   <li>Пакет <code>rtl-sdr</code> — містить <code>rtl_tcp</code> і правила udev для донгла.</li>
+  <li>Для вікна сервера (необов'язково): <code>python3-gi</code> і
+      <code>gir1.2-gtk-4.0</code> — ставить <code>./install-gui.sh</code>.</li>
   <li>Доступ до інтернету під час <code>./install.sh</code> (створюється venv і ставляться залежності).</li>
 </ul>
 
@@ -16,9 +18,26 @@
 tar xzf sdrscan-server-linux.tar.gz
 cd sdrscan-server-linux/linux
 chmod +x install.sh run.sh run-rtl.sh run-mock.sh configure.sh
-./install.sh</code></pre>
+./install.sh
+./install-gui.sh    # необов'язково: GTK4-вікно сервера, значок і .desktop</code></pre>
 <p>Скрипт <code>install.sh</code> створює <code>sdrscan-server-linux/linux/.venv</code>
-і встановлює залежності з <code>requirements.txt</code> (FastAPI, uvicorn, numpy та ін.).</p>
+і встановлює залежності з <code>requirements.txt</code> (FastAPI, uvicorn, numpy та ін.).
+<code>install-gui.sh</code> ставить GTK4/PyGObject для вікна сервера (серверне ядро
+лишається тим самим; можна працювати й без графіки через <code>run.sh</code> або systemd).</p>
+
+<h2>Вікно сервера (GTK4)</h2>
+<pre><code>./run-gui.sh          # відкрити вікно; сервер стартує автоматично
+./run-gui.sh --start  # одразу запустити сервер (для автозапуску)</code></pre>
+<p>Вікно має чотири вкладки, як у Windows/Android-сервері: <b>Сервер</b>
+(запуск/зупинка, стан сигналу, підключені клієнти, адреси, журнал),
+<b>Сканування</b> (перегляд профілю, імпорт/експорт ProScan CSV/HTML, очищення
+профілю), <b>Пристрої</b> (автовиявлені RTL-SDR/SDRplay RSP: драйвер, статус,
+роль, центр, смуга), <b>Налаштування</b> (хост/порт, демо-режим, порт/підсилення
+rtl_tcp, перекриття панорами, зберігання записів, макс. запис, тека даних, тека
+IQ-записів, автозапуск застосунку й при вході в систему). Вікно запускає те саме
+ядро з <code>config.json</code>; не запускайте його одночасно зі службою systemd на
+тому самому порту. Налаштування вікна: <code>~/.config/sdrscan/server-gui.json</code>,
+автозапуск при вході: <code>~/.config/autostart/sdrscan-server-gui.desktop</code>.</p>
 
 <h2>Запуск із реальними SDR</h2>
 <ol class="steps">
@@ -58,8 +77,10 @@ sudo usermod -aG plugdev $USER      # після цього — вийти і з
 <h2>Налаштування</h2>
 <pre><code>./configure.sh</code></pre>
 <p>Редагує <code>sdrscan-server-linux/config.json</code> (host, port, backend,
-rtl_tcp, retention). Після зміни перезапустіть сервер. Можна також редагувати файл
-вручну — формат описаний у розділі <a href="reference.html">«Довідник»</a>.</p>
+rtl_tcp, retention). Після зміни перезапустіть сервер. Ті самі та додаткові
+параметри (демо-режим, перекриття, теки даних/IQ, макс. запис, автозапуск) можна
+змінити у вкладці <b>Налаштування</b> вікна <code>./run-gui.sh</code>. Можна також
+редагувати файл вручну — формат описаний у розділі <a href="reference.html">«Довідник»</a>.</p>
 
 <h2>Автозапуск через systemd</h2>
 <pre><code>sudo cp sdrscan.service /etc/systemd/system/
@@ -90,6 +111,17 @@ journalctl -u sdrscan -f</code></pre>
 
 <div class="tip"><b>Перевірка.</b> <code>curl http://127.0.0.1:47391/api/health</code>
 має повернути JSON із <code>"ok": true</code> і полем <code>"backend"</code>.</div>
+<h2>Оновлення 0.2.5a: вікно сервера GTK4</h2>
+<ul>
+  <li>Додано нативне вікно сервера <code>./run-gui.sh</code> з вкладками
+      «Сервер», «Сканування», «Пристрої», «Налаштування»: запуск/зупинка ядра,
+      стан сигналу й журнал, підключені клієнти та адреси, список виявлених SDR,
+      редагування <code>config.json</code>, імпорт/експорт ProScan і очищення
+      профілю, автозапуск застосунку й при вході в систему, перевірка оновлень.</li>
+  <li>ProScan імпорт/експорт спільний із Linux-клієнтом модуль
+      (<code>shared/proscan.py</code>): CSV/HTML, дублікати пропускаються, діапазони
+      розгортаються за кроком.</li>
+</ul>
 <h2>Оновлення 0.2.4</h2>
 <ul>
   <li>Спільне ядро сканера: автоматичне ущільнення кроку діапазону до половини смуги

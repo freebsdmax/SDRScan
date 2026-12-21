@@ -152,7 +152,8 @@ Android слухають ефір, керують сервером, аналіз
 2. **Сервер:** встановіть `Сервер\Windows\SDRScan-Server-Setup.exe` (або Linux tar.gz /
    Android APK) і запустіть. Windows: вкладка «Сервер» → **▶ Запустити**. Автоматичне
    виявлення всіх RTL-SDR і SDRplay RSP працює завжди; на вкладці «Налаштування» має бути
-   знята єдина галочка «Демо-режим (емулятор)». Linux: `./run.sh`. Демо-режим вмикається
+   знята єдина галочка «Демо-режим (емулятор)». Linux: `./run.sh` (або вікно сервера
+   `./install-gui.sh` → `./run-gui.sh`). Демо-режим вмикається
    лише цією галочкою або коли реальних SDR немає; склад приймачів і що кожен робить зараз
    видно на вкладці **«Пристрої»**.
 3. **Клієнт:** встановіть `Клієнт\Windows\SDRScan-Client-Setup.exe` (або Linux/Android),
@@ -171,10 +172,10 @@ Android слухають ефір, керують сервером, аналіз
 | Компонент | Платформа | Технології |
 |---|---|---|
 | Сервер | Windows 10/11 x64 | Python core (PyInstaller), GUI C#/WPF, `rtl_tcp` + native SDRplay API 3.15 |
-| Сервер | Linux | Python 3.10+, FastAPI/uvicorn, numpy, `rtl_tcp` / SDRplay API, systemd |
+| Сервер | Linux | Python 3.10+, FastAPI/uvicorn, numpy, `rtl_tcp` / SDRplay API, systemd; вікно сервера GTK4 |
 | Сервер | Android 8+ | Kotlin/Compose, Chaquopy, JNI `librtlsdr`, вбудований DSD-FME |
 | Клієнт | Windows 10/11 x64 | C#/WPF (.NET 8), NAudio |
-| Клієнт | Linux | Python, GTK4, GStreamer |
+| Клієнт | Linux | Python, GTK4, GStreamer, NumPy (повний набір функцій Windows-клієнта) |
 | Клієнт | Android 8+ | Kotlin/Jetpack Compose, AudioTrack, foreground service |
 
 ## Структура репозиторію
@@ -184,12 +185,12 @@ server/
   core/app/            Python-ядро сервера (REST, WebSocket, сканер, RTL-SDR/SDRplay, IQ, DSD, записи)
   windows-gui/         GUI сервера Windows (C#/WPF)
   android-app/         Android-сервер (Kotlin + Chaquopy + JNI librtlsdr + DSD-FME)
-  linux/               скрипти встановлення/запуску/systemd
+  linux/               скрипти встановлення/запуску/systemd + вікно сервера GTK4 (sdrscan_server_gtk/)
 client/
   windows/SdrScan.Wpf/ Windows-клієнт (C#/WPF + NAudio)
-  linux/sdrscan_gtk/   Linux-клієнт (Python/GTK4/GStreamer)
+  linux/sdrscan_gtk/   Linux-клієнт (Python/GTK4/GStreamer, аналіз WAV/IQ, ProScan)
   android/             Android-клієнт (Kotlin/Compose)
-shared/                спільні C#-бібліотеки (ProScanList, UpdateChecker)
+shared/                спільні бібліотеки (ProScanList/UpdateChecker C#, proscan.py для Linux)
 tools/                 збірка Windows, документації, дистрибутива, релізних notes
 docs/                  wiki/, help/src, PROTOCOL.md, ARCHITECTURE.md, screenshots/, releases/
 installer/windows/     Inno Setup інсталятори

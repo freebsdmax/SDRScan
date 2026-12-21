@@ -1,8 +1,7 @@
 # SDR Scan client - Linux (GTK4)
 
-Native GTK4 application. Uses GStreamer for playback, `websockets` for the
-link to the server, and stores recordings under
-`~/.local/share/sdrscan/recordings`.
+Native GTK4 application for Linux with the same feature set as the Windows
+client (scanner, spectrum, offline analysis, ProScan, IQ recordings).
 
 ## Install
 
@@ -12,9 +11,15 @@ chmod +x install.sh run.sh
 ./install.sh
 ```
 
-`install.sh` installs the GTK4/GStreamer bindings via apt, creates a venv
-with `--system-site-packages` (so PyGObject is visible) and installs
-`websockets` there.
+`install.sh` installs the GTK4/GStreamer/PyGObject packages via apt
+(`python3-gi`, `python3-numpy`, `gir1.2-gtk-4.0`,
+`gir1.2-gst-plugins-base-1.0`, `gstreamer1.0-plugins-base/good/bad`), creates
+a venv with `--system-site-packages` (so PyGObject and NumPy are visible) and
+installs `websockets` there.
+
+Fedora package names: `python3-gobject`, `gtk4`, `python3-numpy`,
+`gstreamer1-plugins-base`, `gstreamer1-plugins-good`,
+`gstreamer1-plugins-bad-free`.
 
 ## Run
 
@@ -22,30 +27,57 @@ with `--system-site-packages` (so PyGObject is visible) and installs
 ./run.sh
 ```
 
-Targets: Ubuntu 22.04+, Debian 12+, Fedora 39+ (package names differ on
-Fedora: `gtk4`, `python3-gobject`, `gstreamer1-plugins-good`).
+Targets: Ubuntu 22.04+, Debian 12+, Fedora 39+.
 
-## Desktop entry
+## Tabs and features
 
-```bash
-cp sdrscan.desktop ~/.local/share/applications/
-```
+- **Сканер** - scan state, frequency/mode, RSSI/SNR bars, decoder status
+  (P25/DMR/NXDN), `Сканувати`/`Стоп`, `Live` audio, manual tuning with step
+  up/down (kHz step is remembered), `● Запис` manual recording, latest server
+  signals with play/pause/save.
+- **Спектр** - live panorama + waterfall, own tuning row (frequency, step,
+  mode, bandwidth kHz, tune), `Live`, `● Запис IQ` (start/stop server-side raw
+  IQ recording), FFT, span/overlap menu, averaging, noise flattening,
+  contrast/offset/zoom/RF gain, SNR threshold, VFO/passband/threshold
+  overlays, frequency scale, click and drag tuning, hover frequency readout.
+- **Аналіз записів** - local WAV files: waveform, spectrogram, zoom,
+  contrast, offset, volume, FFT size, click/drag cursor, playback/stop. IQ
+  files and saved IQ recordings: panorama + waterfall, VFO/passband/time
+  cursor, Zoom/Contrast/Offset/Volume, FFT and average/flatten, demodulation
+  (AM/NFM/WFM/USB/LSB) with streaming playback, seek, file scan with signal
+  list, IQ recording manager (delete selected/all), server IQ folder.
+  With a connected server an opened IQ file is uploaded to the server and
+  analysed there; without a connection it is analysed locally with NumPy
+  (`python3-numpy`).
+- **Профіль** - profile editor (frequency/range rows, mode, name, enable),
+  add/remove rows, ProScan import (CSV/HTML, duplicates skipped), ProScan
+  export (CSV/HTML, ranges expanded), clear list, squelch/min signal/hang/max
+  recording seconds, per-mode demodulator bandwidth fields (0.5-250 kHz);
+  Apply sends the profile and all bandwidths to the server.
+- **Записи** - server recordings and local WAV recordings, sync with optional
+  delete-from-server after sync (off by default), recordings folder chooser,
+  play/pause, save server recording to file, open folder, delete selected,
+  clear local (with confirmation).
 
-Adjust `Exec=` to your install path.
+## Paths and settings
+
+- `~/.local/share/sdrscan/recordings/` - local WAV recordings (default).
+- `~/.local/share/sdrscan/index.json` - local recordings index.
+- `~/.config/sdrscan/client.json` - client settings: `host`, `port`,
+  `recordings_dir`, `delete_after_sync`, `step_khz`.
+- Desktop entry: `cp sdrscan.desktop ~/.local/share/applications/` and adjust
+  `Exec=` to your install path.
 
 ## Notes
 
-- Audio: 16 kHz mono PCM16 pushed into an `appsrc` pipeline.
-- Recording: WAV files named `2026-12-13_14-35-22_PMR446.wav` (date, time,
-  profile name or frequency).
-- Recording: written by the client while connected; the server keeps a
-  shadow copy. "Sync" downloads the gaps.
-- "Видаляти з сервера після синхронізації" is **off by default**.
-- "📂 Тека записів…" changes the save folder and remembers it in
-  `~/.config/sdrscan/client.json`; the index stays in
-  `~/.local/share/sdrscan/index.json`.
+- Audio is 16 kHz mono PCM16; live audio is pushed into a GStreamer `appsrc`
+  pipeline, WAV files are played with `playbin`.
+- Local recordings are written by the client while connected; the server
+  keeps its own copy. Sync downloads the gaps and can optionally delete the
+  server copies.
 - The server is entered as two fields (IP/host and port, default `47391`);
   no `http://` is needed.
-- This client was written on Windows and could not be executed in the
-  development environment - test it on a real Linux desktop and report
-  back with any GTK version issues.
+- Automatic reconnect every 5 s, 5 s connect timeout, 10 s WebSocket
+  keep-alive.
+- IQ recordings are stored on the server (folder is shown/changed with
+  `Тека IQ`); opening a saved IQ recording never deletes the recording file.

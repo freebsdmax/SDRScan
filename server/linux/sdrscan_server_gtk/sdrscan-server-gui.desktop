@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SDR Scan Server
+Comment=Control window for the SDR Scan server
+Exec=/opt/sdrscan/server/linux/sdrscan_server_gtk/run.sh
+Icon=sdrscan-server
+Terminal=false
+Categories=Utility;Network;

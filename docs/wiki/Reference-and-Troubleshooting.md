@@ -130,13 +130,14 @@
 | Windows | Linux | Призначення |
 |---|---|---|
 | `%LOCALAPPDATA%\SdrScan\config.json` | `sdrscan-server-linux/config.json` | Налаштування сервера |
-| `%LOCALAPPDATA%\SdrScan\server-gui.json` | — | Налаштування вікна сервера |
-| `%LOCALAPPDATA%\SdrScan\state.json` | — | Стан для вікна сервера |
+| `%LOCALAPPDATA%\SdrScan\server-gui.json` | `~/.config/sdrscan/server-gui.json` | Налаштування вікна сервера |
+| `%LOCALAPPDATA%\SdrScan\state.json` | `sdrscan-server-linux/state.json` | Стан для вікна сервера |
 | `%LOCALAPPDATA%\SdrScan\data\profile.json` | `…/data/profile.json` | Профіль сканування |
 | `%LOCALAPPDATA%\SdrScan\data\sdrscan.sqlite3` | `…/data/sdrscan.sqlite3` | База записів |
 | `%LOCALAPPDATA%\SdrScan\data\audio\…` | `…/data/audio/…` | WAV-записи |
 | `%LOCALAPPDATA%\SdrScan\data\iq_recordings\` | `…/data/iq_recordings/` | IQ-записи (типово) |
 | `%LOCALAPPDATA%\SdrScan\settings.json` | `~/.config/sdrscan/client.json` | Налаштування клієнта |
+| `%LOCALAPPDATA%\SdrScan\autostart` | `~/.config/autostart/sdrscan-server-gui.desktop` | Автозапуск вікна сервера Linux (за бажанням) |
 | `%LOCALAPPDATA%\SdrScan\recordings\` | `~/.local/share/sdrscan/recordings/` | Локальні записи |
 | `%LOCALAPPDATA%\SdrScan\index.json` | `~/.local/share/sdrscan/index.json` | Індекс локальних записів |
 

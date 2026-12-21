@@ -1,0 +1,2403 @@
+"""Offline analysis tab: local WAV files (waveform/spectrogram/playback) and
+server-backed IQ files/recordings (panorama/waterfall/demod/scan).
+
+Used by the GTK4 Linux client (app.py).  All network/DSP work runs in worker
+threads and results are delivered back on the GTK main loop.
+"""
+from __future__ import annotations
+
+import base64
+import threading
+import time
+from pathlib import Path
+
+import cairo
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gio, GLib, Gtk  # noqa: E402
+
+import analysis  # noqa: E402
+import iq_api  # noqa: E402
+
+try:
+    import local_iq  # noqa: E402
+except Exception:  # noqa: BLE001  (NumPy not installed -> server-backed IQ only)
+    local_iq = None
+
+from iq_api import IqApi  # noqa: E402
+from players import FilePlayer, StreamPlayer  # noqa: E402
+
+IQ_FORMATS = ["auto", "cu8", "cs16", "cf32", "wav"]
+IQ_MODES = ["am", "nfm", "wfm", "usb", "lsb"]
+DEFAULT_IQ_BW_KHZ = {"am": 9.0, "nfm": 12.5, "wfm": 200.0, "usb": 3.0, "lsb": 3.0}
+ANALYSIS_FFTS = [256, 512, 1024, 2048]
+IQ_AVG_OPTIONS = [1, 2, 3, 4, 6, 8, 10, 12]
+DEFAULT_ANALYSIS_CONTRAST = 3.218840579710143
+DEFAULT_ANALYSIS_OFFSET = 0.4707246376811602
+LIVE_CONTRAST = 2.3428571428571434
+LIVE_OFFSET = 0.2857142857142859
+SPEC_VIEW_W = 1000
+SPEC_VIEW_H = 220
+WF_ROWS = 192
+
+BG_DARK = (0.039, 0.059, 0.090)
+PANEL_BG = (0.055, 0.082, 0.113)
+SPEC_BG = (0.039, 0.059, 0.090)
+GRID = (0.23, 0.30, 0.38)
+TEXT_MUTED = (0.66, 0.72, 0.78)
+ACCENT = (0.224, 0.851, 0.541)
+YELLOW = (1.0, 0.82, 0.4)
+ORANGE = (1.0, 0.69, 0.125)
+
+
+def _format_khz(hz: float) -> str:
+    return f"{hz / 1000.0:+.1f} кГц"
+
+
+class AnalysisPanel:
+    def __init__(self, window) -> None:
+        self.window = window
+        self.widget = self._build()
+
+        # WAV state
+        self.wav_data: analysis.WavSamples | None = None
+        self.wav_path: str | None = None
+        self.wav_name = ""
+        self.wav_wave: list[tuple[float, float]] = []
+        self.wav_spec: bytes = b""
+        self.wav_spec_version = 0
+        self.wav_pos = 0.0
+        self.wav_view_start = 0.0
+        self.wav_playing = False
+        self.wav_generation = 0
+        self.wav_render_gen = 0
+        self._wav_render_pending = False
+        self.wav_player = FilePlayer()
+        self._wav_surface = None
+        self._wav_surface_key = None
+        self._wav_surface_buf = None
+
+        # IQ state
+        self.iq_info: dict | None = None
+        self.iq_source_id: str | None = None
+        self.iq_local = None
+        self.iq_spec_raw: bytes = b""
+        self.iq_spec_fft = 0
+        self.iq_peak_db: float | None = None
+        self.iq_wf_data: bytes = b""
+        self.iq_wf_rows = 0
+        self.iq_wf_cols = 0
+        self.iq_pos = 0.0
+        self.iq_vfo = 0.0
+        self.iq_view_center = 0.0
+        self.iq_mode = "nfm"
+        self.iq_bw_khz = 12.5
+        self.iq_playing = False
+        self.iq_generation = 0
+        self.iq_spectrum_busy = False
+        self.iq_spectrum_pending: float | None = None
+        self.iq_wf_request_gen = 0
+        self.iq_audio_generation = 0
+        self.iq_audio_event: threading.Event | None = None
+        self.iq_play_start_pos = 0.0
+        self.iq_play_wall = 0.0
+        self.iq_last_poll = 0.0
+        self.iq_scan_signals: list[dict] = []
+        self.iq_recording_items: list[dict] = []
+        self.stream_player = StreamPlayer()
+        self._wf_cache_key = None
+        self._wf_cache_buf = None
+        self._wf_surface = None
+        self._iq_spectrum_timer = 0
+
+        # shared display state
+        self.zoom = 1.0
+        self.contrast = DEFAULT_ANALYSIS_CONTRAST
+        self.offset = DEFAULT_ANALYSIS_OFFSET
+        self.volume = 1.0
+        self.analysis_fft = 512
+        self.iq_avg = 8
+        self.iq_flatten = True
+        self._syncing = False
+        self._combo_busy = False
+        self._hover: tuple[float, float] | None = None
+        self._drag_start: tuple[float, float] | None = None
+        self._local_items: list[dict] = []
+        self._local_rows_ref = -1
+        self._manage_dialog = None
+
+        self._sync_controls_to_state()
+        self._update_info()
+        GLib.timeout_add(100, self._playback_tick)
+
+    # -- UI construction --------------------------------------------------
+    def _status(self, text: str) -> None:
+        self.window._status(text)
+
+    def _connected(self) -> bool:
+        return bool(getattr(self.window, "connected", False) and self.window.backend.url)
+
+    def _api(self) -> IqApi | None:
+        if not self._connected():
+            return None
+        return IqApi(self.window.backend.url)
+
+    def _build(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        box.set_margin_top(8)
+        box.set_margin_start(8)
+        box.set_margin_end(8)
+        box.set_margin_bottom(6)
+
+        # WAV row
+        row0 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        open_wav = Gtk.Button(label="📂 Відкрити WAV:")
+        open_wav.connect("clicked", lambda *_: self._wav_open_clicked())
+        row0.append(open_wav)
+        label = Gtk.Label(label="або з останніх записів")
+        label.add_css_class("muted")
+        row0.append(label)
+        self.wav_combo = Gtk.DropDown.new_from_strings(["—"])
+        self.wav_combo.set_hexpand(True)
+        self.wav_combo.connect("notify::selected", self._wav_combo_changed)
+        row0.append(self.wav_combo)
+        box.append(row0)
+
+        # IQ row
+        row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.iq_open_btn = Gtk.Button(label="📂 Відкрити IQ:")
+        self.iq_open_btn.connect("clicked", lambda *_: self._iq_open_clicked())
+        row1.append(self.iq_open_btn)
+        label = Gtk.Label(label="або IQ-запис")
+        label.add_css_class("muted")
+        row1.append(label)
+        self.iq_combo = Gtk.DropDown.new_from_strings(["—"])
+        self.iq_combo.set_hexpand(True)
+        self.iq_combo.connect("notify::selected", self._iq_combo_changed)
+        row1.append(self.iq_combo)
+        self.manage_iq_btn = Gtk.Button(label="Керувати")
+        self.manage_iq_btn.set_tooltip_text("Керування IQ-записами: вибрати кілька чи всі")
+        self.manage_iq_btn.set_sensitive(False)
+        self.manage_iq_btn.connect("clicked", lambda *_: self._manage_iq_clicked())
+        self.iq_dir_btn = Gtk.Button(label="Тека IQ")
+        self.iq_dir_btn.set_tooltip_text("Тека, куди сервер зберігає IQ-записи")
+        self.iq_dir_btn.set_sensitive(False)
+        self.iq_dir_btn.connect("clicked", lambda *_: self._iq_dir_clicked())
+        row1.append(self.manage_iq_btn)
+        row1.append(self.iq_dir_btn)
+        box.append(row1)
+
+        # IQ source / scan row
+        row2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row2.append(Gtk.Label(label="Формат"))
+        self.iq_format_dd = Gtk.DropDown.new_from_strings(IQ_FORMATS)
+        row2.append(self.iq_format_dd)
+        row2.append(Gtk.Label(label="Fs, МГц"))
+        self.iq_rate_entry = Gtk.Entry()
+        self.iq_rate_entry.set_width_chars(5)
+        self.iq_rate_entry.set_text("2.4")
+        row2.append(self.iq_rate_entry)
+        row2.append(Gtk.Label(label="Центр, МГц"))
+        self.iq_center_entry = Gtk.Entry()
+        self.iq_center_entry.set_width_chars(6)
+        self.iq_center_entry.set_text("0")
+        row2.append(self.iq_center_entry)
+        self.iq_scan_btn = Gtk.Button(label="🔍 Сканувати файл")
+        self.iq_scan_btn.set_sensitive(False)
+        self.iq_scan_btn.connect("clicked", lambda *_: self._iq_scan_clicked())
+        row2.append(self.iq_scan_btn)
+        self.iq_scan_combo = Gtk.DropDown.new_from_strings(["—"])
+        self.iq_scan_combo.set_size_request(240, -1)
+        self.iq_scan_combo.connect("notify::selected", self._iq_scan_selected)
+        self.iq_scan_combo.set_visible(False)
+
+        self.iq_demod_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.iq_demod_box.append(Gtk.Label(label="Демодуляція"))
+        self.iq_mode_dd = Gtk.DropDown.new_from_strings(IQ_MODES)
+        self.iq_mode_dd.set_selected(1)
+        self.iq_mode_dd.connect("notify::selected", self._iq_mode_changed)
+        self.iq_demod_box.append(self.iq_mode_dd)
+        self.iq_demod_box.append(Gtk.Label(label="Смуга, кГц"))
+        self.iq_bw_entry = Gtk.Entry()
+        self.iq_bw_entry.set_width_chars(5)
+        self.iq_bw_entry.set_text("12.5")
+        self.iq_bw_entry.connect("activate", lambda *_: self._apply_iq_params())
+        self.iq_demod_box.append(self.iq_bw_entry)
+        self.iq_demod_box.append(Gtk.Label(label="VFO"))
+        self.iq_vfo_entry = Gtk.Entry()
+        self.iq_vfo_entry.set_width_chars(9)
+        self.iq_vfo_entry.set_text("0.0")
+        self.iq_vfo_entry.connect("activate", lambda *_: self._apply_iq_params())
+        self.iq_demod_box.append(self.iq_vfo_entry)
+        self.iq_vfo_unit = Gtk.Label(label="кГц від центру")
+        self.iq_vfo_unit.add_css_class("muted")
+        self.iq_demod_box.append(self.iq_vfo_unit)
+        self.iq_demod_box.set_visible(False)
+        row2.append(self.iq_scan_combo)
+        box.append(row2)
+        box.append(self.iq_demod_box)
+
+        # focus leave handlers for IQ entries
+        for entry in (self.iq_bw_entry, self.iq_vfo_entry):
+            focus = Gtk.EventControllerFocus()
+            focus.connect("leave", lambda *_: self._apply_iq_params())
+            entry.add_controller(focus)
+
+        self.info_label = Gtk.Label(label="", xalign=0)
+        self.info_label.add_css_class("muted")
+        self.info_label.set_wrap(True)
+        self.info_label.set_max_width_chars(120)
+        box.append(self.info_label)
+
+        # main drawing area
+        self.area = Gtk.DrawingArea()
+        self.area.set_hexpand(True)
+        self.area.set_vexpand(True)
+        self.area.set_size_request(-1, 320)
+        self.area.set_draw_func(self._draw)
+        click = Gtk.GestureClick()
+        click.connect("pressed", self._on_click)
+        self.area.add_controller(click)
+        drag = Gtk.GestureDrag()
+        drag.connect("drag-begin", self._on_drag_begin)
+        drag.connect("drag-update", self._on_drag_update)
+        self.area.add_controller(drag)
+        motion = Gtk.EventControllerMotion()
+        motion.connect("motion", self._on_motion)
+        motion.connect("leave", self._on_leave)
+        self.area.add_controller(motion)
+        box.append(self.area)
+
+        # row: range / peak labels
+        row_labels = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.range_label = Gtk.Label(label="", xalign=0)
+        self.range_label.add_css_class("muted")
+        self.range_label.set_hexpand(True)
+        self.peak_label = Gtk.Label(label="", xalign=1)
+        self.peak_label.add_css_class("accent")
+        row_labels.append(self.range_label)
+        row_labels.append(self.peak_label)
+        box.append(row_labels)
+
+        # playback row
+        row3 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.play_btn = Gtk.Button(label="▶ Відтворити")
+        self.play_btn.connect("clicked", lambda *_: self._play_toggle())
+        self.stop_btn = Gtk.Button(label="■ Стоп")
+        self.stop_btn.connect("clicked", lambda *_: self._stop_clicked())
+        self.time_label = Gtk.Label(label="0:00.0 / 0:00.0")
+        self.time_label.add_css_class("muted")
+        row3.append(self.play_btn)
+        row3.append(self.stop_btn)
+        row3.append(self.time_label)
+        fft_label = Gtk.Label(label="FFT")
+        fft_label.add_css_class("muted")
+        row3.append(fft_label)
+        self.fft_dd = Gtk.DropDown.new_from_strings([str(v) for v in ANALYSIS_FFTS])
+        self.fft_dd.set_selected(ANALYSIS_FFTS.index(512))
+        self.fft_dd.connect("notify::selected", self._fft_changed)
+        row3.append(self.fft_dd)
+        self.seek_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.0, 1.0, 0.01)
+        self.seek_scale.set_hexpand(True)
+        self.seek_scale.set_draw_value(False)
+        self.seek_scale.set_sensitive(False)
+        self.seek_scale.connect("value-changed", self._seek_changed)
+        row3.append(self.seek_scale)
+        box.append(row3)
+
+        # display sliders row
+        row4 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+
+        def add_scale(name: str, text: str, lo: float, hi: float, step: float,
+                      digits: int) -> Gtk.Scale:
+            wrap = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            wrap.append(Gtk.Label(label=text))
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, step)
+            scale.set_size_request(120, -1)
+            scale.set_digits(digits)
+            scale.set_draw_value(False)
+            scale.connect("value-changed", self._display_slider_changed)
+            wrap.append(scale)
+            val = Gtk.Label(label="")
+            val.set_size_request(50, -1)
+            wrap.append(val)
+            row4.append(wrap)
+            setattr(self, name + "_scale", scale)
+            setattr(self, name + "_value", val)
+            return scale
+
+        add_scale("zoom", "Зум", 1.0, 8.0, 0.1, 2)
+        add_scale("contrast", "Контраст", 0.5, 4.0, 0.05, 2)
+        add_scale("offset", "Зсув", -0.5, 0.9, 0.02, 2)
+        add_scale("volume", "Гучність", 0.0, 1.0, 0.05, 2)
+        box.append(row4)
+
+        # IQ waterfall options row
+        row5 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        label = Gtk.Label(label="Усередн.")
+        label.add_css_class("muted")
+        row5.append(label)
+        self.avg_dd = Gtk.DropDown.new_from_strings([str(v) for v in IQ_AVG_OPTIONS])
+        self.avg_dd.set_selected(IQ_AVG_OPTIONS.index(8))
+        self.avg_dd.connect("notify::selected", self._iq_wf_opt_changed)
+        row5.append(self.avg_dd)
+        self.flatten_check = Gtk.CheckButton(label="Рівний шум")
+        self.flatten_check.set_active(True)
+        self.flatten_check.connect("toggled", self._iq_wf_opt_changed)
+        row5.append(self.flatten_check)
+        auto_btn = Gtk.Button(label="Авто")
+        auto_btn.connect("clicked", lambda *_: self._auto_display())
+        reset_btn = Gtk.Button(label="Скинути")
+        reset_btn.connect("clicked", lambda *_: self._reset_display())
+        row5.append(auto_btn)
+        row5.append(reset_btn)
+        hint = Gtk.Label(
+            label="Клік по осцилограмі/спектрограмі — позиція (WAV) або VFO і час (IQ); "
+                  "перетягування — те саме; колесо/слайдери — масштаб і вигляд."
+        )
+        hint.add_css_class("muted")
+        hint.set_wrap(True)
+        hint.set_max_width_chars(60)
+        row5.append(hint)
+        box.append(row5)
+        self._set_iq_controls_enabled(False)
+        return box
+
+    # -- generic background helpers --------------------------------------
+    def _bg_ok(self, callback, result) -> bool:
+        try:
+            callback(result)
+        except Exception as exc:  # noqa: BLE001
+            self._status(f"Помилка: {exc}")
+        return False
+
+    def _bg_error(self, callback, exc) -> bool:
+        try:
+            if callback is not None:
+                callback(exc)
+            else:
+                self._status(f"Помилка: {exc}")
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+    def _run_bg(self, work, on_ok, on_error=None) -> None:
+        def worker() -> None:
+            try:
+                result = work()
+            except Exception as exc:  # noqa: BLE001
+                GLib.idle_add(self._bg_error, on_error, exc)
+            else:
+                GLib.idle_add(self._bg_ok, on_ok, result)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # -- connection / lifecycle ------------------------------------------
+    def on_connected(self) -> None:
+        self.manage_iq_btn.set_sensitive(True)
+        self.iq_dir_btn.set_sensitive(True)
+        self.refresh_local_combo()
+        self.iq_refresh_recordings()
+
+    def on_disconnected(self) -> None:
+        pass
+
+    def cleanup(self) -> None:
+        self._save_stop_wav()
+        self._stop_iq_audio(keep_position=False)
+        self._close_iq_session(delete_remote=True)
+        self._close_manage_dialog()
+
+    def _close_manage_dialog(self) -> None:
+        if self._manage_dialog is not None:
+            try:
+                self._manage_dialog.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+            self._manage_dialog = None
+
+    # -- local recordings combo ------------------------------------------
+    def refresh_local_combo(self) -> None:
+        try:
+            items = self.window.store.all()
+        except Exception:  # noqa: BLE001
+            items = []
+        self._local_items = [dict(item) for item in items if item.get("path") and Path(str(item["path"])).exists()]
+        labels = ["—"] + [self._local_label(item) for item in self._local_items]
+        current = self.wav_combo.get_selected()
+        self._combo_busy = True
+        try:
+            self.wav_combo.set_model(Gtk.StringList.new(labels))
+            if self.wav_path:
+                match = -1
+                for idx, item in enumerate(self._local_items):
+                    if str(item.get("path")) == self.wav_path:
+                        match = idx
+                        break
+                self.wav_combo.set_selected(match + 1 if match >= 0 else 0)
+            elif 1 <= current <= len(self._local_items):
+                self.wav_combo.set_selected(current)
+            else:
+                self.wav_combo.set_selected(0)
+        finally:
+            self._combo_busy = False
+
+    @staticmethod
+    def _local_label(item: dict) -> str:
+        try:
+            started = str(item.get("started_at") or "")
+            when = started[11:16] + " " if len(started) >= 16 else ""
+            freq = int(item.get("freq") or 0) / 1e6
+            dur = float(item.get("duration_ms") or 0) / 1000.0
+            name = item.get("name") or f"{freq:.4f} МГц"
+            return f"{when}{name} ({dur:.1f} с) [{item.get('source', '')}]"
+        except Exception:  # noqa: BLE001
+            return str(item.get("name") or item.get("id") or "запис")
+
+    def _wav_combo_changed(self, dropdown, _pspec) -> None:
+        if self._combo_busy:
+            return
+        index = dropdown.get_selected()
+        if index <= 0 or index - 1 >= len(self._local_items):
+            return
+        path = str(self._local_items[index - 1].get("path") or "")
+        if not path or not Path(path).exists():
+            self._status("Файл запису не знайдено: " + path)
+            return
+        self.load_wav(path)
+
+    # -- WAV opening / analysis ------------------------------------------
+    def _wav_open_clicked(self) -> None:
+        dialog = Gtk.FileChooserDialog(
+            title="Відкрити файл WAV",
+            transient_for=self.window,
+            action=Gtk.FileChooserAction.OPEN,
+        )
+        dialog.add_button("Скасувати", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Відкрити", Gtk.ResponseType.ACCEPT)
+        flt = Gtk.FileFilter()
+        flt.set_name("WAV-файли (*.wav)")
+        flt.add_pattern("*.wav")
+        flt.add_pattern("*.WAV")
+        dialog.add_filter(flt)
+        allf = Gtk.FileFilter()
+        allf.set_name("Усі файли (*.*)")
+        allf.add_pattern("*")
+        dialog.add_filter(allf)
+        if self.wav_path and Path(self.wav_path).parent.is_dir():
+            try:
+                dialog.set_current_folder(Gio.File.new_for_path(str(Path(self.wav_path).parent)))
+            except Exception:  # noqa: BLE001
+                pass
+
+        def on_response(dialog_window, response):
+            path = None
+            if response == Gtk.ResponseType.ACCEPT:
+                selected = dialog_window.get_file()
+                path = selected.get_path() if selected is not None else None
+            dialog_window.destroy()
+            if path:
+                self.load_wav(path)
+
+        dialog.connect("response", on_response)
+        dialog.present()
+
+    def load_wav(self, path: str) -> None:
+        self._save_stop_wav()
+        self._stop_iq_audio(keep_position=False)
+        self._close_iq_session(delete_remote=True)
+        self.wav_generation += 1
+        self.wav_render_gen += 1
+        generation = self.wav_generation
+        self.wav_data = None
+        self.wav_wave = []
+        self.wav_spec = b""
+        self.wav_spec_version += 1
+        self.wav_path = path
+        self.wav_name = Path(path).name
+        self.wav_pos = 0.0
+        self.wav_view_start = 0.0
+        self._wav_render_pending = False
+        self.seek_scale.set_sensitive(False)
+        self.area.queue_draw()
+        self._status("Читання WAV: " + self.wav_name)
+
+        def work():
+            return analysis.read_wav_pcm16(path)
+
+        def done(wav: analysis.WavSamples) -> None:
+            if generation != self.wav_generation:
+                return
+            self.wav_data = wav
+            self.wav_path = path
+            self.wav_pos = 0.0
+            self.wav_view_start = 0.0
+            self.seek_scale.set_sensitive(True)
+            self._update_time_ui()
+            self._update_info()
+            self._sync_controls_to_state()
+            if not self.iq_info:
+                self.zoom = 1.0
+                self.contrast = DEFAULT_ANALYSIS_CONTRAST
+                self.offset = DEFAULT_ANALYSIS_OFFSET
+                self._sync_controls_to_state()
+            self._status(f"Відкрито: {self.wav_name}")
+            self.schedule_wav_render()
+
+        def failed(exc: Exception) -> None:
+            if generation != self.wav_generation:
+                return
+            self.wav_path = None
+            self._status(f"WAV: {exc}")
+            self._update_info()
+
+        self._run_bg(work, done, failed)
+
+    def schedule_wav_render(self) -> None:
+        if self.wav_data is None or self.iq_info is not None:
+            return
+        if self._wav_render_pending:
+            return
+        self._wav_render_pending = True
+        GLib.timeout_add(120, self._start_wav_render)
+
+    def _start_wav_render(self) -> bool:
+        self._wav_render_pending = False
+        wav = self.wav_data
+        if wav is None or self.iq_info is not None:
+            return False
+        self.wav_render_gen += 1
+        render_gen = self.wav_render_gen
+        load_gen = self.wav_generation
+        duration = wav.duration_s
+        rate = wav.sample_rate
+        zoom = max(1.0, self.zoom)
+        view_dur = duration / zoom if zoom > 1.001 else duration
+        start_s = max(0.0, min(self.wav_view_start, max(0.0, duration - view_dur)))
+        self.wav_view_start = start_s
+        a = int(start_s * rate)
+        b = int(min(duration, start_s + view_dur) * rate)
+        fft = self.analysis_fft
+        samples = wav.samples
+
+        def work():
+            cols = analysis.waveform_columns(samples, SPEC_VIEW_W, a, b)
+            spec = analysis.build_spectrogram(samples, fft, SPEC_VIEW_W, SPEC_VIEW_H, a, b)
+            return cols, spec
+
+        def done(result) -> None:
+            if (render_gen != self.wav_render_gen
+                    or load_gen != self.wav_generation
+                    or self.wav_data is not wav):
+                return
+            cols, spec = result
+            self.wav_wave = cols
+            self.wav_spec = spec
+            self.wav_spec_version += 1
+            self._wav_surface_key = None
+            self._update_info()
+            self._update_range_label()
+            self.area.queue_draw()
+
+        self._run_bg(work, done, lambda exc: self._status(f"Рендер: {exc}"))
+        return False
+
+    def _wav_view_duration(self) -> float:
+        if not self.wav_data:
+            return 0.0
+        return self.wav_data.duration_s / max(1.0, self.zoom)
+
+    def _center_wav_view_on_pos(self) -> None:
+        if not self.wav_data:
+            return
+        dur = self.wav_data.duration_s
+        view = self._wav_view_duration()
+        if dur <= view:
+            self.wav_view_start = 0.0
+        else:
+            self.wav_view_start = max(0.0, min(dur - view, self.wav_pos - view / 2.0))
+
+    def _seek_wav_to(self, seconds: float) -> None:
+        if not self.wav_data:
+            return
+        target = max(0.0, min(self.wav_data.duration_s, float(seconds)))
+        self.wav_pos = target
+        if self.wav_playing:
+            self.wav_player.seek(target)
+        self._update_time_ui()
+        self._update_range_label()
+        self.area.queue_draw()
+
+    def _save_stop_wav(self) -> None:
+        self.wav_player.stop()
+        self.wav_playing = False
+        self.play_btn.set_label("▶ Відтворити")
+
+    def _play_toggle(self) -> None:
+        if self.iq_info is not None:
+            self._iq_play_toggle()
+            return
+        if self.wav_data is None or not self.wav_path:
+            self._status("Виберіть WAV-файл")
+            return
+        if self.wav_playing:
+            self.wav_player.stop()
+            self.wav_playing = False
+            self.play_btn.set_label("▶ Відтворити")
+            self._update_time_ui()
+            self.area.queue_draw()
+            return
+        try:
+            if self.wav_pos >= self.wav_data.duration_s - 0.05:
+                self.wav_pos = 0.0
+            self.wav_player.set_volume(self.volume)
+            self.wav_player.play(self.wav_path, start=self.wav_pos)
+            self.wav_playing = True
+            self.play_btn.set_label("⏸ Зупинити")
+            self._status(f"Відтворення: {self.wav_name}")
+        except Exception as exc:  # noqa: BLE001
+            self.wav_playing = False
+            self._status(f"Відтворення: {exc}")
+
+    def _stop_clicked(self) -> None:
+        if self.iq_info is not None:
+            self._stop_iq_audio(keep_position=False)
+            self.iq_pos = 0.0
+            self._update_iq_time_ui()
+            self._update_info()
+            self._request_iq_spectrum(0.0, force=True)
+            self.area.queue_draw()
+            return
+        if self.wav_data is None:
+            return
+        self.wav_player.stop()
+        self.wav_playing = False
+        self.play_btn.set_label("▶ Відтворити")
+        self.wav_pos = 0.0
+        self.wav_view_start = 0.0
+        self._update_time_ui()
+        self._update_info()
+        if self.zoom > 1.001:
+            self.schedule_wav_render()
+        self.area.queue_draw()
+
+    def _seek_changed(self, scale: Gtk.Scale) -> None:
+        if self._syncing:
+            return
+        value = float(scale.get_value())
+        if self.iq_info is not None:
+            self._iq_seek_to(value)
+        elif self.wav_data is not None:
+            self._seek_wav_to(value)
+
+    def _playback_tick(self) -> bool:
+        try:
+            if self.iq_info is not None:
+                self._tick_iq()
+            elif self.wav_playing and self.wav_data is not None:
+                self._tick_wav()
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+
+    def _tick_wav(self) -> None:
+        wav = self.wav_data
+        if wav is None:
+            return
+        if self.wav_player.poll_eos():
+            self.wav_player.stop()
+            self.wav_playing = False
+            self.wav_pos = wav.duration_s
+            self.play_btn.set_label("▶ Відтворити")
+            self._update_time_ui()
+            self._update_range_label()
+            self.area.queue_draw()
+            return
+        pos = self.wav_player.position()
+        if pos is not None:
+            self.wav_pos = max(0.0, min(wav.duration_s, pos))
+        else:
+            self.wav_pos = min(wav.duration_s, self.wav_pos + 0.1)
+            if self.wav_pos >= wav.duration_s:
+                self.wav_player.stop()
+                self.wav_playing = False
+                self.play_btn.set_label("▶ Відтворити")
+                self._update_time_ui()
+                self._update_range_label()
+                self.area.queue_draw()
+                return
+        zoomed = self.zoom > 1.001
+        if zoomed:
+            view = self._wav_view_duration()
+            if self.wav_pos < self.wav_view_start or self.wav_pos > self.wav_view_start + view:
+                self._center_wav_view_on_pos()
+                self.schedule_wav_render()
+        self._update_time_ui()
+        self.area.queue_draw()
+
+    def _update_time_ui(self) -> None:
+        if self.iq_info is not None:
+            self._update_iq_time_ui()
+            return
+        if self.wav_data is None:
+            self.time_label.set_text("0:00.0 / 0:00.0")
+            return
+        self.time_label.set_text(
+            f"{analysis.format_time(self.wav_pos)} / {analysis.format_time(self.wav_data.duration_s)}"
+        )
+        self._syncing = True
+        try:
+            self.seek_scale.set_range(0.0, max(0.05, self.wav_data.duration_s))
+            if abs(self.seek_scale.get_value() - self.wav_pos) > 0.002:
+                self.seek_scale.set_value(self.wav_pos)
+        finally:
+            self._syncing = False
+
+    # -- WAV playback via the shared FilePlayer? separate instance above ---
+
+    # -- IQ: combo, open, close ------------------------------------------
+    def iq_refresh_recordings(self, select_id: str | None = None) -> None:
+        api = self._api()
+        if api is None:
+            return
+
+        def done(items) -> None:
+            self.iq_recording_items = items if isinstance(items, list) else []
+            labels = [iq_api.format_iq_recording(item) for item in self.iq_recording_items] or ["—"]
+            keep_id = select_id or self.iq_source_id
+            keep_index = 0
+            if keep_id:
+                for idx, item in enumerate(self.iq_recording_items):
+                    if str(item.get("id")) == str(keep_id):
+                        keep_index = idx
+                        break
+            self._combo_busy = True
+            try:
+                self.iq_combo.set_model(Gtk.StringList.new(labels))
+                self.iq_combo.set_selected(keep_index if self.iq_recording_items else 0)
+            finally:
+                self._combo_busy = False
+
+        self._run_bg(api.list_recordings, done, None)
+
+    def _iq_combo_changed(self, dropdown, _pspec) -> None:
+        if self._combo_busy or not self._connected():
+            return
+        index = dropdown.get_selected()
+        if index < 0 or index >= len(self.iq_recording_items):
+            return
+        rec = self.iq_recording_items[index]
+        rec_id = str(rec.get("id") or "")
+        if not rec_id or rec_id == self.iq_source_id:
+            return
+        self._open_iq_recording(rec_id)
+
+    def _set_iq_combo_selection(self, rec_id: str | None) -> None:
+        if not rec_id:
+            return
+        for idx, item in enumerate(self.iq_recording_items):
+            if str(item.get("id")) == str(rec_id):
+                self._combo_busy = True
+                try:
+                    self.iq_combo.set_selected(idx)
+                finally:
+                    self._combo_busy = False
+                return
+
+    def _open_iq_recording(self, rec_id: str) -> None:
+        api = self._api()
+        if api is None:
+            self._status("Потрібне підключення до сервера")
+            return
+        self._status("Відкриття IQ-запису…")
+
+        def done(info) -> None:
+            self._apply_opened_iq(info, source_id=rec_id)
+            self._set_iq_combo_selection(rec_id)
+
+        self._run_bg(lambda: api.open_recording(rec_id), done,
+                     lambda exc: self._status(f"IQ-запис: {exc}"))
+
+    def _iq_open_clicked(self) -> None:
+        try:
+            rate_mhz = float(self.iq_rate_entry.get_text().strip().replace(",", "."))
+        except ValueError:
+            rate_mhz = -1.0
+        if not (0.008 <= rate_mhz <= 100.0):
+            self._status("Некоректна частота дискретизації IQ у МГц (0.008–100)")
+            return
+        center_text = self.iq_center_entry.get_text().strip().replace(",", ".")
+        if center_text:
+            try:
+                center_mhz = float(center_text)
+            except ValueError:
+                center_mhz = -1.0
+        else:
+            center_mhz = 0.0
+        if not (0.0 <= center_mhz <= 100000.0):
+            self._status("Некоректна центральна частота IQ")
+            return
+        fmt = IQ_FORMATS[self.iq_format_dd.get_selected()] if self.iq_format_dd.get_selected() >= 0 else "auto"
+
+        dialog = Gtk.FileChooserDialog(
+            title="Відкрити IQ-файл",
+            transient_for=self.window,
+            action=Gtk.FileChooserAction.OPEN,
+        )
+        dialog.add_button("Скасувати", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Відкрити", Gtk.ResponseType.ACCEPT)
+        flt = Gtk.FileFilter()
+        flt.set_name("IQ-файли (*.wav;*.cu8;*.cs16;*.cf32;*.raw;*.iq;*.bin)")
+        for pattern in ("*.wav", "*.cu8", "*.cs16", "*.cf32", "*.raw", "*.iq", "*.bin",
+                        "*.WAV", "*.u8", "*.c16", "*.c32"):
+            flt.add_pattern(pattern)
+        dialog.add_filter(flt)
+        allf = Gtk.FileFilter()
+        allf.set_name("Усі файли (*.*)")
+        allf.add_pattern("*")
+        dialog.add_filter(allf)
+
+        def on_response(dialog_window, response):
+            path = None
+            if response == Gtk.ResponseType.ACCEPT:
+                selected = dialog_window.get_file()
+                path = selected.get_path() if selected is not None else None
+            dialog_window.destroy()
+            if path:
+                self._upload_iq_file(path, fmt, rate_mhz * 1e6, center_mhz * 1e6)
+
+        dialog.connect("response", on_response)
+        dialog.present()
+
+    def _upload_iq_file(self, path: str, fmt: str, rate_hz: float, center_hz: float) -> None:
+        api = self._api()
+        self._save_stop_wav()
+        self.iq_open_btn.set_sensitive(False)
+        if api is None:
+            if local_iq is None:
+                self.iq_open_btn.set_sensitive(True)
+                self._status(
+                    "Немає з'єднання із сервером; для локального IQ-аналізу "
+                    "потрібен numpy (python3-numpy)"
+                )
+                return
+            self._status("Відкриття IQ локально: " + Path(path).name)
+
+            def work_local():
+                return local_iq.open_local_iq(path, fmt, rate_hz, center_hz)
+
+            def done_local(sess) -> None:
+                self.iq_open_btn.set_sensitive(True)
+                self._apply_opened_iq(sess.to_json(), source_id=None, local_sess=sess)
+                self._status("IQ-файл відкрито локально: " + Path(path).name)
+
+            def failed_local(exc) -> None:
+                self.iq_open_btn.set_sensitive(True)
+                self._status("IQ: " + str(exc))
+
+            self._run_bg(work_local, done_local, failed_local)
+            return
+        self._status("Завантаження IQ: " + Path(path).name)
+
+        def work():
+            return api.upload(path, fmt, rate_hz, center_hz)
+
+        def done(info) -> None:
+            self.iq_open_btn.set_sensitive(True)
+            self._apply_opened_iq(info, source_id=None)
+            self._status("IQ-файл відкрито: " + Path(path).name)
+
+        def failed(exc) -> None:
+            self.iq_open_btn.set_sensitive(True)
+            self._status("IQ: " + str(exc))
+
+        self._run_bg(work, done, failed)
+
+    def _apply_opened_iq(self, info: dict, source_id: str | None,
+                         local_sess=None) -> None:
+        if not isinstance(info, dict) or not info.get("iq_id"):
+            return
+        self.wav_generation += 1  # cancel a WAV load still in flight
+        self._save_stop_wav()
+        self._stop_iq_audio(keep_position=False)
+        self._close_iq_session(delete_remote=True)
+        self.iq_generation += 1
+        self.iq_info = dict(info)
+        self.iq_source_id = source_id
+        self.iq_local = local_sess
+        try:
+            sr = float(self.iq_info.get("sample_rate") or 0.0)
+        except (TypeError, ValueError):
+            sr = 0.0
+        mode = str(self.iq_info.get("mode") or "").strip().lower()
+        if mode not in IQ_MODES:
+            mode = "nfm"
+        limit = max(0.0, sr * 0.48)
+        try:
+            offset = float(self.iq_info.get("offset_hz") or 0.0)
+        except (TypeError, ValueError):
+            offset = 0.0
+        offset = max(-limit, min(limit, offset))
+        try:
+            bw_hz = float(self.iq_info.get("bandwidth_hz") or 0.0)
+        except (TypeError, ValueError):
+            bw_hz = 0.0
+        bw_khz = bw_hz / 1000.0 if bw_hz > 0 else DEFAULT_IQ_BW_KHZ.get(mode, 12.5)
+        if not (bw_khz > 0):
+            bw_khz = 12.5
+        self.iq_vfo = offset
+        self.iq_view_center = 0.0
+        self.iq_mode = mode
+        self.iq_bw_khz = bw_khz
+        try:
+            avg = int(self.iq_info.get("avg") or 8)
+        except (TypeError, ValueError):
+            avg = 8
+        self.iq_avg = max(1, min(12, avg))
+        self.iq_flatten = bool(self.iq_info.get("flatten", True))
+        meta_fft = self.iq_info.get("fft")
+        if isinstance(meta_fft, (int, float)) and int(meta_fft) in ANALYSIS_FFTS:
+            self.analysis_fft = int(meta_fft)
+        elif self.analysis_fft not in ANALYSIS_FFTS:
+            self.analysis_fft = 512
+        self.iq_pos = 0.0
+        self.iq_spec_raw = b""
+        self.iq_spec_fft = 0
+        self.iq_peak_db = None
+        self.iq_wf_data = b""
+        self.iq_wf_rows = 0
+        self.iq_wf_cols = 0
+        self._wf_cache_key = None
+        self._wf_surface = None
+        self._wf_cache_buf = None
+        self.iq_scan_signals = []
+        self.iq_scan_combo.set_visible(False)
+        self.iq_scan_combo.set_model(Gtk.StringList.new(["—"]))
+        self._set_iq_controls_enabled(True)
+        self.zoom = 1.0
+        self.contrast = LIVE_CONTRAST
+        self.offset = LIVE_OFFSET
+        self._sync_controls_to_state()
+        self._sync_iq_entries(update_vfo=True)
+        self._update_iq_time_ui()
+        self._update_info()
+        self.area.queue_draw()
+        self._request_iq_waterfall()
+        self._request_iq_spectrum(0.0, force=True)
+
+    def _set_iq_controls_enabled(self, enabled: bool) -> None:
+        self.iq_demod_box.set_visible(enabled)
+        self.iq_scan_btn.set_sensitive(enabled)
+        self.avg_dd.set_sensitive(enabled)
+        self.flatten_check.set_sensitive(enabled)
+        self.seek_scale.set_sensitive(bool(enabled) or getattr(self, "wav_data", None) is not None)
+        if not enabled:
+            self.iq_scan_combo.set_visible(False)
+
+    def _close_iq_session(self, delete_remote: bool = True) -> None:
+        info = self.iq_info
+        if info is None:
+            return
+        iq_id = str(info.get("iq_id") or "")
+        local = self.iq_local
+        if delete_remote and iq_id and local is None:
+            api = self._api()
+            if api is not None:
+                threading.Thread(
+                    target=lambda: self._ignore_errors(lambda: api.close_session(iq_id)),
+                    daemon=True,
+                ).start()
+        self.iq_info = None
+        self.iq_source_id = None
+        self.iq_local = None
+        self.iq_generation += 1
+        self._stop_iq_audio(keep_position=False)
+        self.iq_spec_raw = b""
+        self.iq_spec_fft = 0
+        self.iq_peak_db = None
+        self.iq_wf_data = b""
+        self.iq_wf_rows = 0
+        self.iq_wf_cols = 0
+        self._wf_cache_key = None
+        self._wf_surface = None
+        self._wf_cache_buf = None
+        self.iq_scan_signals = []
+        self.iq_scan_combo.set_model(Gtk.StringList.new(["—"]))
+        self.iq_scan_combo.set_visible(False)
+        self._set_iq_controls_enabled(False)
+        self._update_info()
+        self._update_time_ui()
+        self.area.queue_draw()
+
+    @staticmethod
+    def _ignore_errors(fn) -> None:
+        try:
+            fn()
+        except Exception:  # noqa: BLE001
+            pass
+
+    # -- IQ UI sync ------------------------------------------------------
+    def _sync_iq_entries(self, update_vfo: bool = False) -> None:
+        info = self.iq_info
+        if info is None:
+            return
+        self._syncing = True
+        try:
+            if self.iq_mode in IQ_MODES:
+                self.iq_mode_dd.set_selected(IQ_MODES.index(self.iq_mode))
+            self.iq_bw_entry.set_text(f"{self.iq_bw_khz:g}")
+            if update_vfo:
+                center = float(info.get("center_freq") or 0.0)
+                if center > 0:
+                    self.iq_vfo_unit.set_text("МГц")
+                    self.iq_vfo_entry.set_text(f"{(center + self.iq_vfo) / 1e6:.4f}")
+                else:
+                    self.iq_vfo_unit.set_text("кГц від центру")
+                    self.iq_vfo_entry.set_text(f"{self.iq_vfo / 1000.0:+.1f}")
+        finally:
+            self._syncing = False
+
+    def _sync_controls_to_state(self) -> None:
+        self._syncing = True
+        try:
+            self.zoom_scale.set_value(self.zoom)
+            self.contrast_scale.set_value(self.contrast)
+            self.offset_scale.set_value(self.offset)
+            self.volume_scale.set_value(self.volume)
+            if self.analysis_fft in ANALYSIS_FFTS:
+                self.fft_dd.set_selected(ANALYSIS_FFTS.index(self.analysis_fft))
+            if self.iq_avg in IQ_AVG_OPTIONS:
+                self.avg_dd.set_selected(IQ_AVG_OPTIONS.index(self.iq_avg))
+            self.flatten_check.set_active(self.iq_flatten)
+        finally:
+            self._syncing = False
+        self.zoom_value.set_text(f"×{self.zoom:.2f}")
+        self.contrast_value.set_text(f"{self.contrast:.2f}")
+        self.offset_value.set_text(f"{self.offset:+.2f}")
+        self.volume_value.set_text(f"{int(round(self.volume * 100))}%")
+        self.wav_player.set_volume(self.volume)
+        self.stream_player.set_volume(self.volume)
+
+    def _display_slider_changed(self, scale: Gtk.Scale) -> None:
+        if self._syncing:
+            return
+        self.zoom = max(1.0, min(8.0, float(self.zoom_scale.get_value())))
+        self.contrast = max(0.5, min(4.0, float(self.contrast_scale.get_value())))
+        self.offset = max(-0.5, min(0.9, float(self.offset_scale.get_value())))
+        self.volume = max(0.0, min(1.0, float(self.volume_scale.get_value())))
+        self.zoom_value.set_text(f"×{self.zoom:.2f}")
+        self.contrast_value.set_text(f"{self.contrast:.2f}")
+        self.offset_value.set_text(f"{self.offset:+.2f}")
+        self.volume_value.set_text(f"{int(round(self.volume * 100))}%")
+        self.wav_player.set_volume(self.volume)
+        self.stream_player.set_volume(self.volume)
+        if self.iq_info is not None:
+            if scale is self.zoom_scale:
+                self.iq_view_center = self.iq_vfo
+                self._wf_cache_key = None
+            self._update_info()
+            self.area.queue_draw()
+            return
+        if self.wav_data is not None:
+            if scale is self.zoom_scale:
+                self._center_wav_view_on_pos()
+                self.schedule_wav_render()
+            else:
+                self.area.queue_draw()
+            self._update_info()
+
+    def _fft_changed(self, dropdown, _pspec) -> None:
+        if self._syncing:
+            return
+        index = dropdown.get_selected()
+        if 0 <= index < len(ANALYSIS_FFTS):
+            self.analysis_fft = ANALYSIS_FFTS[index]
+        if self.iq_info is not None:
+            self.iq_spec_raw = b""
+            self.iq_spec_fft = 0
+            self._request_iq_waterfall()
+            self._request_iq_spectrum(self.iq_pos, force=True)
+        elif self.wav_data is not None:
+            self.schedule_wav_render()
+        self._update_info()
+
+    def _iq_wf_opt_changed(self, *_args) -> None:
+        if self._syncing:
+            return
+        index = self.avg_dd.get_selected()
+        if 0 <= index < len(IQ_AVG_OPTIONS):
+            self.iq_avg = IQ_AVG_OPTIONS[index]
+        self.iq_flatten = bool(self.flatten_check.get_active())
+        if self.iq_info is not None:
+            self._request_iq_waterfall()
+            self._request_iq_spectrum(self.iq_pos, force=True)
+
+    def _iq_mode_changed(self, dropdown, _pspec) -> None:
+        if self._syncing or self.iq_info is None:
+            return
+        index = dropdown.get_selected()
+        if not (0 <= index < len(IQ_MODES)):
+            return
+        mode = IQ_MODES[index]
+        if mode == self.iq_mode:
+            return
+        self.iq_mode = mode
+        self.iq_bw_khz = DEFAULT_IQ_BW_KHZ.get(mode, 12.5)
+        self._sync_iq_entries(update_vfo=False)
+        self._update_info()
+        self.area.queue_draw()
+        if self.iq_playing:
+            self._restart_iq_audio()
+
+    def _apply_iq_params(self) -> None:
+        if self._syncing or self.iq_info is None:
+            return
+        changed = False
+        try:
+            bw = float(self.iq_bw_entry.get_text().strip().replace(",", "."))
+        except ValueError:
+            bw = -1.0
+        if 0.1 <= bw <= 250.0:
+            if abs(bw - self.iq_bw_khz) > 1e-6:
+                self.iq_bw_khz = bw
+                changed = True
+        else:
+            self.iq_bw_entry.set_text(f"{self.iq_bw_khz:g}")
+        center = float(self.iq_info.get("center_freq") or 0.0)
+        sr = float(self.iq_info.get("sample_rate") or 0.0)
+        limit = max(0.0, sr * 0.48)
+        try:
+            value = float(self.iq_vfo_entry.get_text().strip().replace(",", "."))
+        except ValueError:
+            value = None
+        if value is not None:
+            if center > 0.0:
+                new_offset = value * 1e6 - center if value > 0.0 else None
+            else:
+                new_offset = value * 1000.0
+            if new_offset is not None:
+                new_offset = max(-limit, min(limit, new_offset))
+                if abs(new_offset - self.iq_vfo) > 1e-6:
+                    self.iq_vfo = new_offset
+                    self.iq_view_center = new_offset
+                    changed = True
+        self._sync_iq_entries(update_vfo=True)
+        if not changed:
+            return
+        self._wf_cache_key = None
+        self._update_info()
+        self.area.queue_draw()
+        if self.iq_playing:
+            self._restart_iq_audio()
+
+    # -- IQ requests -----------------------------------------------------
+    def _request_iq_waterfall(self) -> None:
+        info = self.iq_info
+        local_sess = self.iq_local
+        api = None if local_sess is not None else self._api()
+        if info is None or (local_sess is None and api is None):
+            return
+        generation = self.iq_generation
+        self.iq_wf_request_gen += 1
+        request_gen = self.iq_wf_request_gen
+        iq_id = str(info.get("iq_id") or "")
+        fft = self.analysis_fft
+        avg = self.iq_avg
+        flatten = self.iq_flatten
+
+        def work():
+            if local_sess is not None:
+                return local_iq.waterfall_frame(
+                    local_sess, rows=WF_ROWS, fft=fft, avg=avg, flatten=flatten
+                )
+            return api.waterfall(iq_id, rows=WF_ROWS, fft=fft, avg=avg, flatten=flatten)
+
+        def done(resp) -> None:
+            if (generation != self.iq_generation or request_gen != self.iq_wf_request_gen
+                    or self.iq_info is None):
+                return
+            try:
+                rows = int(resp.get("rows") or 0)
+                cols = int(resp.get("fft") or 0)
+                data = base64.b64decode(resp.get("data") or "")
+            except Exception:  # noqa: BLE001
+                return
+            if rows <= 0 or cols < 2 or len(data) < rows * cols:
+                return
+            self.iq_wf_rows = rows
+            self.iq_wf_cols = cols
+            self.iq_wf_data = data[: rows * cols]
+            self._wf_cache_key = None
+            self._wf_surface = None
+            self._wf_cache_buf = None
+            self.area.queue_draw()
+
+        def failed(exc) -> None:
+            if generation == self.iq_generation:
+                self._status(f"IQ водоспад: {exc}")
+
+        self._run_bg(work, done, failed)
+
+    def _request_iq_spectrum(self, time_s: float, force: bool = False) -> None:
+        info = self.iq_info
+        local_sess = self.iq_local
+        api = None if local_sess is not None else self._api()
+        if info is None or (local_sess is None and api is None):
+            return
+        if self.iq_spectrum_busy:
+            self.iq_spectrum_pending = time_s
+            return
+        self.iq_spectrum_busy = True
+        self.iq_spectrum_pending = None
+        generation = self.iq_generation
+        iq_id = str(info.get("iq_id") or "")
+        fft = self.analysis_fft
+        avg = self.iq_avg
+        flatten = self.iq_flatten
+
+        def work():
+            if local_sess is not None:
+                return local_iq.spectrum_frame(
+                    local_sess, time_s, fft=fft, avg=avg, flatten=flatten
+                )
+            return api.spectrum(iq_id, time_s, fft=fft, avg=avg, flatten=flatten)
+
+        def finish() -> None:
+            self.iq_spectrum_busy = False
+            pending = self.iq_spectrum_pending
+            self.iq_spectrum_pending = None
+            if pending is not None and self.iq_info is not None:
+                self._request_iq_spectrum(pending)
+
+        def done(resp) -> None:
+            if generation != self.iq_generation or self.iq_info is None:
+                finish()
+                return
+            try:
+                raw = base64.b64decode(resp.get("data") or "")
+            except Exception:  # noqa: BLE001
+                raw = b""
+            if len(raw) >= 2:
+                self.iq_spec_raw = raw
+                self.iq_spec_fft = len(raw)
+                peak = resp.get("peak_db")
+                self.iq_peak_db = float(peak) if isinstance(peak, (int, float)) else None
+                self._update_info()
+                self.area.queue_draw()
+            finish()
+
+        def failed(exc) -> None:
+            finish()
+            if generation == self.iq_generation:
+                self._status(f"IQ спектр: {exc}")
+
+        self._run_bg(work, done, failed)
+
+    def _schedule_iq_spectrum(self) -> None:
+        if self._iq_spectrum_timer:
+            return
+        self._iq_spectrum_timer = GLib.timeout_add(90, self._debounced_iq_spectrum)
+
+    def _debounced_iq_spectrum(self) -> bool:
+        self._iq_spectrum_timer = 0
+        if self.iq_info is not None:
+            self._request_iq_spectrum(self.iq_pos, force=True)
+        return False
+
+    # -- IQ seek / playback ----------------------------------------------
+    def _iq_seek_to(self, seconds: float) -> None:
+        info = self.iq_info
+        if info is None:
+            return
+        try:
+            duration = float(info.get("duration_s") or 0.0)
+        except (TypeError, ValueError):
+            duration = 0.0
+        target = max(0.0, min(duration, float(seconds)))
+        was_playing = self.iq_playing
+        self.iq_pos = target
+        self._update_iq_time_ui()
+        self._update_info()
+        self.area.queue_draw()
+        if was_playing:
+            self._stop_iq_audio(keep_position=True)
+            self.iq_pos = target
+            self._start_iq_audio()
+        else:
+            self._schedule_iq_spectrum()
+
+    def _iq_play_toggle(self) -> None:
+        if self.iq_info is None:
+            return
+        if self.iq_playing:
+            self._stop_iq_audio(keep_position=True)
+            return
+        self._start_iq_audio()
+
+    def _start_iq_audio(self) -> None:
+        info = self.iq_info
+        local_sess = self.iq_local
+        api = None if local_sess is not None else self._api()
+        if info is None:
+            return
+        if local_sess is None and api is None:
+            self._status("Потрібне підключення до сервера")
+            return
+        try:
+            duration = float(info.get("duration_s") or 0.0)
+        except (TypeError, ValueError):
+            duration = 0.0
+        if self.iq_pos >= duration - 0.02:
+            self.iq_pos = 0.0
+        self._stop_iq_audio(keep_position=True)
+        self.iq_audio_generation += 1
+        generation = self.iq_audio_generation
+        event = threading.Event()
+        self.iq_audio_event = event
+        self.iq_playing = True
+        self.iq_play_start_pos = self.iq_pos
+        self.iq_play_wall = time.monotonic()
+        self.iq_last_poll = 0.0
+        try:
+            self.stream_player.set_volume(self.volume)
+            self.stream_player.start()
+        except Exception as exc:  # noqa: BLE001
+            self.iq_playing = False
+            self._status(f"IQ відтворення: {exc}")
+            return
+        self.play_btn.set_label("⏸ Зупинити")
+        iq_id = str(info.get("iq_id") or "")
+        start_pos = self.iq_pos
+        vfo = self.iq_vfo
+        mode = self.iq_mode
+        bw_hz = self.iq_bw_khz * 1000.0
+
+        def worker() -> None:
+            next_t = start_pos
+            try:
+                while not event.is_set() and generation == self.iq_audio_generation:
+                    if duration - next_t <= 0.002:
+                        break
+                    dur = min(1.0, duration - next_t)
+                    try:
+                        if local_sess is not None:
+                            pcm = local_iq.demod_chunk(
+                                local_sess, next_t, dur, vfo, mode, bw_hz
+                            )
+                        else:
+                            pcm = api.audio(iq_id, next_t, dur, vfo, mode, bw_hz)
+                    except Exception as exc:  # noqa: BLE001
+                        if not event.is_set() and generation == self.iq_audio_generation:
+                            GLib.idle_add(self._iq_audio_failed, generation, str(exc))
+                        break
+                    if event.is_set() or generation != self.iq_audio_generation:
+                        break
+                    GLib.idle_add(self._iq_audio_push, generation, pcm)
+                    next_t += dur
+                    elapsed = time.monotonic() - self.iq_play_wall
+                    lead = next_t - (start_pos + elapsed)
+                    if lead > 2.0:
+                        event.wait(0.1)
+                    else:
+                        event.wait(0.01)
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+        self._request_iq_spectrum(self.iq_pos, force=True)
+
+    def _iq_audio_push(self, generation: int, pcm: bytes) -> bool:
+        if generation == self.iq_audio_generation and self.iq_playing:
+            self.stream_player.push(pcm)
+        return False
+
+    def _iq_audio_failed(self, generation: int, message: str) -> bool:
+        if generation == self.iq_audio_generation:
+            self._status("IQ аудіо: " + message)
+            self._stop_iq_audio(keep_position=True)
+        return False
+
+    def _stop_iq_audio(self, keep_position: bool = True) -> None:
+        self.iq_audio_generation += 1
+        self.iq_playing = False
+        event = self.iq_audio_event
+        self.iq_audio_event = None
+        if event is not None:
+            event.set()
+        self.stream_player.stop()
+        if not keep_position:
+            self.iq_pos = 0.0
+        try:
+            self.play_btn.set_label("▶ Відтворити")
+        except Exception:  # noqa: BLE001
+            pass
+        if self.iq_info is not None:
+            self._update_iq_time_ui()
+            self._update_info()
+
+    def _restart_iq_audio(self) -> None:
+        if not self.iq_playing or self.iq_info is None:
+            return
+        pos = self.iq_pos
+        self._stop_iq_audio(keep_position=True)
+        self.iq_pos = pos
+        self._start_iq_audio()
+
+    def _tick_iq(self) -> None:
+        info = self.iq_info
+        if info is None:
+            return
+        if not self.iq_playing:
+            return
+        try:
+            duration = float(info.get("duration_s") or 0.0)
+        except (TypeError, ValueError):
+            duration = 0.0
+        elapsed = time.monotonic() - self.iq_play_wall
+        pos = self.iq_play_start_pos + elapsed
+        if pos >= duration:
+            pos = duration
+            self.iq_pos = pos
+            self._update_iq_time_ui()
+            self.area.queue_draw()
+            # give the sink a moment to play the buffered tail
+            if elapsed - (duration - self.iq_play_start_pos) > 0.25:
+                self._stop_iq_audio(keep_position=True)
+            return
+        self.iq_pos = max(0.0, min(duration, pos))
+        self._update_iq_time_ui()
+        self.area.queue_draw()
+        now = time.monotonic()
+        if now - self.iq_last_poll >= 0.15:
+            self.iq_last_poll = now
+            self._request_iq_spectrum(self.iq_pos)
+
+    def _update_iq_time_ui(self) -> None:
+        info = self.iq_info
+        if info is None:
+            return
+        try:
+            duration = float(info.get("duration_s") or 0.0)
+        except (TypeError, ValueError):
+            duration = 0.0
+        self.time_label.set_text(
+            f"{analysis.format_time(self.iq_pos)} / {analysis.format_time(duration)}"
+        )
+        self._syncing = True
+        try:
+            self.seek_scale.set_range(0.0, max(0.05, duration))
+            target = max(0.0, min(duration, self.iq_pos))
+            if abs(self.seek_scale.get_value() - target) > 0.002:
+                self.seek_scale.set_value(target)
+        finally:
+            self._syncing = False
+
+    # -- IQ scanning -----------------------------------------------------
+    def _iq_scan_clicked(self) -> None:
+        info = self.iq_info
+        local_sess = self.iq_local
+        api = None if local_sess is not None else self._api()
+        if info is None or (local_sess is None and api is None):
+            return
+        iq_id = str(info.get("iq_id") or "")
+        generation = self.iq_generation
+        self.iq_scan_btn.set_sensitive(False)
+        self._status("Сканування IQ-файлу…")
+
+        def work():
+            if local_sess is not None:
+                return local_iq.scan_file(local_sess, fft=4096, threshold_db=10.0)
+            return api.scan(iq_id, fft=4096, threshold_db=10.0)
+
+        def done(resp) -> None:
+            self.iq_scan_btn.set_sensitive(self.iq_info is not None)
+            if generation != self.iq_generation:
+                return
+            signals = resp.get("signals") if isinstance(resp, dict) else None
+            signals = [s for s in signals if isinstance(s, dict)] if isinstance(signals, list) else []
+            self.iq_scan_signals = signals
+            center = float((self.iq_info or {}).get("center_freq") or 0.0)
+            labels = [iq_api.format_iq_scan_signal(sig, center) for sig in signals]
+            self._syncing = True
+            try:
+                if labels:
+                    self.iq_scan_combo.set_model(Gtk.StringList.new(labels))
+                    try:
+                        self.iq_scan_combo.set_selected(Gtk.INVALID_LIST_POSITION)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self.iq_scan_combo.set_visible(True)
+                else:
+                    self.iq_scan_combo.set_model(Gtk.StringList.new(["—"]))
+                    self.iq_scan_combo.set_visible(False)
+            finally:
+                self._syncing = False
+            self._status(f"IQ: знайдено сигналів {len(signals)}")
+
+        def failed(exc) -> None:
+            self.iq_scan_btn.set_sensitive(self.iq_info is not None)
+            self._status(f"IQ сканування: {exc}")
+
+        self._run_bg(work, done, failed)
+
+    def _iq_scan_selected(self, dropdown, _pspec) -> None:
+        if self._syncing or self.iq_info is None:
+            return
+        index = dropdown.get_selected()
+        if index < 0 or index >= len(self.iq_scan_signals):
+            return
+        sig = self.iq_scan_signals[index]
+        try:
+            offset = float(sig.get("offset_hz") or 0.0)
+        except (TypeError, ValueError):
+            return
+        sr = float(self.iq_info.get("sample_rate") or 0.0)
+        limit = max(0.0, sr * 0.48)
+        self.iq_vfo = max(-limit, min(limit, offset))
+        self.iq_view_center = self.iq_vfo
+        self._sync_iq_entries(update_vfo=True)
+        self._wf_cache_key = None
+        self._update_info()
+        self.area.queue_draw()
+        if self.iq_playing:
+            self._restart_iq_audio()
+
+    # -- IQ recording manager / folder -----------------------------------
+    def _manage_iq_clicked(self) -> None:
+        api = self._api()
+        if api is None:
+            self._status("Потрібне підключення до сервера")
+            return
+        self._status("Отримання списку IQ-записів…")
+        self._run_bg(
+            api.list_recordings,
+            self._show_manage_dialog,
+            lambda exc: self._status(f"IQ записи: {exc}"),
+        )
+
+    def _show_manage_dialog(self, items) -> None:
+        api = self._api()
+        if api is None:
+            return
+        self._close_manage_dialog()
+        dialog = _IqManageDialog(
+            self.window,
+            api,
+            items if isinstance(items, list) else [],
+            on_changed=self._after_manage_changed,
+            on_deleted=self._iq_recordings_deleted,
+        )
+        self._manage_dialog = dialog
+        dialog.present()
+
+    def _after_manage_changed(self) -> None:
+        self.iq_refresh_recordings()
+
+    def _iq_recordings_deleted(self, ids: list[str]) -> None:
+        sources = {str(item) for item in ids}
+        if self.iq_source_id and str(self.iq_source_id) in sources:
+            self._close_iq_session(delete_remote=False)
+        if self.iq_info is not None and str(self.iq_info.get("id") or "") in sources:
+            self._close_iq_session(delete_remote=False)
+
+    def _iq_dir_clicked(self) -> None:
+        api = self._api()
+        if api is None:
+            self._status("Потрібне підключення до сервера")
+            return
+        self._run_bg(
+            api.recordings_dir,
+            lambda data: self._show_iq_dir_dialog(api, data),
+            lambda exc: self._status(f"Тека IQ: {exc}"),
+        )
+
+    def _show_iq_dir_dialog(self, api: IqApi, data: dict) -> None:
+        current = str((data or {}).get("path") or "")
+        dialog = Gtk.Window(transient_for=self.window, modal=True, title="Тека IQ-записів сервера")
+        dialog.set_default_size(560, 150)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12)
+        box.set_margin_bottom(12)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+        box.append(Gtk.Label(label="Тека на сервері, куди зберігаються IQ-записи:", xalign=0))
+        entry = Gtk.Entry()
+        entry.set_text(current)
+        entry.set_hexpand(True)
+        box.append(entry)
+        hint = Gtk.Label(
+            label="Порожнє поле повертає типову теку data/iq_recordings. "
+                  "Не можна змінювати під час активного запису IQ.",
+            xalign=0,
+        )
+        hint.add_css_class("muted")
+        hint.set_wrap(True)
+        box.append(hint)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        cancel = Gtk.Button(label="Скасувати")
+        ok = Gtk.Button(label="Зберегти")
+        buttons.append(cancel)
+        buttons.append(ok)
+        box.append(buttons)
+        dialog.set_child(box)
+
+        def close(*_args):
+            try:
+                dialog.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+
+        cancel.connect("clicked", close)
+        ok.connect("clicked", lambda *_: self._save_iq_dir(api, entry.get_text().strip(), dialog))
+        dialog.connect("close-request", lambda *_: (close(), False)[1])
+        dialog.present()
+
+    def _save_iq_dir(self, api: IqApi, path: str, dialog) -> None:
+        try:
+            dialog.destroy()
+        except Exception:  # noqa: BLE001
+            pass
+        self._status("Збереження теки IQ…")
+
+        def done(result) -> None:
+            new_path = str((result or {}).get("path") or path)
+            self._status("Теку IQ-записів змінено: " + new_path)
+            self.iq_refresh_recordings()
+
+        def failed(exc) -> None:
+            self._status(f"Тека IQ: {exc}")
+
+        self._run_bg(lambda: api.set_recordings_dir(path), done, failed)
+
+    # -- auto / reset display --------------------------------------------
+    def _auto_display(self) -> None:
+        raw = self.iq_spec_raw if self.iq_info is not None else self.wav_spec
+        if not raw:
+            return
+        values = sorted(raw)
+        noise = values[int(len(values) * 0.35)] / 255.0
+        peak = values[min(len(values) - 1, int((len(values) - 1) * 0.995))] / 255.0
+        if peak - noise > 0.02:
+            self.contrast = max(0.5, min(4.0, (0.92 - 0.04) / (peak - noise)))
+            self.offset = max(-0.5, min(0.9, noise - 0.04 / self.contrast))
+        self._sync_controls_to_state()
+        if self.iq_info is not None:
+            self._wf_cache_key = None
+            self._update_info()
+        self.area.queue_draw()
+
+    def _reset_display(self) -> None:
+        self.zoom = 1.0
+        self.volume = 1.0
+        if self.iq_info is not None:
+            self.contrast = LIVE_CONTRAST
+            self.offset = LIVE_OFFSET
+            self.iq_view_center = self.iq_vfo
+            self._wf_cache_key = None
+        else:
+            self.contrast = DEFAULT_ANALYSIS_CONTRAST
+            self.offset = DEFAULT_ANALYSIS_OFFSET
+            if self.wav_data is not None:
+                self._center_wav_view_on_pos()
+                self.schedule_wav_render()
+        self._sync_controls_to_state()
+        self._update_info()
+        self.area.queue_draw()
+
+    # -- info labels -----------------------------------------------------
+    def _update_range_label(self) -> None:
+        if self.iq_info is not None:
+            left, span = self._iq_view()
+            self.range_label.set_text(
+                f"{self._format_iq_freq(left)} : {self._format_iq_freq(left + span)}"
+            )
+        elif self.wav_data is not None:
+            view = self._wav_view_duration()
+            left = self.wav_view_start
+            right = min(self.wav_data.duration_s, left + view)
+            if self.zoom > 1.001:
+                self.range_label.set_text(
+                    f"Вікно {analysis.format_time(left)} – {analysis.format_time(right)} "
+                    f"(×{self.zoom:.2f})"
+                )
+            else:
+                self.range_label.set_text(
+                    f"Тривалість {analysis.format_time(self.wav_data.duration_s)}"
+                )
+        else:
+            self.range_label.set_text("")
+
+    def _update_info(self) -> None:
+        info = self.iq_info
+        if info is not None:
+            try:
+                sr = float(info.get("sample_rate") or 0.0)
+                duration = float(info.get("duration_s") or 0.0)
+                center = float(info.get("center_freq") or 0.0)
+            except (TypeError, ValueError):
+                sr = duration = center = 0.0
+            center_text = f"{center / 1e6:.4f} МГц" if center > 0 else "0 (не задано)"
+            fft = self.iq_spec_fft if self.iq_spec_fft > 0 else self.analysis_fft
+            local_prefix = "локально · " if self.iq_local is not None else ""
+            self.info_label.set_text(
+                f"{local_prefix}{info.get('name') or 'IQ'} · {str(info.get('format') or '').upper()} · "
+                f"{sr / 1e6:.3f} МГц/с · {analysis.format_time(duration)} · центр {center_text} · "
+                f"FFT {fft} · {self.iq_mode.upper()} {self.iq_bw_khz:g} кГц"
+            )
+            self.peak_label.set_text(
+                f"Пік +{self.iq_peak_db:.1f} дБ над шумом"
+                if isinstance(self.iq_peak_db, (int, float))
+                else ""
+            )
+            self._update_range_label()
+            self._update_iq_time_ui()
+            return
+        wav = self.wav_data
+        if wav is not None:
+            channels = f"{wav.channels} кан." if wav.channels != 1 else "моно"
+            zoom_text = ""
+            if self.zoom > 1.001:
+                view = self._wav_view_duration()
+                zoom_text = (
+                    f" · зум ×{self.zoom:.2f} ({self.wav_view_start:.1f}–"
+                    f"{min(wav.duration_s, self.wav_view_start + view):.1f} с)"
+                )
+            self.info_label.set_text(
+                f"{self.wav_name} · {wav.sample_rate} Гц · {wav.duration_s:.1f} с · {channels} · "
+                f"FFT {self.analysis_fft} · пік {wav.peak_db:.1f} dBFS · RMS {wav.rms_db:.1f} dBFS"
+                f"{zoom_text}"
+            )
+            self.peak_label.set_text("")
+            self._update_range_label()
+            self._update_time_ui()
+            return
+        self.info_label.set_text("Відкрийте WAV-файл або IQ-файл/запис для аналізу.")
+        self.peak_label.set_text("")
+        self.range_label.set_text("")
+        self.time_label.set_text("0:00.0 / 0:00.0")
+
+    def _format_iq_freq(self, offset_hz: float) -> str:
+        if self.iq_info is None:
+            return "-"
+        center = float(self.iq_info.get("center_freq") or 0.0)
+        if center > 0:
+            return f"{(center + offset_hz) / 1e6:.4f} МГц"
+        return f"{offset_hz / 1000.0:+.1f} кГц"
+
+    def _iq_view(self) -> tuple[float, float]:
+        info = self.iq_info
+        if info is None:
+            return 0.0, 1.0
+        try:
+            sr = float(info.get("sample_rate") or 0.0)
+        except (TypeError, ValueError):
+            sr = 0.0
+        if sr <= 0:
+            return 0.0, 1.0
+        span = sr / max(1.0, self.zoom)
+        limit = max(0.0, sr / 2.0 - span / 2.0)
+        center = max(-limit, min(limit, self.iq_view_center))
+        return center - span / 2.0, span
+
+    # -- pointer input ---------------------------------------------------
+    def _panel_geometry(self, height: int) -> tuple[int, int, int]:
+        wave_h = max(60, int(height * 0.26))
+        gap = 6
+        spec_top = wave_h + gap
+        spec_h = max(20, height - spec_top)
+        return wave_h, spec_top, spec_h
+
+    def _on_motion(self, _controller, x: float, y: float) -> None:
+        self._hover = (x, y)
+        self.area.queue_draw()
+
+    def _on_leave(self, _controller) -> None:
+        self._hover = None
+        self.area.queue_draw()
+
+    def _pointer_at(self, x: float, y: float) -> None:
+        width = self.area.get_width()
+        height = self.area.get_height()
+        if width <= 0 or height <= 0:
+            return
+        _wave_h, spec_top, spec_h = self._panel_geometry(height)
+        x = max(0.0, min(float(width), x))
+        y = max(0.0, min(float(height), y))
+        if self.iq_info is not None:
+            info = self.iq_info
+            try:
+                duration = float(info.get("duration_s") or 0.0)
+                sr = float(info.get("sample_rate") or 0.0)
+            except (TypeError, ValueError):
+                duration = sr = 0.0
+            if y >= spec_top and duration > 0:
+                frac = max(0.0, min(1.0, (y - spec_top) / max(1, spec_h)))
+                target = duration * frac
+                if abs(target - self.iq_pos) > 1e-4:
+                    self._iq_seek_to(target)
+            left, span = self._iq_view()
+            if span > 0:
+                offset = left + (x / width) * span
+                limit = max(0.0, sr * 0.48)
+                offset = max(-limit, min(limit, offset))
+                if abs(offset - self.iq_vfo) >= 1.0:
+                    self.iq_vfo = offset
+                    self._sync_iq_entries(update_vfo=True)
+                    self._update_info()
+                    self.area.queue_draw()
+                    if self.iq_playing:
+                        self._restart_iq_audio()
+            return
+        if self.wav_data is not None:
+            view = self._wav_view_duration()
+            if view > 0:
+                target = self.wav_view_start + (x / width) * view
+                self._seek_wav_to(target)
+
+    def _on_click(self, _gesture, _n_press, x: float, y: float) -> None:
+        self._pointer_at(x, y)
+
+    def _on_drag_begin(self, _gesture, start_x: float, start_y: float) -> None:
+        self._drag_start = (float(start_x), float(start_y))
+        self._pointer_at(start_x, start_y)
+
+    def _on_drag_update(self, _gesture, offset_x: float, offset_y: float) -> None:
+        if self._drag_start is None:
+            return
+        x = self._drag_start[0] + offset_x
+        y = self._drag_start[1] + offset_y
+        self._pointer_at(x, y)
+
+    # -- drawing ---------------------------------------------------------
+    def _draw_text(self, cr, text: str, x: float, y: float, size: float = 10.0,
+                   color=TEXT_MUTED, align: str = "left") -> None:
+        try:
+            cr.select_font_face("Sans")
+            cr.set_font_size(size)
+            ext = cr.text_extents(text)
+            width = ext[2] if len(ext) > 2 else 0.0
+            if align == "center":
+                x -= width / 2.0
+            elif align == "right":
+                x -= width
+            cr.set_source_rgb(*color)
+            cr.move_to(x, y)
+            cr.show_text(text)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _draw(self, area, cr, width: int, height: int) -> None:
+        cr.set_source_rgb(*BG_DARK)
+        cr.paint()
+        if width <= 2 or height <= 2:
+            return
+        wave_h, spec_top, spec_h = self._panel_geometry(height)
+        if self.iq_info is not None:
+            self._draw_iq(cr, width, wave_h, spec_top, spec_h)
+        elif self.wav_data is not None:
+            self._draw_wav(cr, width, wave_h, spec_top, spec_h)
+        else:
+            self._draw_text(
+                cr,
+                "Відкрийте WAV-файл або IQ-файл/запис для аналізу",
+                width / 2.0, height / 2.0, 13.0, TEXT_MUTED, "center",
+            )
+
+    def _draw_panel_frame(self, cr, x: float, y: float, w: float, h: float) -> None:
+        cr.set_source_rgb(0.14, 0.19, 0.26)
+        cr.set_line_width(1)
+        cr.rectangle(x + 0.5, y + 0.5, max(1.0, w - 1.0), max(1.0, h - 1.0))
+        cr.stroke()
+
+    def _draw_wav(self, cr, width: int, wave_h: int, spec_top: int, spec_h: int) -> None:
+        lut = analysis.build_lut(self.contrast, self.offset)
+        palette = analysis.PALETTE
+
+        # waveform panel
+        cr.set_source_rgb(0.051, 0.078, 0.110)
+        cr.rectangle(0, 0, width, wave_h)
+        cr.fill()
+        mid = wave_h / 2.0
+        cr.set_source_rgb(0.125, 0.176, 0.235)
+        cr.set_line_width(1)
+        cr.move_to(0, mid)
+        cr.line_to(width, mid)
+        cr.stroke()
+        if self.wav_wave:
+            half = wave_h / 2.0 - 2.0
+            cr.set_source_rgb(*ACCENT)
+            cr.set_line_width(1)
+            ncols = len(self.wav_wave)
+            for x in range(int(width)):
+                idx = min(ncols - 1, max(0, int(x * ncols / max(1, width))))
+                lo, hi = self.wav_wave[idx]
+                y_top = mid - hi * half
+                y_bot = mid - lo * half
+                if y_bot < y_top:
+                    y_top, y_bot = y_bot, y_top
+                y_top = max(1.0, min(wave_h - 2.0, y_top))
+                y_bot = max(1.0, min(wave_h - 2.0, y_bot))
+                cr.move_to(x + 0.5, y_top)
+                cr.line_to(x + 0.5, y_bot)
+            cr.stroke()
+        self._draw_text(cr, "Осцилограма", 8, 14, 10, TEXT_MUTED)
+
+        # spectrogram panel
+        cr.set_source_rgb(*SPEC_BG)
+        cr.rectangle(0, spec_top, width, spec_h)
+        cr.fill()
+        if self.wav_spec:
+            key = (
+                self.wav_spec_version, round(self.contrast, 6), round(self.offset, 6),
+            )
+            if key != self._wav_surface_key or self._wav_surface is None:
+                bgrx = analysis.spectrogram_to_bgrx(
+                    self.wav_spec, SPEC_VIEW_W, SPEC_VIEW_H, lut, palette
+                )
+                buf = bytearray(bgrx)
+                surface = cairo.ImageSurface.create_for_data(
+                    buf, cairo.FORMAT_RGB24, SPEC_VIEW_W, SPEC_VIEW_H, SPEC_VIEW_W * 4
+                )
+                self._wav_surface_key = key
+                self._wav_surface_buf = buf  # keep alive for the surface
+                self._wav_surface = surface
+            if self._wav_surface is not None:
+                try:
+                    cr.save()
+                    cr.rectangle(0, spec_top, width, spec_h)
+                    cr.clip()
+                    cr.translate(0, spec_top)
+                    cr.scale(width / SPEC_VIEW_W, spec_h / SPEC_VIEW_H)
+                    cr.set_source_surface(self._wav_surface, 0, 0)
+                    cr.get_source().set_filter(cairo.FILTER_BILINEAR)
+                    cr.paint()
+                    cr.restore()
+                except Exception:  # noqa: BLE001
+                    pass
+        self._draw_text(cr, "Спектрограма", 8, spec_top + 14, 10, TEXT_MUTED)
+        self._draw_panel_frame(cr, 0, spec_top, width, spec_h)
+        self._draw_panel_frame(cr, 0, 0, width, wave_h)
+
+        # cursor
+        view = self._wav_view_duration()
+        if view > 0:
+            frac = (self.wav_pos - self.wav_view_start) / view
+            if 0.0 <= frac <= 1.0:
+                x = frac * width
+                cr.set_source_rgb(*ACCENT)
+                cr.set_line_width(1.5)
+                cr.move_to(x, 0)
+                cr.line_to(x, wave_h)
+                cr.move_to(x, spec_top)
+                cr.line_to(x, spec_top + spec_h)
+                cr.stroke()
+        # hover time
+        if self._hover is not None and view > 0:
+            hx, _hy = self._hover
+            frac = max(0.0, min(1.0, hx / max(1, width)))
+            when = self.wav_view_start + frac * view
+            self._draw_text(
+                cr, f"Час {analysis.format_time(when)}", width - 8, spec_top + 14, 10,
+                ACCENT, "right",
+            )
+
+    def _iq_palette_surface(self, width: int, height: int, left: float, span: float,
+                            sr: float, lut: list[int]) -> cairo.ImageSurface | None:
+        data = self.iq_wf_data
+        rows, cols = self.iq_wf_rows, self.iq_wf_cols
+        if not data or rows <= 0 or cols < 2:
+            return None
+        key = (id(data), width, height, round(left, 3), round(span, 3), round(sr, 1),
+               tuple(lut))
+        if key == self._wf_cache_key and self._wf_surface is not None:
+            return self._wf_surface
+        palette = analysis.PALETTE
+        buf = bytearray(width * height * 4)
+        half = sr / 2.0
+        if half <= 0:
+            return None
+        for y in range(height):
+            src_row = min(rows - 1, max(0, int(y * rows / max(1, height))))
+            row_off = src_row * cols
+            out_off = y * width * 4
+            for x in range(width):
+                freq = left + ((x + 0.5) / max(1, width)) * span
+                pos = (freq + half) / sr * (cols - 1)
+                if pos <= 0.0:
+                    c0 = c1 = 0
+                    frac = 0.0
+                elif pos >= cols - 1:
+                    c0 = c1 = cols - 1
+                    frac = 0.0
+                else:
+                    c0 = int(pos)
+                    c1 = min(cols - 1, c0 + 1)
+                    frac = pos - c0
+                v0 = data[row_off + c0]
+                v1 = data[row_off + c1] if c1 != c0 else v0
+                raw = int(v0 * (1.0 - frac) + v1 * frac + 0.5)
+                raw = 0 if raw < 0 else (255 if raw > 255 else raw)
+                r, g, b = palette[lut[raw]]
+                o = out_off + x * 4
+                buf[o] = b
+                buf[o + 1] = g
+                buf[o + 2] = r
+                buf[o + 3] = 255
+        self._wf_cache_buf = buf  # keep alive for the surface
+        self._wf_cache_key = key
+        try:
+            self._wf_surface = cairo.ImageSurface.create_for_data(
+                buf, cairo.FORMAT_RGB24, width, height, width * 4
+            )
+        except Exception:  # noqa: BLE001
+            self._wf_surface = None
+        return self._wf_surface
+
+    def _draw_iq(self, cr, width: int, wave_h: int, spec_top: int, spec_h: int) -> None:
+        info = self.iq_info or {}
+        lut = analysis.build_lut(self.contrast, self.offset)
+        try:
+            sr = float(info.get("sample_rate") or 0.0)
+            duration = float(info.get("duration_s") or 0.0)
+        except (TypeError, ValueError):
+            sr = duration = 0.0
+        left, span = self._iq_view()
+
+        # panorama
+        cr.set_source_rgb(0.055, 0.082, 0.113)
+        cr.rectangle(0, 0, width, wave_h)
+        cr.fill()
+        cr.set_source_rgb(*GRID)
+        cr.set_line_width(1)
+        for gx in range(1, 4):
+            x = width * gx / 4.0
+            cr.move_to(x, 0)
+            cr.line_to(x, wave_h)
+        for gy in range(1, 4):
+            y = wave_h * gy / 4.0
+            cr.move_to(0, y)
+            cr.line_to(width, y)
+        cr.stroke()
+        cr.set_source_rgb(*YELLOW)
+        cr.set_dash([4, 4])
+        cr.move_to(width / 2.0, 0)
+        cr.line_to(width / 2.0, wave_h)
+        cr.stroke()
+        cr.set_dash([])
+        raw = self.iq_spec_raw
+        if raw and len(raw) >= 2 and sr > 0 and span > 0:
+            n = len(raw)
+            half = sr / 2.0
+            ys: list[tuple[float, float]] = []
+            for x in range(int(width)):
+                freq = left + ((x + 0.5) / max(1, width)) * span
+                pos = max(0.0, min(float(n - 1), (freq + half) / sr * (n - 1)))
+                i0 = int(pos)
+                i1 = min(n - 1, i0 + 1)
+                frac = pos - i0
+                rv = raw[i0] * (1.0 - frac) + raw[i1] * frac
+                rv_i = max(0, min(255, int(round(rv))))
+                mapped = lut[rv_i] / 255.0
+                y = (wave_h - 1) - 2 - mapped * (wave_h - 5)
+                y = max(1.0, min(wave_h - 2.0, y))
+                ys.append((x + 0.5, y))
+            if ys:
+                # filled area under the trace
+                cr.set_source_rgb(0.086, 0.290, 0.180)
+                cr.move_to(ys[0][0], wave_h)
+                for x, y in ys:
+                    cr.line_to(x, y)
+                cr.line_to(ys[-1][0], wave_h)
+                cr.close_path()
+                cr.fill()
+                # bright trace
+                cr.set_source_rgb(*ACCENT)
+                cr.set_line_width(1.5)
+                cr.move_to(ys[0][0], ys[0][1])
+                for x, y in ys[1:]:
+                    cr.line_to(x, y)
+                cr.stroke()
+        self._draw_text(cr, "Панорама IQ", 8, 14, 10, TEXT_MUTED)
+
+        # waterfall
+        cr.set_source_rgb(0.039, 0.059, 0.090)
+        cr.rectangle(0, spec_top, width, spec_h)
+        cr.fill()
+        surface = self._iq_palette_surface(int(width), int(spec_h), left, span, sr, lut)
+        if surface is not None:
+            cr.save()
+            cr.rectangle(0, spec_top, width, spec_h)
+            cr.clip()
+            cr.translate(0, spec_top)
+            cr.set_source_surface(surface, 0, 0)
+            cr.paint()
+            cr.restore()
+        else:
+            self._draw_text(
+                cr, "Водоспад IQ: завантаження…", width / 2.0, spec_top + spec_h / 2.0,
+                11, TEXT_MUTED, "center",
+            )
+        self._draw_text(cr, "Спектрограма IQ", 8, spec_top + 14, 10, TEXT_MUTED)
+
+        # overlays: VFO + passband on both panels
+        if span > 0:
+            vfo_frac = (self.iq_vfo - left) / span
+            half_bw = self.iq_bw_khz * 1000.0 / 2.0
+            left_frac = (self.iq_vfo - half_bw - left) / span
+            right_frac = (self.iq_vfo + half_bw - left) / span
+            for frac, color, line_w in (
+                (left_frac, ORANGE, 1.0), (right_frac, ORANGE, 1.0), (vfo_frac, YELLOW, 1.5)
+            ):
+                if 0.0 <= frac <= 1.0:
+                    x = frac * width
+                    cr.set_source_rgb(*color)
+                    cr.set_line_width(line_w)
+                    cr.move_to(x, 0)
+                    cr.line_to(x, wave_h)
+                    cr.move_to(x, spec_top)
+                    cr.line_to(x, spec_top + spec_h)
+                    cr.stroke()
+            # time cursor
+            if duration > 0:
+                t_frac = max(0.0, min(1.0, self.iq_pos / duration))
+                y = spec_top + t_frac * spec_h
+                cr.set_source_rgb(*ACCENT)
+                cr.set_line_width(1.5)
+                cr.move_to(0, y)
+                cr.line_to(width, y)
+                cr.stroke()
+            # texts
+            vfo_text = (
+                f"VFO {self._format_iq_freq(self.iq_vfo)} · {self.iq_mode.upper()} · "
+                f"{self.iq_bw_khz:g} кГц"
+            )
+            self._draw_text(cr, vfo_text, width / 2.0, 14, 10, YELLOW, "center")
+            self._draw_text(
+                cr, f"{self._format_iq_freq(left)} : {self._format_iq_freq(left + span)}",
+                width - 8, 14, 10, TEXT_MUTED, "right",
+            )
+            if self._hover is not None and self._hover[1] < spec_top:
+                hx, _hy = self._hover
+                frac = max(0.0, min(1.0, hx / max(1, width)))
+                self._draw_text(
+                    cr, self._format_iq_freq(left + frac * span), width - 8, wave_h - 8, 10,
+                    ACCENT, "right",
+                )
+
+        # frequency scale under the waterfall
+        if span > 0:
+            ticks = 8
+            decimals = 3 if span >= 1_000_000 else (4 if span >= 100_000 else 5)
+            base_y = spec_top + spec_h
+            for i in range(ticks + 1):
+                frac = i / float(ticks)
+                x = frac * width
+                cr.set_source_rgb(*GRID)
+                cr.set_line_width(1)
+                cr.move_to(x, base_y - 5)
+                cr.line_to(x, base_y)
+                cr.stroke()
+                offset = left + frac * span
+                center = float(info.get("center_freq") or 0.0)
+                if center > 0:
+                    text = f"{(center + offset) / 1e6:.{decimals}f}"
+                else:
+                    text = f"{offset / 1e6:+.3f} МГц"
+                tx = x
+                if i == 0:
+                    self._draw_text(cr, text, 4, base_y - 8, 9, TEXT_MUTED, "left")
+                elif i == ticks:
+                    self._draw_text(cr, text, width - 4, base_y - 8, 9, TEXT_MUTED, "right")
+                else:
+                    self._draw_text(cr, text, tx, base_y - 8, 9, TEXT_MUTED, "center")
+
+        self._draw_panel_frame(cr, 0, spec_top, width, spec_h)
+        self._draw_panel_frame(cr, 0, 0, width, wave_h)
+
+
+class _IqManageDialog(Gtk.Window):
+    def __init__(self, parent, api: IqApi, items: list[dict], on_changed, on_deleted) -> None:
+        super().__init__(transient_for=parent, modal=True, title="Керування IQ-записами")
+        self.set_default_size(680, 480)
+        self.api = api
+        self.items = [dict(item) for item in items if isinstance(item, dict)]
+        self.on_changed = on_changed
+        self.on_deleted = on_deleted
+        self._checks: list[tuple[Gtk.CheckButton, str]] = []
+        self._status_label = Gtk.Label(label="", xalign=0)
+        self._status_label.add_css_class("muted")
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        root.set_margin_top(12)
+        root.set_margin_bottom(12)
+        root.set_margin_start(12)
+        root.set_margin_end(12)
+        header = Gtk.Label(
+            label="Виберіть IQ-записи, які треба видалити з сервера:", xalign=0
+        )
+        root.append(header)
+        self.list_box = Gtk.ListBox()
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_vexpand(True)
+        scroller.set_hexpand(True)
+        scroller.set_child(self.list_box)
+        root.append(scroller)
+        root.append(self._status_label)
+
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.select_all = Gtk.CheckButton(label="Вибрати все")
+        self.select_all.connect("toggled", self._on_select_all)
+        buttons.append(self.select_all)
+        refresh = Gtk.Button(label="Оновити")
+        refresh.connect("clicked", lambda *_: self._refresh_from_server())
+        buttons.append(refresh)
+        self.delete_btn = Gtk.Button(label="Видалити вибрані")
+        self.delete_btn.set_sensitive(False)
+        self.delete_btn.connect("clicked", lambda *_: self._confirm_delete())
+        buttons.append(self.delete_btn)
+        close = Gtk.Button(label="Закрити")
+        close.connect("clicked", lambda *_: self.destroy())
+        buttons.append(close)
+        root.append(buttons)
+        self.set_child(root)
+        self._render_rows()
+
+    def _render_rows(self) -> None:
+        self.list_box.remove_all()
+        self._checks = []
+        if not self.items:
+            row = Gtk.ListBoxRow()
+            label = Gtk.Label(label="IQ-записів немає", xalign=0)
+            label.add_css_class("muted")
+            row.set_child(label)
+            self.list_box.append(row)
+        for item in self.items:
+            row = Gtk.ListBoxRow()
+            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            check = Gtk.CheckButton()
+            rec_id = str(item.get("id") or "")
+            check.connect("toggled", self._on_check_toggled)
+            label = Gtk.Label(label=iq_api.format_iq_recording(item), xalign=0)
+            label.set_wrap(True)
+            label.set_hexpand(True)
+            line.append(check)
+            line.append(label)
+            row.set_child(line)
+            self.list_box.append(row)
+            self._checks.append((check, rec_id))
+        self.select_all.set_active(False)
+        self._update_delete_state()
+
+    def _on_check_toggled(self, _check) -> None:
+        self._update_delete_state()
+
+    def _on_select_all(self, check: Gtk.CheckButton) -> None:
+        active = bool(check.get_active())
+        for row_check, _rec_id in self._checks:
+            row_check.set_active(active)
+        self._update_delete_state()
+
+    def _update_delete_state(self) -> None:
+        selected = sum(1 for check, _ in self._checks if check.get_active())
+        self.delete_btn.set_sensitive(selected > 0)
+        if self._checks:
+            self.delete_btn.set_label(f"Видалити вибрані ({selected})")
+
+    def _refresh_from_server(self) -> None:
+        self._status_label.set_text("Оновлення…")
+
+        def done(items) -> None:
+            self.items = [dict(item) for item in (items if isinstance(items, list) else [])]
+            self._render_rows()
+            self._status_label.set_text(f"Записів: {len(self.items)}")
+            if self.on_changed:
+                self.on_changed()
+
+        def failed(exc) -> None:
+            self._status_label.set_text(f"Помилка: {exc}")
+
+        self._run_bg(self.api.list_recordings, done, failed)
+
+    def _confirm_delete(self) -> None:
+        ids = [rec_id for check, rec_id in self._checks if check.get_active() and rec_id]
+        if not ids:
+            return
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            modal=True,
+            message_type=Gtk.MessageType.WARNING,
+            buttons=Gtk.ButtonsType.YES_NO,
+            text=f"Видалити IQ-записи ({len(ids)})?",
+        )
+        try:
+            dialog.format_secondary_text("Файли буде видалено з сервера без можливості відновлення.")
+        except Exception:  # noqa: BLE001
+            pass
+
+        def on_response(dialog_window, response):
+            dialog_window.destroy()
+            if response == Gtk.ResponseType.YES:
+                self._delete_ids(ids)
+
+        dialog.connect("response", on_response)
+        dialog.present()
+
+    def _delete_ids(self, ids: list[str]) -> None:
+        self.delete_btn.set_sensitive(False)
+        self._status_label.set_text("Видалення…")
+
+        def worker():
+            removed = 0
+            failed = 0
+            for rec_id in ids:
+                try:
+                    self.api.delete_recording(rec_id)
+                    removed += 1
+                except Exception:  # noqa: BLE001
+                    failed += 1
+            return removed, failed
+
+        def done(result) -> None:
+            removed, failed = result
+            self._status_label.set_text(
+                f"Видалено: {removed}" + (f"; не вдалося: {failed}" if failed else "")
+            )
+            if self.on_deleted:
+                self.on_deleted(ids)
+            if self.on_changed:
+                self.on_changed()
+            self._refresh_from_server()
+
+        def failed(exc) -> None:
+            self._status_label.set_text(f"Помилка: {exc}")
+
+        self._run_bg(worker, done, failed)
+
+    @staticmethod
+    def _bg_ok_callback(callback, result) -> bool:
+        try:
+            callback(result)
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+    def _run_bg(self, work, on_ok, on_error=None) -> None:
+        def worker() -> None:
+            try:
+                result = work()
+            except Exception as exc:  # noqa: BLE001
+
+                def err_cb(error=exc) -> bool:
+                    if on_error is not None:
+                        on_error(error)
+                    return False
+
+                GLib.idle_add(err_cb)
+            else:
+                GLib.idle_add(self._bg_ok_callback, on_ok, result)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+
+__all__ = ["AnalysisPanel", "IQ_FORMATS", "IQ_MODES"]
