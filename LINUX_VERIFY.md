@@ -38,7 +38,7 @@
 ```bash
 sudo apt update
 sudo apt install -y git python3 python3-venv python3-pip python3-numpy \
-  python3-gi gir1.2-gtk-4.0 gir1.2-gst-plugins-base-1.0 \
+  python3-gi python3-gi-cairo gir1.2-gtk-4.0 gir1.2-gst-plugins-base-1.0 \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
   libgstreamer1.0-0 rtl-sdr
 ```

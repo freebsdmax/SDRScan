@@ -5,7 +5,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo "Installing system packages (needs sudo)..."
 sudo apt update
-sudo apt install -y python3-gi python3-numpy python3-venv \
+sudo apt install -y python3-gi python3-gi-cairo python3-numpy python3-venv \
     gir1.2-gtk-4.0 gir1.2-gst-plugins-base-1.0 \
     gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
     libgstreamer1.0-0

@@ -172,6 +172,10 @@ def _http_json(method: str, url: str, payload=None, timeout: float = 8.0):
 class Window(Gtk.ApplicationWindow):
     def __init__(self, app: Gtk.Application, auto_start_flag: bool = False) -> None:
         super().__init__(application=app, title="SDR Scan Server")
+        try:
+            self.set_icon_name("sdrscan-server")
+        except Exception:  # noqa: BLE001
+            pass
         self.set_default_size(980, 780)
         self._auto_start_flag = auto_start_flag
         self._loaded_config = logic.load_config(CONFIG_PATH)
@@ -1176,7 +1180,7 @@ class Window(Gtk.ApplicationWindow):
         current = self._current_profile()
         if isinstance(current, dict):
             profile = current
-            if not profile.get("name") or profile.get("name") == "default":
+            if not profile.get("name"):
                 profile["name"] = Path(path).stem
         else:
             profile = {"name": Path(path).stem, "entries": []}
