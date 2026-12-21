@@ -4,11 +4,30 @@ plugins {
 }
 
 val appVersionName: String = rootProject.file("../../VERSION")
-    .takeIf { it.exists() }?.readText()?.trim().orEmpty().ifEmpty { "0.2.5" }
+    .takeIf { it.exists() }?.readText()?.trim().orEmpty().ifEmpty { "0.2.5a" }
 val appVersionCode: Int = run {
-    val parts = appVersionName.substringBefore('-').split('.')
-    val nums = List(3) { parts.getOrNull(it)?.toIntOrNull() ?: 0 }
-    nums[0] * 10000 + nums[1] * 100 + nums[2]
+    // 0.2.5a -> 20501, 0.2.6 -> 20600: beta suffixes sort above their base
+    // release but below the next patch (and above the old 205 scheme).
+    val match = Regex("""^(\d+)\.(\d+)\.(\d+)([A-Za-z]*)(?:[.-].*)?$""").matchEntire(appVersionName)
+    if (match != null) {
+        val major = match.groupValues[1].toIntOrNull() ?: 0
+        val minor = match.groupValues[2].toIntOrNull() ?: 0
+        val patch = match.groupValues[3].toIntOrNull() ?: 0
+        val suffix = match.groupValues[4].lowercase()
+        val pre = if (suffix.isEmpty()) 0 else {
+            val ch = suffix.first()
+            if (ch in 'a'..'z') (ch - 'a' + 1).coerceIn(1, 99) else 1
+        }
+        major * 100000 + minor * 10000 + patch * 100 + pre
+    } else {
+        val parts = appVersionName.split('.')
+        val nums = List(3) {
+            parts.getOrNull(it)
+                ?.takeWhile { ch -> ch.isDigit() }
+                ?.toIntOrNull() ?: 0
+        }
+        nums[0] * 100000 + nums[1] * 10000 + nums[2] * 100
+    }
 }
 
 android {

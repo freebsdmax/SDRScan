@@ -31,16 +31,36 @@ object Updater {
     }
 
     private fun parse(text: String): List<Int> {
-        val parts = text.trim().trimStart('v', 'V').substringBefore('-').substringBefore('+').split('.')
-        return List(3) { index ->
-            parts.getOrNull(index)?.takeWhile { it.isDigit() }?.toIntOrNull() ?: 0
+        val clean = text.trim().trimStart('v', 'V')
+        val core = clean.substringBefore('-').substringBefore('+')
+        val parts = core.split('.')
+        val result = MutableList(4) { 0 }
+        for (index in 0..2) {
+            val chunk = parts.getOrNull(index) ?: ""
+            val digits = chunk.takeWhile { it.isDigit() }
+            result[index] = digits.toIntOrNull() ?: 0
+            if (index == 2 && chunk.length > digits.length) {
+                result[3] = suffixRank(chunk.substring(digits.length))
+            }
         }
+        if (result[3] == 0 && clean.contains('-')) {
+            result[3] = suffixRank(clean.substringAfter('-').substringBefore('+'))
+        }
+        return result
+    }
+
+    private fun suffixRank(text: String): Int {
+        for (ch in text.trim().lowercase()) {
+            if (ch in 'a'..'z') return (ch - 'a' + 1).coerceIn(1, 99)
+            if (ch in '0'..'9') return ch.digitToInt().coerceIn(1, 99)
+        }
+        return 0
     }
 
     private fun isNewer(remote: String, current: String): Boolean {
         val remoteParts = parse(remote)
         val currentParts = parse(current)
-        for (index in 0..2) {
+        for (index in 0..3) {
             if (remoteParts[index] != currentParts[index]) return remoteParts[index] > currentParts[index]
         }
         return false

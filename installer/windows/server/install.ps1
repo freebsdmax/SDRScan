@@ -34,7 +34,7 @@ $lnk2.Save()
 $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SdrScanServer"
 New-Item -Path $key -Force | Out-Null
 Set-ItemProperty $key DisplayName $name
-Set-ItemProperty $key DisplayVersion "0.2.5"
+Set-ItemProperty $key DisplayVersion "0.2.5a"
 Set-ItemProperty $key Publisher "SDR Scan"
 Set-ItemProperty $key InstallLocation $dest
 Set-ItemProperty $key DisplayIcon (Join-Path $dest $exeName)

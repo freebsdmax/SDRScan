@@ -35,13 +35,19 @@ except ImportError:
     from span_menu import SPAN_OPTIONS, build_span_options
 
 APP_ID = "org.sdrscan.Client"
-APP_VERSION = "0.2.5"
+APP_VERSION = "0.2.5a"
 UPDATE_REPO = "freebsdmax/SDRScan"
 UPDATE_ASSET = "sdrscan-client-linux.tar.gz"
 
 
 def _parse_version(text: str) -> list[int]:
-    parts = str(text or "").strip().lstrip("vV").split(".")
+    """Compare versions such as 0.2.5 and 0.2.5a (beta suffix sorts higher)."""
+    raw = str(text or "").strip().lstrip("vV")
+    core = raw.split("-", 1)[0].split("+", 1)[0]
+    parts = core.split(".")
+    suffix = ""
+    if "-" in raw:
+        suffix = raw.split("-", 1)[1].split("+", 1)[0]
     out: list[int] = []
     for i in range(3):
         chunk = parts[i] if i < len(parts) else "0"
@@ -52,6 +58,18 @@ def _parse_version(text: str) -> list[int]:
             else:
                 break
         out.append(int(digits) if digits else 0)
+        if i == 2:
+            if not suffix and len(chunk) > len(digits):
+                suffix = chunk[len(digits):]
+            rank = 0
+            for ch in suffix:
+                if ch.isalpha():
+                    rank = min(99, ord(ch.lower()) - ord("a") + 1)
+                    break
+                if ch.isdigit():
+                    rank = min(99, int(ch))
+                    break
+            out.append(rank)
     return out
 
 

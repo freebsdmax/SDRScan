@@ -37,8 +37,14 @@ def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit("usage: set_version.py <version>")
     version = sys.argv[1].strip().lstrip("vV")
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        raise SystemExit(f"version must look like 0.1.0, got {version!r}")
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:[A-Za-z][0-9A-Za-z.-]*)?", version):
+        raise SystemExit(
+            f"version must look like 0.1.0 or 0.1.0a, got {version!r}"
+        )
+    nuget_match = re.fullmatch(r"(\d+\.\d+\.\d+)([A-Za-z].*)", version)
+    nuget_version = (
+        f"{nuget_match.group(1)}-{nuget_match.group(2)}" if nuget_match else version
+    )
 
     (ROOT / "VERSION").write_text(version + "\n", encoding="utf-8", newline="\n")
 
@@ -46,10 +52,27 @@ def main() -> None:
              r'__version__\s*=\s*"[^"]*"', f'__version__ = "{version}"')
     sub_once(ROOT / "server/android-app/app/src/main/python/app/__init__.py",
              r'__version__\s*=\s*"[^"]*"', f'__version__ = "{version}"')
-    sub_once(ROOT / "client/windows/SdrScan.Wpf/SdrScan.Wpf.csproj",
-             r"<Version>[^<]*</Version>", f"<Version>{version}</Version>")
-    sub_once(ROOT / "server/windows-gui/SdrScan.ServerGui/SdrScan.ServerGui.csproj",
-             r"<Version>[^<]*</Version>", f"<Version>{version}</Version>")
+    for csproj in (
+        ROOT / "client/windows/SdrScan.Wpf/SdrScan.Wpf.csproj",
+        ROOT / "server/windows-gui/SdrScan.ServerGui/SdrScan.ServerGui.csproj",
+    ):
+        text = csproj.read_text(encoding="utf-8")
+        text = re.sub(r"<Version>[^<]*</Version>", f"<Version>{nuget_version}</Version>", text, count=1)
+        if "<InformationalVersion>" in text:
+            text = re.sub(
+                r"<InformationalVersion>[^<]*</InformationalVersion>",
+                f"<InformationalVersion>{version}</InformationalVersion>",
+                text,
+                count=1,
+            )
+        else:
+            text = re.sub(
+                r"(<Version>[^<]*</Version>)",
+                rf"\1\n    <InformationalVersion>{version}</InformationalVersion>",
+                text,
+                count=1,
+            )
+        csproj.write_text(text, encoding="utf-8", newline="\n")
     sub_once(ROOT / "client/linux/sdrscan_gtk/app.py",
              r'^APP_VERSION\s*=\s*"[^"]*"', f'APP_VERSION = "{version}"')
     for iss in ("installer/windows/server.iss", "installer/windows/client.iss"):
@@ -59,12 +82,22 @@ def main() -> None:
     for gradle in ("client/android/app/build.gradle.kts", "server/android-app/app/build.gradle.kts"):
         sub_once(ROOT / gradle, r'ifEmpty \{ "[^"]*" \}', f'ifEmpty {{ "{version}" }}')
     sub_once(ROOT / "README.md", r"Версія: `[^`]*`", f"Версія: `{version}`")
-    sub_once(ROOT / "README.md", r"set_version\.py \d+\.\d+\.\d+", f"set_version.py {version}")
+    sub_once(ROOT / "README.md", r"set_version\.py [0-9A-Za-z.-]+", f"set_version.py {version}")
     sub_once(ROOT / "docs/help/src/description.html",
              r"<b>SDR Scan [^<]*</b>", f"<b>SDR Scan {version}</b>")
     sub_once(ROOT / "docs/help/src/description.html",
-             r"Обмеження версії [0-9.]+", f"Обмеження версії {version}")
-    sub_all(ROOT / "docs/PROTOCOL.md", r'"version": "\d+\.\d+\.\d+"', f'"version": "{version}"')
+             r"Обмеження версії [0-9A-Za-z.-]+", f"Обмеження версії {version}")
+    sub_once(ROOT / "docs/help/src/description.html",
+             r"Запущена версія [0-9A-Za-z.-]+", f"Запущена версія {version}")
+    sub_once(ROOT / "docs/help/src/description.html",
+             r"тегами виду <code>v[0-9A-Za-z.-]+</code>", f"тегами виду <code>v{version}</code>")
+    sub_once(ROOT / "docs/wiki/Home.md",
+             r"\*\*SDR Scan [^*]+\*\*", f"**SDR Scan {version}**")
+    sub_once(ROOT / "docs/wiki/Home.md",
+             r"## Ключові можливості [0-9A-Za-z.-]+", f"## Ключові можливості {version}")
+    sub_once(ROOT / "docs/help/src/description.html",
+             r"<h2>Кілька SDR \([^)]*\)</h2>", f"<h2>Кілька SDR ({version})</h2>")
+    sub_all(ROOT / "docs/PROTOCOL.md", r'"version": "\d+\.\d+\.\d+[0-9A-Za-z.-]*"', f'"version": "{version}"')
 
     print(f"version set to {version}")
 

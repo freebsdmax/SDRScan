@@ -40,7 +40,16 @@ public static class UpdateChecker
     {
         get
         {
-            var v = Assembly.GetEntryAssembly()?.GetName().Version ?? new Version(0, 0, 0);
+            var asm = Assembly.GetEntryAssembly();
+            var informational = asm?
+                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
+                .InformationalVersion;
+            if (!string.IsNullOrWhiteSpace(informational))
+            {
+                var text = informational.Split('+')[0].Trim();
+                if (text.Length > 0 && char.IsDigit(text[0])) return text;
+            }
+            var v = asm?.GetName().Version ?? new Version(0, 0, 0);
             return $"{v.Major}.{Math.Max(v.Minor, 0)}.{Math.Max(v.Build, 0)}";
         }
     }
@@ -62,9 +71,30 @@ public static class UpdateChecker
     {
         var parts = (text ?? "").Trim().TrimStart('v', 'V').Split('.', '-', '+');
         var result = new int[4];
-        for (var i = 0; i < 4 && i < parts.Length; i++)
-            int.TryParse(parts[i], out result[i]);
+        for (var i = 0; i < 3 && i < parts.Length; i++)
+        {
+            var chunk = parts[i].Trim();
+            var digits = 0;
+            while (digits < chunk.Length && char.IsDigit(chunk[digits])) digits++;
+            int.TryParse(chunk[..digits], out result[i]);
+            if (i == 2)
+            {
+                if (digits < chunk.Length) result[3] = SuffixRank(chunk[digits..]);
+                else if (parts.Length > 3) result[3] = SuffixRank(parts[3]);
+            }
+        }
         return result;
+    }
+
+    private static int SuffixRank(string? text)
+    {
+        foreach (var raw in (text ?? "").Trim())
+        {
+            var ch = char.ToLowerInvariant(raw);
+            if (ch >= 'a' && ch <= 'z') return Math.Clamp(ch - 'a' + 1, 1, 99);
+            if (ch >= '0' && ch <= '9') return Math.Clamp(ch - '0' + 1, 1, 99);
+        }
+        return 0;
     }
 
     /// <summary>

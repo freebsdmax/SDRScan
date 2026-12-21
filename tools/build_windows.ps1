@@ -10,6 +10,12 @@ $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Version) { $Version = (Get-Content (Join-Path $root "VERSION") -Raw).Trim() }
+# NuGet/MSBuild Version must be SemVer (0.2.5a -> 0.2.5-a); the display and
+# informational version keep the user-facing suffix (0.2.5a).
+$packageVersion = $Version
+if ($packageVersion -match '^(\d+\.\d+\.\d+)([A-Za-z].*)$') {
+    $packageVersion = "$($Matches[1])-$($Matches[2])"
+}
 $distWin = Join-Path $root "dist\windows"
 $clientOut = Join-Path $distWin "client-build"
 $serverGuiOut = Join-Path $distWin "server-gui-build"
@@ -26,7 +32,7 @@ $publishArgs = @(
     "-p:IncludeNativeLibrariesForSelfExtract=true",
     "-p:EnableCompressionInSingleFile=true",
     "-p:DebugType=none",
-    "-p:Version=$Version",
+    "-p:Version=$packageVersion",
     "-p:InformationalVersion=$Version"
 )
 
