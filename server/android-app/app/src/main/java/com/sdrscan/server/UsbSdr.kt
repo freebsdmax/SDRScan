@@ -68,6 +68,7 @@ object UsbSdr {
     val devices = MutableStateFlow<List<UsbDeviceInfo>>(emptyList())
     val streams = MutableStateFlow<List<UsbStreamInfo>>(emptyList())
     val status = MutableStateFlow("USB не запущено")
+    val progress = MutableStateFlow<String?>(null)
     val log = MutableStateFlow("")
     val active = MutableStateFlow(false)
 
@@ -209,11 +210,13 @@ object UsbSdr {
         val ctx = appContext ?: return@withLock false
         val targetPort = if (requestedPort in 1024..65535) requestedPort else DEFAULT_PORT
         appendLog("startStream(mode=$mode, port=$targetPort, running=$running, streams=${activeStreams.size})")
+        progress.value = "Підключення USB…"
 
         // Starting the server calls startStream() again. Keep already working
         // streams when the mode, base port and attached dongle set are unchanged.
         if (fakeActive && mode == MODE_B && basePort == targetPort) {
             appendLog("використовую вже запущений тестовий стрім")
+            progress.value = null
             return@withLock true
         }
         if (running && !fakeActive && activeMode == mode && basePort == targetPort) {
@@ -222,6 +225,7 @@ object UsbSdr {
             val current = activeStreams.map { it.deviceId }.sorted()
             if (attached.isNotEmpty() && attached == current) {
                 appendLog("USB-стріми вже працюють для ${current.size} RTL-SDR — залишаю як є")
+                progress.value = null
                 return@withLock true
             }
         }
@@ -244,12 +248,14 @@ object UsbSdr {
         running = false
         active.value = false
         publishStreams()
+        progress.value = "Пошук RTL-SDR…"
 
         val manager = ctx.getSystemService(Context.USB_SERVICE) as? UsbManager
         if (manager == null) {
             appendLog("UsbManager недоступний")
             status.value = "USB недоступний"
             if (!keepSessionOnFailure) sessionActive = false
+            progress.value = null
             writeEndpointsFile()
             return false
         }
@@ -260,9 +266,11 @@ object UsbSdr {
             appendLog("RTL-SDR не знайдено. Підключіть донгл через OTG.")
             refreshDevices()
             if (!keepSessionOnFailure) sessionActive = false
+            progress.value = null
             writeEndpointsFile()
             return false
         }
+        appendLog("знайдено RTL-SDR: ${attachedRtl.size} — ${attachedRtl.joinToString { describe(it) }}")
 
         val candidates = mutableListOf<UsbDevice>()
         var waitingUnlock = false
@@ -277,9 +285,10 @@ object UsbSdr {
                     waitingUnlock = true
                     continue
                 }
+                progress.value = "Очікую дозвіл USB: ${describe(dev)}"
                 appendLog("запит дозволу USB для ${describe(dev)}…")
                 if (!requestPermission(ctx, manager, dev)) {
-                    appendLog("дозвіл USB відхилено для ${describe(dev)}")
+                    appendLog("дозвіл USB не надано для ${describe(dev)}")
                     continue
                 }
             }
@@ -288,9 +297,11 @@ object UsbSdr {
         if (candidates.isEmpty()) {
             status.value = if (waitingUnlock) "очікую розблокування" else "немає дозволу USB"
             if (!keepSessionOnFailure) sessionActive = false
+            progress.value = null
             writeEndpointsFile()
             return false
         }
+        progress.value = "Запуск RTL-SDR…"
 
         val exe = File(ctx.applicationInfo.nativeLibraryDir, "libsdr_rtl_tcp.so")
         val useJniForSingle = mode == MODE_B && candidates.size == 1
@@ -302,6 +313,7 @@ object UsbSdr {
                 appendLog("немає rtl_tcp: ${exe.absolutePath}")
                 status.value = "немає rtl_tcp"
                 if (!keepSessionOnFailure) sessionActive = false
+                progress.value = null
                 writeEndpointsFile()
                 return false
             }
@@ -385,6 +397,7 @@ object UsbSdr {
             appendLog("жоден RTL-SDR не запустився")
             if (!keepSessionOnFailure) sessionActive = false
             publishStreams()
+            progress.value = null
             writeEndpointsFile()
             return false
         }
@@ -394,6 +407,7 @@ object UsbSdr {
         sessionActive = true
         status.value = statusTextForStreams()
         appendLog("стрім(и) готові: ${endpointSummary()} (${started.size} RTL-SDR)")
+        progress.value = null
         publishStreams()
         writeEndpointsFile()
         return true
@@ -446,6 +460,7 @@ object UsbSdr {
             appendLog("тест: ${NativeUsb.lastError()} (код $rc)")
             status.value = "тестовий стрім не запустився"
             sessionActive = false
+            progress.value = null
             writeEndpointsFile()
             return@withLock false
         }
@@ -499,6 +514,7 @@ object UsbSdr {
         activeStreams = emptyList()
         running = false
         active.value = false
+        progress.value = null
         publishStreams()
         if (endSession) {
             sessionActive = false
@@ -648,15 +664,29 @@ object UsbSdr {
         val result = CompletableDeferred<Boolean>()
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.action != ACTION_PERMISSION) return
-                @Suppress("DEPRECATION")
-                val got = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE) as? UsbDevice
-                if (got != null && got.deviceId != dev.deviceId) return
-                result.complete(intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false))
+                when (intent?.action) {
+                    ACTION_PERMISSION -> {
+                        @Suppress("DEPRECATION")
+                        val got = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE) as? UsbDevice
+                        if (got != null && got.deviceId != dev.deviceId) return
+                        result.complete(intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false))
+                    }
+                    UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                        @Suppress("DEPRECATION")
+                        val gone = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE) as? UsbDevice
+                        if (gone == null || gone.deviceId == dev.deviceId) {
+                            appendLog("донгл від'єднано під час очікування дозволу USB")
+                            result.complete(false)
+                        }
+                    }
+                }
             }
         }
 
-        val filter = IntentFilter(ACTION_PERMISSION)
+        val filter = IntentFilter().apply {
+            addAction(ACTION_PERMISSION)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ctx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
@@ -673,7 +703,9 @@ object UsbSdr {
             val pending = PendingIntent.getBroadcast(ctx, dev.deviceId, intent, flags)
             manager.requestPermission(dev, pending)
 
-            val granted = withTimeoutOrNull(30_000) { result.await() } ?: false
+            // A response normally arrives in a second or two. Keep the wait
+            // bounded so a missed dialog never turns into a 30-second hang.
+            val granted = withTimeoutOrNull(20_000) { result.await() } ?: false
             refreshDevices()
             granted
         } finally {

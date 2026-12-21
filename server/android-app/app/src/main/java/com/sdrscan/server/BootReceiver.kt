@@ -115,7 +115,7 @@ class BootReceiver : BroadcastReceiver() {
             Thread {
                 try {
                     val prefs = prefs(app)
-                    val mode = prefs.getString("backend", UsbSdr.MODE_MOCK) ?: UsbSdr.MODE_MOCK
+                    val mode = prefs.getString("backend", UsbSdr.MODE_B) ?: UsbSdr.MODE_B
                     if (mode == UsbSdr.MODE_MOCK) return@Thread
                     if (!prefs.getBoolean("autostart", false)) return@Thread
                     if (isLocked(app)) {
@@ -215,7 +215,7 @@ class BootReceiver : BroadcastReceiver() {
         }
 
         val port = prefs.getInt("port", 47391)
-        val mode = prefs.getString("backend", UsbSdr.MODE_MOCK) ?: UsbSdr.MODE_MOCK
+        val mode = prefs.getString("backend", UsbSdr.MODE_B) ?: UsbSdr.MODE_B
         val rtlPort = prefs.getInt("rtlport", UsbSdr.DEFAULT_PORT)
 
         bootLog(
@@ -253,8 +253,9 @@ class BootReceiver : BroadcastReceiver() {
             if (started) {
                 effective = "rtltcp"
             } else {
-                UsbSdr.appendLog("автозапуск: USB недоступний, стартую емулятор")
-                bootLog(context, "чекаю розблокування телефона, щоб підняти USB")
+                UsbSdr.appendLog("автозапуск: USB недоступний — чекаю донгл/дозвіл (без демо-режиму)")
+                bootLog(context, "сервер не стартував у демо-режимі; чекаю USB")
+                return
             }
         }
 

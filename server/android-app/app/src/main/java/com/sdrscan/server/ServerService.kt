@@ -59,8 +59,9 @@ class ServerService : Service() {
                     val ok = ServerBridge.start(this, port, backend, "127.0.0.1", rtlPort)
                     if (ok) {
                         liveBackend = backend
-                    } else if (backend == "rtltcp") {
-                        UsbSdr.stopStream()
+                    } else {
+                        ServerState.lastError.value = ServerState.lastError.value
+                            .ifBlank { "Python-сервер не запустився — див. журнал" }
                     }
                     main.post {
                         updateNotification(
@@ -73,6 +74,8 @@ class ServerService : Service() {
 
             ACTION_STOP -> {
                 ServerState.running.value = false
+                ServerState.starting.value = false
+                ServerState.lastError.value = ""
                 liveBackend = "none"
                 Thread {
                     ServerBridge.stop()

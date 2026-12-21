@@ -19,6 +19,8 @@ object ServerBridge {
         rtlHost: String = "127.0.0.1",
         rtlPort: Int = UsbSdr.DEFAULT_PORT,
     ): Boolean {
+        ServerState.starting.value = true
+        ServerState.lastError.value = ""
         return try {
             if (!Python.isStarted()) {
                 Python.start(AndroidPlatform(context.applicationContext))
@@ -50,16 +52,20 @@ object ServerBridge {
 
             ServerState.port.value = port
             ServerState.running.value = true
+            ServerState.starting.value = false
             true
         } catch (error: Throwable) {
             Log.e("SdrScanServer", "python start failed", error)
             UsbSdr.appendLog("сервер не стартував: ${error.message}")
             ServerState.running.value = false
+            ServerState.starting.value = false
+            ServerState.lastError.value = error.message ?: "невідома помилка Python-сервера"
             false
         }
     }
 
     fun stop() {
+        ServerState.starting.value = false
         try {
             module?.callAttr("stop")
         } catch (error: Throwable) {
@@ -72,5 +78,12 @@ object ServerBridge {
         module?.callAttr("log_text")?.toString() ?: ""
     } catch (error: Exception) {
         "log error: ${error.message}"
+    }
+
+    fun clearLog() {
+        try {
+            module?.callAttr("clear_log")
+        } catch (_: Exception) {
+        }
     }
 }
