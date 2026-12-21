@@ -47,7 +47,7 @@ class ServerService : Service() {
                 val port = intent.getIntExtra(EXTRA_PORT, 47391)
                 val backend = intent.getStringExtra(EXTRA_BACKEND) ?: "mock"
                 val rtlPort = intent.getIntExtra(EXTRA_RTL_PORT, UsbSdr.DEFAULT_PORT)
-                val source = if (backend == "rtltcp") "USB RTL-SDR" else "емулятор"
+                val source = if (backend == "rtltcp") "USB SDR" else "емулятор"
 
                 // Python startup and shutdown can take a few seconds; never run
                 // them on the main thread or Android kills the FGS/process.

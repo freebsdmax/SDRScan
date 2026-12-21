@@ -73,6 +73,166 @@ static char **build_env(const char *usb_fd_text) {
     return envp;
 }
 
+/* ------------------------------------------------------- SDRplay bridge */
+
+static char *make_env_item(const char *key, const char *value) {
+    size_t key_len = strlen(key);
+    size_t val_len = strlen(value);
+    char *item = (char *)malloc(key_len + val_len + 2);
+    if (!item)
+        return NULL;
+    memcpy(item, key, key_len);
+    item[key_len] = '=';
+    memcpy(item + key_len + 1, value, val_len + 1);
+    return item;
+}
+
+static char **build_sdrplay_env(const char *shm_dir, const char *preload) {
+    size_t count = 0;
+    while (environ && environ[count])
+        count++;
+    char **envp = (char **)calloc(count + 6, sizeof(char *));
+    if (!envp)
+        return NULL;
+    size_t out = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (strncmp(environ[i], "TERMUX_USB_FD=", 14) == 0 ||
+            strncmp(environ[i], "SDRPLAY_SHM_DIR=", 16) == 0 ||
+            strncmp(environ[i], "GLIBC_TUNABLES=", 15) == 0 ||
+            strncmp(environ[i], "LD_PRELOAD=", 11) == 0)
+            continue;
+        envp[out++] = environ[i];
+    }
+    char *items[4] = {
+        make_env_item("TERMUX_USB_FD", "198"),
+        make_env_item("SDRPLAY_SHM_DIR", shm_dir ? shm_dir : ""),
+        // Android's app seccomp policy kills the rseq syscall with SIGSYS;
+        // glibc 2.35 supports disabling its rseq registration via tunable.
+        make_env_item("GLIBC_TUNABLES", "glibc.pthread.rseq=0"),
+        make_env_item("LD_PRELOAD", preload ? preload : ""),
+    };
+    for (int k = 0; k < 4; k++) {
+        if (items[k])
+            envp[out++] = items[k];
+    }
+    envp[out] = NULL;
+    return envp;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_sdrscan_server_NativeUsb_sdrplayStart(JNIEnv *env, jclass clazz, jint usb_fd,
+                                               jint port, jstring loader_path,
+                                               jstring helper_path, jstring lib_dir,
+                                               jstring service_path, jstring shm_dir,
+                                               jstring log_path, jstring preload_path) {
+    (void)clazz;
+    const char *loader = (*env)->GetStringUTFChars(env, loader_path, NULL);
+    const char *helper = (*env)->GetStringUTFChars(env, helper_path, NULL);
+    const char *libdir = (*env)->GetStringUTFChars(env, lib_dir, NULL);
+    const char *service = (*env)->GetStringUTFChars(env, service_path, NULL);
+    const char *shm = (*env)->GetStringUTFChars(env, shm_dir, NULL);
+    const char *log = (*env)->GetStringUTFChars(env, log_path, NULL);
+    const char *preload = (*env)->GetStringUTFChars(env, preload_path, NULL);
+    int rc = -1;
+    if (!loader || !helper || !libdir || !service || !shm || !log || !preload) {
+        set_error("out of memory");
+        rc = -1;
+        goto done;
+    }
+
+    char resolved[PATH_MAX];
+    if ((int)usb_fd >= 0) {
+        int check = resolve_usbfs((int)usb_fd, resolved, sizeof(resolved));
+        if (check != 0) {
+            char msg[192];
+            snprintf(msg, sizeof(msg), "fd %d is not a USB device (%s)", (int)usb_fd,
+                     check == -1 ? "readlink failed" : resolved);
+            set_error(msg);
+            rc = -2;
+            goto done;
+        }
+    } else {
+        resolved[0] = '\0';
+    }
+
+    char port_text[16];
+    snprintf(port_text, sizeof(port_text), "%d", (int)port);
+    char *argv[] = {
+        (char *)loader, "--library-path", (char *)libdir, (char *)helper,
+        port_text, (char *)shm, (char *)loader, (char *)libdir,
+        (char *)service, (char *)log, NULL,
+    };
+    char **envp = build_sdrplay_env(shm, preload);
+    if (!envp) {
+        set_error("cannot build environment");
+        rc = -1;
+        goto done;
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        int err = errno;
+        char msg[96];
+        snprintf(msg, sizeof(msg), "fork failed (errno %d)", err);
+        set_error(msg);
+        rc = -err;
+        goto done;
+    }
+    if (pid == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() == 1)
+            _exit(1);
+        int log_fd = open(log, O_WRONLY | O_CREAT | O_APPEND, 0600);
+        if (log_fd >= 0) {
+            dup2(log_fd, STDOUT_FILENO);
+            dup2(log_fd, STDERR_FILENO);
+            if (log_fd > 2)
+                close(log_fd);
+        }
+        int devnull = open("/dev/null", O_RDONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            if (devnull > 2)
+                close(devnull);
+        }
+        if ((int)usb_fd >= 0) {
+            fcntl((int)usb_fd, F_SETFD, 0);
+            if (dup2((int)usb_fd, 198) >= 0)
+                fcntl(198, F_SETFD, 0);
+        }
+        execve(loader, argv, envp);
+        _exit(127);
+    }
+
+    usleep(80000);
+    int status = 0;
+    pid_t reaped = waitpid(pid, &status, WNOHANG);
+    if (reaped == pid) {
+        char msg[192];
+        if (WIFEXITED(status))
+            snprintf(msg, sizeof(msg), "SDRplay bridge exited immediately (code %d)",
+                     WEXITSTATUS(status));
+        else
+            snprintf(msg, sizeof(msg), "SDRplay bridge was killed (signal %d)",
+                     WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+        set_error(msg);
+        rc = -3;
+        goto done;
+    }
+    set_error("");
+    rc = (jint)pid;
+
+done:
+    if (loader) (*env)->ReleaseStringUTFChars(env, loader_path, loader);
+    if (helper) (*env)->ReleaseStringUTFChars(env, helper_path, helper);
+    if (libdir) (*env)->ReleaseStringUTFChars(env, lib_dir, libdir);
+    if (service) (*env)->ReleaseStringUTFChars(env, service_path, service);
+    if (shm) (*env)->ReleaseStringUTFChars(env, shm_dir, shm);
+    if (log) (*env)->ReleaseStringUTFChars(env, log_path, log);
+    if (preload) (*env)->ReleaseStringUTFChars(env, preload_path, preload);
+    return rc;
+}
+
 /* --------------------------------------------------------------- variant A */
 
 JNIEXPORT jint JNICALL

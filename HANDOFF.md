@@ -103,8 +103,32 @@
     - Отдельно отмечено: отключение донгла через ~10 с после подключения (в логе
       20:22:41 attach → 20:22:53 detach) похоже на нехватку питания OTG/пассивный хаб;
       нужен USB-хаб с внешним питанием 5 В / 2–2.5 А.
-  - Ограничение: SDRplay RSP на Android по-прежнему не поддерживается (native API
-    в APK не поставляется); мульти относится к RTL-SDR.
+  - **SDRplay RSP на Android (arm64) — додано місток через офіційний Linux ARM64 API 3.15:**
+    - `android-usb/sdrplay/`: `bridge.c` (glibc-хелпер: сам піднімає `sdrplay_apiService`,
+      використовує справжній `libsdrplay_api`, віддає Python 16-бітний planar IQ через
+      локальний TCP: hello 92 байти + кадри `SPQ1` + 8-байтові команди), `shim.c`
+      (`shm_open`/`shm_unlink` → `SDRPLAY_SHM_DIR`, бо на Android немає `/dev/shm`).
+    - `tools/build_sdrplay_android.py`: збирає `libsdrshim.so`, patched libusb
+      (`TERMUX_USB_FD`, SONAME `libusb-1.0.so.0`) та хелпер; пакує офіційні файли API і
+      glibc 2.35 (Ubuntu 22.04 arm64) у `jniLibs/arm64-v8a/lib*glibc*.so`; застосовує
+      бінарні патчі до glibc/ld.so (див. `android-usb/sdrplay/vendor/glibc_arm64/README.md`):
+      `set_robust_list` → nop, `faccessat2` → `faccessat`; `rseq` вимкнено через
+      `GLIBC_TUNABLES=glibc.pthread.rseq=0` (Android app seccomp вбиває їх SIGSYS).
+    - `SdrplayBridge.kt`: створює symlink-теку `filesDir/sdrplay_runtime` з точними
+      SONAME на файли з `nativeLibraryDir`, запускає loader → хелпер; `jni_bridge.c`
+      `sdrplayStart()` передає USB fd як 198 (`TERMUX_USB_FD=198`) і env.
+    - `UsbSdr.kt`: розпізнає SDRplay (VID `0x1df7`), додає `sdrplay ...` у
+      `rtl_endpoints.txt`; `SdrplayBridgeDevice` у Python (підклас `RtltcpDevice`, драйвер
+      `sdrplay`, 2.0–3.2 MS/s, 0–50 дБ) приймає 16-бітний IQ; `AndroidEndpointWatcher`
+      працює з типізованими endpoint'ами (`rtl ...` / `sdrplay ...`) і додає/прибирає
+      RSP у панорамі. `device_filter.xml` + автодозвіл USB поширено на VID `0x1df7`.
+    - На x86_64-емуляторі SDRplay недоступний (немає arm64-бібліотек). Офіційні файли
+      SDRplay поширюються за EULA (`vendor/sdrplay_linux_api_arm64/LICENSE-sdrplay.txt`).
+    - Перевірено на OnePlus 8 Pro / Android 13 у контексті застосунку (debug-збірка):
+      symlink-рантайм, glibc loader, хелпер, запуск `sdrplay_apiService`, IPC через shm і
+      `sdrplay_api_Open`/`ApiVersion 3.15` працюють; `GetDevices` коректно повертає 0 без
+      підключеного RSP. **Живий SDRplay RSP на телефоні ще не перевірявся** (на телефоні
+      зараз немає USB-пристроїв; RTL-SDR теж відʼєднано).
 - Release APK собран и подписан тем же ключом и установлен на тестовый телефон
   (`192.168.50.202:37549`): `server/android-app/app/build/outputs/apk/release/app-release.apk`.
   Версия осталась `0.2.5a` (versionCode 20501); если нужен новый публичный релиз —
@@ -115,10 +139,10 @@
   `docs/wiki/Spectrum-and-IQ.md`, `docs/wiki/Server.md`, `docs/wiki/Quick-Start.md`,
   `docs/help/src/client-linux.html`, `docs/help/src/client-android.html`,
   `docs/help/src/server-android.html`, `README.md` (описание всех клиентов, меню,
-  мульти-RTL на Android-сервере и ограничение по SDRplay на Android).
-- Документация (`tools/build_docs.py`), Windows-сервер/инсталляторы, Android APK и
-  `Дистрибутив/` уже пересобраны после этих правок; при новых изменениях повторить
-  `tools/build_docs.py` и `tools/make_distrib.py --skip-docs`.
+  мульти-RTL на Android-сервере и **SDRplay RSP на Android (arm64) через glibc-місток**;
+  также исправлены устаревшие абзацы про «две вкладки» и «авто-демо при блокировке»).
+- После правок SDRplay нужно пересобрать `python tools/build_docs.py` и
+  `python tools/make_distrib.py --skip-docs` (как обычно).
 
 ## Проверки, которые уже прошли
 - `py_compile` Linux-клиента и Android-сервера — OK.
@@ -132,7 +156,21 @@
   `AndroidEndpointWatcher` + `MultiDevice.remove_device`/`add_device` на 2→1→3→0→1
   приёмниках (ширина 3.78→2.4→6.48→ожидание→2.4 МГц); `test_android_create_devices.py`
   проверяет ветку `create_devices("rtltcp")` с `RTL_TCP_ENDPOINTS`/файлом. Оба — OK.
-  На реальном Android-устройстве/эмуляторе APK не запускался (`adb devices` пуст).
+- Android-сервер на OnePlus 8 Pro (Android 13, `192.168.50.202:37549`): холодный старт
+  с одним RTL2838 (режим B/JNI) — `/api/health` через 1.43 с, демо не включается;
+  фиксированный `0.2.5a` APK установлен.
+- SDRplay Android bridge (без RSP):
+  - `SdrplayBridgeDevice` + `MultiDevice` + `AndroidEndpointWatcher` проверены на
+    временном fake-helper (TCP hello, `SPQ1` кадры, команды, typed endpoints) — OK.
+  - На телефоне debug-сборка (re-sign release key): symlink-рантайм, loader → helper →
+    `sdrplay_apiService`, `sdrplay_api_Open`, `ApiVersion 3.15`, `GetDevices=0` без RSP;
+    лог `files/sdrplay_probe.log`. Debug-only broadcast
+    `com.sdrscan.server.action.SDRPLAY_PROBE` (игнорируется release-сборкой) запускает
+    `SdrplayBridge.probe`; используйте его для проверки рантайма без железа.
+  - Первый запуск под app seccomp падал SIGSYS на `set_robust_list`/`faccessat2`; патчи
+    glibc 2.35 + `GLIBC_TUNABLES` решили (подробности в `vendor/glibc_arm64/README.md`).
+  - **Живой SDRplay RSP (реальный USB-поток/тюнер/усиление) ещё не проверялся**: на
+    телефоне нет подключённых USB-приёмников (ни RTL, ни RSP).
 - Linux-клиент GUI и Linux-сервер на Linux живьём не запускались (эта машина Windows).
 
 ## Что сделать в следующей Linux-сессии
@@ -159,8 +197,14 @@
      в клиенте мульти-панорама 3.78 МГц (25 %);
    - attach/detach при работающем сервере — панорама 2.4↔3.78/6.48 МГц без
      перезапуска сервера; донгл без разрешения после тапа появляется в панораме;
-   - проверить лог `rtl_endpoints.txt` и `USB журнал`.
-   SDRplay на Android не поддерживается (отдельная задача native API, если нужно).
+   - проверить лог `rtl_endpoints.txt` и `USB журнал`;
+   - **SDRplay RSP (arm64)**: подключить RSP к OTG, разрешить USB, «Запустити USB» →
+     в журнале `SDRplay bridge: …`, `selected SDRplay RSP serial=…`, `listening on
+     127.0.0.1:<port>`, в Python `connected to SDRplay bridge`; проверить звук/спектр,
+     перестройку частоты, gain, 2.0/2.4/3.2 MS/s, совместную панораму с RTL-SDR,
+     отсоединение/повторное подключение. На реальном RSP ещё не проверялось.
+     Для повторной проверки рантайма без железа — debug-зборка + broadcast
+     `com.sdrscan.server.action.SDRPLAY_PROBE` (см. HANDOFF выше).
 6. Не перезаписывать установленные `C:\Program Files\...` без явной просьбы; для
    Windows-сборок использовать `server\windows\.venv\Scripts\python.exe` и
    `tools\build_windows.ps1`; для документации — системный Python (PyMuPDF).
@@ -179,6 +223,23 @@
 - SDRplay: `_api_acquire`/`_api_release` считают ссылки и не закрывают API под активным
   RSP; `RtlProcessManager` перезапускает зависший `rtl_tcp`; неудачные ретраи уже
   отключённого слота не должны вызывать `_on_topology_change` (иначе рвётся звук).
+- SDRplay на Android: `SdrplayBridgeDevice` — отдельный класс для bridge-endpoint'ов;
+  `AndroidEndpointWatcher` работает только с typed-форматом (`rtl host:port` /
+  `sdrplay host:port`), plain `host:port` считается RTL. `SdrplayBridgeDevice` наследует
+  DSP от `RtltcpDevice`, но читает 16-битные planar-кадры; не путать с Windows/Linux
+  `SdrplayDevice` (там ctypes API). При правке протокола менять синхронно
+  `android-usb/sdrplay/protocol.h`, `bridge.c` и `sdrplay_bridge.py`.
+- SDRplay Android glibc: `libc_glibc.so` и `libld_glibc.so` в `jniLibs` — **патченные**
+  копии (строятся `tools/build_sdrplay_android.py` из `vendor/glibc_arm64/`), не
+  запускать glibc-хелпер без `GLIBC_TUNABLES=glibc.pthread.rseq=0` и `LD_PRELOAD=libsdrshim.so`.
+  Требуется sysroot Ubuntu 22.04 arm64 в `SDRPLAY_GLIBC_SYSROOT` (по умолчанию
+  `C:\Users\Max\AppData\Local\Temp\opencode\sdrplay_glibc\root`; при отсутствии —
+  распаковать Ubuntu base 22.04.5 arm64 + dev пакеты).
+- SDRplay Android runtime: `filesDir/sdrplay_runtime` содержит symlink'и с точными
+  SONAME на `nativeLibraryDir/lib*.so`; helper/loader/API service запускаются только
+  оттуда (APK legacy packaging). `UsbSdr` передаёт USB fd как 198. После изменения
+  `jni_bridge.c` пересобрать `tools\build_usb.ps1`, после `bridge.c`/`shim.c`/vendor —
+  `tools\build_sdrplay_android.py`, затем Gradle.
 - Windows SDRplay служба: установщик `installer/windows/server.iss` настраивает
   `sc failure SDRplayAPIService ...` и запускает службу; на этой машине служба была
   вручную запущена и работает.
@@ -193,5 +254,8 @@
 - Android-клиент: `client/android/app/src/main/java/com/sdrscan/client/`.
 - Android-сервер: `server/android-app/app/src/main/python/app/` и
   `server/android-app/app/src/main/java/com/sdrscan/server/`.
+- SDRplay Android bridge: `android-usb/sdrplay/{bridge.c,shim.c,protocol.h,vendor/}`,
+  `tools/build_sdrplay_android.py`, `server/android-app/app/src/main/java/com/sdrscan/server/SdrplayBridge.kt`,
+  `server/android-app/app/src/main/python/app/tuners/sdrplay_bridge.py`.
 - Дистрибутив: `Дистрибутив/`; сборка Windows: `dist/windows/`.
 - Документация: `docs/wiki/`, `docs/help/src/`, `docs/releases/v0.2.5.md`.

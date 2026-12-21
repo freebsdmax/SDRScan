@@ -27,6 +27,7 @@ from .mock import MockDevice
 from .multi import MultiDevice
 from .rtltcp import RtltcpDevice
 from .sdrplay import SdrplayDevice, list_sdrplay_devices
+from .sdrplay_bridge import SdrplayBridgeDevice
 
 log = logging.getLogger(__name__)
 
@@ -270,6 +271,82 @@ def _read_rtl_endpoints_file(path: Path) -> list[tuple[str, int]] | None:
     except OSError:
         return None
     return parse_rtl_endpoints(text)
+
+
+@dataclasses.dataclass(frozen=True)
+class AndroidEndpoint:
+    """One local Android receiver stream in ``rtl_endpoints.txt``."""
+
+    kind: str  # "rtltcp" (RTL-SDR dongle) or "sdrplay" (glibc bridge helper)
+    host: str
+    port: int
+
+    @property
+    def key(self) -> str:
+        return f"{self.kind}:{self.host}:{self.port}"
+
+
+_ANDROID_ENDPOINT_KINDS = {
+    "rtl": "rtltcp",
+    "rtltcp": "rtltcp",
+    "rtl_tcp": "rtltcp",
+    "sdrplay": "sdrplay",
+    "sdrplay_bridge": "sdrplay",
+    "bridge": "sdrplay",
+}
+
+
+def parse_android_endpoints(raw: str | None) -> list[AndroidEndpoint]:
+    """Parse typed Android endpoint lines, keeping plain ``host:port`` as RTL.
+
+    Examples::
+
+        rtl 127.0.0.1:1234
+        sdrplay 127.0.0.1:1235
+        127.0.0.1:1236
+    """
+    result: list[AndroidEndpoint] = []
+    seen: set[str] = set()
+    for line in str(raw or "").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        pending: str | None = None
+        for token in re.split(r"[,;\s]+", line):
+            token = token.strip()
+            if not token:
+                continue
+            kind = _ANDROID_ENDPOINT_KINDS.get(token.lower())
+            if kind is not None:
+                pending = kind
+                continue
+            host = "127.0.0.1"
+            port_text = token
+            if ":" in token:
+                host, _, port_text = token.rpartition(":")
+                host = host.strip() or "127.0.0.1"
+            try:
+                port = int(port_text)
+            except ValueError:
+                continue
+            if not (1 <= port <= 65535):
+                continue
+            ep = AndroidEndpoint(pending or "rtltcp", host, port)
+            pending = None
+            if ep.key in seen:
+                continue
+            seen.add(ep.key)
+            result.append(ep)
+    return result
+
+
+def _read_android_endpoints_file(path: Path) -> list[AndroidEndpoint] | None:
+    """Typed endpoint list from the Android USB layer; None if missing."""
+    try:
+        text = path.read_text("utf-8")
+    except OSError:
+        return None
+    return parse_android_endpoints(text)
 
 
 def _free_port(start: int, used: set[int]) -> int:
@@ -626,7 +703,7 @@ class AndroidEndpointWatcher:
         self._closing = False
         self._endpoints: dict[str, str] = {}
         for slot in device.slots:
-            key = str(getattr(slot.device, "_rtl_endpoint", "") or "")
+            key = str(getattr(slot.device, "_android_endpoint", "") or "")
             if key:
                 self._endpoints[key] = str(slot.device.info.id)
 
@@ -656,10 +733,10 @@ class AndroidEndpointWatcher:
                 log.exception("android: endpoint reconcile failed")
 
     async def _sync_once(self) -> None:
-        endpoints = await asyncio.to_thread(_read_rtl_endpoints_file, self.path)
+        endpoints = await asyncio.to_thread(_read_android_endpoints_file, self.path)
         if endpoints is None:
             return
-        wanted = {f"{host}:{port}": (host, port) for host, port in endpoints}
+        wanted = {ep.key: ep for ep in endpoints}
         if set(wanted) == set(self._endpoints):
             return
 
@@ -672,16 +749,16 @@ class AndroidEndpointWatcher:
             self._endpoints.pop(key, None)
             with contextlib.suppress(Exception):
                 await self.device.remove_device(dev_id)
-            log.info("android: removed RTL-SDR endpoint %s", key)
+            log.info("android: removed receiver endpoint %s", key)
 
         # Add newly attached receivers.
-        for key, (host, port) in wanted.items():
+        for key, ep in wanted.items():
             if key in self._endpoints:
                 continue
-            dev = _make_rtl_endpoint_device(host, port)
+            dev = _make_android_endpoint_device(ep)
             if await self.device.add_device(dev):
                 self._endpoints[key] = str(dev.info.id)
-                log.info("android: hot-added RTL-SDR endpoint %s", key)
+                log.info("android: hot-added %s receiver endpoint %s", ep.kind, key)
             else:
                 with contextlib.suppress(Exception):
                     await dev.close()
@@ -732,6 +809,45 @@ async def _build_rtl_endpoints(
         "using %d RTL-SDR endpoint(s): %s",
         len(devices),
         ", ".join(f"{host}:{port}" for host, port in endpoints),
+    )
+    return multi, watcher
+
+
+def _make_sdrplay_bridge_device(host: str, port: int, dev_id: str = "") -> SdrplayBridgeDevice:
+    return SdrplayBridgeDevice(
+        host,
+        port,
+        dev_id=dev_id or f"sdrplay-{port}",
+        sample_rate=config.SDRPLAY_SAMPLE_RATE,
+        gain=_rtl_gain_tenths(),
+        ppm=config.SDRPLAY_PPM,
+    )
+
+
+def _make_android_endpoint_device(ep: AndroidEndpoint) -> SdrDevice:
+    if ep.kind == "sdrplay":
+        dev: SdrDevice = _make_sdrplay_bridge_device(ep.host, ep.port, f"sdrplay-{ep.port}")
+    else:
+        dev = _make_rtl_endpoint_device(ep.host, ep.port)
+    dev._android_endpoint = ep.key  # type: ignore[attr-defined]
+    return dev
+
+
+async def _build_android_endpoints(
+    endpoints: list[AndroidEndpoint], endpoint_file: str = ""
+) -> tuple[SdrDevice, AndroidEndpointWatcher | None]:
+    devices: list[SdrDevice] = [_make_android_endpoint_device(ep) for ep in endpoints]
+    if not devices:
+        ep = AndroidEndpoint("rtltcp", config.RTL_TCP_HOST, config.RTL_TCP_PORT)
+        devices.append(_make_android_endpoint_device(ep))
+    multi = MultiDevice(devices)
+    watcher = AndroidEndpointWatcher(multi, Path(endpoint_file)) if endpoint_file else None
+    if watcher is not None:
+        watcher.start()
+    log.info(
+        "using %d Android receiver endpoint(s): %s",
+        len(devices),
+        ", ".join(f"{ep.kind}@{ep.host}:{ep.port}" for ep in endpoints),
     )
     return multi, watcher
 
@@ -831,23 +947,24 @@ async def create_devices(kind: str | None = None) -> tuple[SdrDevice, object | N
         return device, None
 
     if kind == "rtltcp":
-        # Android (and manual multi-endpoint setups) pass a list of local
-        # rtl_tcp endpoints.  This always creates a MultiDevice, even for a
-        # single endpoint, so a later USB attach can grow the panorama without
-        # restarting the Python server; the Android endpoint watcher reconciles
-        # slots from rtl_endpoints.txt.
+        # Android passes a typed list of local receiver streams (RTL-SDR
+        # rtl_tcp processes and glibc SDRplay bridge helpers).  This always
+        # creates a MultiDevice, even for a single endpoint, so USB attach /
+        # detach can grow or shrink the panorama without restarting Python.
         if config.RTL_TCP_ENDPOINTS:
-            endpoints = parse_rtl_endpoints(config.RTL_TCP_ENDPOINTS)
+            endpoints = parse_android_endpoints(config.RTL_TCP_ENDPOINTS)
             endpoint_file = getattr(config, "RTL_TCP_ENDPOINTS_FILE", "") or ""
             if endpoint_file:
                 file_endpoints = await asyncio.to_thread(
-                    _read_rtl_endpoints_file, Path(endpoint_file)
+                    _read_android_endpoints_file, Path(endpoint_file)
                 )
                 if file_endpoints:
                     endpoints = file_endpoints
             if not endpoints:
-                endpoints = [(config.RTL_TCP_HOST, config.RTL_TCP_PORT)]
-            return await _build_rtl_endpoints(endpoints, endpoint_file)
+                endpoints = [
+                    AndroidEndpoint("rtltcp", config.RTL_TCP_HOST, config.RTL_TCP_PORT)
+                ]
+            return await _build_android_endpoints(endpoints, endpoint_file)
         device = RtltcpDevice(
             config.RTL_TCP_HOST,
             config.RTL_TCP_PORT,

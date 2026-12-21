@@ -1088,7 +1088,11 @@ private fun ServerTab(
                         streams.forEach { stream ->
                             Text(
                                 "• ${stream.name} → 127.0.0.1:${stream.port} " +
-                                    "(${if (stream.transport == "jni") "JNI" else "rtl_tcp"})",
+                                    "(${when (stream.transport) {
+                                        "jni" -> "JNI"
+                                        "sdrplay" -> "SDRplay bridge"
+                                        else -> "rtl_tcp"
+                                    }})",
                                 color = Accent,
                                 fontSize = 10.sp,
                                 lineHeight = 15.sp,
@@ -1260,7 +1264,7 @@ private fun ScanTab(
 }
 
 // ---------------------------------------------------------------------------
-// Tab: Пристрої (USB / RTL-SDR)
+// Tab: Пристрої (USB / RTL-SDR / SDRplay)
 // ---------------------------------------------------------------------------
 @Composable
 private fun DevicesTab(
@@ -1343,8 +1347,11 @@ private fun DevicesTab(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    "127.0.0.1:${stream.port} · " +
-                                        if (stream.transport == "jni") "JNI (librtlsdr)" else "rtl_tcp (процес)",
+                                    "127.0.0.1:${stream.port} · " + when (stream.transport) {
+                                        "jni" -> "JNI (librtlsdr)"
+                                        "sdrplay" -> "SDRplay API (glibc bridge)"
+                                        else -> "rtl_tcp (процес)"
+                                    },
                                     color = Muted,
                                     fontSize = 10.sp,
                                     fontFamily = FontFamily.Monospace,
@@ -1379,7 +1386,7 @@ private fun DevicesTab(
                 if (usbActive) {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Зупинка USB не зупиняє Python-сервер: він залишиться запущеним і чекатиме донгл.",
+                        "Зупинка USB не зупиняє Python-сервер: він залишиться запущеним і чекатиме приймач.",
                         color = Muted,
                         fontSize = 10.sp,
                         lineHeight = 14.sp,
@@ -1415,6 +1422,14 @@ private fun DevicesTab(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
+                    "SDRplay RSP завжди працює через власний місток SDRplay API (glibc helper) " +
+                        "і не залежить від режиму A/B.",
+                    color = Muted,
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
                     if (usbActive) "Зупиніть USB, щоб змінити режим."
                     else "Режим застосовується під час наступного запуску USB або сервера.",
                     color = Muted,
@@ -1438,7 +1453,7 @@ private fun DevicesTab(
                         enabled = !usbActive,
                     )
                     Text(
-                        "Перший донгл отримує цей порт, наступні — +1, +2… Наприклад: 1234, 1235, 1236.",
+                        "Перший приймач отримує цей порт, наступні — +1, +2… Наприклад: 1234, 1235, 1236.",
                         color = Muted,
                         fontSize = 10.sp,
                         lineHeight = 14.sp,
@@ -1452,7 +1467,7 @@ private fun DevicesTab(
             SectionCard(title = "Пристрої USB (${devices.size})") {
                 if (devices.isEmpty()) {
                     Text(
-                        "RTL-SDR не знайдено. Підключіть донгл через OTG-перехідник " +
+                        "RTL-SDR або SDRplay не знайдено. Підключіть приймач через OTG-перехідник " +
                             "або USB-хаб із живленням і натисніть «Оновити».",
                         color = Muted,
                         fontSize = 11.sp,
@@ -1493,7 +1508,11 @@ private fun DevicesTab(
                                     when {
                                         activeStream != null ->
                                             "Активний · 127.0.0.1:${activeStream.port} (" +
-                                                (if (activeStream.transport == "jni") "JNI" else "rtl_tcp") + ")"
+                                                when (activeStream.transport) {
+                                                    "jni" -> "JNI"
+                                                    "sdrplay" -> "SDRplay bridge"
+                                                    else -> "rtl_tcp"
+                                                } + ")"
                                         dev.granted -> "Дозвіл надано · готовий до запуску"
                                         else -> "Немає дозволу USB — натисніть, щоб дозволити"
                                     },
@@ -1675,7 +1694,7 @@ private fun SettingsTab(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Реальні RTL-SDR використовуються завжди, коли підключені. Сервер більше " +
+                    "Реальні RTL-SDR / SDRplay використовуються завжди, коли підключені. Сервер більше " +
                         "не переходить у демо-режим сам: якщо USB не запустився, він покаже " +
                         "причину і чекатиме виправлення.",
                     color = Muted,

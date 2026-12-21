@@ -2,4 +2,6 @@
 <resources>
     <!-- Realtek RTL2832/RTL2838 based RTL-SDR dongles (vendor 0x0bda). -->
     <usb-device vendor-id="3034" />
+    <!-- SDRplay RSP receivers (vendor 0x1df7, decimal 7671). -->
+    <usb-device vendor-id="7671" />
 </resources>

@@ -16,6 +16,19 @@ object NativeUsb {
         logPath: String,
     ): Int
 
+    /** SDRplay glibc bridge: start loader -> helper with USB fd at 198. Returns child pid or negative. */
+    external fun sdrplayStart(
+        usbFd: Int,
+        port: Int,
+        loaderPath: String,
+        helperPath: String,
+        libDir: String,
+        servicePath: String,
+        shmDir: String,
+        logPath: String,
+        preloadPath: String,
+    ): Int
+
     external fun rtlTcpAlive(pid: Int): Boolean
 
     external fun rtlTcpStop(pid: Int)

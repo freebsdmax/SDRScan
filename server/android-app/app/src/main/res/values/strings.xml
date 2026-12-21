@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">SDR Scan Server</string>
-    <string name="usb_accessibility_desc">Автоматично підтверджує системний дозвіл USB для RTL-SDR після перезавантаження.</string>
+    <string name="usb_accessibility_desc">Автоматично підтверджує системний дозвіл USB для RTL-SDR і SDRplay після перезавантаження.</string>
 </resources>

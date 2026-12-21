@@ -33,7 +33,7 @@ object ServerBridge {
             val pythonBackend = if (backend == "rtltcp") "rtltcp" else "mock"
             val endpoints = if (backend == "rtltcp") UsbSdr.endpointString(rtlHost) else ""
             if (endpoints.isNotBlank()) {
-                UsbSdr.appendLog("Python: RTL-SDR endpoints = $endpoints")
+                UsbSdr.appendLog("Python: USB endpoints = $endpoints")
             }
             val dsdExe = File(context.applicationInfo.nativeLibraryDir, "libsdr_dsd_fme.so")
             if (!dsdExe.isFile) {

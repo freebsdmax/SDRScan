@@ -29,6 +29,7 @@ data class UsbDeviceInfo(
     val productId: Int,
     val deviceId: Int,
     val granted: Boolean,
+    val kind: String = "usb",
 )
 
 data class UsbStreamInfo(
@@ -41,8 +42,8 @@ data class UsbStreamInfo(
 )
 
 /**
- * Owns every attached RTL-SDR dongle and exposes each one as its own local
- * rtl_tcp-compatible stream.  Two interchangeable backends are supported:
+ * RTL-SDR dongles are exposed as local rtl_tcp-compatible streams in two
+ * interchangeable backends:
  *
  *  A - the bundled rtl_tcp executable runs as a child process (one per dongle)
  *  B - an in-process server inside libsdrusb.so (librtlsdr + JNI) for a single
@@ -50,9 +51,12 @@ data class UsbStreamInfo(
  *      the process transport for all of them because the JNI streamer is a
  *      single-device singleton.
  *
- * The Python server receives the list of local endpoints, stitches them into a
- * MultiDevice panorama and watches [endpointFile] to add/remove receivers on
- * USB attach/detach without restarting the server.
+ * SDRplay RSP receivers use one bundled glibc helper process per device
+ * (sdrplay_apiService + libsdrplay_api.so.3 cannot load into bionic); the helper
+ * exposes a 16-bit IQ bridge on its own local port.  The Python server receives
+ * the typed endpoint list, stitches everything into a MultiDevice panorama and
+ * watches [ENDPOINT_FILE] to add/remove receivers on USB attach/detach without
+ * restarting the server.
  */
 object UsbSdr {
     const val MODE_MOCK = "mock"
@@ -91,7 +95,7 @@ object UsbSdr {
         val name: String,
         val port: Int,
         val mode: String,
-        val transport: String, // "jni" or "rtl_tcp"
+        val transport: String, // "jni", "rtl_tcp" or "sdrplay"
         val connection: UsbDeviceConnection,
         val device: UsbDevice,
         val pid: Int,
@@ -130,6 +134,11 @@ object UsbSdr {
                     productId = dev.productId,
                     deviceId = dev.deviceId,
                     granted = manager.hasPermission(dev),
+                    kind = when {
+                        isSdrplay(dev) -> "sdrplay"
+                        isRtl(dev) -> "rtl"
+                        else -> "usb"
+                    },
                 )
             }
     }
@@ -137,7 +146,8 @@ object UsbSdr {
     private fun describe(dev: UsbDevice): String {
         val vendor = String.format("%04x", dev.vendorId)
         val product = String.format("%04x", dev.productId)
-        val name = dev.productName?.takeIf { it.isNotBlank() } ?: "USB $vendor:$product"
+        val fallback = if (isSdrplay(dev)) "SDRplay RSP" else "USB $vendor:$product"
+        val name = dev.productName?.takeIf { it.isNotBlank() } ?: fallback
         return "$name ($vendor:$product)"
     }
 
@@ -147,22 +157,36 @@ object UsbSdr {
         return dev.productId == 0x2832 || dev.productId == 0x2838
     }
 
+    private fun isSdrplay(dev: UsbDevice): Boolean = dev.vendorId == 0x1df7
+
     private fun rtlDevices(manager: UsbManager): List<UsbDevice> =
         manager.deviceList.values
             .filter { isRtl(it) }
             .sortedWith(compareBy<UsbDevice> { it.deviceId })
 
+    private fun sdrplayDevices(manager: UsbManager): List<UsbDevice> =
+        manager.deviceList.values
+            .filter { isSdrplay(it) }
+            .sortedWith(compareBy<UsbDevice> { it.deviceId })
+
+    private fun attachedSdrDevices(manager: UsbManager): List<UsbDevice> =
+        (rtlDevices(manager) + sdrplayDevices(manager)).sortedBy { it.deviceId }
+
     // -------------------------------------------------------------- endpoints
 
-    /** Comma-separated local endpoints currently exposed to the Python server. */
-    fun endpointString(host: String = "127.0.0.1"): String {
-        val ports = if (fakeActive) {
-            listOf(fakePort)
-        } else {
-            activeStreams.map { it.port }
+    private fun endpointLines(host: String = "127.0.0.1"): List<String> {
+        if (fakeActive) {
+            return listOf("rtl $host:$fakePort")
         }
-        return ports.joinToString(",") { "$host:$it" }
+        return activeStreams.map { stream ->
+            val kind = if (stream.transport == "sdrplay") "sdrplay" else "rtl"
+            "$kind $host:${stream.port}"
+        }
     }
+
+    /** Comma-separated typed local endpoints exposed to the Python server. */
+    fun endpointString(host: String = "127.0.0.1"): String =
+        endpointLines(host).joinToString(",")
 
     fun endpointSummary(): String = endpointString().ifEmpty { "—" }
 
@@ -170,12 +194,8 @@ object UsbSdr {
 
     private fun writeEndpointsFile() {
         val ctx = appContext ?: return
-        val ports = if (fakeActive) listOf(fakePort) else activeStreams.map { it.port }
-        val text = if (ports.isEmpty()) {
-            ""
-        } else {
-            ports.joinToString("\n") { "127.0.0.1:$it" } + "\n"
-        }
+        val lines = endpointLines("127.0.0.1")
+        val text = if (lines.isEmpty()) "" else lines.joinToString("\n") + "\n"
         try {
             val target = endpointFile(ctx)
             val tmp = File(ctx.filesDir, "$ENDPOINT_FILE.tmp")
@@ -221,10 +241,12 @@ object UsbSdr {
         }
         if (running && !fakeActive && activeMode == mode && basePort == targetPort) {
             val manager = ctx.getSystemService(Context.USB_SERVICE) as? UsbManager
-            val attached = manager?.let { rtlDevices(it).map { dev -> dev.deviceId }.sorted() } ?: emptyList()
+            val attached = manager?.let { m ->
+                attachedSdrDevices(m).map { dev -> dev.deviceId }.sorted()
+            } ?: emptyList()
             val current = activeStreams.map { it.deviceId }.sorted()
             if (attached.isNotEmpty() && attached == current) {
-                appendLog("USB-стріми вже працюють для ${current.size} RTL-SDR — залишаю як є")
+                appendLog("USB-стріми вже працюють для ${current.size} приймачів — залишаю як є")
                 progress.value = null
                 return@withLock true
             }
@@ -248,7 +270,7 @@ object UsbSdr {
         running = false
         active.value = false
         publishStreams()
-        progress.value = "Пошук RTL-SDR…"
+        progress.value = "Пошук RTL-SDR / SDRplay…"
 
         val manager = ctx.getSystemService(Context.USB_SERVICE) as? UsbManager
         if (manager == null) {
@@ -261,20 +283,27 @@ object UsbSdr {
         }
 
         val attachedRtl = rtlDevices(manager)
-        if (attachedRtl.isEmpty()) {
-            status.value = "RTL-SDR не знайдено"
-            appendLog("RTL-SDR не знайдено. Підключіть донгл через OTG.")
+        val attachedSdrplay = sdrplayDevices(manager)
+        if (attachedRtl.isEmpty() && attachedSdrplay.isEmpty()) {
+            status.value = "RTL-SDR / SDRplay не знайдено"
+            appendLog("RTL-SDR або SDRplay не знайдено. Підключіть приймач через OTG.")
             refreshDevices()
             if (!keepSessionOnFailure) sessionActive = false
             progress.value = null
             writeEndpointsFile()
             return false
         }
-        appendLog("знайдено RTL-SDR: ${attachedRtl.size} — ${attachedRtl.joinToString { describe(it) }}")
+        if (attachedRtl.isNotEmpty()) {
+            appendLog("знайдено RTL-SDR: ${attachedRtl.size} — ${attachedRtl.joinToString { describe(it) }}")
+        }
+        if (attachedSdrplay.isNotEmpty()) {
+            appendLog("знайдено SDRplay: ${attachedSdrplay.size} — ${attachedSdrplay.joinToString { describe(it) }}")
+        }
 
+        val attached = attachedRtl + attachedSdrplay
         val candidates = mutableListOf<UsbDevice>()
         var waitingUnlock = false
-        for (dev in attachedRtl) {
+        for (dev in attached) {
             if (!manager.hasPermission(dev)) {
                 if (!askPermission) {
                     appendLog("немає дозволу USB для ${describe(dev)} — пропускаю")
@@ -301,27 +330,22 @@ object UsbSdr {
             writeEndpointsFile()
             return false
         }
-        progress.value = "Запуск RTL-SDR…"
+        progress.value = "Запуск приймачів…"
 
         val exe = File(ctx.applicationInfo.nativeLibraryDir, "libsdr_rtl_tcp.so")
-        val useJniForSingle = mode == MODE_B && candidates.size == 1
-        if (candidates.size > 1) {
-            if (mode == MODE_B) {
-                appendLog("режим B: для ${candidates.size} RTL-SDR запускаю окремі rtl_tcp процеси")
-            }
-            if (!exe.exists()) {
-                appendLog("немає rtl_tcp: ${exe.absolutePath}")
-                status.value = "немає rtl_tcp"
-                if (!keepSessionOnFailure) sessionActive = false
-                progress.value = null
-                writeEndpointsFile()
-                return false
-            }
+        val rtlCandidates = candidates.filter { !isSdrplay(it) }
+        val useJniForSingle = mode == MODE_B && rtlCandidates.size == 1
+        if (rtlCandidates.size > 1 && mode == MODE_B) {
+            appendLog("режим B: для ${rtlCandidates.size} RTL-SDR запускаю окремі rtl_tcp процеси")
+        }
+        if (rtlCandidates.isNotEmpty() && !useJniForSingle && !exe.exists()) {
+            appendLog("немає rtl_tcp: ${exe.absolutePath}")
         }
 
         val usedPorts = mutableSetOf<Int>()
         val started = mutableListOf<ActiveStream>()
         for (dev in candidates) {
+            val sdrplay = isSdrplay(dev)
             val port = findFreePort(targetPort, usedPorts)
             usedPorts.add(port)
             val connection = try {
@@ -340,6 +364,29 @@ object UsbSdr {
             if (!NativeUsb.fdIsUsbDevice(fd)) {
                 appendLog("fd не вказує на /dev/bus/usb — пропускаю ${describe(dev)}")
                 connection.close()
+                continue
+            }
+
+            if (sdrplay) {
+                val logFile = SdrplayBridge.logFile(ctx, port)
+                val logOffset = logFile.length()
+                val child = SdrplayBridge.start(ctx, fd, port)
+                if (child <= 0) {
+                    appendLog("не вдалося запустити SDRplay bridge для ${describe(dev)}")
+                    connection.close()
+                    continue
+                }
+                if (!waitForPort(port, 8000)) {
+                    appendLog("SDRplay bridge порт $port не відкрився")
+                    SdrplayBridge.stop(child)
+                    connection.close()
+                    continue
+                }
+                appendLog("SDRplay bridge: ${describe(dev)} → 127.0.0.1:$port (pid=$child)")
+                started.add(
+                    ActiveStream(dev.deviceId, describe(dev), port, "sdrplay", "sdrplay",
+                        connection, dev, child, logFile, logOffset)
+                )
                 continue
             }
 
@@ -393,8 +440,8 @@ object UsbSdr {
         if (started.isEmpty()) {
             running = false
             active.value = false
-            status.value = "RTL-SDR не запущено"
-            appendLog("жоден RTL-SDR не запустився")
+            status.value = "RTL-SDR / SDRplay не запущено"
+            appendLog("жоден приймач не запустився")
             if (!keepSessionOnFailure) sessionActive = false
             publishStreams()
             progress.value = null
@@ -406,7 +453,7 @@ object UsbSdr {
         active.value = true
         sessionActive = true
         status.value = statusTextForStreams()
-        appendLog("стрім(и) готові: ${endpointSummary()} (${started.size} RTL-SDR)")
+        appendLog("стрім(и) готові: ${endpointSummary()} (${started.size} приймачів)")
         progress.value = null
         publishStreams()
         writeEndpointsFile()
@@ -421,13 +468,13 @@ object UsbSdr {
         if (list.isEmpty()) return "USB не запущено"
         if (list.size == 1) {
             val one = list[0]
-            return if (one.transport == "jni") {
-                "працює: JNI (librtlsdr) на 127.0.0.1:${one.port}"
-            } else {
-                "працює: rtl_tcp (процес) на 127.0.0.1:${one.port}"
+            return when (one.transport) {
+                "jni" -> "працює: JNI (librtlsdr) на 127.0.0.1:${one.port}"
+                "sdrplay" -> "працює: SDRplay RSP (bridge) на 127.0.0.1:${one.port}"
+                else -> "працює: rtl_tcp (процес) на 127.0.0.1:${one.port}"
             }
         }
-        return "працює: ${list.size} RTL-SDR — " +
+        return "працює: ${list.size} приймачів — " +
             list.joinToString(", ") { "127.0.0.1:${it.port}" }
     }
 
@@ -441,13 +488,13 @@ object UsbSdr {
         if (fakeActive) return@withLock NativeUsb.nativeRunning()
         val savedMode = activeMode
         val savedPort = basePort
-        appendLog("USB: оновлюю стріми під поточний склад донглів")
+        appendLog("USB: оновлюю стріми під поточний склад приймачів")
         stopStreamInternal(clearFile = false, endSession = false)
         activeMode = savedMode
         basePort = savedPort
         val ok = startStreamsInternal(savedMode, savedPort, askPermission, keepSessionOnFailure = true)
         if (!ok) {
-            appendLog("USB: активних RTL-SDR немає — сервер чекатиме на донгл")
+            appendLog("USB: активних приймачів немає — сервер чекатиме на підключення")
         }
         return@withLock ok
     }
@@ -553,7 +600,7 @@ object UsbSdr {
             } else {
                 stream.pid > 9 && NativeUsb.rtlTcpAlive(stream.pid)
             }
-            if (stream.transport == "rtl_tcp") {
+            if (stream.transport == "rtl_tcp" || stream.transport == "sdrplay") {
                 readChildLog(stream)
             }
             if (isAlive) {
@@ -583,7 +630,7 @@ object UsbSdr {
         if (alive.isEmpty()) {
             running = false
             active.value = false
-            status.value = if (sessionActive) "очікування RTL-SDR (підключіть донгл)" else "USB не запущено"
+            status.value = if (sessionActive) "очікування RTL-SDR / SDRplay (підключіть приймач)" else "USB не запущено"
             appendLog("усі USB-стріми завершилися")
         } else {
             running = true
@@ -749,10 +796,10 @@ object UsbSdr {
                 val fresh = input.readBytes().toString(Charsets.UTF_8)
                 stream.logOffset = file.length()
                 fresh.lineSequence().filter { it.isNotBlank() }
-                    .forEach { appendLog("rtl_tcp[${stream.port}]: $it") }
+                    .forEach { appendLog("${stream.transport}[${stream.port}]: $it") }
             }
         } catch (error: Exception) {
-            appendLog("лог rtl_tcp[${stream.port}]: ${error.message}")
+            appendLog("лог ${stream.transport}[${stream.port}]: ${error.message}")
         }
     }
 }

@@ -33,6 +33,9 @@ class BootReceiver : BroadcastReceiver() {
         /** Asks for another USB attempt right now (used by the UI / tests). */
         const val ACTION_RETRY_USB = "com.sdrscan.server.action.RETRY_USB"
 
+        /** Debug-only glibc SDRplay helper probe (ignored by release builds). */
+        const val ACTION_SDRPLAY_PROBE = "com.sdrscan.server.action.SDRPLAY_PROBE"
+
         private val watching = AtomicBoolean(false)
         private val retrying = AtomicBoolean(false)
 
@@ -92,7 +95,7 @@ class BootReceiver : BroadcastReceiver() {
             }
         }
 
-        /** Reconciles all RTL-SDR streams after a USB topology change. */
+        /** Reconciles all USB receiver streams after a USB topology change. */
         private fun reconcileUsb(app: Context, reason: String, askPermission: Boolean) {
             Thread {
                 try {
@@ -204,6 +207,23 @@ class BootReceiver : BroadcastReceiver() {
             }
 
             ACTION_RETRY_USB -> retryUsb(context.applicationContext)
+
+            ACTION_SDRPLAY_PROBE -> {
+                val app = context.applicationContext
+                val debuggable = (app.applicationInfo.flags and
+                    android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                if (!debuggable) return
+                Thread {
+                    try {
+                        bootLog(app, "SDRplay probe: починаю")
+                        val text = SdrplayBridge.probe(app)
+                        UsbSdr.appendLog("SDRplay probe:\n$text")
+                        bootLog(app, "SDRplay probe: " + text.takeLast(600))
+                    } catch (error: Throwable) {
+                        bootLog(app, "SDRplay probe error: ${error.message}")
+                    }
+                }.start()
+            }
         }
     }
 
