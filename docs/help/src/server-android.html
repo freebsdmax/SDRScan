@@ -58,7 +58,10 @@ SDRplay API 3.15 (<code>sdrplay_apiService</code> + glibc). Termux і root не 
   <li>Натисніть <b>▶ Запустити USB</b>. SDRplay стартує автоматично разом із RTL-SDR;
       режим A/B впливає лише на RTL-SDR. У журналі USB з'явиться
       <code>SDRplay bridge: … (pid=…)</code> і повідомлення Python
-      <code>connected to SDRplay bridge …</code>, а в клієнті — SDRplay RSP у панорамі.</li>
+      <code>connected to SDRplay bridge …</code>, а в клієнті — SDRplay RSP у панорамі.
+      Для старіших RSP (наприклад RSP1 <code>1df7:2500</code>) служба один раз завантажує
+      прошивку, після чого пристрій перераховується; сервер сам чекає новий пристрій і
+      повторює запуск на новому USB-fd (дозвіл USB зберігається).</li>
   <li>Від'єднання RSP прибирає його з панорами, повторне підключення — додає знову.
       Використання файлів SDRplay регулюється EULA SDRplay (див.
       <code>android-usb\sdrplay\vendor\sdrplay_linux_api_arm64\LICENSE-sdrplay.txt</code>).</li>

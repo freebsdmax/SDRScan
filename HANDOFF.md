@@ -124,11 +124,22 @@
       RSP у панорамі. `device_filter.xml` + автодозвіл USB поширено на VID `0x1df7`.
     - На x86_64-емуляторі SDRplay недоступний (немає arm64-бібліотек). Офіційні файли
       SDRplay поширюються за EULA (`vendor/sdrplay_linux_api_arm64/LICENSE-sdrplay.txt`).
-    - Перевірено на OnePlus 8 Pro / Android 13 у контексті застосунку (debug-збірка):
-      symlink-рантайм, glibc loader, хелпер, запуск `sdrplay_apiService`, IPC через shm і
-      `sdrplay_api_Open`/`ApiVersion 3.15` працюють; `GetDevices` коректно повертає 0 без
-      підключеного RSP. **Живий SDRplay RSP на телефоні ще не перевірявся** (на телефоні
-      зараз немає USB-пристроїв; RTL-SDR теж відʼєднано).
+    - **Перевірено живцем на OnePlus 8 Pro / Android 13 з реальним SDRplay RSP1**
+      (`1df7:2500`, серійник `0000000001`): API service завантажує прошивку, RSP1
+      перераховується (`/dev/bus/usb/001/003` → `004`/`005`) і з новим fd сервер
+      працює: `/api/health` показує `SDRplay RSP 0000000001`, `sample_rate=2400000`,
+      `psd_age_ms` 3–50 мс, клієнт отримує потік. Автоповтор при перерахуванні:
+      `UsbSdr.startSdrplayStream()` ловить зникнення deviceId, зупиняє старий helper,
+      чекає новий RSP (дозвіл USB Android зберігає), відкриває новий fd і повторює
+      запуск. Для RSP1 перший helper може впасти на `sdrplay_api_Init` через reset —
+      це теж ловиться і повторюється.
+    - Особливості libusb для glibc-збірки (`tools/build_sdrplay_android.py`):
+      `-D__ANDROID__=1` + stub `android/log.h`, щоб `linux_usbfs` не намагався створити
+      netlink-сокет (SELinux `EACCES`) і вважав `/dev/bus/usb` наявним; `accept4()`
+      замість `accept()` (glibc `accept` = syscall 202, який app seccomp вбиває SIGSYS);
+      `find_usbfs_path` fallback для glibc-збірки.
+    - Debug-only `com.sdrscan.server.action.SDRPLAY_PROBE` / `SdrplayBridge.probe()`
+      лишається для перевірки рантайму без RSP (release-збірка ігнорує).
 - Release APK собран и подписан тем же ключом и установлен на тестовый телефон
   (`192.168.50.202:37549`): `server/android-app/app/build/outputs/apk/release/app-release.apk`.
   Версия осталась `0.2.5a` (versionCode 20501); если нужен новый публичный релиз —
@@ -159,7 +170,7 @@
 - Android-сервер на OnePlus 8 Pro (Android 13, `192.168.50.202:37549`): холодный старт
   с одним RTL2838 (режим B/JNI) — `/api/health` через 1.43 с, демо не включается;
   фиксированный `0.2.5a` APK установлен.
-- SDRplay Android bridge (без RSP):
+- SDRplay Android bridge (RSP1 `1df7:2500`, Android 13):
   - `SdrplayBridgeDevice` + `MultiDevice` + `AndroidEndpointWatcher` проверены на
     временном fake-helper (TCP hello, `SPQ1` кадры, команды, typed endpoints) — OK.
   - На телефоне debug-сборка (re-sign release key): symlink-рантайм, loader → helper →
@@ -169,8 +180,16 @@
     `SdrplayBridge.probe`; используйте его для проверки рантайма без железа.
   - Первый запуск под app seccomp падал SIGSYS на `set_robust_list`/`faccessat2`; патчи
     glibc 2.35 + `GLIBC_TUNABLES` решили (подробности в `vendor/glibc_arm64/README.md`).
-  - **Живой SDRplay RSP (реальный USB-поток/тюнер/усиление) ещё не проверялся**: на
-    телефоне нет подключённых USB-приёмников (ни RTL, ни RSP).
+  - Поздний SIGSYS на `accept` (syscall 202) исправлен переходом на `accept4()`
+    (bionic-совместимый syscall 242).
+  - libusb для glibc сначала не видел usbfs (SELinux `EACCES` на `/dev/bus/usb`) и
+    падал на netlink hotplug; исправлено сборкой с `-D__ANDROID__=1` + stub
+    `android/log.h` и безусловным `/dev/bus/usb` в `find_usbfs_path`.
+  - **Живой SDRplay RSP1 (`1df7:2500`) проверен**: первый helper загружает прошивку,
+    RSP перераховується; `UsbSdr` автоматично ловить це, перезапускає helper на новому
+    fd и поднимает сервер; `/api/health` та `/api/status` показывают живой SDRplay-поток
+    (`psd_age_ms` 3–50 мс, `clients=1`). Полный цикл отключения/повторного подключения
+    RSP ещё стоит проверить вручную (см. ниже).
 - Linux-клиент GUI и Linux-сервер на Linux живьём не запускались (эта машина Windows).
 
 ## Что сделать в следующей Linux-сессии

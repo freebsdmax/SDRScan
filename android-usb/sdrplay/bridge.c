@@ -53,6 +53,18 @@ static void on_signal(int sig) {
     g_stop = 1;
 }
 
+static void on_sigsys(int sig, siginfo_t *info, void *uctx) {
+    (void)sig; (void)uctx;
+    char buf[160];
+    int n = snprintf(buf, sizeof(buf), "sdrplay-bridge: SIGSYS syscall=%d code=%d\n",
+                     info ? (int)info->si_syscall : -1, info ? (int)info->si_code : -1);
+    if (n > 0) {
+        ssize_t ignored = write(2, buf, (size_t)n);
+        (void)ignored;
+    }
+    _exit(128);
+}
+
 static void log_msg(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -501,12 +513,12 @@ static void serve_forever(int listen_fd) {
             if (pr <= 0 || !(p.revents & POLLIN)) {
                 continue;
             }
-            int c = accept(listen_fd, NULL, NULL);
+            /* Bionic uses accept4(); glibc's accept() calls the blocked accept
+             * syscall (202) and Android app seccomp kills the process. */
+            int c = accept4(listen_fd, NULL, NULL, SOCK_NONBLOCK);
             if (c < 0) {
                 continue;
             }
-            int flags = fcntl(c, F_GETFL, 0);
-            if (flags >= 0) fcntl(c, F_SETFL, flags | O_NONBLOCK);
             pthread_mutex_lock(&b->q_mu);
             queue_clear_locked(b, 1);
             pthread_mutex_unlock(&b->q_mu);
@@ -516,7 +528,6 @@ static void serve_forever(int listen_fd) {
             }
             client_fd = c;
             cmd_len = 0;
-            log_msg("client connected");
             continue;
         }
 
@@ -564,7 +575,6 @@ static void serve_forever(int listen_fd) {
         if (gone) {
             close(client_fd);
             client_fd = -1;
-            log_msg("client disconnected");
             continue;
         }
 
@@ -759,6 +769,12 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGHUP, &sa, NULL);
+    struct sigaction ssa;
+    memset(&ssa, 0, sizeof(ssa));
+    ssa.sa_sigaction = on_sigsys;
+    ssa.sa_flags = SA_SIGINFO;
+    sigemptyset(&ssa.sa_mask);
+    sigaction(SIGSYS, &ssa, NULL);
 
     prctl(PR_SET_PDEATHSIG, SIGTERM);
 
@@ -769,6 +785,15 @@ int main(int argc, char **argv) {
     }
     if (fcntl(USB_FD, F_GETFD) < 0) {
         log_msg("warning: USB fd %d is not inherited (%s)", USB_FD, strerror(errno));
+    } else {
+        char usb_link[256];
+        ssize_t n = readlink("/proc/self/fd/198", usb_link, sizeof(usb_link) - 1);
+        if (n > 0) {
+            usb_link[n] = '\0';
+            log_msg("USB fd %d -> %s", USB_FD, usb_link);
+        } else {
+            log_msg("USB fd %d inherited but readlink failed (%s)", USB_FD, strerror(errno));
+        }
     }
     signal(SIGCHLD, SIG_DFL);
 
@@ -783,6 +808,9 @@ int main(int argc, char **argv) {
         log_msg("fork service failed: %s", strerror(errno));
         return 3;
     }
+    /* Give sdrplay_apiService a moment to create its shared-memory blocks so
+     * the first sdrplay_api_Open() succeeds without a noisy retry. */
+    usleep(150000);
 
     memset(&g_bridge, 0, sizeof(g_bridge));
     pthread_mutex_init(&g_bridge.q_mu, NULL);

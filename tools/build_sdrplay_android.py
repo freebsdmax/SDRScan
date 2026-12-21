@@ -125,16 +125,34 @@ def build() -> None:
     if "TERMUX_USB_FD" not in usbfs_text:
         raise SystemExit("android-usb libusb source is not Termux-patched")
     # glibc rejects direct <bits/fcntl.h>; this include only exists for bionic.
-    usbfs_tmp.write_text(
-        usbfs_text.replace("#include <bits/fcntl.h>\n", ""), encoding="utf-8"
-    )
+    usbfs_text = usbfs_text.replace("#include <bits/fcntl.h>\n", "")
+    # Our glibc binary is not built with __ANDROID__/libudev, but it still runs
+    # inside an Android app where /dev/bus/usb cannot be opened directly.  Make
+    # find_usbfs_path() assume /dev/bus/usb like it already does for bionic;
+    # actual access then goes through TERMUX_USB_FD.
+    marker = "#if defined(HAVE_LIBUDEV) || defined(__ANDROID__)"
+    idx = usbfs_text.find(marker)
+    if idx < 0:
+        raise SystemExit("cannot find usbfs Android fallback in libusb source")
+    end = usbfs_text.find("#endif", idx)
+    usbfs_text = usbfs_text[:idx] + "\treturn USB_DEVTMPFS_PATH;" + usbfs_text[end + len("#endif"):]
+    usbfs_tmp.write_text(usbfs_text, encoding="utf-8")
     sources = [
         "libusb/core.c", "libusb/descriptor.c", "libusb/hotplug.c", "libusb/io.c",
         "libusb/strerror.c", "libusb/sync.c", "libusb/os/events_posix.c",
         "libusb/os/threads_posix.c", "libusb/os/linux_netlink.c",
     ]
+    compat_inc = STAGE / "compat"
+    (compat_inc / "android").mkdir(parents=True, exist_ok=True)
+    (compat_inc / "android" / "log.h").write_text(
+        "/* stub for libusb core.c when built with -D__ANDROID__ */\n", encoding="utf-8"
+    )
     libusb_args = base_flags() + [
-        "-shared", "-fPIC", "-D_GNU_SOURCE",
+        # Defined only for the glibc build of the Android USB backend: makes
+        # libusb skip netlink hotplug (blocked by app SELinux) and assume
+        # /dev/bus/usb; real access still goes through TERMUX_USB_FD.
+        "-shared", "-fPIC", "-D_GNU_SOURCE", "-D__ANDROID__=1",
+        f"-I{compat_inc}",
         "-Wl,-soname,libusb-1.0.so.0",
         f"-I{NATIVE_INC}", f"-I{LIBUSB_SRC / 'libusb'}",
         f"-I{LIBUSB_SRC / 'libusb/os'}", f"-I{LIBUSB_SRC}",

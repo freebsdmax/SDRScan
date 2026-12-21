@@ -68,6 +68,9 @@ object UsbSdr {
     private const val ACTION_PERMISSION = "com.sdrscan.server.USB_PERMISSION"
     private const val MAX_LOG = 12_000
     private const val ENDPOINT_FILE = "rtl_endpoints.txt"
+    private const val SDRPLAY_WAIT_TIMEOUT = 0
+    private const val SDRPLAY_WAIT_READY = 1
+    private const val SDRPLAY_WAIT_DETACHED = 2
 
     val devices = MutableStateFlow<List<UsbDeviceInfo>>(emptyList())
     val streams = MutableStateFlow<List<UsbStreamInfo>>(emptyList())
@@ -345,9 +348,13 @@ object UsbSdr {
         val usedPorts = mutableSetOf<Int>()
         val started = mutableListOf<ActiveStream>()
         for (dev in candidates) {
-            val sdrplay = isSdrplay(dev)
             val port = findFreePort(targetPort, usedPorts)
             usedPorts.add(port)
+            if (isSdrplay(dev)) {
+                val stream = startSdrplayStream(ctx, manager, dev, port, askPermission)
+                if (stream != null) started.add(stream)
+                continue
+            }
             val connection = try {
                 manager.openDevice(dev)
             } catch (error: Exception) {
@@ -364,29 +371,6 @@ object UsbSdr {
             if (!NativeUsb.fdIsUsbDevice(fd)) {
                 appendLog("fd не вказує на /dev/bus/usb — пропускаю ${describe(dev)}")
                 connection.close()
-                continue
-            }
-
-            if (sdrplay) {
-                val logFile = SdrplayBridge.logFile(ctx, port)
-                val logOffset = logFile.length()
-                val child = SdrplayBridge.start(ctx, fd, port)
-                if (child <= 0) {
-                    appendLog("не вдалося запустити SDRplay bridge для ${describe(dev)}")
-                    connection.close()
-                    continue
-                }
-                if (!waitForPort(port, 8000)) {
-                    appendLog("SDRplay bridge порт $port не відкрився")
-                    SdrplayBridge.stop(child)
-                    connection.close()
-                    continue
-                }
-                appendLog("SDRplay bridge: ${describe(dev)} → 127.0.0.1:$port (pid=$child)")
-                started.add(
-                    ActiveStream(dev.deviceId, describe(dev), port, "sdrplay", "sdrplay",
-                        connection, dev, child, logFile, logOffset)
-                )
                 continue
             }
 
@@ -458,6 +442,159 @@ object UsbSdr {
         publishStreams()
         writeEndpointsFile()
         return true
+    }
+
+    // ------------------------------------------------------------- SDRplay
+
+    /**
+     * Opens an SDRplay RSP, starts its glibc helper and waits for the local
+     * bridge port.  Older RSPs (e.g. RSP1 1df7:2500) re-enumerate once when
+     * the API service uploads firmware.  The inherited USB fd becomes stale at
+     * that moment, so when the device disappears we stop the helper, wait for
+     * the re-enumerated RSP and retry once with the new fd (Android keeps the
+     * USB permission for the same receiver).
+     */
+    private suspend fun startSdrplayStream(
+        ctx: Context,
+        manager: UsbManager,
+        initialDev: UsbDevice,
+        port: Int,
+        askPermission: Boolean,
+    ): ActiveStream? {
+        var dev = initialDev
+        val triedIds = mutableSetOf<Int>()
+        repeat(3) { attempt ->
+            if (dev.deviceId in triedIds) return null
+            triedIds.add(dev.deviceId)
+            progress.value = "Запуск SDRplay (${describe(dev)})…"
+            val connection = try {
+                manager.openDevice(dev)
+            } catch (error: Exception) {
+                appendLog("openDevice(${describe(dev)}): ${error.message}")
+                null
+            }
+            if (connection == null) {
+                appendLog("не вдалося відкрити USB ${describe(dev)}")
+                val next = awaitReenumeratedSdrplay(manager, triedIds, askPermission, ctx, 1500)
+                if (next != null) {
+                    dev = next
+                    return@repeat
+                }
+                return null
+            }
+            val fd = connection.fileDescriptor
+            val target = NativeUsb.fdTarget(fd)
+            appendLog("${describe(dev)}: fd=$fd → ${target.ifBlank { "?" }}, порт=$port")
+            if (!NativeUsb.fdIsUsbDevice(fd)) {
+                appendLog("fd не вказує на /dev/bus/usb — пропускаю ${describe(dev)}")
+                connection.close()
+                return null
+            }
+            val logFile = SdrplayBridge.logFile(ctx, port)
+            val logOffset = logFile.length()
+            val child = SdrplayBridge.start(ctx, fd, port)
+            if (child <= 0) {
+                appendLog("не вдалося запустити SDRplay bridge для ${describe(dev)}")
+                connection.close()
+                val next = awaitReenumeratedSdrplay(manager, triedIds, askPermission, ctx, 1500)
+                if (next != null) {
+                    dev = next
+                    return@repeat
+                }
+                return null
+            }
+            val wait = waitForSdrplayPort(port, 8000, manager, dev.deviceId)
+            if (wait == SDRPLAY_WAIT_READY) {
+                appendLog("SDRplay bridge: ${describe(dev)} → 127.0.0.1:$port (pid=$child)")
+                return ActiveStream(
+                    dev.deviceId, describe(dev), port, "sdrplay", "sdrplay",
+                    connection, dev, child, logFile, logOffset
+                )
+            }
+            if (wait == SDRPLAY_WAIT_DETACHED) {
+                appendLog("SDRplay ${describe(dev)}: перерахування під час завантаження прошивки")
+            } else {
+                appendLog("SDRplay bridge порт $port не відкрився")
+            }
+            SdrplayBridge.stop(child)
+            appendLogTail(logFile, logOffset, port)
+            connection.close()
+            val next = awaitReenumeratedSdrplay(
+                manager, triedIds, askPermission, ctx,
+                if (wait == SDRPLAY_WAIT_DETACHED) 6000 else 2500,
+            )
+            if (next != null) {
+                appendLog("SDRplay: повторюю запуск з ${describe(next)} (deviceId=${next.deviceId})")
+                dev = next
+                return@repeat
+            }
+            if (attempt == 2) appendLog("SDRplay не запустився після перерахування")
+            return null
+        }
+        return null
+    }
+
+    private fun waitForSdrplayPort(
+        port: Int,
+        timeoutMs: Int,
+        manager: UsbManager,
+        deviceId: Int,
+    ): Int {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress("127.0.0.1", port), 300)
+                }
+                return SDRPLAY_WAIT_READY
+            } catch (_: Exception) {
+            }
+            // The old device node disappears while the RSP re-enumerates with
+            // firmware loaded.  The inherited fd cannot follow that reset.
+            if (sdrplayDevices(manager).none { it.deviceId == deviceId }) {
+                return SDRPLAY_WAIT_DETACHED
+            }
+            Thread.sleep(100)
+        }
+        return SDRPLAY_WAIT_TIMEOUT
+    }
+
+    private suspend fun awaitReenumeratedSdrplay(
+        manager: UsbManager,
+        triedIds: Set<Int>,
+        askPermission: Boolean,
+        ctx: Context,
+        timeoutMs: Int,
+    ): UsbDevice? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val candidate = sdrplayDevices(manager).firstOrNull { it.deviceId !in triedIds }
+            if (candidate != null && manager.hasPermission(candidate)) return candidate
+            Thread.sleep(100)
+        }
+        val candidate = sdrplayDevices(manager).firstOrNull { it.deviceId !in triedIds } ?: return null
+        if (askPermission && !BootReceiver.isLocked(ctx)) {
+            appendLog("SDRplay ${describe(candidate)}: запит дозволу USB…")
+            if (requestPermission(ctx, manager, candidate)) return candidate
+        }
+        return null
+    }
+
+    private fun appendLogTail(file: File, startOffset: Long, port: Int) {
+        try {
+            if (!file.exists()) return
+            val from = if (file.length() < startOffset) 0L else startOffset
+            if (file.length() == from) return
+            file.inputStream().use { input ->
+                input.skip(from)
+                val fresh = input.readBytes().toString(Charsets.UTF_8)
+                fresh.lineSequence().filter { it.isNotBlank() }.toList()
+                    .takeLast(25)
+                    .forEach { appendLog("sdrplay[$port]: $it") }
+            }
+        } catch (error: Exception) {
+            appendLog("лог sdrplay[$port]: ${error.message}")
+        }
     }
 
     private fun statusTextForStreams(): String {
