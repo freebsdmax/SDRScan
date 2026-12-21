@@ -891,7 +891,15 @@ class SdrplayDevice(RtltcpDevice):
 
     async def read(self):
         ib, qb = await self._take_iq_block()
-        n = self._block_samples
+        # The sample rate (and therefore the block size) can change while
+        # _take_iq_block() is waiting for the API callback.  Drop a block
+        # that was still sized for the previous rate instead of mixing it
+        # with the new block length (raises a numpy broadcast error).
+        while (len(ib) != self._block_samples * 2 or len(qb) != len(ib)) and not self._closing:
+            ib, qb = await self._take_iq_block()
+        n = len(ib) // 2
+        if n <= 0:
+            raise ConnectionError("SDRplay stream empty")
         i = np.frombuffer(ib, dtype="<i2").astype(np.float32) / _SDRPLAY_FULL_SCALE
         q = np.frombuffer(qb, dtype="<i2").astype(np.float32) / _SDRPLAY_FULL_SCALE
         iq = (i + 1j * q).astype(np.complex64, copy=False)

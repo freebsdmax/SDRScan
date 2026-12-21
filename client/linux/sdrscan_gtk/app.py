@@ -164,9 +164,9 @@ class Player:
         if self.pipeline is not None:
             return
         self.pipeline = Gst.parse_launch(
-            "appsrc name=src is-live=true format=time ! "
-            "audio/x-raw,format=S16LE,rate=16000,channels=1 ! "
-            "audioconvert ! audioresample ! autoaudiosink"
+            "appsrc name=src is-live=true format=time "
+            "caps=audio/x-raw,format=S16LE,layout=interleaved,rate=16000,channels=1 ! "
+            "audioconvert ! audioresample ! queue ! autoaudiosink"
         )
         self.appsrc = self.pipeline.get_by_name("src")
         self.pipeline.set_state(Gst.State.PLAYING)
@@ -178,7 +178,8 @@ class Player:
         buffer = Gst.Buffer.new_allocate(None, len(pcm), None)
         buffer.fill(0, pcm)
         buffer.pts = self.pts
-        buffer.duration = int(len(pcm) / 32 * Gst.SECOND)
+        # PCM16LE mono at 16 kHz: 2 bytes per sample => 32000 bytes per second.
+        buffer.duration = len(pcm) * (Gst.SECOND // 32000)
         self.pts += buffer.duration
         self.appsrc.emit("push-buffer", buffer)
 

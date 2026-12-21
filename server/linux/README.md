@@ -25,8 +25,11 @@ per detected RTL-SDR (`-d 0`, `-d 1`, …, free local ports starting at
 receivers are combined into one wider stitched panorama (RTL-SDR slices use
 90 % of the sample rate, SDRplay 92 %; slices overlap and are level-aligned).
 One receiver handles VFO/audio/scanning/recording while all receivers feed the
-spectrum and waterfall. If no hardware can be opened the server falls back to
-the mock generator. Set `SDRSCAN_AUTO_RTL=0` to skip RTL-SDR auto-start (for
+spectrum and waterfall. The server falls back to the mock generator only when
+no physical SDR is detected at all; if an RTL-SDR or SDRplay RSP is attached
+but cannot be opened yet (busy, unavailable API, missing `rtl_tcp`), it
+keeps the receiver in the waiting state and retries instead of silently
+switching to demo. Set `SDRSCAN_AUTO_RTL=0` to skip RTL-SDR auto-start (for
 example SDRplay-only).
 
 ## Explicit single-receiver modes (optional)
@@ -84,4 +87,10 @@ rtl-sdr package and add your user to the `plugdev` group.
 
 - The server keeps scanning and recording without clients (shadow mode).
 - Recordings older than `SDRSCAN_RETENTION_HOURS` (default 72) are purged.
-- Data lives in `D:\sdrscan\data` (or `SDRSCAN_DATA`).
+- By default settings are read from `config.json` next to the `server/`
+  directory (override with `SDRSCAN_CONFIG`), data lives in `data/` next to
+  `server/` (override with `SDRSCAN_DATA` or `"data_dir"` in config), and
+  the temporary state is `state.json` in the same place (override with
+  `SDRSCAN_STATE`). `./configure.sh` edits `server/config.json`; in the
+  release tarball `server/config.json` is placed at the top level as
+  `config.json`.

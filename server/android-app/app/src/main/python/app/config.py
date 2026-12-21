@@ -15,7 +15,7 @@ from pathlib import Path
 APP_DIR = Path(__file__).resolve().parent        # server/core/app
 CORE_DIR = APP_DIR.parent                        # server/core
 SERVER_DIR = CORE_DIR.parent                     # server
-PROJECT_DIR = SERVER_DIR.parent                  # D:\sdrscan
+PROJECT_DIR = SERVER_DIR.parent                  # repository / install root
 
 FROZEN = bool(getattr(sys, "frozen", False))
 if FROZEN:
@@ -24,7 +24,11 @@ if FROZEN:
         os.environ.get("SDRSCAN_HOME", Path(os.environ.get("LOCALAPPDATA", Path.home())) / "SdrScan")
     ).expanduser()
 else:
-    BASE_DIR = PROJECT_DIR
+    # In source checkouts this is <repo>/server and in the Linux release
+    # tarball it is the top-level sdrscan-server-linux/ folder (which holds
+    # config.json, core/ and linux/).  Settings/data/state must stay next to
+    # the server itself, not next to the extracted directory.
+    BASE_DIR = SERVER_DIR
 
 CONFIG_PATH = Path(
     os.environ.get("SDRSCAN_CONFIG", BASE_DIR / "config.json")

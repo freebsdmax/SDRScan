@@ -13,6 +13,6 @@ fi
 export PYTHONPATH="$CORE"
 
 cd "$CORE"
-echo "Settings: $SERVER/config.json"
+echo "Settings: ${SDRSCAN_CONFIG:-$SERVER/config.json}"
 echo "SDR Scan is starting - the listen address is printed below"
 exec "$PY" -m app.main
