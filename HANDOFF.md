@@ -16,8 +16,8 @@
 > (донгла нет), клиентский `install.sh` не запускался, есть аппаратный power overload
 > RSP1. Подробный чек-лист и команды — в `LINUX_VERIFY.md` в корне проекта (копия
 > лежит также в `Дистрибутив/LINUX_VERIFY.md`). Локальные коммиты, которых нет на
-> GitHub: `8bbc2a6`, `851a61d`, `d425c44`, `2b9e5d9`, `55b6bce` и коммит с этим
-> разделом (`origin/main` = `671460b`); на Linux нужна копия проекта с ними.
+> GitHub: `8bbc2a6`, `851a61d`, `d425c44`, `2b9e5d9`, `55b6bce`, `1a0573a`,
+> `6db7e41` (`origin/main` = `671460b`); на Linux нужна копия проекта с ними.
 
 ## Linux parity 0.2.5a — сервер GTK4 и клиент (2026-12-21, Windows-сессия)
 
@@ -27,7 +27,7 @@
 Windows-машине; живой GTK4-прогон здесь невозможен (нет Linux/GTK), нужна
 проверка по новому разделу 4 в `LINUX_VERIFY.md` на Debian-сессии.
 
-**Что добавлено/изменено (не запушено, закоммитить локально):**
+**Что добавлено/изменено (закоммичено локально `6db7e41`, не запушено):**
 - `shared/proscan.py` — Python-порт `shared/ProScanList.cs` (CSV/HTML импорт,
   экспорт, разворот диапазонов, дедупликация, `guess_mode`), используется
   Linux-клиентом и окном сервера.
@@ -82,6 +82,13 @@ Windows-машине; живой GTK4-прогон здесь невозможе
   `tools/make_distrib.py` README-тексты, `LINUX_VERIFY.md` (новый раздел 4).
 - `tools/make_linux_packages.py` проверен: server tar 216 КБ (43 записи),
   client tar 130 КБ (16 записей); режимы `.sh` = 755.
+- `Дистрибутив/` пересобран (`tools/make_distrib.py --skip-docs` с имеющимися
+  Windows/Android артефактами), документация пересобрана `tools/build_docs.py`
+  (PDF/CHM обновлены из `docs/help/src`), `LINUX_VERIFY.md` скопирован обратно.
+- Дополнительно проверена интеграция `iq_api.py`/`local_iq.py` с реальным
+  ядром сервера (mock, временные каталоги): upload → spectrum/waterfall/audio/
+  scan → close; локальный движок даёт тот же пик; запись IQ на mock ожидаемо
+  возвращает 400 «лише з одним підключеним RTL-SDR або SDRplay».
 
 **Что осталось / риски:**
 - Живой запуск нового GTK4-кода (вкладка анализа, жесты, `FilePlayer`/
@@ -90,10 +97,6 @@ Windows-машине; живой GTK4-прогон здесь невозможе
   на Debian/Xvfb; особое внимание `Gtk.GestureDrag`, `playbin.query_position`/
   `pop_filtered`, `volume` в пайплайне, `Gtk.FileChooserDialog` и
   `Gtk.Window.get_focus`.
-- `Дистрибутив/` нужно пересобрать (`tools/make_distrib.py --skip-docs` с
-  имеющимися Windows/Android артефактами) и вернуть туда `LINUX_VERIFY.md`;
-  PDF/CHM в `Дистрибутив/` могут остаться старыми, если не пересобрать
-  `tools/build_docs.py`.
 - `local_iq.py` — синхронная копия `server/core/app/iq.py`; при правках DSP
   синхронизировать оба файла (или вынести в общий модуль).
 - Push/релиз не выполнялись (по договорённости).
