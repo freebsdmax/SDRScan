@@ -521,7 +521,7 @@ class FobosTests(unittest.TestCase):
 
     def test_gain_mapping_uses_lna_and_vga_steps(self):
         dev = self.fobos.FobosDevice()
-        self.assertEqual(dev._gain_codes(None), (0, 16))
+        self.assertEqual(dev._gain_codes(None), (3, 8))
         self.assertEqual(dev._gain_codes(0.0), (0, 0))
         self.assertEqual(dev._gain_codes(16.0), (2, 0))
         self.assertEqual(dev._gain_codes(33.0), (3, 0))

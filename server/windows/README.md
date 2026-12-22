@@ -116,4 +116,6 @@ restart. The server GUI writes this file from the "Налаштування" tab
   driver. On Linux install `libusb-1.0-0` and the `99-fobos-sdr.rules` udev
   rule from `server/linux/`.
 - The **Огляд** menu on the Spectrum tab exposes the Fobos rates; the RF gain
-  control maps 0–50 dB onto LNA (0/16/33 dB) and VGA (2 dB steps).
+  control maps 0–50 dB onto LNA (0/16/33 dB) and VGA (2 dB steps). Fobos agile has
+  no hardware AGC, so **Авто** selects a high fixed gain (~49 dB: LNA +33 dB,
+  VGA +16 dB).

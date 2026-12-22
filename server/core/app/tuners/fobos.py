@@ -599,8 +599,11 @@ class FobosDevice(RtltcpDevice):
     def _gain_codes(self, db: float | None) -> tuple[int, int]:
         """Map the UI's 0..50 dB gain to (LNA code 0..3, VGA code 0..31)."""
         if db is None:
-            # Sensible starting point: mid VGA, low-noise LNA.
-            return 0, 16
+            # Fobos agile has no hardware AGC.  LNA 0 + VGA 16 (the old
+            # default) gave only ~18 dB on fw 3.0.2 and looked like a dead
+            # receiver; use the same high-gain point as the 50 dB end of the
+            # slider (LNA +33 dB, VGA +16 dB, ~49 dB total).
+            return 3, 8
         target = max(0.0, min(50.0, float(db)))
         lna_db = self._limits.get("lna_db", (0, 0, 16, 33))
         if target >= 33.0:
