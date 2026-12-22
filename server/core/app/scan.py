@@ -634,6 +634,7 @@ class ScanEngine:
             directory=config.IQ_RECORDINGS_DIR,
         )
         self._iq_recorder = rec
+        self._set_iq_recording_enabled(True)
         # Safety ceiling when a client disconnects without pressing Stop.
         self._iq_record_seconds = 300.0
         if seconds is not None:
@@ -652,9 +653,23 @@ class ScanEngine:
         )
         return self.iq_recording_status()
 
+    def _set_iq_recording_enabled(self, enabled: bool) -> None:
+        """Tell the receiver whether raw cu8 IQ conversion is needed per block."""
+        devices = [self.device]
+        for slot in getattr(self.device, "slots", []) or []:
+            sub = getattr(slot, "device", None)
+            if sub is not None:
+                devices.append(sub)
+        for dev in devices:
+            setter = getattr(dev, "set_iq_recording_enabled", None)
+            if callable(setter):
+                with contextlib.suppress(Exception):
+                    setter(bool(enabled))
+
     def stop_iq_recording(self) -> dict | None:
         rec, self._iq_recorder = self._iq_recorder, None
         self._iq_record_seconds = None
+        self._set_iq_recording_enabled(False)
         if rec is None:
             return None
         meta = rec.stop()

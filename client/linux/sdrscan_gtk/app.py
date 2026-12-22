@@ -246,14 +246,18 @@ class Player:
         self.pipeline = Gst.parse_launch(
             "appsrc name=src is-live=true format=time "
             "caps=audio/x-raw,format=S16LE,layout=interleaved,rate=16000,channels=1 ! "
-            "audioconvert ! audioresample ! queue ! autoaudiosink"
+            "queue max-size-buffers=0 max-size-bytes=0 max-size-time=350000000 leaky=downstream ! "
+            "audioconvert ! audioresample ! autoaudiosink"
         )
         self.appsrc = self.pipeline.get_by_name("src")
         self.pipeline.set_state(Gst.State.PLAYING)
         self.pts = 0
+        # Pre-fill ~120 ms of silence: the sink consumes samples in real time,
+        # so this cushion absorbs small network/processing jitter without
+        # underruns (continuous machine-gun crackle when the buffer runs dry).
+        self._push_live(bytes(3840))
 
-    def push(self, pcm: bytes) -> None:
-        self._ensure_live()
+    def _push_live(self, pcm: bytes) -> None:
         assert self.appsrc is not None
         buffer = Gst.Buffer.new_allocate(None, len(pcm), None)
         buffer.fill(0, pcm)
@@ -262,6 +266,10 @@ class Player:
         buffer.duration = len(pcm) * (Gst.SECOND // 32000)
         self.pts += buffer.duration
         self.appsrc.emit("push-buffer", buffer)
+
+    def push(self, pcm: bytes) -> None:
+        self._ensure_live()
+        self._push_live(pcm)
 
     def play_file(self, path: str) -> None:
         self.stop()

@@ -21,6 +21,7 @@ import math
 import os
 import sys
 import threading
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -66,8 +67,35 @@ _USB_FLAG_ORDER = 0x4000
 _ADC_MIDSCALE = 8192.0
 _CONTROL_TIMEOUT_MS = 300
 _BULK_TIMEOUT_MS = 250
-_USB_TRANSFER_SAMPLES = 65536           # 256 KiB per bulk transfer, multiple of 8192
+_USB_TRANSFER_SAMPLES = 524288          # 2 MiB per bulk transfer, multiple of 8192
+_ASYNC_TRANSFER_COUNT = 8               # keep several bulk reads in flight (USB3 needs it)
 _MAX_BUFFER_SECONDS = 1.0
+
+if os.name == "nt":
+    _UsbCallbackType = C.WINFUNCTYPE(None, C.c_void_p)
+else:
+    _UsbCallbackType = C.CFUNCTYPE(None, C.c_void_p)
+
+
+class _Timeval(C.Structure):
+    _fields_ = [("tv_sec", C.c_long), ("tv_usec", C.c_long)]
+
+
+class _UsbTransfer(C.Structure):
+    _fields_ = [
+        ("dev_handle", C.c_void_p),
+        ("flags", C.c_uint8),
+        ("endpoint", C.c_uint8),
+        ("type", C.c_uint8),
+        ("timeout", C.c_uint),
+        ("status", C.c_int),
+        ("length", C.c_int),
+        ("actual_length", C.c_int),
+        ("callback", C.c_void_p),
+        ("user_data", C.c_void_p),
+        ("buffer", C.c_void_p),
+        ("num_iso_packets", C.c_int),
+    ]
 
 # Hardware limits by major board revision (from pyfobos / libfobos-sdr-agile).
 _LIMITS: dict[int, dict] = {
@@ -217,6 +245,18 @@ def _bind_libusb(lib) -> None:
         C.POINTER(C.c_int), C.c_uint,
     ]
     lib.libusb_bulk_transfer.restype = C.c_int
+    lib.libusb_alloc_transfer.argtypes = [C.c_int]
+    lib.libusb_alloc_transfer.restype = C.c_void_p
+    lib.libusb_free_transfer.argtypes = [C.c_void_p]
+    lib.libusb_free_transfer.restype = None
+    lib.libusb_submit_transfer.argtypes = [C.c_void_p]
+    lib.libusb_submit_transfer.restype = C.c_int
+    lib.libusb_cancel_transfer.argtypes = [C.c_void_p]
+    lib.libusb_cancel_transfer.restype = C.c_int
+    lib.libusb_handle_events_timeout_completed.argtypes = [
+        C.c_void_p, C.POINTER(_Timeval), C.POINTER(C.c_int),
+    ]
+    lib.libusb_handle_events_timeout_completed.restype = C.c_int
     lib.libusb_get_string_descriptor_ascii.argtypes = [
         C.c_void_p, C.c_uint8, C.c_char_p, C.c_int,
     ]
@@ -348,40 +388,52 @@ def _parse_hw_major(text: str) -> int:
 
 def _convert_raw_iq(raw: bytes, dc_remove: bool = True) -> np.ndarray:
     """Convert raw Fobos packs (uint16 words) to complex64 normalized IQ."""
-    words = np.frombuffer(raw, dtype="<u2").reshape(-1, 2)
-    if not len(words):
+    words = np.frombuffer(raw, dtype="<u2")
+    sample_words = (words.size // 2) * 2
+    if sample_words <= 0:
         return np.zeros(0, dtype=np.complex64)
-    first = int(words[0, 0] & words[0, 1] & (_USB_FLAG_IQ | _USB_FLAG_ORDER))
+    pairs = words[:sample_words].reshape(-1, 2)
+    first = int(pairs[0, 0] & pairs[0, 1] & (_USB_FLAG_IQ | _USB_FLAG_ORDER))
     i_word = 0 if (first & _USB_FLAG_IQ) else 1
     second_first = bool(first & _USB_FLAG_ORDER)
-    packs = words.reshape(-1, _PACK_SAMPLES, 2)
-    if second_first and len(packs) >= 2:
-        pairs = len(packs) // 2
-        packed = packs[: pairs * 2].reshape(pairs, 2, _PACK_SAMPLES, 2)
-        packs = packed[:, ::-1].reshape(-1, _PACK_SAMPLES, 2)
-    ni = (packs[:, :, i_word] & _USB_WORD_MASK).astype(np.float32)
-    nq = (packs[:, :, i_word ^ 1] & _USB_WORD_MASK).astype(np.float32)
-    i = (ni - _ADC_MIDSCALE) * (1.0 / _ADC_MIDSCALE)
-    q = (nq - _ADC_MIDSCALE) * (1.0 / _ADC_MIDSCALE)
+    if second_first:
+        packs = pairs.reshape(-1, _PACK_SAMPLES, 2)
+        if len(packs) >= 2:
+            count = len(packs) // 2
+            packed = packs[: count * 2].reshape(count, 2, _PACK_SAMPLES, 2)
+            packs = np.concatenate(
+                [packed[:, ::-1].reshape(-1, _PACK_SAMPLES, 2), packs[count * 2:]],
+                axis=0,
+            )
+        pairs = packs.reshape(-1, 2)
+    # Interleaved float32 [Iword, Qword] (then swapped if the IQ flag says
+    # Q comes first) maps directly to complex64 memory layout.
+    vals = pairs & np.uint16(_USB_WORD_MASK)
+    f = vals.astype(np.float32)
+    f -= np.float32(_ADC_MIDSCALE)
+    f *= np.float32(1.0 / _ADC_MIDSCALE)
+    if i_word:
+        f = f[:, ::-1].copy()
+    iq_view = f.reshape(-1, 2)
     if dc_remove:
         # Remove the residual DC offset of the zero-IF front-end.  This is
         # the same DC-blocking purpose as libfobos' software DC filter; it
         # keeps the centre spike from hiding weak signals near the LO.
-        i -= float(np.mean(i))
-        q -= float(np.mean(q))
-    return (i + 1j * q).reshape(-1).astype(np.complex64, copy=False)
+        iq_view[:, 0] -= iq_view[:, 0].mean()
+        iq_view[:, 1] -= iq_view[:, 1].mean()
+    return f.view(np.complex64).ravel()
 
 
 def _iq_to_cu8(iq: np.ndarray) -> bytes:
     if not len(iq):
         return b""
-    scale = 127.5
-    ui = np.clip(iq.real * scale + 127.5, 0.0, 255.0).astype(np.uint8)
-    uq = np.clip(iq.imag * scale + 127.5, 0.0, 255.0).astype(np.uint8)
-    raw = np.empty(len(iq) * 2, dtype=np.uint8)
-    raw[0::2] = ui
-    raw[1::2] = uq
-    return raw.tobytes()
+    buf = np.empty((len(iq), 2), dtype=np.float32)
+    buf[:, 0] = iq.real
+    buf[:, 1] = iq.imag
+    buf *= np.float32(127.5)
+    buf += np.float32(127.5)
+    np.clip(buf, 0.0, 255.0, out=buf)
+    return buf.astype(np.uint8).tobytes()
 
 
 class FobosDevice(RtltcpDevice):
@@ -430,25 +482,38 @@ class FobosDevice(RtltcpDevice):
         self._reader_thread: threading.Thread | None = None
         self._reader_stop = threading.Event()
         self._reader_generation = 0
+        self._async_transfers: list = []
+        self._async_buffers: list = []
+        self._async_cb = None
+        self._async_active = 0
+        self._async_abort = False
+        self._async_lock = threading.Lock()
+        self._async_ready: deque[tuple[int, int]] = deque()
+        self._async_ready_bytes = 0
+        self._async_inflight: list[bool] = []
         self._stream_fail: str | None = None
         self._closing = False
         self._opened = False
         self._io_lock = threading.Lock()
+        self._input_iq_scale = float(_ADC_MIDSCALE)
+        self._spectrum_power_scale = 1.0 / (_ADC_MIDSCALE * _ADC_MIDSCALE)
         self._chunk_samples = 8192
         self._chunk_bytes = self._chunk_samples * 4
+        self._conv_words = np.empty((0, 2), dtype=np.uint16)
+        self._conv_f = np.empty((0, 2), dtype=np.float32)
+        self.want_iq_cu8 = False
         self._set_rate_sizes(rate)
 
     # -- geometry / rate helpers ----------------------------------------
     def _set_rate_sizes(self, rate: int) -> None:
         rate = max(8_000_000, int(rate))
-        # ~68 ms of IQ per AudioChunk, aligned to the 8192-sample USB block.
-        samples = max(
-            8192,
-            int(round((rate * 0.068) / 8192.0)) * 8192,
-        )
-        # Bound per-chunk work for 25..64 MS/s; shorter chunks keep the
-        # frame rate responsive instead of building multi-megabyte blocks.
-        samples = min(samples, 540_672)
+        # A chunk is an exact number of USB transfer buffers so conversion
+        # can read the transfer memory directly, with no intermediate copy.
+        transfer = _USB_TRANSFER_SAMPLES
+        target = max(1, int(round((rate * 0.068) / transfer)))
+        max_blocks = max(1, 540_672 // transfer)
+        blocks = max(1, min(target, max_blocks))
+        samples = blocks * transfer
         self._chunk_samples = samples
         self._chunk_bytes = samples * 4
         self._block = self._chunk_bytes
@@ -692,74 +757,221 @@ class FobosDevice(RtltcpDevice):
         self._stream_fail = message
         self._notify_stream()
 
-    def _reader_loop(self, generation: int) -> None:
-        lib, handle = self._lib, self._handle
-        if lib is None or not handle:
+    def _on_async_transfer(self, tptr, generation: int) -> None:
+        if not tptr:
             return
-        transfer_samples = _USB_TRANSFER_SAMPLES
-        transfer_bytes = transfer_samples * 4
-        buf = C.create_string_buffer(transfer_bytes)
-        actual = C.c_int(0)
-        stop = self._reader_stop
-        max_buffer = int(
-            max(
-                2 * self._chunk_bytes,
-                min(64 * 1024 * 1024, int(self.sample_rate * 4 * 0.25)),
+        lib = self._lib
+        if lib is None:
+            return
+        try:
+            t = C.cast(tptr, C.POINTER(_UsbTransfer)).contents
+            status = int(t.status)
+            actual = int(t.actual_length)
+            idx = int(t.user_data) if t.user_data is not None else -1
+        except Exception:  # noqa: BLE001
+            return
+        notify = False
+        fail: str | None = None
+        with self._async_lock:
+            if 0 <= idx < len(self._async_inflight) and self._async_inflight[idx]:
+                self._async_inflight[idx] = False
+                self._async_active = max(0, self._async_active - 1)
+            abort = (
+                self._async_abort
+                or self._reader_stop.is_set()
+                or generation != self._reader_generation
             )
-        )
-        drop_unit = _PACK_UNIT * 4
-        while not stop.is_set() and generation == self._reader_generation:
-            actual.value = 0
-            rc = lib.libusb_bulk_transfer(
-                handle, _EP_BULK_IN, buf, transfer_bytes, C.byref(actual),
-                _BULK_TIMEOUT_MS,
-            )
-            if generation != self._reader_generation or stop.is_set():
-                break
-            if rc == -7:  # LIBUSB_ERROR_TIMEOUT
-                continue
-            if rc != 0:
-                self._set_stream_failure(f"Fobos stream failed: {_usb_error(lib, rc)}")
-                break
-            if actual.value != transfer_bytes:
-                if actual.value == 0:
-                    continue
-                # A short transfer drops samples; keep streaming, the DSP
-                # tolerates a small continuity gap in the waterfall.
-                if actual.value <= 0:
-                    continue
-            data = buf.raw[: actual.value]
-            with self._stream_lock:
-                if len(self._stream_buf) + len(data) > max_buffer:
-                    drop = len(self._stream_buf) + len(data) - max_buffer
-                    drop = ((drop + drop_unit - 1) // drop_unit) * drop_unit
-                    if drop > 0:
-                        del self._stream_buf[:drop]
-                self._stream_buf.extend(data)
+            if not abort:
+                if status == 0:
+                    if idx >= 0:
+                        self._async_ready.append((idx, actual))
+                        self._async_ready_bytes += max(0, actual)
+                        if self._async_ready_bytes >= self._chunk_bytes:
+                            notify = True
+                elif status != 3:  # CANCELLED is expected on stop
+                    names = {
+                        1: "error", 2: "timed out", 4: "stall",
+                        5: "no device", 6: "overflow",
+                    }
+                    self._async_abort = True
+                    fail = f"Fobos stream failed: {names.get(status, f'transfer status {status}')}"
+        if fail:
+            self._set_stream_failure(fail)
+        if notify:
             self._notify_stream()
 
+    def _reader_loop_async(self, generation: int) -> None:
+        lib, ctx = self._lib, self._ctx
+        if lib is None or ctx is None:
+            return
+        tv = _Timeval(0, 10_000)
+        while True:
+            with self._async_lock:
+                active = self._async_active
+                abort = self._async_abort
+            if active <= 0 and (abort or self._reader_stop.is_set()):
+                break
+            try:
+                lib.libusb_handle_events_timeout_completed(ctx, C.byref(tv), None)
+            except Exception:  # noqa: BLE001
+                break
+
+    def _free_async_transfers(self) -> None:
+        lib = self._lib
+        transfers = self._async_transfers or []
+        if lib is not None:
+            for tptr in transfers:
+                with contextlib.suppress(Exception):
+                    lib.libusb_free_transfer(tptr)
+        self._async_transfers = []
+        self._async_buffers = []
+        self._async_cb = None
+        with self._async_lock:
+            self._async_active = 0
+            self._async_abort = True
+            self._async_inflight = []
+            self._async_ready.clear()
+            self._async_ready_bytes = 0
+
     def _start_reader(self) -> None:
+        lib, _ = _load_libusb()
+        if self._handle is None:
+            raise RuntimeError("Fobos device is not open")
         stop = self._reader_stop
         stop.clear()
         self._reader_generation += 1
         gen = self._reader_generation
         with self._stream_lock:
             self._stream_buf.clear()
-        self._send_cmd(_CMD_START, _USB_TRANSFER_SAMPLES // _PACK_SAMPLES)
+        transfer_samples = _USB_TRANSFER_SAMPLES
+        transfer_bytes = transfer_samples * 4
+        count = _ASYNC_TRANSFER_COUNT
+
+        def on_done(ptr, generation=gen):
+            self._on_async_transfer(ptr, generation)
+
+        callback = _UsbCallbackType(on_done)
+        self._async_cb = callback
+        transfers: list = []
+        buffers: list = []
+        try:
+            for index in range(count):
+                buf = C.create_string_buffer(transfer_bytes)
+                tptr = lib.libusb_alloc_transfer(0)
+                if not tptr:
+                    raise RuntimeError("libusb_alloc_transfer failed")
+                t = C.cast(tptr, C.POINTER(_UsbTransfer)).contents
+                t.dev_handle = self._handle.value if hasattr(self._handle, "value") else self._handle
+                t.flags = 0
+                t.endpoint = _EP_BULK_IN
+                t.type = 2  # LIBUSB_TRANSFER_TYPE_BULK
+                t.timeout = 0
+                t.status = 0
+                t.length = transfer_bytes
+                t.actual_length = 0
+                t.callback = C.cast(callback, C.c_void_p).value
+                t.user_data = index
+                t.buffer = C.addressof(buf)
+                t.num_iso_packets = 0
+                transfers.append(tptr)
+                buffers.append(buf)
+        except Exception:
+            if lib is not None:
+                for tptr in transfers:
+                    lib.libusb_free_transfer(tptr)
+            self._async_cb = None
+            raise
+        self._async_transfers = transfers
+        self._async_buffers = buffers
+        with self._async_lock:
+            self._async_abort = False
+            self._async_active = 0
+            self._async_inflight = [False] * count
+            self._async_ready.clear()
+            self._async_ready_bytes = 0
+        try:
+            self._send_cmd(_CMD_START, transfer_samples // _PACK_SAMPLES)
+            failed: str | None = None
+            with self._async_lock:
+                for index, tptr in enumerate(transfers):
+                    rc = lib.libusb_submit_transfer(tptr)
+                    if rc != 0:
+                        failed = _usb_error(lib, rc)
+                        self._async_abort = True
+                        break
+                    self._async_inflight[index] = True
+                    self._async_active += 1
+            if failed is not None:
+                raise RuntimeError(f"Fobos submit failed: {failed}")
+        except Exception:
+            with self._async_lock:
+                self._async_abort = True
+                to_cancel = list(self._async_transfers)
+            for tptr in to_cancel:
+                with contextlib.suppress(Exception):
+                    lib.libusb_cancel_transfer(tptr)
+            tv = _Timeval(0, 10_000)
+            for _ in range(100):
+                with self._async_lock:
+                    active = self._async_active
+                if active <= 0:
+                    break
+                with contextlib.suppress(Exception):
+                    lib.libusb_handle_events_timeout_completed(self._ctx, C.byref(tv), None)
+            self._free_async_transfers()
+            raise
         self._reader_thread = threading.Thread(
-            target=self._reader_loop, args=(gen,), name="fobos-usb", daemon=True
+            target=self._reader_loop_async, args=(gen,), name="fobos-usb", daemon=True
         )
         self._reader_thread.start()
 
     def _stop_reader(self) -> None:
         self._reader_generation += 1
         self._reader_stop.set()
+        lib = self._lib
+        with self._async_lock:
+            self._async_abort = True
+            to_cancel = [
+                self._async_transfers[i]
+                for i, flag in enumerate(self._async_inflight)
+                if flag and i < len(self._async_transfers)
+            ]
+        if lib is not None:
+            for tptr in to_cancel:
+                with contextlib.suppress(Exception):
+                    lib.libusb_cancel_transfer(tptr)
         self._notify_stream()
         thread, self._reader_thread = self._reader_thread, None
         if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=1.5)
+            thread.join(timeout=2.0)
+        if thread is None or not thread.is_alive():
+            self._free_async_transfers()
         with self._stream_lock:
             self._stream_buf.clear()
+
+    def _release_items(self, items: list[tuple[int, int]]) -> None:
+        lib = self._lib
+        if lib is None:
+            return
+        error: str | None = None
+        with self._async_lock:
+            if self._reader_stop.is_set() or self._async_abort:
+                return
+            for idx, _length in items:
+                if not (0 <= idx < len(self._async_transfers)):
+                    continue
+                if idx < len(self._async_inflight) and self._async_inflight[idx]:
+                    continue
+                rc = lib.libusb_submit_transfer(self._async_transfers[idx])
+                if rc != 0:
+                    error = _usb_error(lib, rc)
+                    self._async_abort = True
+                    break
+                if idx < len(self._async_inflight):
+                    self._async_inflight[idx] = True
+                self._async_active += 1
+        if error:
+            self._set_stream_failure(f"Fobos resubmit failed: {error}")
 
     def _close_sync(self) -> None:
         lib, handle, ctx = self._lib, self._handle, self._ctx
@@ -818,9 +1030,13 @@ class FobosDevice(RtltcpDevice):
     def _reset_iq_state(self) -> None:
         self._iq_tail = np.zeros(0, dtype=np.complex64)
         self._decim_tail = np.zeros(0, dtype=np.complex64)
+        self._base_tail = np.zeros(0, dtype=np.float32)
         self._mix_phase = 0.0
+        self._mix_rot = None
+        self._mix_key = None
+        self._mix_rot_age = 0
 
-    async def _take_raw_chunk(self) -> bytes:
+    async def _take_chunk_items(self) -> list[tuple[int, int]]:
         need = self._chunk_bytes
         while True:
             if self._stream_fail:
@@ -828,19 +1044,21 @@ class FobosDevice(RtltcpDevice):
             if not self._handle or not self._opened:
                 raise ConnectionError("Fobos device is not open")
             ev = self._stream_event
-            data: bytes | None = None
-            with self._stream_lock:
-                if len(self._stream_buf) >= need:
-                    data = bytes(self._stream_buf[:need])
-                    del self._stream_buf[:need]
+            items: list[tuple[int, int]] | None = None
+            with self._async_lock:
+                if self._async_ready_bytes >= need and self._async_ready:
+                    items = []
+                    got = 0
+                    while got < need and self._async_ready:
+                        idx, length = self._async_ready.popleft()
+                        items.append((idx, length))
+                        got += length
+                    self._async_ready_bytes = max(0, self._async_ready_bytes - got)
                 elif ev is not None:
                     ev.clear()
-            if data is not None:
-                # Yield to the event loop even when the producer already
-                # buffered another chunk: pump/read callers may otherwise
-                # stay CPU-bound without ever yielding between blocks.
+            if items is not None:
                 await asyncio.sleep(0)
-                return data
+                return items
             if ev is None:
                 raise ConnectionError("Fobos stream unavailable")
             try:
@@ -850,28 +1068,173 @@ class FobosDevice(RtltcpDevice):
                     raise ConnectionError(self._stream_fail) from exc
                 raise ConnectionError("Fobos stream timeout") from exc
 
+    async def _take_raw_chunk(self) -> bytes:
+        """Compatibility helper: return one chunk as copied raw bytes."""
+        items = await self._take_chunk_items()
+        try:
+            parts = []
+            for idx, length in items:
+                buf = self._async_buffers[idx]
+                parts.append(C.string_at(C.addressof(buf), max(0, length)))
+            return b"".join(parts)
+        finally:
+            self._release_items(items)
+
+    def set_iq_recording_enabled(self, enabled: bool) -> None:
+        self.want_iq_cu8 = bool(enabled)
+
+    def _convert_raw_chunk(self, raw: bytes, dc_remove: bool = True) -> np.ndarray:
+        """Hot-path raw conversion reusing scratch buffers (no per-block allocs)."""
+        words = np.frombuffer(raw, dtype="<u2")
+        sample_words = (words.size // 2) * 2
+        if sample_words <= 0:
+            return np.zeros(0, dtype=np.complex64)
+        pairs = words[:sample_words].reshape(-1, 2)
+        first = int(pairs[0, 0] & pairs[0, 1] & (_USB_FLAG_IQ | _USB_FLAG_ORDER))
+        if first & _USB_FLAG_ORDER:
+            return _convert_raw_iq(raw, dc_remove=dc_remove)
+        i_word = 0 if (first & _USB_FLAG_IQ) else 1
+        n = len(pairs)
+        if len(self._conv_f) < n:
+            self._conv_f = np.empty((n, 2), dtype=np.float32)
+            self._conv_words = np.empty((n, 2), dtype=np.uint16)
+        v = self._conv_words[:n]
+        f = self._conv_f[:n]
+        np.bitwise_and(pairs, np.uint16(_USB_WORD_MASK), out=v)
+        if i_word:
+            # Stream Q first, so feed the reversed columns straight into the
+            # contiguous [I, Q] scratch layout.
+            np.copyto(f, v[:, ::-1], casting="unsafe")
+        else:
+            np.copyto(f, v, casting="unsafe")
+        f -= np.float32(_ADC_MIDSCALE)
+        f *= np.float32(1.0 / _ADC_MIDSCALE)
+        if dc_remove:
+            f[:, 0] -= f[:, 0].mean()
+            f[:, 1] -= f[:, 1].mean()
+        return f.view(np.complex64).ravel()
+
+    def _convert_chunk_items(
+        self, items: list[tuple[int, int]], dc_remove: bool = True
+    ) -> np.ndarray:
+        """Convert pooled USB buffers to centred, unnormalised (+-8192) IQ.
+
+        Only mask + float cast + one subtract pass; the 1/8192 normalisation
+        is deferred to the tiny decimated block (see RtltcpDevice).
+        """
+        total_bytes = 0
+        first_words = None
+        for idx, length in items:
+            usable = (max(0, int(length)) // 4) * 4
+            total_bytes += usable
+            if first_words is None and usable >= 4:
+                buf = self._async_buffers[idx]
+                first_words = np.frombuffer(buf, dtype="<u2", count=4).reshape(-1, 2)
+        if total_bytes <= 0 or first_words is None:
+            return np.zeros(0, dtype=np.complex64)
+        first = int(first_words[0, 0] & first_words[0, 1] & (_USB_FLAG_IQ | _USB_FLAG_ORDER))
+        i_word = 0 if (first & _USB_FLAG_IQ) else 1
+        second_first = bool(first & _USB_FLAG_ORDER)
+        # Estimate the front-end DC offset from a strided subset of the raw
+        # codes (cheap) so conversion still needs only one subtraction pass.
+        sum_i = 0.0
+        sum_q = 0.0
+        count_dc = 0
+        mask_u16 = np.uint16(_USB_WORD_MASK)
+        for idx, length in items:
+            usable = (max(0, int(length)) // 4) * 4
+            if usable <= 0:
+                continue
+            buf = self._async_buffers[idx]
+            words = np.frombuffer(buf, dtype="<u2", count=usable // 2)
+            pairs = words.reshape(-1, 2)
+            sub = pairs[::64]
+            if len(sub) == 0:
+                continue
+            if i_word:
+                si = sub[:, 1] & mask_u16
+                sq = sub[:, 0] & mask_u16
+            else:
+                si = sub[:, 0] & mask_u16
+                sq = sub[:, 1] & mask_u16
+            sum_i += float(np.sum(si, dtype=np.float64))
+            sum_q += float(np.sum(sq, dtype=np.float64))
+            count_dc += len(sub)
+        if dc_remove and count_dc > 0:
+            mean_i = sum_i / count_dc
+            mean_q = sum_q / count_dc
+        else:
+            mean_i = mean_q = float(_ADC_MIDSCALE)
+        n_total = total_bytes // 4
+        if len(self._conv_f) < n_total:
+            self._conv_f = np.empty((n_total, 2), dtype=np.float32)
+            self._conv_words = np.empty((n_total, 2), dtype=np.uint16)
+        offset = 0
+        for idx, length in items:
+            usable = (max(0, int(length)) // 4) * 4
+            if usable <= 0:
+                continue
+            buf = self._async_buffers[idx]
+            words = np.frombuffer(buf, dtype="<u2", count=usable // 2)
+            pairs = words.reshape(-1, 2)
+            count = len(pairs)
+            if count <= 0:
+                continue
+            v = self._conv_words[offset:offset + count]
+            f = self._conv_f[offset:offset + count]
+            np.bitwise_and(pairs, mask_u16, out=v)
+            if second_first and count % (2 * _PACK_SAMPLES) == 0:
+                # Every adjacent pair of packs arrives swapped; rearrange the
+                # cast into the contiguous [I, Q] layout with strided copies
+                # (same cost as a plain contiguous copy for pack-sized chunks).
+                vv = v.reshape(-1, 2, _PACK_SAMPLES, 2)
+                ff = f.reshape(-1, 2, _PACK_SAMPLES, 2)
+                if i_word:
+                    np.copyto(ff, vv[:, ::-1, :, ::-1], casting="unsafe")
+                else:
+                    np.copyto(ff, vv[:, ::-1], casting="unsafe")
+            elif i_word:
+                np.copyto(f, v[:, ::-1], casting="unsafe")
+            else:
+                np.copyto(f, v, casting="unsafe")
+            offset += count
+        f = self._conv_f[:offset]
+        if len(f):
+            # Separate column subtracts are ~4x faster than broadcasting a
+            # 2-element vector over the interleaved array in numpy.
+            f[:, 0] -= np.float32(mean_i)
+            f[:, 1] -= np.float32(mean_q)
+        return f.view(np.complex64).ravel()
+
     async def read(self):
-        raw = await self._take_raw_chunk()
-        # Rate changes can race with a chunk already being assembled.
-        while len(raw) != self._chunk_bytes and not self._closing:
-            raw = await self._take_raw_chunk()
-        iq = _convert_raw_iq(raw)
+        items = await self._take_chunk_items()
+        try:
+            iq = self._convert_chunk_items(items)
+        finally:
+            # Return the transfer buffers to USB as soon as conversion is done.
+            self._release_items(items)
         if not len(iq):
             raise ConnectionError("Fobos stream empty")
-        cu8 = _iq_to_cu8(iq)
+        cu8 = (
+            _iq_to_cu8(iq * np.float32(1.0 / _ADC_MIDSCALE))
+            if self.want_iq_cu8 else None
+        )
         chunk = self._demod_iq(iq)
         chunk.iq_cu8 = cu8
         return chunk
 
     async def skip(self) -> None:
-        raw = await self._take_raw_chunk()
-        while len(raw) != self._chunk_bytes and not self._closing:
-            raw = await self._take_raw_chunk()
+        items = await self._take_chunk_items()
+        self._release_items(items)
 
     async def drain(self, quiet: float = 0.02, budget: float = 0.08) -> int:
-        with self._stream_lock:
-            discarded = len(self._stream_buf)
-            self._stream_buf.clear()
+        discarded = 0
+        with self._async_lock:
+            items = list(self._async_ready)
+            self._async_ready.clear()
+            discarded = self._async_ready_bytes
+            self._async_ready_bytes = 0
+        self._release_items(items)
         self._reset_iq_state()
         if self._stream_event is not None:
             self._stream_event.clear()
@@ -881,6 +1244,7 @@ class FobosDevice(RtltcpDevice):
     async def tune(self, freq: int, mode: str) -> None:
         if mode != self._mode:
             self._deemph = 0.0
+            self._base_tail = np.zeros(0, dtype=np.float32)
             self._mode = mode
         changed = int(freq) != int(self._freq) or not self._freq
         if not changed and self._offset_hz == 0.0:

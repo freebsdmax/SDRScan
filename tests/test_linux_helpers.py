@@ -560,6 +560,64 @@ class FobosTests(unittest.TestCase):
         self.assertAlmostEqual(float(iq[2].real), 2000.0 / 8192.0, places=4)
         self.assertAlmostEqual(float(iq[n].real), 1000.0 / 8192.0, places=4)
 
+    def test_fast_decimator_offset_tone_and_alias_rejection(self):
+        import numpy as np
+        from app.tuners import rtltcp
+
+        sr = 8_000_000
+        dev = rtltcp.RtltcpDevice("127.0.0.1", 1, sample_rate=sr)
+        dev.sample_rate = sr
+        dev.info.sample_rate = sr
+        n = 200_000
+        t = np.arange(n, dtype=np.float64)
+        offset = 2_000_000.0
+        work_rate = 320_000.0
+        dev.set_offset(offset)
+        desired = 0.2 * np.exp(2j * np.pi * offset * t / sr)
+        iq = desired.astype(np.complex64)
+        out, wr = dev._downconvert_decimate(iq, sr)
+        self.assertAlmostEqual(wr, work_rate, delta=1000.0)
+        # The selected tone lands at DC with its original amplitude.
+        dc = abs(complex(np.mean(out[500:])))
+        self.assertAlmostEqual(dc, 0.2, delta=0.02)
+
+        # A strong tone one output-bandwidth away would alias onto DC; the
+        # complex decimation filter must reject it.
+        dev.set_offset(offset)
+        alias = 0.2 * np.exp(2j * np.pi * (offset + work_rate) * t / sr)
+        out_alias, _ = dev._downconvert_decimate(alias.astype(np.complex64), sr)
+        leak = float(np.sqrt(np.mean(np.abs(out_alias[500:]) ** 2)))
+        self.assertLess(leak, dc * 0.01)
+
+    def test_scale_hooks_match_normalized_iq(self):
+        import numpy as np
+        from app.tuners import rtltcp
+
+        rng = np.random.default_rng(7)
+        n = 200_000
+        iq = (rng.standard_normal(n) + 1j * rng.standard_normal(n)).astype(np.complex64)
+        iq *= 0.05
+        dev_norm = rtltcp.RtltcpDevice("127.0.0.1", 1, sample_rate=8_000_000)
+        dev_norm.sample_rate = 8_000_000
+        dev_norm.info.sample_rate = 8_000_000
+        dev_scaled = self.fobos.FobosDevice(sample_rate=8_000_000)
+        dev_scaled.sample_rate = 8_000_000
+        dev_scaled.info.sample_rate = 8_000_000
+        y_norm, wr_norm = dev_norm._downconvert_decimate(iq, 8_000_000)
+        scale = self.fobos._ADC_MIDSCALE
+        y_scaled, wr_scaled = dev_scaled._downconvert_decimate(
+            (iq * np.float32(scale)), 8_000_000
+        )
+        self.assertAlmostEqual(wr_norm, wr_scaled)
+        self.assertEqual(len(y_norm), len(y_scaled))
+        self.assertLess(float(np.max(np.abs(y_norm - y_scaled))), 1e-3)
+        # Spectrum PSD/noise must be independent of the deferred input scale.
+        spec_n, noise_n, psd_n = dev_norm._spectrum(iq)
+        spec_s, noise_s, psd_s = dev_scaled._spectrum(iq * np.float32(scale))
+        self.assertEqual(len(spec_n), len(spec_s))
+        self.assertAlmostEqual(float(noise_n), float(noise_s), delta=0.1)
+        self.assertLess(float(np.max(np.abs(psd_n - psd_s))), 0.1)
+
     def test_parser_span_options_for_fobos(self):
         rates = [r["hz"] for r in self.span_menu._rate_options(50_000_000, "fobos")]
         self.assertEqual(

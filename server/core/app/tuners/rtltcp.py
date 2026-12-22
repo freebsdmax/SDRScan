@@ -49,6 +49,157 @@ _SPECTRUM_SEGMENTS = 8        # Welch averaging: up to 8 segments per block
 _SPECTRUM_WINDOWS: dict[int, tuple[np.ndarray, float]] = {}
 _FIR_TAPS = 257               # channel filter length (Odd -> linear phase)
 
+# High sample rates (Fobos SDR 8..64 MS/s) use a cascade of short polyphase
+# decimators instead of one long filter.  A single full-rate filter with a
+# narrow transition needs ~50 multiplies per input sample, which cannot keep
+# up with 50 MS/s in numpy; two wide-transition stages followed by a relaxed
+# final stage need only ~5-8 MAC/input and still give >65 dB alias rejection.
+_FAST_DECIM_MIN_SR = 4_000_000
+_FAST_DECIM_STOP_DB = 70.0
+_FAST_DECIM_FC = 105_000.0
+
+
+def _fast_stage_tpp(sr_in: float, factor: int, fc: float) -> int | None:
+    """Estimate polyphase taps/phase for one Kaiser low-pass decimation stage."""
+    sr_out = sr_in / factor
+    if sr_out <= 2.0 * fc * 1.001:
+        return None
+    df_norm = (1.0 - 2.0 * fc / sr_out) / factor
+    est = (_FAST_DECIM_STOP_DB - 8.0) / (2.285 * 2.0 * math.pi * df_norm) + 1.0
+    tpp = max(1, int(math.ceil(est / factor)))
+    return tpp
+
+
+def _design_fast_stage(sr_in: float, factor: int, fc: float) -> tuple[np.ndarray, int, int]:
+    tpp = _fast_stage_tpp(sr_in, factor, fc)
+    if tpp is None:
+        raise ValueError("decimation stage passband does not fit output Nyquist")
+    length = factor * tpp
+    sr_out = sr_in / factor
+    beta = 0.1102 * (_FAST_DECIM_STOP_DB - 8.7)
+    n = np.arange(length, dtype=np.float64) - (length - 1) / 2.0
+    cutoff = sr_out / 2.0
+    h = 2.0 * cutoff / sr_in * np.sinc(2.0 * cutoff / sr_in * n) * np.kaiser(length, beta)
+    h = (h / h.sum()).astype(np.float32)
+    return h, tpp, length
+
+
+def _split_fast_decim(sr: float, ratio: int, fc: float) -> list[tuple[int, np.ndarray, int, int]]:
+    """Pick one or two decimation stages for ratio, minimising MAC/input."""
+    divisors = [a for a in range(1, ratio + 1) if ratio % a == 0]
+    best: tuple[float, int, int] | None = None
+    for a1 in divisors:
+        a2 = ratio // a1
+        t1 = _fast_stage_tpp(sr, a1, fc)
+        if t1 is None:
+            continue
+        if a2 == 1:
+            total = float(t1)
+        else:
+            t2 = _fast_stage_tpp(sr / a1, a2, fc)
+            if t2 is None:
+                continue
+            total = float(t1) + float(t2) / float(a1)
+        if best is None or total < best[0]:
+            best = (total, a1, a2)
+    if best is None:
+        a1 = ratio
+        a2 = 1
+    else:
+        _, a1, a2 = best
+    stages: list[tuple[int, np.ndarray, int, int]] = []
+    h1, tpp1, len1 = _design_fast_stage(sr, a1, fc)
+    stages.append((a1, h1, tpp1, len1))
+    if a2 > 1:
+        h2, tpp2, len2 = _design_fast_stage(sr / a1, a2, fc)
+        stages.append((a2, h2, tpp2, len2))
+    return stages
+
+
+class _FastDecimStage:
+    """Streaming polyphase decimator stage using BLAS block FIR.
+
+    Output sample m is the causal low-pass filtered input at sample index
+    m*factor.  Blocks of ``factor`` samples turn the convolution into a few
+    matrix-vector products per chunk, which numpy runs through BLAS and is
+    an order of magnitude faster than per-phase convolutions at 50 MS/s.
+    """
+
+    def __init__(
+        self, sr_in: float, factor: int, fc: float, shift_hz: float = 0.0
+    ) -> None:
+        self.factor = int(factor)
+        self.sr_in = float(sr_in)
+        self.shift_hz = float(shift_hz or 0.0)
+        self.h, self.tpp, self.length = _design_fast_stage(self.sr_in, self.factor, fc)
+        a = self.factor
+        tpp = self.tpp
+        coeffs = np.zeros((tpp + 1, a), dtype=np.complex64)
+        h = self.h
+        if self.shift_hz:
+            # Shift the low-pass prototype to a complex band-pass centred on
+            # the software VFO offset, so mixing happens inside the first
+            # decimation stage instead of at full sample rate.
+            k = np.arange(self.length, dtype=np.float64)
+            h = (h.astype(np.float64) * np.exp(
+                2j * np.pi * self.shift_hz * k / self.sr_in
+            )).astype(np.complex64)
+        coeffs[0, 0] = h[0]
+        for lag in range(1, tpp + 1):
+            if lag < tpp:
+                coeffs[lag, 0] = h[lag * a]
+            for q in range(1, a):
+                coeffs[lag, q] = h[(a - q) + (lag - 1) * a]
+        self._coeffs = coeffs
+        self.tail = np.zeros(self.length, dtype=np.complex64)
+        self.n_total = 0
+        self._buf = np.zeros(0, dtype=np.complex64)
+
+    def reset(self) -> None:
+        self.tail.fill(0)
+        self.n_total = 0
+
+    def process(self, x: np.ndarray) -> np.ndarray:
+        n = len(x)
+        if n <= 0:
+            return np.zeros(0, dtype=np.complex64)
+        a = self.factor
+        tpp = self.tpp
+        length = self.length
+        prev = self.n_total
+        m0 = (prev + a - 1) // a
+        m1 = (prev + n - 1) // a
+        count = m1 - m0 + 1
+        if count <= 0:
+            self._update_tail(x)
+            self.n_total += n
+            return np.zeros(0, dtype=np.complex64)
+        rel = (m0 - tpp) * a - (prev - length)
+        need = (m1 + 1) * a - prev + length
+        if len(self._buf) < need:
+            self._buf = np.zeros(max(need, int(need * 1.15)), dtype=np.complex64)
+        buf = self._buf[:need]
+        buf[:length] = self.tail
+        buf[length:length + n] = x
+        if need > length + n:
+            buf[length + n:].fill(0)
+        mat = buf[rel:rel + (count + tpp) * a].reshape(count + tpp, a)
+        y = np.zeros(count, dtype=np.complex64)
+        for lag in range(tpp + 1):
+            y += mat[tpp - lag:tpp - lag + count] @ self._coeffs[lag]
+        self._update_tail(x)
+        self.n_total += n
+        return y
+
+    def _update_tail(self, x: np.ndarray) -> None:
+        length = self.length
+        n = len(x)
+        if n >= length:
+            self.tail[:] = x[-length:]
+        else:
+            self.tail[:-n] = self.tail[n:].copy()
+            self.tail[-n:] = x
+
 
 def _spectrum_window(n: int) -> tuple[np.ndarray, float]:
     cached = _SPECTRUM_WINDOWS.get(n)
@@ -137,11 +288,26 @@ class RtltcpDevice(SdrDevice):
         self._iq_tail = np.zeros(0, dtype=np.complex64)
         self._filter_cache: dict[tuple[int, int], np.ndarray] = {}
         self._decim_tail = np.zeros(0, dtype=np.complex64)
+        self._base_tail = np.zeros(0, dtype=np.float32)
         self._decim_cache: dict[int, list[np.ndarray]] = {}
+        self._fast_decim_stages: list[_FastDecimStage] = []
+        self._fast_decim_key: tuple[float, int, float] | None = None
+        self._fast_decim_tail_marker = self._decim_tail
         self.max_sample_rate = min(_MAX_SAMPLE_RATE, max(sample_rate, _MAX_SAMPLE_RATE))
         self.tuner_name = ""
         self._offset_hz = 0.0
         self._mix_phase = 0.0
+        # Input IQ scale hooks used by the Fobos backend: its raw converter
+        # leaves samples centred but unnormalised (+-8192) so conversion needs
+        # one subtract pass; the decimator output is normalised afterwards and
+        # the spectrum PSD is scaled by _spectrum_power_scale.
+        self._input_iq_scale = 1.0
+        self._spectrum_power_scale = 1.0
+        self._mix_rot: np.ndarray | None = None
+        self._mix_key: tuple[float, float, int] | None = None
+        self._mix_rot_phase = 0.0
+        self._mix_rot_age = 0
+        self._mix_out: np.ndarray | None = None
         # Waterfall processing (shared, saved settings via the scan engine).
         self.waterfall_avg = 2
         self.waterfall_flatten = True
@@ -224,6 +390,7 @@ class RtltcpDevice(SdrDevice):
     async def tune(self, freq: int, mode: str) -> None:
         if mode != self._mode:
             self._deemph = 0.0
+            self._base_tail = np.zeros(0, dtype=np.float32)
             self._mode = mode
         changed = freq != self._freq or not self._freq
         if not changed and self._offset_hz == 0.0:
@@ -409,12 +576,16 @@ class RtltcpDevice(SdrDevice):
         self._iq_tail = buf[-(len(taps) - 1):].copy()
         return np.convolve(buf, taps, mode="valid")
 
-    def _decimate_iq(self, iq: np.ndarray) -> tuple[np.ndarray, float]:
+    def _decimate_iq(
+        self,
+        iq: np.ndarray,
+        *,
+        first_shift_hz: float = 0.0,
+        first_stage_cb=None,
+    ) -> tuple[np.ndarray, float]:
         """Polyphase anti-alias decimator: dongle rate -> ~240 kS/s demod rate."""
         sr = float(self.sample_rate)
         ratio = max(1, int(round(sr / DEMOD_SR)))
-        if ratio <= 1:
-            return iq, sr
         # Prefer a ratio whose decimated rate is an exact multiple of the
         # 16 kHz audio rate (e.g. 3.2 MS/s -> 320 kHz, /20 = 16 kHz), so the
         # audio speed/pitch stays exact for non-240k-multiple rates.
@@ -449,6 +620,38 @@ class RtltcpDevice(SdrDevice):
                 best_ratio = candidate
         if best_ratio is not None:
             ratio = best_ratio
+        if ratio <= 1:
+            return iq, sr
+
+        if sr >= _FAST_DECIM_MIN_SR:
+            fc = min(_FAST_DECIM_FC, (sr / ratio) * 0.45)
+            tail_marker = self._decim_tail
+            if self._fast_decim_tail_marker is not tail_marker:
+                self._fast_decim_stages = []
+                self._fast_decim_key = None
+                self._fast_decim_tail_marker = tail_marker
+            shift = float(first_shift_hz or 0.0)
+            key = (float(sr), int(ratio), float(fc), shift)
+            if self._fast_decim_key != key or not self._fast_decim_stages:
+                stages: list[_FastDecimStage] = []
+                stage_sr = float(sr)
+                split = _split_fast_decim(sr, ratio, fc)
+                for index, (factor, _h, _tpp, _length) in enumerate(split):
+                    stages.append(
+                        _FastDecimStage(
+                            stage_sr, factor, fc,
+                            shift_hz=shift if index == 0 else 0.0,
+                        )
+                    )
+                    stage_sr /= factor
+                self._fast_decim_stages = stages
+                self._fast_decim_key = key
+            out = iq
+            for index, stage in enumerate(self._fast_decim_stages):
+                out = stage.process(out)
+                if index == 0 and first_stage_cb is not None:
+                    out = first_stage_cb(out, sr / stage.factor)
+            return out, sr / ratio
 
         phases = self._decim_cache.get(ratio)
         if phases is None:
@@ -518,6 +721,9 @@ class RtltcpDevice(SdrDevice):
         spec = np.fft.fftshift(np.fft.fft(data * window, axis=1), axes=1)
         amp = np.abs(spec) / (n * coherent_gain)
         psd = (amp * amp).mean(axis=0)
+        power_scale = float(getattr(self, "_spectrum_power_scale", 1.0) or 1.0)
+        if power_scale != 1.0:
+            psd = psd * power_scale
 
         # Robust noise-density estimate: a low percentile of the bins ignores
         # the signal itself (narrow or wideband) and measures the noise floor.
@@ -582,6 +788,114 @@ class RtltcpDevice(SdrDevice):
         iq = a[0::2] + 1j * a[1::2]
         return self._demod_iq(iq)
 
+    def _downconvert_decimate(self, iq: np.ndarray, sr: float) -> tuple[np.ndarray, float]:
+        """Apply the software VFO and decimate to the demodulator rate.
+
+        At high sample rates a full-rate complex mix plus a two-stage low-pass
+        decimator is the most expensive part of the pipeline.  Folding the
+        VFO offset into the first decimation stage's coefficients removes the
+        full-rate mixer; only the small intermediate-rate residual phasor and
+        the final low-pass stage remain.
+        """
+        offset = float(self._offset_hz or 0.0)
+        input_scale = float(getattr(self, "_input_iq_scale", 1.0) or 1.0)
+        if sr < _FAST_DECIM_MIN_SR or not offset:
+            if offset:
+                iq = self._mix_iq(iq, sr)
+            out, work_rate = self._decimate_iq(iq)
+            if input_scale != 1.0:
+                out = out * np.float32(1.0 / input_scale)
+            return out, work_rate
+
+        state = {"phase": self._mix_phase}
+
+        def mix_residual(buf: np.ndarray, first_rate: float) -> np.ndarray:
+            if not len(buf) or first_rate <= 0:
+                return buf
+            res_hz = ((offset + first_rate / 2.0) % first_rate) - first_rate / 2.0
+            if abs(res_hz) < 1e-6:
+                return buf
+            delta = -2.0 * math.pi * res_hz / first_rate
+            phase = state["phase"]
+            phases = phase + delta * np.arange(len(buf), dtype=np.float64)
+            rot = np.empty(len(buf), dtype=np.complex64)
+            rot.real = np.cos(phases)
+            rot.imag = np.sin(phases)
+            state["phase"] = float((phase + delta * len(buf)) % (2.0 * math.pi))
+            return np.multiply(buf, rot)
+
+        out, work_rate = self._decimate_iq(
+            iq,
+            first_shift_hz=offset,
+            first_stage_cb=mix_residual,
+        )
+        self._mix_phase = state["phase"]
+        if input_scale != 1.0:
+            out = out * np.float32(1.0 / input_scale)
+        return out, work_rate
+
+    def _mix_iq(self, iq: np.ndarray, sr: float) -> np.ndarray:
+        """Mix the software VFO to DC, caching the chunk phasor table.
+
+        The old code evaluated exp(j*phase) for every sample on every block,
+        which alone took ~10 ms at 50 MS/s.  The phasor table is built once
+        for the current offset and then rotated by a scalar each block.
+        """
+        offset = float(self._offset_hz or 0.0)
+        if not offset:
+            return iq
+        n = len(iq)
+        if n <= 0:
+            return iq
+        delta = -2.0 * math.pi * offset / float(sr)
+        key = (offset, float(sr), int(n))
+        rot = self._mix_rot
+        phase = float(self._mix_phase)
+        rot_phase = float(self._mix_rot_phase)
+        phase_delta = abs(((rot_phase - phase + math.pi) % (2.0 * math.pi)) - math.pi)
+        rebuild = (
+            rot is None
+            or len(rot) != n
+            or self._mix_key != key
+            or phase_delta > 1e-6
+            or self._mix_rot_age >= 512
+        )
+        if rebuild:
+            # Build the phasor table from a small block and per-block
+            # rotations: a direct cos/sin over 540k samples takes ~19 ms,
+            # this takes ~1.3 ms and keeps the same accuracy.
+            block = 4096
+            nblocks = (n + block - 1) // block
+            local_phase = delta * np.arange(block, dtype=np.float64)
+            local = np.empty(block, dtype=np.complex64)
+            local.real = np.cos(local_phase)
+            local.imag = np.sin(local_phase)
+            starts_phase = phase + delta * block * np.arange(nblocks, dtype=np.float64)
+            starts = np.empty(nblocks, dtype=np.complex64)
+            starts.real = np.cos(starts_phase)
+            starts.imag = np.sin(starts_phase)
+            full = np.empty(nblocks * block, dtype=np.complex64)
+            np.multiply(starts[:, None], local[None, :], out=full.reshape(nblocks, block))
+            rot = full[:n]
+            self._mix_rot = rot
+            self._mix_key = key
+            self._mix_rot_phase = phase
+            self._mix_rot_age = 0
+        out = self._mix_out
+        if out is None or len(out) != n:
+            out = np.empty(n, dtype=np.complex64)
+            self._mix_out = out
+        np.multiply(iq, rot, out=out)
+        step = delta * n
+        phase = (phase + step) % (2.0 * math.pi)
+        self._mix_phase = phase
+        self._mix_rot_phase = phase
+        age = self._mix_rot_age
+        if age < 511:
+            np.multiply(rot, np.complex64(complex(math.cos(step), math.sin(step))), out=rot)
+        self._mix_rot_age = age + 1
+        return out
+
     def _demod_iq(self, iq: np.ndarray) -> AudioChunk:
         sr = float(self.sample_rate)
         spectrum = b""
@@ -593,27 +907,27 @@ class RtltcpDevice(SdrDevice):
             spectrum = b""
             noise_db = None
             psd_db = None
-        if self._offset_hz:
-            # Software VFO: mix the signal at +offset down to DC while the
-            # hardware (and therefore the waterfall) stays on the same centre.
-            try:
-                n = len(iq)
-                if n:
-                    delta = -2.0 * np.pi * self._offset_hz / sr
-                    phases = self._mix_phase + delta * np.arange(n, dtype=np.float32)
-                    iq = iq * np.exp(1j * phases).astype(np.complex64)
-                    self._mix_phase = float((self._mix_phase + delta * n) % (2.0 * np.pi))
-            except Exception:  # noqa: BLE001
-                pass
         work_rate = sr
         try:
-            iq_dec, work_rate = self._decimate_iq(iq)
+            # Software VFO + decimation (the fast high-rate path folds the
+            # VFO offset into the first decimation stage filter).
+            iq_dec, work_rate = self._downconvert_decimate(iq, sr)
         except Exception:  # noqa: BLE001 - never break audio because of the decimator
-            iq_dec, work_rate = iq, sr
+            try:
+                mixed = self._mix_iq(iq, sr) if self._offset_hz else iq
+                iq_dec, work_rate = self._decimate_iq(mixed)
+                scale = float(getattr(self, "_input_iq_scale", 1.0) or 1.0)
+                if scale != 1.0:
+                    iq_dec = iq_dec * np.float32(1.0 / scale)
+            except Exception:  # noqa: BLE001
+                iq_dec, work_rate = iq, sr
+        fresh_filter = len(self._iq_tail) != _FIR_TAPS - 1
         try:
             iq = self._filter_iq(iq_dec, work_rate)
         except Exception:  # noqa: BLE001 - never break audio because of the filter
             iq = iq_dec
+        if fresh_filter:
+            self._base_tail = np.zeros(0, dtype=np.float32)
         power = float(np.mean(np.abs(iq) ** 2)) if len(iq) else 0.0
         rssi = 10.0 * np.log10(power + 1e-12)
 
@@ -652,7 +966,11 @@ class RtltcpDevice(SdrDevice):
             base = np.angle(d).astype(np.float32) / (np.pi / 2.0)
 
         decim = max(1, int(round(work_rate / OUT_SR)))
+        tail = self._base_tail
+        if len(tail):
+            base = np.concatenate((tail, base))
         n = len(base) // decim
+        self._base_tail = base[n * decim:].copy()
         if n <= 0:
             return AudioChunk(pcm=b"", rssi=float(rssi), ts=time.time(), spectrum=spectrum or None,
                               spectrum_bins=len(spectrum), spectrum_span_hz=sr, noise_db=noise_db,
