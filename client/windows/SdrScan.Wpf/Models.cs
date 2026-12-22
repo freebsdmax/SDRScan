@@ -166,6 +166,7 @@ public sealed class StateMsg
     public int? SampleRate { get; set; }
     public int? SpectrumAvg { get; set; }
     public bool? SpectrumFlatten { get; set; }
+    public string? SpectrumFps { get; set; }
     public double? SquelchDb { get; set; }
     public bool? NoiseGate { get; set; }
     public bool? Multi { get; set; }
@@ -238,6 +239,7 @@ public sealed class Settings
     public bool? AnalysisIqFlatten { get; set; }
     public int WaterfallAvg { get; set; } = 8;
     public bool WaterfallFlatten { get; set; } = true;
+    public string SpectrumFps { get; set; } = "auto";
 }
 
 public sealed class SignalRow : INotifyPropertyChanged

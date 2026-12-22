@@ -1093,6 +1093,20 @@ class FobosDevice(RtltcpDevice):
         finally:
             self._release_items(items)
 
+    def set_spectrum_fps(self, fps) -> bool:
+        """Pace Fobos waterfall rows by wall time when a fixed FPS is chosen."""
+        text = str(fps if fps is not None else "").strip().lower()
+        if text in ("", "auto", "0", "none", "off"):
+            self._spectrum_emit_every = 5
+            self._spectrum_min_interval = 0.0
+            self._spectrum_chunk_index = 0
+            return True
+        if not super().set_spectrum_fps(text):
+            return False
+        self._spectrum_emit_every = 1
+        self._spectrum_chunk_index = 0
+        return True
+
     def set_iq_recording_enabled(self, enabled: bool) -> None:
         self.want_iq_cu8 = bool(enabled)
 

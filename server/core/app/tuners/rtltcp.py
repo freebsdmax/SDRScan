@@ -438,6 +438,26 @@ class RtltcpDevice(SdrDevice):
                 self.spectrum_bins = bins
                 self._reset_spectrum_filters()
 
+    def set_spectrum_fps(self, fps) -> bool:
+        """Pace waterfall rows: auto or a fixed frame-rate preset."""
+        text = str(fps if fps is not None else "").strip().lower()
+        if text in ("", "auto", "0", "none", "off"):
+            self._spectrum_min_interval = float(
+                getattr(self, "_spectrum_auto_min_interval", 0.0) or 0.0
+            )
+            return True
+        try:
+            value = float(text.replace(",", "."))
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(value) or value <= 0:
+            return False
+        value = max(1.0, min(60.0, value))
+        # Aim slightly below the requested period so the gate lands on the
+        # intended chunk boundary (15->64 ms, 20->48 ms, 30->32 ms).
+        self._spectrum_min_interval = max(0.010, 1.0 / value - 0.006)
+        return True
+
     def set_bandwidth(self, hz: int | None) -> None:
         if hz is None:
             self.bandwidth_hz = None

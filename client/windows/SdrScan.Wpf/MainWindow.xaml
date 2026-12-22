@@ -272,7 +272,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="ScrollBar">
                         <Grid Background="Transparent">
-                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                            <Track x:Name="PART_Track" Orientation="Vertical" IsDirectionReversed="True">
                                 <Track.Thumb>
                                     <Thumb>
                                         <Thumb.Template>
@@ -295,6 +295,40 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+            <Style.Triggers>
+                <Trigger Property="Orientation" Value="Horizontal">
+                    <Setter Property="Width" Value="Auto"/>
+                    <Setter Property="Height" Value="10"/>
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="ScrollBar">
+                                <Grid Background="Transparent">
+                                    <Track x:Name="PART_Track" Orientation="Horizontal"
+                                           IsDirectionReversed="False">
+                                        <Track.Thumb>
+                                            <Thumb>
+                                                <Thumb.Template>
+                                                    <ControlTemplate TargetType="Thumb">
+                                                        <Border Background="#35506A" CornerRadius="4" Margin="2"/>
+                                                    </ControlTemplate>
+                                                </Thumb.Template>
+                                            </Thumb>
+                                        </Track.Thumb>
+                                        <Track.IncreaseRepeatButton>
+                                            <RepeatButton Command="ScrollBar.PageRightCommand" Opacity="0"
+                                                          Focusable="False"/>
+                                        </Track.IncreaseRepeatButton>
+                                        <Track.DecreaseRepeatButton>
+                                            <RepeatButton Command="ScrollBar.PageLeftCommand" Opacity="0"
+                                                          Focusable="False"/>
+                                        </Track.DecreaseRepeatButton>
+                                    </Track>
+                                </Grid>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                </Trigger>
+            </Style.Triggers>
         </Style>
 
         <Style x:Key="CardBorder" TargetType="Border">
@@ -508,6 +542,7 @@
 
         <!-- ============================ tabs ============================ -->
         <TabControl x:Name="MainTabs" Margin="6" Background="{StaticResource Bg}"
+                    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
                     BorderBrush="{StaticResource Line}" SelectionChanged="MainTabs_SelectionChanged">
             <TabControl.Template>
                 <ControlTemplate TargetType="TabControl">
@@ -525,6 +560,7 @@
                             <TabPanel x:Name="HeaderPanel" Grid.Row="0" Height="0" IsItemsHost="True"
                                       ClipToBounds="True" Visibility="Hidden"/>
                             <ContentPresenter x:Name="PART_SelectedContentHost" Grid.Row="1"
+                                              HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                               ContentSource="SelectedContent"/>
                         </Grid>
                     </Border>
@@ -611,7 +647,9 @@
                         </Grid>
 
                         <!-- scan controls and tuning controls share one row -->
-                        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                        <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                                      Margin="0,6,0,0">
+                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                             <Button x:Name="StartBtn" Content="▶  Сканувати" Click="Start_Click"
                                     Background="#2AA76B" BorderBrush="#2AA76B" Foreground="#04110A"
                                     FontWeight="SemiBold" Padding="12,5"/>
@@ -645,6 +683,7 @@
                                     Margin="6,0,0,0" Padding="10,5" Background="#2A1414"
                                     BorderBrush="#FF5D5D" Foreground="#FF5D5D"/>
                         </StackPanel>
+                        </ScrollViewer>
 
                         <!-- DSD-FME decoder / trunking status (digital modes only) -->
                         <TextBlock x:Name="DecoderText" Text="" Margin="0,6,0,0"
@@ -659,10 +698,12 @@
 
                 <Border Grid.Row="2" x:Name="SettingsPanel" Style="{StaticResource CardBorder}"
                         Margin="14,6,14,14" Visibility="Collapsed">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Auto">
                     <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
@@ -692,9 +733,7 @@
                                        Text="Назва з колонки «Назва» потрапляє в ім'я файлу запису та в список записів."/>
                         </StackPanel>
 
-                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
-                                      HorizontalScrollBarVisibility="Disabled">
-                            <ItemsControl ItemsSource="{Binding Entries}">
+                        <ItemsControl Grid.Row="1" ItemsSource="{Binding Entries}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <Grid Margin="0,3">
@@ -809,7 +848,6 @@
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
-                        </ScrollViewer>
 
                         <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,8,0,0">
                             <Button Content="＋  Частота" Click="AddFreq_Click"
@@ -897,6 +935,7 @@
                                        Margin="12,0,0,0"/>
                         </StackPanel>
                     </Grid>
+                    </ScrollViewer>
                 </Border>
 
                 <!-- recordings: server + local, fill the remaining window height so
@@ -1019,7 +1058,9 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
-                    <StackPanel Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Margin="2,2,2,8" VerticalAlignment="Center">
+                    <ScrollViewer Grid.Row="0" Grid.Column="0" HorizontalScrollBarVisibility="Auto"
+                                  VerticalScrollBarVisibility="Disabled" Margin="0,0,0,4">
+                        <StackPanel Orientation="Horizontal" Margin="2,2,2,4" VerticalAlignment="Center">
                         <TextBlock Text="Частота" Style="{StaticResource Label}"/>
                         <TextBox x:Name="SpecFreqBox" Width="108" Margin="8,0,0,0" Text="103.8856"
                                  Style="{StaticResource NumberBox}" FontSize="13"
@@ -1060,7 +1101,8 @@
                         <ComboBox x:Name="SpecSpanBox" Width="124" Margin="6,0,0,0"
                                   SelectionChanged="SpecSpan_Changed"
                                   ToolTip="Ширина панорами водоспаду (частота дискретизації донгла)"/>
-                    </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
 
                     <Border Grid.Row="1" Grid.Column="0" Background="#0E151D" CornerRadius="10" ClipToBounds="True">
                         <Grid>
@@ -1167,7 +1209,7 @@
                                 <StackPanel Orientation="Vertical" HorizontalAlignment="Center" Margin="0,6,0,0">
                                     <TextBlock x:Name="ZoomValue" Text="×1.0" Foreground="{StaticResource Accent}"
                                                FontSize="10" HorizontalAlignment="Center"/>
-                                    <Slider x:Name="ZoomSlider" Orientation="Vertical" Width="24" Height="80"
+                                    <Slider x:Name="ZoomSlider" Orientation="Vertical" Width="24" Height="68"
                                             Minimum="1" Maximum="8" Value="1"
                                             SmallChange="0.25" LargeChange="1" Margin="0,2,0,0"
                                             HorizontalAlignment="Center"
@@ -1181,7 +1223,7 @@
                                 <StackPanel Orientation="Vertical" HorizontalAlignment="Center" Margin="0,5,0,0">
                                     <TextBlock x:Name="ContrastValue" Text="1.00" Foreground="{StaticResource Accent}"
                                                FontSize="10" HorizontalAlignment="Center"/>
-                                    <Slider x:Name="ContrastSlider" Orientation="Vertical" Width="24" Height="80"
+                                    <Slider x:Name="ContrastSlider" Orientation="Vertical" Width="24" Height="68"
                                             Minimum="0.5" Maximum="4" Value="1"
                                             SmallChange="0.1" LargeChange="0.5" Margin="0,2,0,0"
                                             HorizontalAlignment="Center"
@@ -1195,7 +1237,7 @@
                                 <StackPanel Orientation="Vertical" HorizontalAlignment="Center" Margin="0,5,0,0">
                                     <TextBlock x:Name="OffsetValue" Text="0.00" Foreground="{StaticResource Accent}"
                                                FontSize="10" HorizontalAlignment="Center"/>
-                                    <Slider x:Name="OffsetSlider" Orientation="Vertical" Width="24" Height="80"
+                                    <Slider x:Name="OffsetSlider" Orientation="Vertical" Width="24" Height="68"
                                             Minimum="-0.5" Maximum="0.9" Value="0"
                                             SmallChange="0.05" LargeChange="0.2" Margin="0,2,0,0"
                                             HorizontalAlignment="Center"
@@ -1214,7 +1256,7 @@
                                                 FontSize="9" Padding="4,1" Margin="4,0,0,0"
                                                 ToolTip="Скинути RF gain на автоматичний (AGC донгла)"/>
                                     </StackPanel>
-                                    <Slider x:Name="RfGainSlider" Orientation="Vertical" Width="24" Height="80"
+                                    <Slider x:Name="RfGainSlider" Orientation="Vertical" Width="24" Height="68"
                                             Minimum="0" Maximum="50" Value="0"
                                             SmallChange="0.5" LargeChange="5" Margin="0,2,0,0"
                                             HorizontalAlignment="Center"
@@ -1245,6 +1287,14 @@
                                             FontSize="9" Padding="4,2"
                                             ToolTip="Скинути зум, контраст і зсув до типових значень"/>
                                 </StackPanel>
+
+                                <Border Height="1" Background="{StaticResource Line}" Margin="0,7,0,5"/>
+                                <TextBlock Text="Кадри/с" Foreground="{StaticResource Muted}" FontSize="10"
+                                           HorizontalAlignment="Center"/>
+                                <ComboBox x:Name="SpecFpsBox" Width="72" Height="25" Margin="0,2,0,0"
+                                          HorizontalAlignment="Center"
+                                          SelectionChanged="SpecFps_Changed"
+                                          ToolTip="Частота оновлення водоспаду. «Авто» тримає ~15 кадр/с; 5–30 — стабільні сталі значення (30 кадр/с потребує потужнішого CPU)."/>
                             </StackPanel>
                         </ScrollViewer>
                     </Border>

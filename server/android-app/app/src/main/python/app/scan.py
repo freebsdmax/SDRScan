@@ -85,6 +85,11 @@ class ScanEngine:
         self.bandwidth_by_mode: dict[str, int] = dict(saved["bandwidth_by_mode"])
         self.spectrum_avg = saved["avg"]
         self.spectrum_flatten = saved["flatten"]
+        self.spectrum_fps = config.normalize_spectrum_fps(saved.get("spectrum_fps", "auto"))
+        fps_setter = getattr(self.device, "set_spectrum_fps", None)
+        if callable(fps_setter):
+            with contextlib.suppress(Exception):
+                fps_setter(self.spectrum_fps)
         self._saved_sample_rate = int(saved["sample_rate"])
         self._sample_rate_applied = False
         # hardware centre (waterfall centre) and software VFO offset
@@ -255,6 +260,7 @@ class ScanEngine:
             "sample_rate": int(getattr(self.device.info, "sample_rate", 0) or 0),
             "spectrum_avg": self.spectrum_avg,
             "spectrum_flatten": self.spectrum_flatten,
+            "spectrum_fps": self.spectrum_fps,
             "squelch_db": round(float(self.profile.squelch_db), 1),
             "noise_gate": bool(config.NOISE_GATE),
             "lo_freq": self.lo_freq,
@@ -381,6 +387,22 @@ class ScanEngine:
                     setter(avg=self.spectrum_avg, flatten=self.spectrum_flatten)
                 except Exception:  # noqa: BLE001
                     log.exception("cannot apply waterfall config")
+
+    def set_spectrum_fps(self, fps: object) -> bool:
+        """Waterfall frame rate: auto or one of the stable presets."""
+        value = config.normalize_spectrum_fps(fps)
+        if value == self.spectrum_fps:
+            return True
+        self.spectrum_fps = value
+        setter = getattr(self.device, "set_spectrum_fps", None)
+        if callable(setter):
+            try:
+                setter(value)
+            except Exception:  # noqa: BLE001
+                log.exception("cannot apply waterfall fps")
+                return False
+        config.save_receiver_settings({"spectrum_fps": value})
+        return True
 
     def set_bandwidth(self, hz: int, mode: object = None) -> bool:
         """Demodulator channel bandwidth requested by the client (Hz)."""

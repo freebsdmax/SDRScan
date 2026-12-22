@@ -38,6 +38,7 @@ DEFAULT_CONFIG: dict = {
     "bandwidth_by_mode": {"wfm": 200000, "dmr": 12500, "nxdn": 8000, "nxdn96": 12500},
     "spectrum_avg": 8,
     "spectrum_flatten": True,
+    "spectrum_fps": "auto",
 }
 
 _LOG_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}\s+")

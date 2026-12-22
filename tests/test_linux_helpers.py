@@ -690,6 +690,17 @@ class FobosTests(unittest.TestCase):
         md.set_scanning(False)
         self.assertFalse(md.spectrum_source_separate())
 
+    def test_spectrum_fps_pacing(self):
+        dev = self.fobos.FobosDevice(sample_rate=8_000_000)
+        self.assertEqual(dev._spectrum_emit_every, 5)
+        self.assertEqual(getattr(dev, "_spectrum_min_interval", 0.0), 0.0)
+        self.assertTrue(dev.set_spectrum_fps("15"))
+        self.assertEqual(dev._spectrum_emit_every, 1)
+        self.assertAlmostEqual(dev._spectrum_min_interval, 1.0 / 15.0 - 0.006)
+        self.assertTrue(dev.set_spectrum_fps("auto"))
+        self.assertEqual(dev._spectrum_emit_every, 5)
+        self.assertEqual(dev._spectrum_min_interval, 0.0)
+
     def test_parser_span_options_for_fobos(self):
         rates = [r["hz"] for r in self.span_menu._rate_options(50_000_000, "fobos")]
         self.assertEqual(
@@ -813,6 +824,26 @@ class HackrfTests(unittest.TestCase):
             rates,
             [2_000_000, 4_000_000, 8_000_000, 10_000_000, 12_500_000, 16_000_000, 20_000_000],
         )
+
+    def test_spectrum_fps_pacing(self):
+        dev = self.hackrf.HackrfDevice(sample_rate=20_000_000)
+        self.assertEqual(dev._spectrum_min_interval, self.hackrf._SPECTRUM_MIN_INTERVAL)
+        self.assertTrue(dev.set_spectrum_fps("auto"))
+        self.assertEqual(dev._spectrum_min_interval, self.hackrf._SPECTRUM_MIN_INTERVAL)
+        self.assertTrue(dev.set_spectrum_fps("15"))
+        self.assertAlmostEqual(dev._spectrum_min_interval, 1.0 / 15.0 - 0.006)
+        self.assertTrue(dev.set_spectrum_fps("30"))
+        self.assertAlmostEqual(dev._spectrum_min_interval, 1.0 / 30.0 - 0.006)
+        self.assertFalse(dev.set_spectrum_fps("bad"))
+        self.assertTrue(dev.set_spectrum_fps("0"))
+        self.assertEqual(dev._spectrum_min_interval, self.hackrf._SPECTRUM_MIN_INTERVAL)
+        cfg = self.hackrf.config if hasattr(self.hackrf, "config") else None
+        if cfg is not None:
+            self.assertEqual(cfg.normalize_spectrum_fps("auto"), "auto")
+            self.assertEqual(cfg.normalize_spectrum_fps("15"), "15")
+            self.assertEqual(cfg.normalize_spectrum_fps(30), "30")
+            self.assertEqual(cfg.normalize_spectrum_fps("25"), "auto")
+            self.assertEqual(cfg.normalize_spectrum_fps("junk"), "auto")
 
     def test_server_config_fields(self):
         cfg, errors = server_logic.build_config(

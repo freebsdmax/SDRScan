@@ -204,6 +204,8 @@ public partial class MainWindow : Window
             if (settings.SpectrumHeight >= 70) ApplySpectrumHeight(settings.SpectrumHeight);
             if (settings.AnalysisWaveHeight >= 70) ApplyAnalysisWaveHeight(settings.AnalysisWaveHeight);
             ApplyDisplayValues(settings.DisplayZoom, settings.DisplayContrast, settings.DisplayOffset);
+            _spectrumFps = NormalizeSpectrumFps(settings.SpectrumFps);
+            ApplySpectrumFps();
 
             // spectrum/step/mode/bandwidth/FFT and audio analysis parameters
             if (settings.SpectrumSpanHz >= 240_000) _preferredSpanHz = settings.SpectrumSpanHz;
@@ -341,6 +343,7 @@ public partial class MainWindow : Window
                     AnalysisIqFlatten = _iqWfFlatten,
                     WaterfallAvg = _waterfallAvg,
                     WaterfallFlatten = _waterfallFlatten,
+                    SpectrumFps = _spectrumFps,
                 }, Json.Options));
         }
         catch { /* read-only profile */ }

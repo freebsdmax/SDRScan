@@ -70,6 +70,7 @@ DEFAULTS: dict = {
     "bandwidth_by_mode": {"wfm": 200000, "dmr": 12500, "nxdn": 8000, "nxdn96": 12500},
     "spectrum_avg": 8,
     "spectrum_flatten": True,
+    "spectrum_fps": "auto",
     # Per-receiver work assignment and IQ rate overrides in multi-SDR mode:
     # {"device-id": "both"|"spectrum"|"scan"}, {"device-id": rate_hz}.
     "device_roles": {},
@@ -217,6 +218,24 @@ DSD_CHANNEL_MAP = str(_get("SDRSCAN_DSD_CHANNEL_MAP", "dsd_channel_map") or "").
 DSD_GROUP_LIST = str(_get("SDRSCAN_DSD_GROUP_LIST", "dsd_group_list") or "").strip()
 
 
+_SPECTRUM_FPS_CHOICES = ("auto", "5", "10", "12", "15", "20", "30")
+
+
+def normalize_spectrum_fps(raw) -> str:
+    """Waterfall frame-rate choice (stable presets; anything else -> auto)."""
+    text = str(raw if raw is not None else "").strip().lower()
+    if text in ("", "auto", "0", "none", "off"):
+        return "auto"
+    try:
+        value = float(text.replace(",", "."))
+    except (TypeError, ValueError):
+        return "auto"
+    if not (value > 0) or value != value:
+        return "auto"
+    choice = str(int(round(value)))
+    return choice if choice in _SPECTRUM_FPS_CHOICES else "auto"
+
+
 def _as_int(raw, default: int) -> int:
     try:
         return int(float(raw))
@@ -242,6 +261,7 @@ def receiver_settings() -> dict:
     avg = _as_int(_config.get("spectrum_avg"), 2)
     avg = max(1, min(12, avg))
     flatten = _parse_bool(_config.get("spectrum_flatten", True), True)
+    spectrum_fps = normalize_spectrum_fps(_config.get("spectrum_fps", "auto"))
     raw_roles = _config.get("device_roles")
     roles: dict[str, str] = {}
     if isinstance(raw_roles, dict):
@@ -262,6 +282,7 @@ def receiver_settings() -> dict:
         "bandwidth_by_mode": bandwidths,
         "avg": avg,
         "flatten": flatten,
+        "spectrum_fps": spectrum_fps,
         "device_roles": roles,
         "device_rates": rates,
     }

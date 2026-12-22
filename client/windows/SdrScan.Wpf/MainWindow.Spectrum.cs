@@ -99,6 +99,9 @@ public partial class MainWindow
     private double _displayContrast = DefaultDisplayContrast;
     private double _displayOffset = DefaultDisplayOffset;
     private bool _syncingDisplay;
+    private bool _syncingFps;
+    private string _spectrumFps = "auto";
+    private static readonly string[] SpectrumFpsChoices = { "Авто", "5", "10", "12", "15", "20", "30" };
     private DispatcherTimer? _displaySaveTimer;
     private readonly byte[] _displayLut = new byte[256];
 
@@ -220,7 +223,10 @@ public partial class MainWindow
             _syncingWaterfall = false;
         }
         _spectrumReady = true;
+        if (SpecFpsBox != null)
+            SpecFpsBox.ItemsSource = SpectrumFpsChoices;
         ApplyDisplayValues(_displayZoom, _displayContrast, _displayOffset);
+        ApplySpectrumFps();
         var mode = (SpecModeBox.SelectedItem as string) ?? "nfm";
         ApplyModeBandwidth(mode);
         UpdateSpanChoices(_preferredSpanHz);
@@ -994,6 +1000,56 @@ public partial class MainWindow
         _ = SendSafe(new { type = "bandwidth", hz = _bandwidthHz, mode });
     }
 
+    private static string NormalizeSpectrumFps(string? raw)
+    {
+        var text = (raw ?? "").Trim().ToLowerInvariant();
+        if (text is "" or "auto" or "0" or "none" or "off") return "auto";
+        if (!double.TryParse(text.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var value) ||
+            value <= 0 || double.IsNaN(value) || double.IsInfinity(value))
+            return "auto";
+        var choice = Math.Round(value).ToString("0", CultureInfo.InvariantCulture);
+        return choice is "5" or "10" or "12" or "15" or "20" or "30" ? choice : "auto";
+    }
+
+    private static double SpectrumFpsTimerMs(string fps)
+    {
+        if (double.TryParse(fps, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && value >= 1)
+            return Math.Clamp(1000.0 / value + 1.0, 16.0, 500.0);
+        return 66.0;
+    }
+
+    private void ApplySpectrumFps()
+    {
+        _spectrumFps = NormalizeSpectrumFps(_spectrumFps);
+        if (_spectrumTickTimer != null)
+            _spectrumTickTimer.Interval = TimeSpan.FromMilliseconds(SpectrumFpsTimerMs(_spectrumFps));
+        if (SpecFpsBox == null) return;
+        _syncingFps = true;
+        try
+        {
+            var label = _spectrumFps == "auto" ? "Авто" : _spectrumFps;
+            var index = Array.IndexOf(SpectrumFpsChoices, label);
+            if (index < 0) index = 0;
+            SpecFpsBox.SelectedIndex = index;
+        }
+        finally
+        {
+            _syncingFps = false;
+        }
+    }
+
+    private void SpecFps_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_spectrumReady || _syncingFps || _applyingServerSettings) return;
+        if (SpecFpsBox.SelectedItem is not string label) return;
+        var fps = label == "Авто" ? "auto" : NormalizeSpectrumFps(label);
+        if (fps == _spectrumFps) return;
+        _spectrumFps = fps;
+        ApplySpectrumFps();
+        SaveSettings();
+        _ = SendSpectrumConfigAsync();
+    }
+
     private async Task SendSpectrumConfigAsync()
     {
         if (!_client.Connected) return;
@@ -1003,6 +1059,7 @@ public partial class MainWindow
             fft = SelectedSpecFft(),
             avg = _waterfallAvg,
             flatten = _waterfallFlatten,
+            fps = _spectrumFps,
         });
     }
 
@@ -1182,6 +1239,11 @@ public partial class MainWindow
             finally
             {
                 _syncingWaterfall = false;
+            }
+            if (!string.IsNullOrWhiteSpace(state.SpectrumFps))
+            {
+                _spectrumFps = NormalizeSpectrumFps(state.SpectrumFps);
+                ApplySpectrumFps();
             }
             if (state.SquelchDb is double stateSquelch && stateSquelch > 0)
                 _squelchDb = Math.Clamp(stateSquelch, 0.0, 60.0);

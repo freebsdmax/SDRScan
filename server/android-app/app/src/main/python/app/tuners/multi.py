@@ -358,6 +358,7 @@ class MultiDevice(SdrDevice):
         self._scanning = False
         self._scan_target: tuple[int, str] | None = None
         self._scan_active: _Slot | None = None
+        self.spectrum_fps = "auto"
 
         self.spectrum_bins = int(saved.get("fft") or 1024)
         self.spectrum_avg = int(saved.get("avg") or 8)
@@ -677,6 +678,10 @@ class MultiDevice(SdrDevice):
         slot.desired_rate = _device_rate_target(device, saved)
         slot.target_center = int(round(self._center)) if self._center else 100_000_000
         slot.target_mode = self._mode
+        fps_setter = getattr(device, "set_spectrum_fps", None)
+        if callable(fps_setter):
+            with contextlib.suppress(Exception):
+                fps_setter(self.spectrum_fps)
         self.slots.append(slot)
         self._layout()
         if not self._opened:
@@ -1389,6 +1394,18 @@ class MultiDevice(SdrDevice):
         self.waterfall_flatten = self.spectrum_flatten
         for slot in self.slots:
             self._sync_call(slot, "set_waterfall_config", avg=self.spectrum_avg, flatten=self.spectrum_flatten)
+
+    def set_spectrum_fps(self, fps) -> bool:
+        self.spectrum_fps = config.normalize_spectrum_fps(fps)
+        ok = False
+        for slot in self.slots:
+            setter = getattr(slot.device, "set_spectrum_fps", None)
+            if callable(setter):
+                try:
+                    ok = bool(setter(self.spectrum_fps)) or ok
+                except Exception:  # noqa: BLE001
+                    pass
+        return ok
 
     def set_bandwidth(self, hz: int | None) -> None:
         if hz is None:

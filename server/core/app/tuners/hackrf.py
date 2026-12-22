@@ -316,6 +316,7 @@ class HackrfDevice(RtltcpDevice):
         self._spectrum_power_scale = 1.0
         self._spectrum_remove_segment_dc = True
         self._spectrum_emit_every = _SPECTRUM_EVERY
+        self._spectrum_auto_min_interval = _SPECTRUM_MIN_INTERVAL
         self._spectrum_min_interval = _SPECTRUM_MIN_INTERVAL
         self._spectrum_chunk_index = 0
         self.want_iq_cu8 = False
@@ -389,6 +390,26 @@ class HackrfDevice(RtltcpDevice):
 
     def set_iq_recording_enabled(self, enabled: bool) -> None:
         self.want_iq_cu8 = bool(enabled)
+
+    def set_spectrum_fps(self, fps) -> bool:
+        """Waterfall frame-rate target (auto or stable presets)."""
+        text = str(fps if fps is not None else "").strip().lower()
+        if text in ("", "auto", "0", "none", "off"):
+            self._spectrum_emit_every = 1
+            self._spectrum_min_interval = _SPECTRUM_MIN_INTERVAL
+            return True
+        try:
+            value = float(text.replace(",", "."))
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(value) or value <= 0:
+            return False
+        value = max(1.0, min(60.0, value))
+        # Chunks are ~16 ms apart; aim slightly below the requested period so
+        # the gate lands on the intended chunk boundary (15->64 ms,
+        # 20->48 ms, 30->32 ms) instead of drifting to the next one.
+        self._spectrum_min_interval = max(0.010, 1.0 / value - 0.006)
+        return True
 
     # -- low-level conversion / callback ---------------------------------
     def _notify_stream(self) -> None:
