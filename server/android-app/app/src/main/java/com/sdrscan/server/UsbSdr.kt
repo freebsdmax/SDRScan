@@ -9,6 +9,7 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.os.Build
+import android.system.Os
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +54,9 @@ data class UsbStreamInfo(
  *
  * SDRplay RSP receivers use one bundled glibc helper process per device
  * (sdrplay_apiService + libsdrplay_api.so.3 cannot load into bionic); the helper
- * exposes a 16-bit IQ bridge on its own local port.  The Python server receives
+ * exposes a 16-bit IQ bridge on its own local port. Fobos SDR receivers share
+ * the Android USB fd with the bundled libfobosusb.so through FOBOS_USB_FD and
+ * run the same async agile protocol as the desktop Python core. The Python server receives
  * the typed endpoint list, stitches everything into a MultiDevice panorama and
  * watches [ENDPOINT_FILE] to add/remove receivers on USB attach/detach without
  * restarting the server.
@@ -65,6 +68,9 @@ object UsbSdr {
 
     const val DEFAULT_PORT = 1234
     const val SAMPLE_RATE = 240_000
+    const val FOBOS_VENDOR = 0x16D0
+    const val FOBOS_PRODUCT = 0x132E
+    private const val FOBOS_FD_ENV = "FOBOS_USB_FD"
     private const val ACTION_PERMISSION = "com.sdrscan.server.USB_PERMISSION"
     private const val MAX_LOG = 12_000
     private const val ENDPOINT_FILE = "rtl_endpoints.txt"
@@ -138,6 +144,7 @@ object UsbSdr {
                     deviceId = dev.deviceId,
                     granted = manager.hasPermission(dev),
                     kind = when {
+                        isFobos(dev) -> "fobos"
                         isSdrplay(dev) -> "sdrplay"
                         isRtl(dev) -> "rtl"
                         else -> "usb"
@@ -149,7 +156,11 @@ object UsbSdr {
     private fun describe(dev: UsbDevice): String {
         val vendor = String.format("%04x", dev.vendorId)
         val product = String.format("%04x", dev.productId)
-        val fallback = if (isSdrplay(dev)) "SDRplay RSP" else "USB $vendor:$product"
+        val fallback = when {
+            isFobos(dev) -> "Fobos SDR"
+            isSdrplay(dev) -> "SDRplay RSP"
+            else -> "USB $vendor:$product"
+        }
         val name = dev.productName?.takeIf { it.isNotBlank() } ?: fallback
         return "$name ($vendor:$product)"
     }
@@ -162,6 +173,9 @@ object UsbSdr {
 
     private fun isSdrplay(dev: UsbDevice): Boolean = dev.vendorId == 0x1df7
 
+    private fun isFobos(dev: UsbDevice): Boolean =
+        dev.vendorId == FOBOS_VENDOR && dev.productId == FOBOS_PRODUCT
+
     private fun rtlDevices(manager: UsbManager): List<UsbDevice> =
         manager.deviceList.values
             .filter { isRtl(it) }
@@ -172,8 +186,14 @@ object UsbSdr {
             .filter { isSdrplay(it) }
             .sortedWith(compareBy<UsbDevice> { it.deviceId })
 
+    private fun fobosDevices(manager: UsbManager): List<UsbDevice> =
+        manager.deviceList.values
+            .filter { isFobos(it) }
+            .sortedWith(compareBy<UsbDevice> { it.deviceId })
+
     private fun attachedSdrDevices(manager: UsbManager): List<UsbDevice> =
-        (rtlDevices(manager) + sdrplayDevices(manager)).sortedBy { it.deviceId }
+        (rtlDevices(manager) + sdrplayDevices(manager) + fobosDevices(manager))
+            .sortedBy { it.deviceId }
 
     // -------------------------------------------------------------- endpoints
 
@@ -182,7 +202,11 @@ object UsbSdr {
             return listOf("rtl $host:$fakePort")
         }
         return activeStreams.map { stream ->
-            val kind = if (stream.transport == "sdrplay") "sdrplay" else "rtl"
+            val kind = when (stream.transport) {
+                "sdrplay" -> "sdrplay"
+                "fobos" -> "fobos"
+                else -> "rtl"
+            }
             "$kind $host:${stream.port}"
         }
     }
@@ -273,7 +297,7 @@ object UsbSdr {
         running = false
         active.value = false
         publishStreams()
-        progress.value = "Пошук RTL-SDR / SDRplay…"
+        progress.value = "Пошук RTL-SDR / SDRplay / Fobos…"
 
         val manager = ctx.getSystemService(Context.USB_SERVICE) as? UsbManager
         if (manager == null) {
@@ -287,9 +311,10 @@ object UsbSdr {
 
         val attachedRtl = rtlDevices(manager)
         val attachedSdrplay = sdrplayDevices(manager)
-        if (attachedRtl.isEmpty() && attachedSdrplay.isEmpty()) {
-            status.value = "RTL-SDR / SDRplay не знайдено"
-            appendLog("RTL-SDR або SDRplay не знайдено. Підключіть приймач через OTG.")
+        val attachedFobos = fobosDevices(manager)
+        if (attachedRtl.isEmpty() && attachedSdrplay.isEmpty() && attachedFobos.isEmpty()) {
+            status.value = "RTL-SDR / SDRplay / Fobos не знайдено"
+            appendLog("RTL-SDR, SDRplay або Fobos не знайдено. Підключіть приймач через OTG.")
             refreshDevices()
             if (!keepSessionOnFailure) sessionActive = false
             progress.value = null
@@ -303,7 +328,11 @@ object UsbSdr {
             appendLog("знайдено SDRplay: ${attachedSdrplay.size} — ${attachedSdrplay.joinToString { describe(it) }}")
         }
 
-        val attached = attachedRtl + attachedSdrplay
+        if (attachedFobos.isNotEmpty()) {
+            appendLog("Fobos detected: ${attachedFobos.size} -> ${attachedFobos.joinToString { describe(it) }}")
+        }
+
+        val attached = attachedRtl + attachedSdrplay + attachedFobos
         val candidates = mutableListOf<UsbDevice>()
         var waitingUnlock = false
         for (dev in attached) {
@@ -336,7 +365,7 @@ object UsbSdr {
         progress.value = "Запуск приймачів…"
 
         val exe = File(ctx.applicationInfo.nativeLibraryDir, "libsdr_rtl_tcp.so")
-        val rtlCandidates = candidates.filter { !isSdrplay(it) }
+        val rtlCandidates = candidates.filter { !isSdrplay(it) && !isFobos(it) }
         val useJniForSingle = mode == MODE_B && rtlCandidates.size == 1
         if (rtlCandidates.size > 1 && mode == MODE_B) {
             appendLog("режим B: для ${rtlCandidates.size} RTL-SDR запускаю окремі rtl_tcp процеси")
@@ -352,6 +381,15 @@ object UsbSdr {
             usedPorts.add(port)
             if (isSdrplay(dev)) {
                 val stream = startSdrplayStream(ctx, manager, dev, port, askPermission)
+                if (stream != null) started.add(stream)
+                continue
+            }
+            if (isFobos(dev)) {
+                if (started.any { it.transport == "fobos" }) {
+                    appendLog("Fobos: only one receiver is supported at a time; skipping ${describe(dev)}")
+                    continue
+                }
+                val stream = startFobosStream(manager, dev, port)
                 if (stream != null) started.add(stream)
                 continue
             }
@@ -424,7 +462,7 @@ object UsbSdr {
         if (started.isEmpty()) {
             running = false
             active.value = false
-            status.value = "RTL-SDR / SDRplay не запущено"
+            status.value = "RTL-SDR / SDRplay / Fobos не запущено"
             appendLog("жоден приймач не запустився")
             if (!keepSessionOnFailure) sessionActive = false
             publishStreams()
@@ -442,6 +480,71 @@ object UsbSdr {
         publishStreams()
         writeEndpointsFile()
         return true
+    }
+
+    // --------------------------------------------------------------- Fobos
+
+    private fun setFobosFd(fd: Int) {
+        try {
+            Os.setenv(FOBOS_FD_ENV, fd.toString(), true)
+        } catch (error: Exception) {
+            appendLog("Fobos: cannot set $FOBOS_FD_ENV: ${error.message}")
+        }
+    }
+
+    private fun clearFobosFd() {
+        try {
+            Os.unsetenv(FOBOS_FD_ENV)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Opens a Fobos SDR and hands its Android USB fd to the Python core via
+     * FOBOS_USB_FD (read by the bundled libfobosusb.so). The Python
+     * FobosDevice then runs the agile protocol, async USB transfers and DSP
+     * exactly like on Windows/Linux.
+     */
+    private fun startFobosStream(
+        manager: UsbManager,
+        dev: UsbDevice,
+        port: Int,
+    ): ActiveStream? {
+        progress.value = "Fobos SDR (${describe(dev)})..."
+        val connection = try {
+            manager.openDevice(dev)
+        } catch (error: Exception) {
+            appendLog("openDevice(${describe(dev)}): ${error.message}")
+            null
+        }
+        if (connection == null) {
+            appendLog("Fobos: cannot open USB device ${describe(dev)}")
+            return null
+        }
+        val fd = connection.fileDescriptor
+        val target = NativeUsb.fdTarget(fd)
+        appendLog("${describe(dev)}: fd=$fd -> ${target.ifBlank { "?" }}, libusb stream")
+        if (fd < 0 || !NativeUsb.fdIsUsbDevice(fd)) {
+            appendLog("Fobos: fd $fd is not a USB device ($target)")
+            connection.close()
+            return null
+        }
+        setFobosFd(fd)
+        return ActiveStream(
+            dev.deviceId, describe(dev), port, MODE_B, "fobos",
+            connection, dev, 0, null, 0
+        )
+    }
+
+    private fun fobosStreamAlive(stream: ActiveStream): Boolean {
+        val ctx = appContext ?: return false
+        val manager = ctx.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return false
+        if (manager.deviceList.values.none { it.deviceId == stream.deviceId }) return false
+        return try {
+            NativeUsb.fdTarget(stream.connection.fileDescriptor).isNotBlank()
+        } catch (_: Exception) {
+            false
+        }
     }
 
     // ------------------------------------------------------------- SDRplay
@@ -608,6 +711,7 @@ object UsbSdr {
             return when (one.transport) {
                 "jni" -> "працює: JNI (librtlsdr) на 127.0.0.1:${one.port}"
                 "sdrplay" -> "працює: SDRplay RSP (bridge) на 127.0.0.1:${one.port}"
+                "fobos" -> "працює: Fobos SDR (libusb) на 127.0.0.1:${one.port}"
                 else -> "працює: rtl_tcp (процес) на 127.0.0.1:${one.port}"
             }
         }
@@ -679,13 +783,15 @@ object UsbSdr {
                 try {
                     if (stream.transport == "jni") {
                         NativeUsb.nativeStop()
+                    } else if (stream.transport == "fobos") {
+                        clearFobosFd()
                     } else if (stream.pid > 0) {
                         NativeUsb.rtlTcpStop(stream.pid)
                     }
                 } catch (error: Exception) {
                     appendLog("stop ${stream.name}: ${error.message}")
                 }
-                readChildLog(stream)
+                if (stream.transport != "fobos") readChildLog(stream)
                 try {
                     stream.connection.close()
                 } catch (_: Exception) {
@@ -732,10 +838,10 @@ object UsbSdr {
         val alive = mutableListOf<ActiveStream>()
         var changed = false
         for (stream in current) {
-            val isAlive = if (stream.transport == "jni") {
-                NativeUsb.nativeRunning()
-            } else {
-                stream.pid > 9 && NativeUsb.rtlTcpAlive(stream.pid)
+            val isAlive = when (stream.transport) {
+                "jni" -> NativeUsb.nativeRunning()
+                "fobos" -> fobosStreamAlive(stream)
+                else -> stream.pid > 9 && NativeUsb.rtlTcpAlive(stream.pid)
             }
             if (stream.transport == "rtl_tcp" || stream.transport == "sdrplay") {
                 readChildLog(stream)
@@ -749,12 +855,14 @@ object UsbSdr {
             try {
                 if (stream.transport == "jni") {
                     NativeUsb.nativeStop()
+                } else if (stream.transport == "fobos") {
+                    clearFobosFd()
                 } else if (stream.pid > 0) {
                     NativeUsb.rtlTcpStop(stream.pid)
                 }
             } catch (_: Exception) {
             }
-            readChildLog(stream)
+            if (stream.transport != "fobos") readChildLog(stream)
             try {
                 stream.connection.close()
             } catch (_: Exception) {
@@ -767,7 +875,7 @@ object UsbSdr {
         if (alive.isEmpty()) {
             running = false
             active.value = false
-            status.value = if (sessionActive) "очікування RTL-SDR / SDRplay (підключіть приймач)" else "USB не запущено"
+            status.value = if (sessionActive) "очікування RTL-SDR / SDRplay / Fobos (підключіть приймач)" else "USB не запущено"
             appendLog("усі USB-стріми завершилися")
         } else {
             running = true

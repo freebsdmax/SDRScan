@@ -51,6 +51,8 @@ DEFAULTS: dict = {
     "sdrplay_serial": "",
     "sdrplay_sample_rate": 2400000,
     "sdrplay_ppm": 0.0,
+    "fobos_serial": "",
+    "fobos_sample_rate": 8000000,
     "noise_gate": True,
     "noise_flatness": 0.50,
     "data_dir": "",
@@ -121,6 +123,11 @@ try:
     SDRPLAY_PPM = float(str(_get("SDRSCAN_SDRPLAY_PPM", "sdrplay_ppm") or 0).replace(",", "."))
 except (TypeError, ValueError):
     SDRPLAY_PPM = 0.0
+FOBOS_SERIAL = str(_get("SDRSCAN_FOBOS_SERIAL", "fobos_serial") or "").strip()
+try:
+    FOBOS_SAMPLE_RATE = int(_get("SDRSCAN_FOBOS_SAMPLE_RATE", "fobos_sample_rate"))
+except (TypeError, ValueError):
+    FOBOS_SAMPLE_RATE = 8_000_000
 
 
 def _parse_gain(raw) -> float | None:
@@ -211,7 +218,7 @@ def receiver_settings() -> dict:
     if fft < 128 or fft > 4096 or (fft & (fft - 1)) != 0:
         fft = 1024
     sample_rate = _as_int(_config.get("sample_rate"), 0)
-    if sample_rate and not (240_000 <= sample_rate <= 3_200_000):
+    if sample_rate and not (240_000 <= sample_rate <= 64_000_000):
         sample_rate = 0
     raw_bw = _config.get("bandwidth_by_mode")
     bandwidths: dict[str, int] = {}

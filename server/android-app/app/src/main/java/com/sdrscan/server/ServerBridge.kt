@@ -1,6 +1,7 @@
 package com.sdrscan.server
 
 import android.content.Context
+import android.system.Os
 import android.util.Log
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
@@ -22,6 +23,16 @@ object ServerBridge {
         ServerState.starting.value = true
         ServerState.lastError.value = ""
         return try {
+            // Must be set before the Python interpreter starts: Python snapshots
+            // the C environment into os.environ at startup.
+            try {
+                val lib = File(context.applicationInfo.nativeLibraryDir, "libfobosusb.so")
+                if (lib.isFile) {
+                    Os.setenv("SDRSCAN_FOBOS_LIBUSB", lib.absolutePath, true)
+                }
+            } catch (error: Exception) {
+                UsbSdr.appendLog("Fobos libusb setup: ${error.message}")
+            }
             if (!Python.isStarted()) {
                 Python.start(AndroidPlatform(context.applicationContext))
             }

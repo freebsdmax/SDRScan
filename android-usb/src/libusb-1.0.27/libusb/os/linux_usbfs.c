@@ -75,7 +75,11 @@
 
 #define USBDEV_PATH		"/dev"
 #define USB_DEVTMPFS_PATH	"/dev/bus/usb"
+#ifdef SDRSCAN_FOBOS_USB_LIB
+#define TERMUX_USB_ENV		"FOBOS_USB_FD"
+#else
 #define TERMUX_USB_ENV		"TERMUX_USB_FD"
+#endif
 
 /* use usbdev*.* device names in /dev instead of the usbfs bus directories */
 static int usbdev_names = 0;

@@ -26,6 +26,7 @@ from .base import SdrDevice
 from .mock import MockDevice
 from .multi import MultiDevice
 from .rtltcp import RtltcpDevice
+from .fobos import FobosDevice, list_fobos_devices
 from .sdrplay import SdrplayDevice, list_sdrplay_devices
 from .sdrplay_bridge import SdrplayBridgeDevice
 
@@ -293,6 +294,8 @@ _ANDROID_ENDPOINT_KINDS = {
     "sdrplay": "sdrplay",
     "sdrplay_bridge": "sdrplay",
     "bridge": "sdrplay",
+    "fobos": "fobos",
+    "fobos_sdr": "fobos",
 }
 
 
@@ -781,6 +784,15 @@ def _make_sdrplay(serial: str = "", dev_id: str = "sdrplay0") -> SdrplayDevice:
     )
 
 
+def _make_fobos(serial: str = "", dev_id: str = "fobos0") -> FobosDevice:
+    return FobosDevice(
+        dev_id=dev_id,
+        sample_rate=config.FOBOS_SAMPLE_RATE,
+        gain=config.RTL_GAIN,
+        serial=serial,
+    )
+
+
 def _make_rtl_endpoint_device(host: str, port: int) -> RtltcpDevice:
     rtl = RtltcpDevice(
         host,
@@ -825,8 +837,10 @@ def _make_sdrplay_bridge_device(host: str, port: int, dev_id: str = "") -> Sdrpl
 
 
 def _make_android_endpoint_device(ep: AndroidEndpoint) -> SdrDevice:
-    if ep.kind == "sdrplay":
-        dev: SdrDevice = _make_sdrplay_bridge_device(ep.host, ep.port, f"sdrplay-{ep.port}")
+    if ep.kind == "fobos":
+        dev: SdrDevice = _make_fobos(serial="", dev_id=f"fobos-{ep.port}")
+    elif ep.kind == "sdrplay":
+        dev = _make_sdrplay_bridge_device(ep.host, ep.port, f"sdrplay-{ep.port}")
     else:
         dev = _make_rtl_endpoint_device(ep.host, ep.port)
     dev._android_endpoint = ep.key  # type: ignore[attr-defined]
@@ -933,6 +947,17 @@ async def create_devices(kind: str | None = None) -> tuple[SdrDevice, object | N
         device: SdrDevice = MockDevice()
         if config.RTL_GAIN is not None:
             await device.set_gain(config.RTL_GAIN)
+        return device, None
+
+    if kind == "fobos":
+        device = _make_fobos()
+        try:
+            await device.open()
+            log.info("connected to Fobos SDR: %s", device.info.name)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Fobos not available yet (%s); waiting for device", exc)
+            with contextlib.suppress(Exception):
+                await device.close()
         return device, None
 
     if kind == "sdrplay":

@@ -1,9 +1,11 @@
 # SDR Scan server - Android (Termux)
 
-Android is supported as a **best-effort** server host. It works, but the PC
-or a Raspberry Pi is the recommended place for the server. Typical limits:
-battery/thermal throttling, USB OTG power, and aggressive Android background
-killing.
+Android is supported as a **best-effort** server host. The recommended server on
+Android is the native APK (`Сервер\Android\SdrScan-Server.apk`), which bundles
+librtlsdr, libusb (Fobos SDR), SDRplay API and DSD-FME and needs neither Termux
+nor root. This document covers the Termux fallback; PC or Raspberry Pi is still
+the recommended place for the server. Typical limits: battery/thermal
+throttling, USB OTG power, and aggressive Android background killing.
 
 ## 1. Install Termux
 
@@ -59,10 +61,19 @@ Notes:
   Android USB permission dialog.
 - Only one process can own the dongle at a time.
 
-## 5b. RigExpert Fobos SDR (Termux, experimental)
+## 5b. RigExpert Fobos SDR
 
-Install the libusb package and start the server under `termux-usb` so the
-patched libusb receives the USB file descriptor:
+On the **native Android APK** Fobos SDR works through OTG: the Kotlin USB layer
+opens the receiver and passes its fd in `FOBOS_USB_FD` to the bundled
+`libfobosusb.so` (libusb 1.0.27), and the Python core runs the same agile
+protocol and async DSP as on Windows/Linux. Only one Fobos receiver at a time is
+supported; rev 2.x/3.x (8-50 MS/s) and 4.x/Fobos PRO (8-64 MS/s) need agile
+firmware (`bcdDevice 0x0101`). The native Fobos path has not yet been verified
+on a physical Android phone.
+
+Termux remains an experimental fallback for Fobos. Install the libusb package
+and start the server under `termux-usb` so the patched libusb receives the USB
+file descriptor:
 
 ```bash
 pkg install libusb
@@ -70,9 +81,7 @@ pkg install libusb
 ```
 
 The shared Python core implements the Fobos agile protocol directly (USB
-`16d0:132e`, rev 2.x/3.x/4.x); the native Android app does not yet open Fobos
-through its Kotlin USB layer, so on phones use Termux for this receiver for
-now.
+`16d0:132e`, rev 2.x/3.x/4.x); see the main documentation for desktop setup.
 
 ## 6. Autostart (optional)
 

@@ -6,6 +6,12 @@ import sys
 import threading
 from collections import deque
 
+# Must be set before numpy/OpenBLAS is imported (Chaquopy keeps Python alive
+# across server Start/Stop, so the first import decides the thread count).
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+
 _log: deque[str] = deque(maxlen=600)
 
 

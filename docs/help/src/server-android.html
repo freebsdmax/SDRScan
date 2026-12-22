@@ -1,7 +1,8 @@
 <h1>Сервер · Android</h1>
 
 <p class="lead">APK <code>Сервер\Android\SdrScan-Server.apk</code> містить
-усередині Python-сервер, <code>librtlsdr</code>, <code>rtl_tcp</code> і місток
+усередині Python-сервер, <code>librtlsdr</code>, <code>rtl_tcp</code>, вбудований
+<code>libfobosusb.so</code> (libusb 1.0.27 для Fobos SDR) і місток
 SDRplay API 3.15 (<code>sdrplay_apiService</code> + glibc). Termux і root не потрібні —
 приймач підключається через OTG-перехідник.</p>
 
@@ -10,9 +11,10 @@ SDRplay API 3.15 (<code>sdrplay_apiService</code> + glibc). Termux і root не 
   <li>Телефон або планшет з Android 8.0+ (arm64; x86_64 — для емулятора).</li>
   <li>USB OTG-перехідник (для USB-C телефонів — OTG-кабель/адаптер, що підтримує
       передачу даних, а не лише зарядку). Для кількох донглів — USB-хаб із живленням.</li>
-  <li>Один або кілька RTL-SDR-донглів (RTL2832U) та/або SDRplay RSP (на arm64):
-      усі підключені приймачі автоматично зшиваються в одну мульти-SDR панораму.
-      SDRplay на x86_64-емуляторі не підтримується.</li>
+  <li>Один або кілька RTL-SDR-донглів (RTL2832U), SDRplay RSP (на arm64) та/або один
+      RigExpert Fobos SDR (agile-прошивка): усі підключені приймачі автоматично
+      зшиваються в одну мульти-SDR панораму. SDRplay на x86_64-емуляторі не
+      підтримується.</li>
 </ul>
 
 <h2>Встановлення</h2>
@@ -67,6 +69,26 @@ SDRplay API 3.15 (<code>sdrplay_apiService</code> + glibc). Termux і root не 
       <code>android-usb\sdrplay\vendor\sdrplay_linux_api_arm64\LICENSE-sdrplay.txt</code>).</li>
 </ol>
 
+<h2>RigExpert Fobos SDR на Android</h2>
+<ol class="steps">
+  <li>Підключіть Fobos SDR через OTG-перехідник (для високих частот дискретизації
+      бажано USB 3.x OTG і живлення хаба) і натисніть <b>Оновити</b> у вкладці
+      <b>Пристрої</b>. У списку з'явиться <code>Fobos SDR (16d0:132e)</code>;
+      натисніть на рядок, щоб надати дозвіл USB.</li>
+  <li>Натисніть <b>▶ Запустити USB</b>. Застосунок відкриває Fobos через Kotlin
+      USB-шар і передає файловий дескриптор вбудованому <code>libfobosusb.so</code>
+      (libusb 1.0.27). Python-ядро запускає той самий agile-протокол, асинхронний
+      USB-читач і швидкий DSP, що на Windows/Linux; у журналі USB буде
+      <code>Fobos SDR (libusb)</code> і endpoint <code>fobos 127.0.0.1:&lt;порт&gt;</code>.</li>
+  <li>Підтримуються agile-пристрої rev 2.x/3.x (8–50 MS/s) і 4.x / Fobos PRO
+      (8–64 MS/s); потрібна agile-прошивка (<code>bcdDevice 0x0101</code>). Частота
+      дискретизації вибирається в меню «Огляд» клієнта, RF gain — повзунком 0…50 дБ,
+      IQ-запис — кнопкою «⏺ Записати IQ».</li>
+  <li>Одночасно підтримується один Fobos SDR; його можна поєднувати з RTL-SDR/SDRplay
+      у спільній панорамі. Від'єднання й повторне підключення Fobos прибирає та додає
+      приймач без перезапуску Python-сервера.</li>
+</ol>
+
 <h3>Інші елементи вкладки</h3>
 <table>
   <tr><th style="width:30%">Елемент</th><th>Призначення</th></tr>
@@ -107,7 +129,7 @@ SDRplay API 3.15 (<code>sdrplay_apiService</code> + glibc). Termux і root не 
 <p>Увімкніть перемикач <b>«Автозапуск при старті системи»</b> на вкладці «Сервер».
 Тоді після перезавантаження телефону застосунок сам:</p>
 <ol class="steps">
-  <li>намагається підняти USB-приймачі (RTL-SDR / SDRplay); якщо екран ще заблоковано —
+  <li>намагається підняти USB-приймачі (RTL-SDR / SDRplay / Fobos); якщо екран ще заблоковано —
       чекає розблокування, <b>не вмикаючи демо-режим</b>;</li>
   <li>після <b>розблокування</b> екрана запускає приймачі й стартує сервер на реальному
       USB (запис у журналі: <code>USB після розблокування: ок</code>,

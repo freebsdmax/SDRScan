@@ -10,6 +10,22 @@
 диалога не переносится, но исходники и этот файл — переносятся. Если пользователь указал
 папку с исходниками, сначала прочитать `HANDOFF.md`, затем `git status`, `git log -5`.
 
+> **Нативный Android-сервер: добавлена поддержка RigExpert Fobos SDR (2026-12-22).**
+> В `server/android-app` встроен `libfobosusb.so` (сборка libusb 1.0.27 из
+> `android-usb/src/libusb-1.0.27` для обеих ABI) с частным env `FOBOS_USB_FD`.
+> Kotlin `UsbSdr` распознаёт `16d0:132e`, просит USB-разрешение, открывает устройство,
+> пишет `fobos 127.0.0.1:<port>` в `rtl_endpoints.txt` и передаёт fd; `ServerBridge`
+> выставляет `SDRSCAN_FOBOS_LIBUSB` до `Python.start()`. Python-ядро Android обновлено
+> всеми правками Fobos (асинхронный USB, быстрый DSP/дециматор, переключение ставок,
+> стабильный водопад, IQ-запись), сохранена совместимость pydantic v1. Одновременно
+> поддерживается один Fobos; RTL-SDR/SDRplay работают как раньше.
+> Проверено: Gradle `assembleDebug`/`assembleRelease` (release подписан), содержимое
+> APK (libfobosusb.so для arm64-v8a/x86_64, актуальные Python-файлы), импорт Python
+> и разбор endpoint `fobos`. **На реальном телефоне/эмуляторе с OTG Fobos не
+> проверялся** — это остаётся главным непроверенным пунктом. Документация обновлена:
+> `README.md`, `server/android/README.md`, `docs/wiki/{Server,Quick-Start,Spectrum-and-IQ}.md`,
+> `docs/help/src/{server-android,quickstart}.html`, `tools/make_distrib.py`.
+
 > **???? ??? ? ????????? ?? Fobos 50 MS/s ? ?????????? (2026-12-22).** ?????? ???? ???:
 > 1) ?????????? `libusb_bulk_transfer` (???? 256-?? URB) ??????? ?????? ~40 MS/s ?? 50;
 >    ??????? ?? 16 ??????????? transfer'?? (`libusb_alloc_transfer`/`submit_transfer`/
@@ -63,9 +79,13 @@
 >   `ScanEngine` — до 9 ГГц. Демодулятор `rtltcp.py` ищет точный коэффициент децимации
 >   (8 МГц → 320 кГц → 16 кГц и т.п.) для всех высоких частот Fobos.
 > - Windows: `libusb-1.0.dll` уже в инсталляторе; нужен WinUSB (Zadig/официальный драйвер).
->   Linux: `libusb-1.0-0` + `server/linux/99-fobos-sdr.rules`. Termux: экспериментально
->   `pkg install libusb` + `server/android/run-fobos.sh` (нативный Android-апп пока не
->   открывает Fobos через Kotlin USB-слой — см. `server/android/README.md`).
+>   Linux: `libusb-1.0-0` + `server/linux/99-fobos-sdr.rules`.
+> - Нативный Android-сервер (APK): встроен `libfobosusb.so` (libusb 1.0.27 с частным
+>   `FOBOS_USB_FD`), Kotlin `UsbSdr` открывает `16d0:132e` через OTG и передаёт fd,
+>   `ServerBridge` задаёт `SDRSCAN_FOBOS_LIBUSB` до старта Python, Python-ядро Android
+>   синхронизировано со всеми правками DSP/ставок/водопада; одновременно один Fobos.
+>   Termux `server/android/run-fobos.sh` остаётся запасным вариантом. На реальном
+>   Android-устройстве Fobos ещё не проверялся (только сборка/импорт/логика).
 > - Живая проверка на этой машине: реальный поток 8 МГц, спектр/водопад, демодуляция,
 >   смена частоты дискретизации 8/10/25/50 МГц, gain, сканирование профиля (SNR),
 >   `SDRSCAN` API, Linux GTK-клиент с Fobos-сервером; собран и проверен frozen

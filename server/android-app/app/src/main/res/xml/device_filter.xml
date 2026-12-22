@@ -4,4 +4,6 @@
     <usb-device vendor-id="3034" />
     <!-- SDRplay RSP receivers (vendor 0x1df7, decimal 7671). -->
     <usb-device vendor-id="7671" />
+    <!-- RigExpert Fobos SDR (vendor 0x16d0 product 0x132e). -->
+    <usb-device vendor-id="5840" product-id="4910" />
 </resources>

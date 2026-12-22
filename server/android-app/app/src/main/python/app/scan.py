@@ -185,12 +185,12 @@ class ScanEngine:
         mode = self._manual[1]
         if mode not in DIGITAL_MODES:
             return False
-        if freq < 100_000 or freq > 2_000_000_000:
+        if freq < 100_000 or freq > 9_000_000_000:
             return False
         info = self.device.info
         if freq < int(getattr(info, "min_freq", 0) or 0):
             return False
-        max_freq = int(getattr(info, "max_freq", 2_000_000_000) or 2_000_000_000)
+        max_freq = int(getattr(info, "max_freq", 9_000_000_000) or 9_000_000_000)
         if freq > max_freq:
             return False
         limit = int(getattr(self.device, "sample_rate", 240_000) or 240_000) * 0.47
@@ -398,6 +398,12 @@ class ScanEngine:
         except (TypeError, ValueError):
             return False
         max_rate = int(getattr(self.device.info, "max_sample_rate", 0) or 3_200_000)
+        limit_fn = getattr(self.device, "sample_rate_limit", None)
+        if callable(limit_fn):
+            try:
+                max_rate = max(max_rate, int(limit_fn()))
+            except Exception:  # noqa: BLE001
+                pass
         max_rate = max(3_200_000, max_rate)
         if value < 240_000 or value > max_rate:
             return False
@@ -492,7 +498,7 @@ class ScanEngine:
             mode = str(data.get("mode", "nfm"))
         except (TypeError, ValueError):
             return False
-        if lo < 100_000 or lo > 2_000_000_000:
+        if lo < 100_000 or lo > 9_000_000_000:
             return False
         if offset < -32_000_000 or offset > 32_000_000:
             offset = 0.0
@@ -598,15 +604,15 @@ class ScanEngine:
 
     def start_iq_recording(self, seconds: float | None = None) -> dict:
         driver = str(getattr(self.device.info, "driver", "") or "")
-        capable = driver in ("rtltcp", "sdrplay")
+        capable = driver in ("rtltcp", "sdrplay", "fobos")
         if getattr(self.device, "is_multi", False):
             checker = getattr(self.device, "iq_capable", None)
             capable = bool(checker()) if callable(checker) else False
             if capable:
-                driver = "rtltcp/sdrplay"
+                driver = "rtltcp/sdrplay/fobos"
         if not capable:
             raise ValueError(
-                "Запис IQ доступний лише з одним підключеним RTL-SDR або SDRplay (не mock і не кілька SDR)"
+                "Запис IQ доступний лише з одним підключеним RTL-SDR, SDRplay або Fobos SDR (не mock і не кілька SDR)"
             )
         if self._iq_recorder is not None:
             return self.iq_recording_status()
@@ -628,6 +634,7 @@ class ScanEngine:
             directory=config.IQ_RECORDINGS_DIR,
         )
         self._iq_recorder = rec
+        self._set_iq_recording_enabled(True)
         # Safety ceiling when a client disconnects without pressing Stop.
         self._iq_record_seconds = 300.0
         if seconds is not None:
@@ -646,9 +653,23 @@ class ScanEngine:
         )
         return self.iq_recording_status()
 
+    def _set_iq_recording_enabled(self, enabled: bool) -> None:
+        """Tell the receiver whether raw cu8 IQ conversion is needed per block."""
+        devices = [self.device]
+        for slot in getattr(self.device, "slots", []) or []:
+            sub = getattr(slot, "device", None)
+            if sub is not None:
+                devices.append(sub)
+        for dev in devices:
+            setter = getattr(dev, "set_iq_recording_enabled", None)
+            if callable(setter):
+                with contextlib.suppress(Exception):
+                    setter(bool(enabled))
+
     def stop_iq_recording(self) -> dict | None:
         rec, self._iq_recorder = self._iq_recorder, None
         self._iq_record_seconds = None
+        self._set_iq_recording_enabled(False)
         if rec is None:
             return None
         meta = rec.stop()

@@ -96,13 +96,18 @@ Linux\\sdrscan-server-linux.tar.gz
 
 Android\\SdrScan-Server.apk
   Сервер для Android 8+ (arm64-v8a, x86_64).
-  Python-сервер, rtl_tcp і librtlsdr уже всередині — Termux і root не потрібні.
+  Python-сервер, rtl_tcp, librtlsdr і libusb 1.0.27 (libfobosusb.so) уже
+  всередині — Termux і root не потрібні.
   У APK також вбудовано нативний декодер DSD-FME + mbelib (arm64-v8a, x86_64):
   цифрові режими p25/dmr/nxdn/nxdn96 і транкинг працюють без додаткових програм.
   Донгл підключається через OTG:
-    вкладка «USB / RTL-SDR» → режим «B — librtlsdr через JNI (у процесі)»
+    вкладка «Пристрої» → режим «B — librtlsdr через JNI (у процесі)»
     → «Запустити USB» → дозволити доступ до USB (за можливості «Завжди дозволяти»);
     потім вкладка «Сервер» → «Запустити».
+  SDRplay RSP стартує автоматично на arm64; RigExpert Fobos SDR (agile-прошивка,
+  один приймач) відкривається через OTG вбудованим libusb і працює з тими самими
+  високошвидкісним USB-читачем, DSP, зміною частоти дискретизації та IQ-записом,
+  що й на Windows/Linux. Частоти дискретизації Fobos 8–50/64 МГц — у «Огляд».
   Автозапуск після перезавантаження: перемикач «Автозапуск при старті системи»;
   для автоматичного підтвердження USB-діалогу — «Автопідтвердження USB»
   (див. інструкцію: «Дозволити обмежені налаштування» + «Спеціальні можливості»).
@@ -196,7 +201,8 @@ RigExpert Fobos SDR: сервер із приймачами шукає, демо
        Сервер\\Linux\\sdrscan-server-linux.tar.gz
        Сервер\\Android\\SdrScan-Server.apk
      Windows/Linux-сервер у типовому режимі auto сам знаходить усі RTL-SDR, SDRplay RSP
-     і Fobos SDR; кілька приймачів зшиваються в одну ширшу панораму.
+     і Fobos SDR; кілька приймачів зшиваються в одну ширшу панораму. Android-сервер
+     так само відкриває RTL-SDR, SDRplay RSP і Fobos SDR через OTG.
   3. Встановіть клієнт на будь-який пристрій у тій самій мережі:
        Клієнт\\Windows\\SDRScan-Client-Setup.exe
        Клієнт\\Linux\\sdrscan-client-linux.tar.gz
@@ -217,7 +223,8 @@ RigExpert Fobos SDR: сервер із приймачами шукає, демо
     (задача «SDRplay API 3.15 + RSP driver»); Zadig для RSP не потрібен.
   * Fobos SDR (rev 2.x/3.x/4.x): потрібна agile-прошивка (bcdDevice 0x0101) і драйвер
     WinUSB (Zadig або офіційний RigExpert); у Linux — libusb-1.0-0 + 99-fobos-sdr.rules.
-    libusb-1.0.dll уже є в теці Windows-сервера.
+    libusb-1.0.dll уже є в теці Windows-сервера. На Android Fobos працює через OTG
+    у нативному APK (вбудований libusb; одночасно один Fobos).
   * Android-сервер: донгл через OTG; після перезавантаження телефону
     розблокуйте екран — сервер сам підхопить донгл (див. інструкцію).
   * Брандмауер Windows має пропускати TCP 47391 для приватної мережі

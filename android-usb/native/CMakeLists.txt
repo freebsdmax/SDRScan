@@ -63,3 +63,16 @@ target_compile_definitions(sdr_rtl_tcp PRIVATE rtlsdr_STATIC _GNU_SOURCE)
 target_link_libraries(sdr_rtl_tcp rtlsdr_core usb_static log m)
 target_link_options(sdr_rtl_tcp PRIVATE "-Wl,--build-id=none")
 set_target_properties(sdr_rtl_tcp PROPERTIES OUTPUT_NAME "sdr_rtl_tcp")
+
+# ------------------------------- Fobos ctypes libusb (in-process Python)
+# Built with a private FOBOS_USB_FD env var so it never clashes with the
+# librtlsdr/native helpers that consume TERMUX_USB_FD in the same process.
+add_library(fobosusb SHARED ${LIBUSB_SOURCES})
+set_target_properties(fobosusb PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(fobosusb PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${LIBUSB_SRC}/libusb"
+)
+target_compile_definitions(fobosusb PRIVATE _GNU_SOURCE SDRSCAN_FOBOS_USB_LIB=1)
+target_link_libraries(fobosusb PRIVATE log m)
+target_link_options(fobosusb PRIVATE "-Wl,--build-id=none")

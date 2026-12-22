@@ -936,6 +936,7 @@ class SdrplayDevice(RtltcpDevice):
         changed_mode = mode != self._mode
         if changed_mode:
             self._deemph = 0.0
+            self._base_tail = np.zeros(0, dtype=np.float32)
             self._mode = mode
         changed = freq != self._freq or not self._freq
         if not changed and self._offset_hz == 0.0:

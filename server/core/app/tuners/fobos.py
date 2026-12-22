@@ -197,15 +197,17 @@ def _libusb_candidates() -> list[str]:
                         out.append(str(candidate))
         out += ["libusb-1.0.dll"]
     else:
-        found = ctypes.util.find_library("usb-1.0")
-        if found:
-            out.append(found)
+        with contextlib.suppress(Exception):
+            found = ctypes.util.find_library("usb-1.0")
+            if found:
+                out.append(found)
         out += [
             "libusb-1.0.so.0",
             "/usr/lib/x86_64-linux-gnu/libusb-1.0.so.0",
             "/usr/lib/aarch64-linux-gnu/libusb-1.0.so.0",
             "/usr/lib/libusb-1.0.so.0",
             "/usr/local/lib/libusb-1.0.so.0",
+            "libfobosusb.so",
         ]
     return out
 
