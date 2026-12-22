@@ -314,6 +314,8 @@ public partial class MainWindow : Window
         config.BandwidthByMode = _loadedConfig.BandwidthByMode;
         config.SpectrumAvg = _loadedConfig.SpectrumAvg;
         config.SpectrumFlatten = _loadedConfig.SpectrumFlatten;
+        config.DeviceRoles = _loadedConfig.DeviceRoles ?? new Dictionary<string, string>();
+        config.DeviceRates = _loadedConfig.DeviceRates ?? new Dictionary<string, int>();
         config.NoiseGate = _loadedConfig.NoiseGate;
         config.DsdTrunking = _loadedConfig.DsdTrunking;
         config.DsdChannelMap = _loadedConfig.DsdChannelMap;
@@ -427,6 +429,18 @@ public partial class MainWindow : Window
         return string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:0.##} МГц", hz / 1e6);
     }
 
+    private static string ServerActivityText(string activity) => activity switch
+    {
+        "scanning" => "зараз: сканує частоти профілю",
+        "recording" => "зараз: знайшов сигнал — записує",
+        "listening" => "зараз: ручне прослуховування (VFO)",
+        "spectrum" => "зараз: тримає панораму / спектр",
+        "scan_ready" => "готовий сканувати частоти профілю",
+        "standby" => "у резерві",
+        "waiting" => "очікування підключення",
+        _ => "підключено",
+    };
+
     private void RefreshDevicesPanel(JsonElement root)
     {
         var rows = new List<DeviceRow>();
@@ -451,6 +465,8 @@ public partial class MainWindow : Window
                 var id = Str("id");
                 var driver = Str("driver");
                 var role = Str("role");
+                var workRole = Str("work_role");
+                var activity = Str("activity");
                 var error = Str("error");
                 var connected = !item.TryGetProperty("connected", out var cv)
                                 || cv.ValueKind != JsonValueKind.False;
@@ -458,6 +474,10 @@ public partial class MainWindow : Window
                 var span = item.TryGetProperty("span_hz", out var sz) ? FormatSpanMhz(sz) : "—";
                 var multi = root.TryGetProperty("multi", out var mv)
                             && mv.ValueKind == JsonValueKind.True;
+                double desiredHz = item.TryGetProperty("desired_rate", out var dr)
+                                   && dr.ValueKind == JsonValueKind.Number
+                                   && dr.TryGetDouble(out var dv)
+                    ? dv : 0;
 
                 string status;
                 string usage;
@@ -465,6 +485,22 @@ public partial class MainWindow : Window
                 {
                     status = "демо";
                     usage = "демо-режим: синтетичний сигнал (реальні SDR не використовуються)";
+                }
+                else if (workRole is "spectrum" or "scan" or "both")
+                {
+                    status = workRole switch
+                    {
+                        "spectrum" => "Спектр",
+                        "scan" => "Сканер",
+                        _ => "Універсальний",
+                    };
+                    usage = connected
+                        ? ServerActivityText(activity)
+                        : "очікування підключення" + (string.IsNullOrWhiteSpace(error) ? "" : " (помилка)");
+                    if (connected && desiredHz > 0)
+                        usage += string.Format(
+                            System.Globalization.CultureInfo.InvariantCulture,
+                            " · Fs {0:0.###} MS/s", desiredHz / 1e6);
                 }
                 else if (!connected)
                 {

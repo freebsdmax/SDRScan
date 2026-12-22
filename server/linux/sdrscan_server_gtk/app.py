@@ -1211,7 +1211,7 @@ class Window(Gtk.ApplicationWindow):
             self.devices_box.remove(child)
             child = self.devices_box.get_first_child()
         grid = Gtk.Grid(column_spacing=16, row_spacing=5)
-        headers = ["Пристрій", "Драйвер", "Статус", "Використання", "Центр", "Смуга"]
+        headers = ["Пристрій", "Драйвер", "Роль", "Що робить зараз", "Центр", "Смуга"]
         for col, text in enumerate(headers):
             label = Gtk.Label(label=text, xalign=0)
             label.add_css_class("section")

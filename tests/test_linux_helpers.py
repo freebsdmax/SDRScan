@@ -489,6 +489,25 @@ class ServerLogicTests(unittest.TestCase):
         self.assertEqual(rows[0]["span"], "2.16 МГц")
         self.assertEqual(rows[1]["status"], "Очікування / помилка")
         self.assertEqual(rows[1]["error"], "API not running")
+        roles_root = {
+            "device": {"driver": "multi"},
+            "multi": True,
+            "devices": [
+                {"name": "Fobos", "id": "fobos1", "driver": "fobos",
+                 "work_role": "spectrum", "activity": "spectrum", "connected": True,
+                 "desired_rate": 16_000_000, "center_hz": 103_900_000, "span_hz": 16_000_000},
+                {"name": "RTL", "id": "rtl0", "driver": "rtltcp",
+                 "work_role": "scan", "activity": "scanning", "connected": True,
+                 "desired_rate": 2_400_000, "center_hz": 124_000_000, "span_hz": 2_400_000},
+            ],
+        }
+        role_rows = server_logic.device_rows(roles_root)
+        self.assertEqual(role_rows[0]["status"], "Спектр")
+        self.assertIn("Тримає панораму", role_rows[0]["usage"])
+        self.assertIn("Fs 16", role_rows[0]["usage"])
+        self.assertEqual(role_rows[1]["status"], "Сканер")
+        self.assertIn("Сканує частоти", role_rows[1]["usage"])
+        self.assertEqual(role_rows[1]["center"], "124.0000 МГц")
         summary = server_logic.discovery_summary(root, rows, True)
         self.assertIn("знайдено 2", summary)
         self.assertIn("очікування 1", summary)

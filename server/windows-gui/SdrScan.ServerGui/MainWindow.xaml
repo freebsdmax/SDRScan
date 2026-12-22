@@ -327,7 +327,7 @@
                                        Text="Сервер зупинено — запустіть сервер, щоб побачити виявлені SDR."/>
                             <TextBlock Foreground="{StaticResource Muted}" FontSize="11" Margin="0,5,0,0"
                                        TextWrapping="Wrap"
-                                       Text="Автоматичне виявлення працює завжди: RTL-SDR обслуговуються через власний rtl_tcp, SDRplay RSP — через native API, Fobos SDR (rev 2.x/3.x/4.x) — напряму через libusb. Таблиця оновлюється щосекунди."/>
+                                       Text="Автоматичне виявлення працює завжди: RTL-SDR обслуговуються через власний rtl_tcp, SDRplay RSP — через native API, Fobos SDR (rev 2.x/3.x/4.x) — напряму через libusb. Таблиця оновлюється щосекунди: роль (Спектр/Сканер/Універсальний), поточна дія, центр і смуга кожного приймача."/>
                         </StackPanel>
                     </Border>
 
@@ -344,8 +344,8 @@
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0" Style="{StaticResource Section}" Text="ПРИСТРІЙ" Margin="0"/>
                                 <TextBlock Grid.Column="1" Style="{StaticResource Section}" Text="ДРАЙВЕР" Margin="0"/>
-                                <TextBlock Grid.Column="2" Style="{StaticResource Section}" Text="СТАН" Margin="0"/>
-                                <TextBlock Grid.Column="3" Style="{StaticResource Section}" Text="ВИКОРИСТОВУЄТЬСЯ ЗАРАЗ" Margin="0"/>
+                                <TextBlock Grid.Column="2" Style="{StaticResource Section}" Text="РОЛЬ" Margin="0"/>
+                                <TextBlock Grid.Column="3" Style="{StaticResource Section}" Text="ЩО РОБИТЬ ЗАРАЗ" Margin="0"/>
                                 <TextBlock Grid.Column="4" Style="{StaticResource Section}" Text="ЦЕНТР" Margin="0"/>
                                 <TextBlock Grid.Column="5" Style="{StaticResource Section}" Text="СМУГА" Margin="0"/>
                             </Grid>

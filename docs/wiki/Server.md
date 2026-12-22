@@ -63,6 +63,10 @@ RigExpert Fobos SDR). Він сканує профіль, демодулює з�
 - У `state.devices[]` є поля `work_role`, `activity` (`scanning`, `recording`,
   `listening`, `spectrum`, `scan_ready`, `waiting`), `desired_rate`, `rate_choices`,
   `center_hz`, `span_hz`; клієнти використовують їх для панелі керування.
+- Вікно сервера (Windows і Linux GTK) на вкладці **«Пристрої»** також щосекунди
+  показує роль кожного приймача (`Спектр` / `Сканер` / `Універсальний`), що він
+  робить зараз, його поточний центр (частоту сканування або центр панорами) і смугу,
+  тож зміни з клієнта одразу видно й на сервері.
 
 ### RigExpert Fobos SDR (native libusb, agile firmware)
 

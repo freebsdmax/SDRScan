@@ -175,6 +175,23 @@ def _device_text(item: dict, key: str) -> str:
     return "" if value is None else str(value)
 
 
+_ROLE_LABELS = {
+    "spectrum": "Спектр",
+    "scan": "Сканер",
+    "both": "Універсальний",
+}
+
+_ACTIVITY_LABELS = {
+    "scanning": "Сканує частоти профілю",
+    "recording": "Знайшов сигнал — записує",
+    "listening": "Ручне прослуховування (VFO)",
+    "spectrum": "Тримає панораму / спектр",
+    "scan_ready": "Готовий сканувати частоти",
+    "standby": "У резерві",
+    "waiting": "Очікування підключення",
+}
+
+
 def device_rows(root: dict) -> list[dict]:
     devices = (root or {}).get("devices")
     if not isinstance(devices, list):
@@ -188,11 +205,25 @@ def device_rows(root: dict) -> list[dict]:
         dev_id = _device_text(item, "id")
         driver = _device_text(item, "driver")
         role = _device_text(item, "role")
+        work_role = _device_text(item, "work_role").strip().lower()
+        activity = _device_text(item, "activity").strip().lower()
         error = _device_text(item, "error")
         connected = item.get("connected", True) is not False
+        try:
+            desired_rate = float(item.get("desired_rate") or 0)
+        except (TypeError, ValueError):
+            desired_rate = 0.0
         if driver.lower() == "mock":
             status = "Демо"
             usage = "Демо-режим: синтетичний сигнал (реальні SDR не використовуються)"
+        elif work_role in _ROLE_LABELS:
+            status = _ROLE_LABELS[work_role]
+            if not connected:
+                usage = "Очікування підключення" + (" (помилка)" if error else "")
+            else:
+                usage = _ACTIVITY_LABELS.get(activity, "Підключено")
+                if desired_rate > 0:
+                    usage += f" · Fs {desired_rate / 1e6:g} MS/s"
         elif not connected:
             status = "Очікування / помилка" if error else "Очікування"
             usage = (
