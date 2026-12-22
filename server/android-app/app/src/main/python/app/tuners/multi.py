@@ -359,6 +359,13 @@ class MultiDevice(SdrDevice):
         self._scan_target: tuple[int, str] | None = None
         self._scan_active: _Slot | None = None
         self.spectrum_fps = "auto"
+        self.channel_filter_window = config.normalize_filter_window(
+            saved.get("filter_window", "blackman-harris-4")
+        )
+        self.channel_filter_order = config.normalize_filter_order(
+            saved.get("filter_order", 0)
+        )
+        self.filter_audio = bool(saved.get("filter_audio", True))
 
         self.spectrum_bins = int(saved.get("fft") or 1024)
         self.spectrum_avg = int(saved.get("avg") or 8)
@@ -682,6 +689,14 @@ class MultiDevice(SdrDevice):
         if callable(fps_setter):
             with contextlib.suppress(Exception):
                 fps_setter(self.spectrum_fps)
+        filter_setter = getattr(device, "set_channel_filter", None)
+        if callable(filter_setter):
+            with contextlib.suppress(Exception):
+                filter_setter(
+                    window=self.channel_filter_window,
+                    order=self.channel_filter_order,
+                    audio=self.filter_audio,
+                )
         self.slots.append(slot)
         self._layout()
         if not self._opened:
@@ -1403,6 +1418,29 @@ class MultiDevice(SdrDevice):
             if callable(setter):
                 try:
                     ok = bool(setter(self.spectrum_fps)) or ok
+                except Exception:  # noqa: BLE001
+                    pass
+        return ok
+
+    def set_channel_filter(self, window=None, order=None, audio=None) -> bool:
+        if window is not None:
+            self.channel_filter_window = config.normalize_filter_window(window)
+        if order is not None:
+            self.channel_filter_order = config.normalize_filter_order(order)
+        if audio is not None:
+            self.filter_audio = bool(audio)
+        ok = False
+        for slot in self.slots:
+            setter = getattr(slot.device, "set_channel_filter", None)
+            if callable(setter):
+                try:
+                    ok = bool(
+                        setter(
+                            window=self.channel_filter_window,
+                            order=self.channel_filter_order,
+                            audio=self.filter_audio,
+                        )
+                    ) or ok
                 except Exception:  # noqa: BLE001
                     pass
         return ok

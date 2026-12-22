@@ -167,6 +167,9 @@ public sealed class StateMsg
     public int? SpectrumAvg { get; set; }
     public bool? SpectrumFlatten { get; set; }
     public string? SpectrumFps { get; set; }
+    public string? ChannelFilterWindow { get; set; }
+    public int? ChannelFilterOrder { get; set; }
+    public bool? FilterAudio { get; set; }
     public double? SquelchDb { get; set; }
     public bool? NoiseGate { get; set; }
     public bool? Multi { get; set; }
@@ -240,6 +243,9 @@ public sealed class Settings
     public int WaterfallAvg { get; set; } = 8;
     public bool WaterfallFlatten { get; set; } = true;
     public string SpectrumFps { get; set; } = "auto";
+    public string ChannelFilterWindow { get; set; } = "blackman-harris-4";
+    public int ChannelFilterOrder { get; set; }
+    public bool FilterAudio { get; set; } = true;
 }
 
 public sealed class SignalRow : INotifyPropertyChanged

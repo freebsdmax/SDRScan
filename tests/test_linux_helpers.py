@@ -856,5 +856,89 @@ class HackrfTests(unittest.TestCase):
         self.assertEqual(cfg["hackrf_sample_rate"], 8_000_000)
 
 
+class ChannelFilterTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if str(ROOT / "server" / "core") not in sys.path:
+            sys.path.insert(0, str(ROOT / "server" / "core"))
+        from app import config
+        from app.tuners import rtltcp
+        cls.config = config
+        cls.rtltcp = rtltcp
+
+    def _device(self, mode="wfm", bandwidth=200_000, rate=400_000):
+        dev = self.rtltcp.RtltcpDevice("127.0.0.1", 1, sample_rate=rate)
+        dev.sample_rate = rate
+        dev.info.sample_rate = rate
+        dev._mode = mode
+        dev.bandwidth_hz = bandwidth
+        return dev
+
+    def test_config_normalization(self):
+        c = self.config
+        self.assertEqual(c.normalize_filter_window("blackman-harris-4"), "blackman-harris-4")
+        self.assertEqual(c.normalize_filter_window("BH4"), "blackman-harris-4")
+        self.assertEqual(c.normalize_filter_window("hamming"), "hamming")
+        self.assertEqual(c.normalize_filter_window("junk"), "blackman-harris-4")
+        self.assertEqual(c.normalize_filter_order("auto"), 0)
+        self.assertEqual(c.normalize_filter_order("250"), 250)
+        self.assertEqual(c.normalize_filter_order("1000"), 1000)
+        self.assertEqual(c.normalize_filter_order("7"), 0)
+
+    def test_auto_order_matches_sdrsharp(self):
+        dev = self._device("wfm", 200_000)
+        self.assertEqual(dev._effective_filter_order(), 250)
+        self.assertEqual(len(dev._filter_taps(100_000, 400_000)), 250)
+        dev._mode = "nfm"
+        dev.bandwidth_hz = 12_500
+        self.assertEqual(dev._effective_filter_order(), 1000)
+        self.assertEqual(len(dev._filter_taps(6_250, 400_000)), 1000)
+        self.assertTrue(dev.set_channel_filter(order=500))
+        self.assertEqual(dev._effective_filter_order(), 500)
+        self.assertEqual(len(dev._filter_taps(6_250, 400_000)), 500)
+        self.assertTrue(dev.set_channel_filter(order=0))
+        self.assertEqual(dev._effective_filter_order(), 1000)
+
+    def test_blackman_harris_rejects_adjacent_channel(self):
+        import numpy as np
+        dev = self._device("wfm", 200_000)
+        fc = 100_000.0
+        rate = 400_000.0
+        dev.set_channel_filter(window="hamming", order=250)
+        hamming = dev._filter_taps(fc, rate)
+        dev.set_channel_filter(window="blackman-harris-4", order=250)
+        bh4 = dev._filter_taps(fc, rate)
+        self.assertEqual(len(hamming), len(bh4))
+        freqs = np.fft.rfftfreq(8192, d=1.0 / rate)
+        db_h = 20 * np.log10(np.abs(np.fft.rfft(hamming, 8192)) + 1e-9)
+        db_b = 20 * np.log10(np.abs(np.fft.rfft(bh4, 8192)) + 1e-9)
+        # Stopband begins at ~125 kHz; BH4 should be far cleaner than Hamming.
+        stop = freqs >= 125_000
+        self.assertLess(float(np.max(db_b[stop])), float(np.max(db_h[stop])) - 15.0)
+        self.assertLess(float(np.max(db_b[stop])), -80.0)
+        # Pass-band near 30 kHz is essentially flat.
+        self.assertAlmostEqual(float(db_b[np.argmin(np.abs(freqs - 30_000))]), 0.0, delta=0.5)
+
+    def test_audio_lowpass_removes_alias_band(self):
+        import numpy as np
+        dev = self._device("wfm", 200_000)
+        rate = 400_000.0
+        n = 32_000
+        t = np.arange(n, dtype=np.float64) / rate
+        low = np.sin(2 * np.pi * 1_000.0 * t).astype(np.float32)
+        high = np.sin(2 * np.pi * 10_000.0 * t).astype(np.float32)
+        dev._audio_tail = np.zeros(0, dtype=np.float32)
+        out_low = dev._filter_audio_lowpass(low, rate)
+        dev._audio_tail = np.zeros(0, dtype=np.float32)
+        out_high = dev._filter_audio_lowpass(high, rate)
+        rms_low = float(np.sqrt(np.mean(out_low[4000:] ** 2)))
+        rms_high = float(np.sqrt(np.mean(out_high[4000:] ** 2)))
+        self.assertGreater(rms_low, 0.5)
+        self.assertLess(rms_high, rms_low * 0.05)
+        dev.set_channel_filter(audio=False)
+        self.assertFalse(dev.filter_audio)
+        self.assertIs(dev._filter_audio_lowpass(high, rate), high)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

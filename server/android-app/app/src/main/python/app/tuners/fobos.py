@@ -1043,6 +1043,7 @@ class FobosDevice(RtltcpDevice):
         self._iq_tail = np.zeros(0, dtype=np.complex64)
         self._decim_tail = np.zeros(0, dtype=np.complex64)
         self._base_tail = np.zeros(0, dtype=np.float32)
+        self._audio_tail = np.zeros(0, dtype=np.float32)
         self._mix_phase = 0.0
         self._mix_rot = None
         self._mix_key = None

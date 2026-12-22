@@ -317,6 +317,9 @@ public partial class MainWindow : Window
         config.SpectrumAvg = _loadedConfig.SpectrumAvg;
         config.SpectrumFlatten = _loadedConfig.SpectrumFlatten;
         config.SpectrumFps = _loadedConfig.SpectrumFps;
+        config.ChannelFilterWindow = _loadedConfig.ChannelFilterWindow;
+        config.ChannelFilterOrder = _loadedConfig.ChannelFilterOrder;
+        config.FilterAudio = _loadedConfig.FilterAudio;
         config.DeviceRoles = _loadedConfig.DeviceRoles ?? new Dictionary<string, string>();
         config.DeviceRates = _loadedConfig.DeviceRates ?? new Dictionary<string, int>();
         config.NoiseGate = _loadedConfig.NoiseGate;

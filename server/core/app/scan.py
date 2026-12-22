@@ -86,10 +86,23 @@ class ScanEngine:
         self.spectrum_avg = saved["avg"]
         self.spectrum_flatten = saved["flatten"]
         self.spectrum_fps = config.normalize_spectrum_fps(saved.get("spectrum_fps", "auto"))
+        self.filter_window = config.normalize_filter_window(
+            saved.get("filter_window", "blackman-harris-4")
+        )
+        self.filter_order = config.normalize_filter_order(saved.get("filter_order", 0))
+        self.filter_audio = bool(saved.get("filter_audio", True))
         fps_setter = getattr(self.device, "set_spectrum_fps", None)
         if callable(fps_setter):
             with contextlib.suppress(Exception):
                 fps_setter(self.spectrum_fps)
+        filter_setter = getattr(self.device, "set_channel_filter", None)
+        if callable(filter_setter):
+            with contextlib.suppress(Exception):
+                filter_setter(
+                    window=self.filter_window,
+                    order=self.filter_order,
+                    audio=self.filter_audio,
+                )
         self._saved_sample_rate = int(saved["sample_rate"])
         self._sample_rate_applied = False
         # hardware centre (waterfall centre) and software VFO offset
@@ -261,6 +274,9 @@ class ScanEngine:
             "spectrum_avg": self.spectrum_avg,
             "spectrum_flatten": self.spectrum_flatten,
             "spectrum_fps": self.spectrum_fps,
+            "channel_filter_window": self.filter_window,
+            "channel_filter_order": self.filter_order,
+            "filter_audio": self.filter_audio,
             "squelch_db": round(float(self.profile.squelch_db), 1),
             "noise_gate": bool(config.NOISE_GATE),
             "lo_freq": self.lo_freq,
@@ -402,6 +418,49 @@ class ScanEngine:
                 log.exception("cannot apply waterfall fps")
                 return False
         config.save_receiver_settings({"spectrum_fps": value})
+        return True
+
+    def set_channel_filter(
+        self,
+        window: object = None,
+        order: object = None,
+        audio: object = None,
+    ) -> bool:
+        """Channel FIR window/order and post-demod audio low-pass."""
+        changed = False
+        new_window = self.filter_window
+        if window is not None:
+            new_window = config.normalize_filter_window(window)
+            if new_window != self.filter_window:
+                self.filter_window = new_window
+                changed = True
+        new_order = self.filter_order
+        if order is not None:
+            new_order = config.normalize_filter_order(order)
+            if new_order != self.filter_order:
+                self.filter_order = new_order
+                changed = True
+        new_audio = self.filter_audio
+        if audio is not None:
+            new_audio = bool(audio)
+            if new_audio != self.filter_audio:
+                self.filter_audio = new_audio
+                changed = True
+        setter = getattr(self.device, "set_channel_filter", None)
+        if callable(setter):
+            try:
+                setter(window=new_window, order=new_order, audio=new_audio)
+            except Exception:  # noqa: BLE001
+                log.exception("cannot apply channel filter")
+                return False
+        if changed:
+            config.save_receiver_settings(
+                {
+                    "channel_filter_window": self.filter_window,
+                    "channel_filter_order": self.filter_order,
+                    "filter_audio": self.filter_audio,
+                }
+            )
         return True
 
     def set_bandwidth(self, hz: int, mode: object = None) -> bool:

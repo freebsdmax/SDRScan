@@ -41,6 +41,9 @@ public sealed class ServerConfig
     public int SpectrumAvg { get; set; } = 8;
     public bool SpectrumFlatten { get; set; } = true;
     public string SpectrumFps { get; set; } = "auto";
+    public string ChannelFilterWindow { get; set; } = "blackman-harris-4";
+    public int ChannelFilterOrder { get; set; }
+    public bool FilterAudio { get; set; } = true;
     // Per-receiver work roles and IQ rates assigned from clients in multi-SDR.
     public Dictionary<string, string> DeviceRoles { get; set; } = new();
     public Dictionary<string, int> DeviceRates { get; set; } = new();

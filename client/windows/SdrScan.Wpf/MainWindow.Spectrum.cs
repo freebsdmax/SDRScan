@@ -102,6 +102,23 @@ public partial class MainWindow
     private bool _syncingFps;
     private string _spectrumFps = "auto";
     private static readonly string[] SpectrumFpsChoices = { "Авто", "5", "10", "12", "15", "20", "30" };
+    private bool _syncingFilter;
+    private string _channelFilterWindow = "blackman-harris-4";
+    private int _channelFilterOrder;
+    private bool _filterAudio = true;
+    private static readonly (string Key, string Label)[] FilterWindowChoices =
+    {
+        ("blackman-harris-4", "Blackman-Harris 4"),
+        ("blackman-harris-7", "Blackman-Harris 7"),
+        ("blackman", "Blackman"),
+        ("hamming", "Hamming"),
+        ("hann", "Hann"),
+        ("none", "Без вікна"),
+    };
+    private static readonly (int Value, string Label)[] FilterOrderChoices =
+    {
+        (0, "Авто"), (250, "250"), (500, "500"), (1000, "1000"), (2000, "2000"),
+    };
     private DispatcherTimer? _displaySaveTimer;
     private readonly byte[] _displayLut = new byte[256];
 
@@ -225,8 +242,13 @@ public partial class MainWindow
         _spectrumReady = true;
         if (SpecFpsBox != null)
             SpecFpsBox.ItemsSource = SpectrumFpsChoices;
+        if (SpecFilterBox != null)
+            SpecFilterBox.ItemsSource = FilterWindowChoices.Select(c => c.Label).ToList();
+        if (SpecOrderBox != null)
+            SpecOrderBox.ItemsSource = FilterOrderChoices.Select(c => c.Label).ToList();
         ApplyDisplayValues(_displayZoom, _displayContrast, _displayOffset);
         ApplySpectrumFps();
+        ApplyChannelFilter();
         var mode = (SpecModeBox.SelectedItem as string) ?? "nfm";
         ApplyModeBandwidth(mode);
         UpdateSpanChoices(_preferredSpanHz);
@@ -1050,6 +1072,97 @@ public partial class MainWindow
         _ = SendSpectrumConfigAsync();
     }
 
+    private static string NormalizeFilterWindow(string? raw)
+    {
+        var text = (raw ?? "").Trim().ToLowerInvariant().Replace('_', '-').Replace(' ', '-');
+        return text switch
+        {
+            "bh4" or "blackmanharris4" or "blackman-harris4" or "blackman-harris-4" => "blackman-harris-4",
+            "bh7" or "blackmanharris7" or "blackman-harris7" or "blackman-harris-7" => "blackman-harris-7",
+            "blackman" => "blackman",
+            "hamming" => "hamming",
+            "hann" or "hanning" or "hann-poisson" => "hann",
+            "none" or "rectangular" => "none",
+            _ => "blackman-harris-4",
+        };
+    }
+
+    private static int NormalizeFilterOrder(int raw) =>
+        raw == 0 || (raw >= 32 && raw <= 4096) ? raw : 0;
+
+    private void ApplyChannelFilter()
+    {
+        _channelFilterWindow = NormalizeFilterWindow(_channelFilterWindow);
+        _channelFilterOrder = NormalizeFilterOrder(_channelFilterOrder);
+        if (SpecFilterBox == null || SpecOrderBox == null) return;
+        _syncingFilter = true;
+        try
+        {
+            var fi = Array.FindIndex(FilterWindowChoices, c => c.Key == _channelFilterWindow);
+            if (fi < 0) fi = 0;
+            SpecFilterBox.SelectedIndex = fi;
+            var oi = Array.FindIndex(FilterOrderChoices, c => c.Value == _channelFilterOrder);
+            if (oi < 0)
+            {
+                var items = FilterOrderChoices.Select(c => c.Label).ToList();
+                var current = _channelFilterOrder.ToString(CultureInfo.InvariantCulture);
+                if (!items.Contains(current)) items.Add(current);
+                SpecOrderBox.ItemsSource = items;
+                oi = items.IndexOf(current);
+            }
+            else
+            {
+                SpecOrderBox.ItemsSource = FilterOrderChoices.Select(c => c.Label).ToList();
+            }
+            SpecOrderBox.SelectedIndex = oi >= 0 ? oi : 0;
+            if (SpecAudioFilterCheck != null)
+                SpecAudioFilterCheck.IsChecked = _filterAudio;
+        }
+        finally
+        {
+            _syncingFilter = false;
+        }
+    }
+
+    private void SpecFilter_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_spectrumReady || _syncingFilter || _applyingServerSettings) return;
+        var index = SpecFilterBox.SelectedIndex;
+        if (index < 0 || index >= FilterWindowChoices.Length) return;
+        var value = FilterWindowChoices[index].Key;
+        if (value == _channelFilterWindow) return;
+        _channelFilterWindow = value;
+        ApplyChannelFilter();
+        SaveSettings();
+        _ = SendSpectrumConfigAsync();
+    }
+
+    private void SpecOrder_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_spectrumReady || _syncingFilter || _applyingServerSettings) return;
+        var label = SpecOrderBox.SelectedItem as string ?? "Авто";
+        var order = 0;
+        if (label != "Авто")
+            int.TryParse(label, NumberStyles.Integer, CultureInfo.InvariantCulture, out order);
+        order = NormalizeFilterOrder(order);
+        if (order == _channelFilterOrder) return;
+        _channelFilterOrder = order;
+        ApplyChannelFilter();
+        SaveSettings();
+        _ = SendSpectrumConfigAsync();
+    }
+
+    private void SpecAudioFilter_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_spectrumReady || _syncingFilter || _applyingServerSettings) return;
+        var enabled = SpecAudioFilterCheck?.IsChecked == true;
+        if (enabled == _filterAudio) return;
+        _filterAudio = enabled;
+        ApplyChannelFilter();
+        SaveSettings();
+        _ = SendSpectrumConfigAsync();
+    }
+
     private async Task SendSpectrumConfigAsync()
     {
         if (!_client.Connected) return;
@@ -1060,6 +1173,9 @@ public partial class MainWindow
             avg = _waterfallAvg,
             flatten = _waterfallFlatten,
             fps = _spectrumFps,
+            window = _channelFilterWindow,
+            order = _channelFilterOrder,
+            audio = _filterAudio,
         });
     }
 
@@ -1245,6 +1361,13 @@ public partial class MainWindow
                 _spectrumFps = NormalizeSpectrumFps(state.SpectrumFps);
                 ApplySpectrumFps();
             }
+            if (!string.IsNullOrWhiteSpace(state.ChannelFilterWindow))
+                _channelFilterWindow = NormalizeFilterWindow(state.ChannelFilterWindow);
+            if (state.ChannelFilterOrder is int stateOrder)
+                _channelFilterOrder = NormalizeFilterOrder(stateOrder);
+            if (state.FilterAudio is bool stateAudio)
+                _filterAudio = stateAudio;
+            ApplyChannelFilter();
             if (state.SquelchDb is double stateSquelch && stateSquelch > 0)
                 _squelchDb = Math.Clamp(stateSquelch, 0.0, 60.0);
             ApplySquelchFromState(_squelchDb);

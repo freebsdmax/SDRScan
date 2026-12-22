@@ -1086,6 +1086,14 @@
                                   SelectionChanged="SpecBw_Changed"
                                   ToolTip="Ширина каналу демодулятора, кГц. Можна також тягнути помаранчеві лінії на графіку."/>
                         <TextBlock Text="кГц" Style="{StaticResource Label}" Margin="5,0,0,0"/>
+                        <TextBlock Text="Фільтр" Style="{StaticResource Label}" Margin="14,0,0,0"/>
+                        <ComboBox x:Name="SpecFilterBox" Width="162" Margin="6,0,0,0"
+                                  SelectionChanged="SpecFilter_Changed"
+                                  ToolTip="Вікно цифрового фільтра каналу (як у SDR#). Blackman-Harris 4 дає найвище придушення сусідніх станцій і шумів."/>
+                        <TextBlock Text="Порядок" Style="{StaticResource Label}" Margin="10,0,0,0"/>
+                        <ComboBox x:Name="SpecOrderBox" Width="76" Margin="6,0,0,0"
+                                  SelectionChanged="SpecOrder_Changed"
+                                  ToolTip="Порядок (кількість відліків) фільтра каналу. Авто = 250 для WFM і 1000 для інших режимів (як у SDR#)."/>
                         <Button Content="Налаштувати" Click="SpecTune_Click" Margin="10,0,0,0"/>
                         <Button x:Name="SpecLiveBtn" Content="🔇  Live" Click="Live_Click" Margin="8,0,0,0"
                                 ToolTip="Увімкнути / вимкнути прослуховування звуку"/>
@@ -1278,6 +1286,10 @@
                                               HorizontalAlignment="Center" Margin="0,7,0,0"
                                               Checked="SpecFlatten_Changed" Unchecked="SpecFlatten_Changed"
                                               ToolTip="Вирівнювати шумову доріжку по кожному біну (прибирає нахил/гірки АЧХ тракту)"/>
+                                    <CheckBox x:Name="SpecAudioFilterCheck" Content="Фільтр аудіо" FontSize="10"
+                                              HorizontalAlignment="Center" Margin="0,5,0,0"
+                                              Checked="SpecAudioFilter_Changed" Unchecked="SpecAudioFilter_Changed"
+                                              ToolTip="Фільтр низьких частот після демодулятора (як Filter Audio у SDR#): прибирає шипіння й аліаси перед 16 кГц виходом"/>
                                 </StackPanel>
 
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,8,0,0">

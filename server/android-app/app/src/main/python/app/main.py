@@ -590,6 +590,20 @@ async def _handle_ws(msg: dict) -> None:
         if msg.get("fft") is not None:
             engine.set_spectrum_bins(msg.get("fft"))
         engine.set_waterfall_config(avg=msg.get("avg"), flatten=msg.get("flatten"))
+        if msg.get("fps") is not None:
+            engine.set_spectrum_fps(msg.get("fps"))
+        if any(
+            msg.get(key) is not None
+            for key in (
+                "window", "filter_window", "order", "filter_order",
+                "audio", "filter_audio",
+            )
+        ):
+            engine.set_channel_filter(
+                window=msg.get("window", msg.get("filter_window")),
+                order=msg.get("order", msg.get("filter_order")),
+                audio=msg.get("audio", msg.get("filter_audio")),
+            )
         await state.hub.publish_json({"type": "state", **engine.snapshot()})
     elif kind == "bandwidth":
         if engine.set_bandwidth(msg.get("hz"), mode=msg.get("mode")):

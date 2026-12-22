@@ -39,6 +39,9 @@ DEFAULT_CONFIG: dict = {
     "spectrum_avg": 8,
     "spectrum_flatten": True,
     "spectrum_fps": "auto",
+    "channel_filter_window": "blackman-harris-4",
+    "channel_filter_order": 0,
+    "filter_audio": True,
 }
 
 _LOG_PREFIX = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}\s+")

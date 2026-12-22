@@ -15,6 +15,7 @@ import time
 
 import numpy as np
 
+from .. import config
 from ..models import SdrInfo
 from .base import (
     DEFAULT_BANDWIDTHS,
@@ -210,6 +211,41 @@ def _spectrum_window(n: int) -> tuple[np.ndarray, float]:
     return cached
 
 
+def _window_values(name: str, n: int) -> np.ndarray:
+    """Window function for FIR design (SDR#-style window presets)."""
+    if n <= 1:
+        return np.ones(max(1, n), dtype=np.float64)
+    name = str(name or "blackman-harris-4").strip().lower()
+    if name == "none":
+        return np.ones(n, dtype=np.float64)
+    k = np.arange(n, dtype=np.float64)
+    x = 2.0 * math.pi * k / float(n - 1)
+    if name == "hamming":
+        return 0.54 - 0.46 * np.cos(x)
+    if name == "hann":
+        return 0.5 - 0.5 * np.cos(x)
+    if name == "blackman":
+        return 0.42 - 0.5 * np.cos(x) + 0.08 * np.cos(2.0 * x)
+    if name == "blackman-harris-7":
+        # 7-term Blackman-Harris (very high sidelobe attenuation).
+        coeffs = (
+            0.27105140069342, 0.43329793923448, 0.21812299954311,
+            0.06592544638803, 0.01081174209837, 0.00077658482522,
+            0.00001388721735,
+        )
+        w = np.full(n, coeffs[0], dtype=np.float64)
+        for i, c in enumerate(coeffs[1:], start=1):
+            w += (-c if i % 2 else c) * np.cos(i * x)
+        return w
+    # 4-term Blackman-Harris (default, -92 dB sidelobes, SDR# BH4).
+    return (
+        0.35875
+        - 0.48829 * np.cos(x)
+        + 0.14128 * np.cos(2.0 * x)
+        - 0.01168 * np.cos(3.0 * x)
+    )
+
+
 def _rolling_min(values: np.ndarray, window: int) -> np.ndarray:
     pad = window // 2
     padded = np.pad(values, (pad, pad), mode="edge")
@@ -285,8 +321,16 @@ class RtltcpDevice(SdrDevice):
         self.spectrum_bins = SPECTRUM_BINS
         # None -> use DEFAULT_BANDWIDTHS[mode]; set from the client.
         self.bandwidth_hz: int | None = None
+        # Channel/IF FIR settings: window preset, order (0 = auto:
+        # WFM 250, others 1000 — like SDR# Radio filter defaults) and the
+        # post-demod audio low-pass ("Filter Audio").
+        self.filter_window = "blackman-harris-4"
+        self.filter_order = 0
+        self.filter_audio = True
         self._iq_tail = np.zeros(0, dtype=np.complex64)
-        self._filter_cache: dict[tuple[int, int], np.ndarray] = {}
+        self._filter_cache: dict[tuple[int, int, int, str], np.ndarray] = {}
+        self._audio_tail = np.zeros(0, dtype=np.float32)
+        self._audio_filter_cache: dict[tuple[int, int], np.ndarray] = {}
         self._decim_tail = np.zeros(0, dtype=np.complex64)
         self._base_tail = np.zeros(0, dtype=np.float32)
         self._decim_cache: dict[int, list[np.ndarray]] = {}
@@ -504,6 +548,8 @@ class RtltcpDevice(SdrDevice):
         self.info.sample_rate = hz
         self._block = self._block_bytes(hz)
         self._iq_tail = np.zeros(0, dtype=np.complex64)
+        self._audio_tail = np.zeros(0, dtype=np.float32)
+        self._base_tail = np.zeros(0, dtype=np.float32)
         self._decim_tail = np.zeros(0, dtype=np.complex64)
         self._reset_spectrum_filters()
         self._filter_cache.clear()
@@ -522,6 +568,8 @@ class RtltcpDevice(SdrDevice):
         self._offset_hz = value
         self._mix_phase = 0.0
         self._iq_tail = np.zeros(0, dtype=np.complex64)
+        self._audio_tail = np.zeros(0, dtype=np.float32)
+        self._base_tail = np.zeros(0, dtype=np.float32)
         self._decim_tail = np.zeros(0, dtype=np.complex64)
         return True
 
@@ -571,19 +619,97 @@ class RtltcpDevice(SdrDevice):
             return self.bandwidth_hz
         return int(DEFAULT_BANDWIDTHS.get(self._mode, 12_500))
 
+    def set_channel_filter(
+        self,
+        window: object = None,
+        order: object = None,
+        audio: object = None,
+    ) -> bool:
+        """Select channel FIR window/order and optional audio low-pass."""
+        changed = False
+        if window is not None:
+            value = config.normalize_filter_window(window)
+            if value != self.filter_window:
+                self.filter_window = value
+                changed = True
+        if order is not None:
+            try:
+                value_order = config.normalize_filter_order(order)
+            except Exception:  # noqa: BLE001
+                value_order = self.filter_order
+            if value_order != self.filter_order:
+                self.filter_order = value_order
+                changed = True
+        if audio is not None:
+            value_audio = bool(audio)
+            if value_audio != self.filter_audio:
+                self.filter_audio = value_audio
+                changed = True
+        if changed:
+            self._filter_cache.clear()
+            self._audio_filter_cache.clear()
+            self._iq_tail = np.zeros(0, dtype=np.complex64)
+            self._audio_tail = np.zeros(0, dtype=np.float32)
+            self._base_tail = np.zeros(0, dtype=np.float32)
+        return True
+
+    def _effective_filter_order(self) -> int:
+        try:
+            order = int(self.filter_order or 0)
+        except (TypeError, ValueError):
+            order = 0
+        if order <= 0:
+            order = 250 if self._mode == "wfm" else 1000
+        return max(31, min(4096, order))
+
     def _filter_taps(self, cutoff_hz: float, rate: float) -> np.ndarray:
         cutoff = max(500.0, min(float(cutoff_hz), rate * 0.45))
-        key = (int(round(cutoff / 50.0)), int(round(rate)))
+        order = self._effective_filter_order()
+        window = str(self.filter_window or "blackman-harris-4")
+        key = (int(round(cutoff / 50.0)), int(round(rate)), order, window)
         taps = self._filter_cache.get(key)
         if taps is None:
             fc = key[0] * 50.0 / rate
-            n = np.arange(_FIR_TAPS) - (_FIR_TAPS - 1) / 2.0
-            taps = 2.0 * fc * np.sinc(2.0 * fc * n) * np.hamming(_FIR_TAPS)
-            taps = (taps / taps.sum()).astype(np.float32)
+            n = np.arange(order, dtype=np.float64) - (order - 1) / 2.0
+            w = _window_values(window, order)
+            taps = 2.0 * fc * np.sinc(2.0 * fc * n) * w
+            taps = (taps / max(float(taps.sum()), 1e-12)).astype(np.float32)
             if len(self._filter_cache) > 64:
                 self._filter_cache.clear()
             self._filter_cache[key] = taps
         return taps
+
+    def _audio_filter_taps(self, cutoff_hz: float, rate: float) -> np.ndarray:
+        cutoff = max(300.0, min(float(cutoff_hz), rate * 0.45))
+        key = (int(round(cutoff / 50.0)), int(round(rate)))
+        taps = self._audio_filter_cache.get(key)
+        if taps is None:
+            fc = key[0] * 50.0 / rate
+            order = 1024
+            n = np.arange(order, dtype=np.float64) - (order - 1) / 2.0
+            w = _window_values("blackman-harris-4", order)
+            taps = 2.0 * fc * np.sinc(2.0 * fc * n) * w
+            taps = (taps / max(float(taps.sum()), 1e-12)).astype(np.float32)
+            if len(self._audio_filter_cache) > 32:
+                self._audio_filter_cache.clear()
+            self._audio_filter_cache[key] = taps
+        return taps
+
+    def _filter_audio_lowpass(self, base: np.ndarray, rate: float) -> np.ndarray:
+        """Anti-alias/audio low-pass before decimation to 16 kHz output."""
+        if not self.filter_audio or not len(base):
+            return base
+        # Keep the pass-band inside the mode channel: WFM ~7.2 kHz (16 kHz
+        # output Nyquist), NFM/AM narrower, voice modes >= 2.7 kHz.
+        cutoff = min(7200.0, max(2700.0, self._effective_bandwidth() * 0.45))
+        taps = self._audio_filter_taps(cutoff, rate)
+        tail_len = len(taps) - 1
+        tail = self._audio_tail
+        if len(tail) != tail_len:
+            tail = np.zeros(tail_len, dtype=np.float32)
+        buf = np.concatenate((tail, base.astype(np.float32, copy=False)))
+        self._audio_tail = buf[-tail_len:].copy()
+        return np.convolve(buf, taps, mode="valid").astype(np.float32)
 
     def _filter_iq(self, iq: np.ndarray, rate: float) -> np.ndarray:
         """Channel (IF) low-pass around the tuned frequency, stateful."""
@@ -977,7 +1103,7 @@ class RtltcpDevice(SdrDevice):
                     iq_dec = iq_dec * np.float32(1.0 / scale)
             except Exception:  # noqa: BLE001
                 iq_dec, work_rate = iq, sr
-        fresh_filter = len(self._iq_tail) != _FIR_TAPS - 1
+        fresh_filter = len(self._iq_tail) == 0
         try:
             iq = self._filter_iq(iq_dec, work_rate)
         except Exception:  # noqa: BLE001 - never break audio because of the filter
@@ -1021,6 +1147,8 @@ class RtltcpDevice(SdrDevice):
             d = iq[1:] * np.conj(iq[:-1])
             base = np.angle(d).astype(np.float32) / (np.pi / 2.0)
 
+        base = self._filter_audio_lowpass(base, work_rate)
+
         decim = max(1, int(round(work_rate / OUT_SR)))
         tail = self._base_tail
         if len(tail):
@@ -1032,7 +1160,9 @@ class RtltcpDevice(SdrDevice):
                               spectrum_bins=len(spectrum), spectrum_span_hz=sr, noise_db=noise_db,
                               psd_db=psd_db, psd_span_hz=sr)
 
-        audio = base[: n * decim].reshape(n, decim).mean(axis=1)
+        # The low-pass above already suppresses aliases; decimate by picking
+        # the centre of each group instead of averaging (no box-car droop).
+        audio = base[: n * decim:decim].astype(np.float32, copy=False)
         audio = audio - float(np.mean(audio))          # DC block
 
         if self._mode == "wfm":

@@ -71,6 +71,9 @@ DEFAULTS: dict = {
     "spectrum_avg": 8,
     "spectrum_flatten": True,
     "spectrum_fps": "auto",
+    "channel_filter_window": "blackman-harris-4",
+    "channel_filter_order": 0,
+    "filter_audio": True,
     # Per-receiver work assignment and IQ rate overrides in multi-SDR mode:
     # {"device-id": "both"|"spectrum"|"scan"}, {"device-id": rate_hz}.
     "device_roles": {},
@@ -221,6 +224,56 @@ DSD_GROUP_LIST = str(_get("SDRSCAN_DSD_GROUP_LIST", "dsd_group_list") or "").str
 _SPECTRUM_FPS_CHOICES = ("auto", "5", "10", "12", "15", "20", "30")
 
 
+_CHANNEL_FILTER_WINDOWS = (
+    "blackman-harris-4",
+    "blackman-harris-7",
+    "blackman",
+    "hamming",
+    "hann",
+    "none",
+)
+
+
+def normalize_filter_window(raw) -> str:
+    """Channel/IF FIR window name (SDR#-style presets)."""
+    text = str(raw if raw is not None else "").strip().lower()
+    text = text.replace("_", "-").replace(" ", "-")
+    aliases = {
+        "bh4": "blackman-harris-4",
+        "blackmanharris4": "blackman-harris-4",
+        "blackman-harris4": "blackman-harris-4",
+        "blackman-harris-4": "blackman-harris-4",
+        "bh7": "blackman-harris-7",
+        "blackmanharris7": "blackman-harris-7",
+        "blackman-harris7": "blackman-harris-7",
+        "blackman-harris-7": "blackman-harris-7",
+        "blackman": "blackman",
+        "hamming": "hamming",
+        "hann": "hann",
+        "hanning": "hann",
+        "hann-poisson": "hann",
+        "rectangular": "none",
+        "none": "none",
+    }
+    return aliases.get(text, "blackman-harris-4")
+
+
+def normalize_filter_order(raw) -> int:
+    """Channel FIR order (taps); 0 = auto (WFM 250, other modes 1000)."""
+    text = str(raw if raw is not None else "").strip().lower()
+    if text in ("", "auto", "0", "none"):
+        return 0
+    try:
+        value = int(round(float(text.replace(",", "."))))
+    except (TypeError, ValueError):
+        return 0
+    if value <= 0:
+        return 0
+    if value < 32 or value > 4096:
+        return 0
+    return value
+
+
 def normalize_spectrum_fps(raw) -> str:
     """Waterfall frame-rate choice (stable presets; anything else -> auto)."""
     text = str(raw if raw is not None else "").strip().lower()
@@ -262,6 +315,9 @@ def receiver_settings() -> dict:
     avg = max(1, min(12, avg))
     flatten = _parse_bool(_config.get("spectrum_flatten", True), True)
     spectrum_fps = normalize_spectrum_fps(_config.get("spectrum_fps", "auto"))
+    filter_window = normalize_filter_window(_config.get("channel_filter_window", "blackman-harris-4"))
+    filter_order = normalize_filter_order(_config.get("channel_filter_order", 0))
+    filter_audio = _parse_bool(_config.get("filter_audio", True), True)
     raw_roles = _config.get("device_roles")
     roles: dict[str, str] = {}
     if isinstance(raw_roles, dict):
@@ -283,6 +339,9 @@ def receiver_settings() -> dict:
         "avg": avg,
         "flatten": flatten,
         "spectrum_fps": spectrum_fps,
+        "filter_window": filter_window,
+        "filter_order": filter_order,
+        "filter_audio": filter_audio,
         "device_roles": roles,
         "device_rates": rates,
     }
