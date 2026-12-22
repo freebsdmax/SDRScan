@@ -759,6 +759,25 @@ class HackrfTests(unittest.TestCase):
         cu8 = self.hackrf.HackrfDevice._signed_to_cu8(raw)
         self.assertEqual(cu8, bytes((0xFF, 0x00, 0x80, 0xC0)))
 
+    def test_dc_offset_removed_from_spectrum_centre(self):
+        import numpy as np
+        dev = self.hackrf.HackrfDevice(sample_rate=20_000_000)
+        rng = np.random.default_rng(3)
+        n = 40_000
+        noise = (rng.standard_normal(n) + 1j * rng.standard_normal(n)).astype(np.complex64) * 0.02
+        # Strong stationary DC plus a drifting per-segment offset, like the
+        # HackRF zero-IF leakage that used to paint a white stripe.
+        dc = 0.25 - 0.18j
+        drift = (0.005 * np.sin(np.arange(n) / 1500.0)).astype(np.float32)
+        iq = noise + np.complex64(dc) + drift
+        cleared = iq - np.complex64(iq.mean())
+        pano, _, _ = dev._spectrum(cleared)
+        bins = np.frombuffer(pano, dtype=np.uint8)
+        center = bins[len(bins) // 2 - 1: len(bins) // 2 + 2]
+        median = float(np.median(bins))
+        self.assertLess(float(np.max(center)), median + 12.0)
+        self.assertGreater(float(np.min(center)), median - 12.0)
+
     def test_chunk_cadence_across_rates(self):
         for rate in (2_000_000, 4_000_000, 8_000_000, 10_000_000, 12_500_000,
                      16_000_000, 20_000_000):

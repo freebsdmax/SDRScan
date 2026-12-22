@@ -721,12 +721,25 @@ class RtltcpDevice(SdrDevice):
         segments = min(segments, _SPECTRUM_SEGMENTS)
         window, coherent_gain = _spectrum_window(n)
         data = iq[: segments * n].reshape(segments, n)
+        if getattr(self, "_spectrum_remove_segment_dc", False):
+            # Zero-IF receivers (HackRF) leave a strong LO leakage spike; a
+            # per-FFT-segment complex mean removal keeps the centre bins flat
+            # even when the DC offset drifts between blocks.
+            data = data - data.mean(axis=1, keepdims=True)
         spec = np.fft.fftshift(np.fft.fft(data * window, axis=1), axes=1)
         amp = np.abs(spec) / (n * coherent_gain)
         psd = (amp * amp).mean(axis=0)
         power_scale = float(getattr(self, "_spectrum_power_scale", 1.0) or 1.0)
         if power_scale != 1.0:
             psd = psd * power_scale
+        if getattr(self, "_spectrum_remove_segment_dc", False) and n >= 16:
+            # Fill the residual LO-leakage bins from their neighbours so the
+            # waterfall has no bright/dark stripe at the zero-IF centre.
+            c = n // 2
+            lo = psd[c - 3:c - 1]
+            hi = psd[c + 2:c + 4]
+            if len(lo) and len(hi):
+                psd[c - 1:c + 2] = 0.5 * (float(np.mean(lo)) + float(np.mean(hi)))
 
         # Robust noise-density estimate: a low percentile of the bins ignores
         # the signal itself (narrow or wideband) and measures the noise floor.

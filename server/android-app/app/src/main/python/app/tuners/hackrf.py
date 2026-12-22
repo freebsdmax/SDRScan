@@ -313,6 +313,7 @@ class HackrfDevice(RtltcpDevice):
         self._opened = False
         self._input_iq_scale = 1.0
         self._spectrum_power_scale = 1.0
+        self._spectrum_remove_segment_dc = True
         self._spectrum_emit_every = _SPECTRUM_EVERY
         self._spectrum_chunk_index = 0
         self.want_iq_cu8 = False
@@ -721,6 +722,11 @@ class HackrfDevice(RtltcpDevice):
         iq = self._raw_to_iq(raw)
         if not len(iq):
             raise ConnectionError("HackRF stream empty")
+        # HackRF is zero-IF: the MAX2837/MAX5864 chain leaves a strong DC
+        # offset at the LO frequency.  Without this block the spectrum shows a
+        # saturated ~60 kHz white stripe at the centre (and the waterfall
+        # burns out), so remove the per-block complex mean before DSP.
+        iq = iq - np.complex64(iq.mean())
         chunk = self._demod_iq(iq)
         if self.want_iq_cu8:
             chunk.iq_cu8 = self._signed_to_cu8(raw)
