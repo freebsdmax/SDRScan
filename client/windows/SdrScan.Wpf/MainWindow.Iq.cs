@@ -238,7 +238,7 @@ public partial class MainWindow
         if (!online)
         {
             _iqRecordingActive = false;
-            if (IqRecordBtn != null) IqRecordBtn.Content = "⏺  Записати IQ";
+            if (IqRecordBtn != null) IqRecordBtn.Content = "⏺  IQ";
             if (IqCombo != null && !_iqComboBusy)
             {
                 _iqComboBusy = true;
@@ -418,7 +418,7 @@ public partial class MainWindow
             if (resp == null) return;
             _iqRecordingActive = resp.Active;
             if (IqRecordBtn != null)
-                IqRecordBtn.Content = resp.Active ? "■  Зупинити IQ" : "⏺  Записати IQ";
+                IqRecordBtn.Content = resp.Active ? "■  IQ" : "⏺  IQ";
         }
         catch { /* older server without IQ recording API */ }
     }
@@ -552,7 +552,7 @@ public partial class MainWindow
                              a.ValueKind == JsonValueKind.True;
                 if (!active) throw new InvalidOperationException("сервер не почав запис IQ");
                 _iqRecordingActive = true;
-                if (IqRecordBtn != null) IqRecordBtn.Content = "■  Зупинити IQ";
+                if (IqRecordBtn != null) IqRecordBtn.Content = "■  IQ";
                 SetStatus("Запис IQ розпочато (сирий потік донгла)…");
             }
             else
@@ -565,7 +565,7 @@ public partial class MainWindow
                     throw new InvalidOperationException(ParseHttpError(body, (int)response.StatusCode));
                 var stop = JsonSerializer.Deserialize<IqRecordStopResponse>(body, Json.Options);
                 _iqRecordingActive = false;
-                if (IqRecordBtn != null) IqRecordBtn.Content = "⏺  Записати IQ";
+                if (IqRecordBtn != null) IqRecordBtn.Content = "⏺  IQ";
                 if (stop?.Recording is { } rec)
                 {
                     SetStatus("IQ-запис збережено: " + rec.Name);
