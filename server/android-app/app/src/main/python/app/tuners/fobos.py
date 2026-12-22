@@ -28,6 +28,7 @@ import numpy as np
 
 from .. import config
 from ..models import SdrInfo
+from .base import run_dsp_thread
 from .rtltcp import RtltcpDevice
 
 log = logging.getLogger(__name__)
@@ -1254,7 +1255,7 @@ class FobosDevice(RtltcpDevice):
                 return chunk
 
             try:
-                chunk = await asyncio.to_thread(_process)
+                chunk = await run_dsp_thread(_process)
             finally:
                 # Return the transfer buffers to USB on the event-loop thread
                 # once the worker copied/converted them.

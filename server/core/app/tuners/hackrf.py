@@ -26,6 +26,7 @@ import numpy as np
 
 from .. import config
 from ..models import SdrInfo
+from .base import run_dsp_thread
 from .rtltcp import RtltcpDevice
 
 log = logging.getLogger(__name__)
@@ -758,7 +759,7 @@ class HackrfDevice(RtltcpDevice):
                 chunk.iq_cu8 = self._signed_to_cu8(raw)
             return chunk
 
-        chunk = await asyncio.to_thread(_process)
+        chunk = await run_dsp_thread(_process)
         if chunk is None:
             raise ConnectionError("HackRF stream empty")
         return chunk

@@ -19,6 +19,7 @@ from .. import config
 from ..models import SdrInfo
 from .base import (
     DEFAULT_BANDWIDTHS,
+    run_dsp_thread,
     DIGITAL_MODES,
     SPECTRUM_BINS,
     SPECTRUM_HI_DB,
@@ -389,7 +390,7 @@ class RtltcpDevice(SdrDevice):
                 asyncio.open_connection(self.host, self.port), timeout=3.0)
             # rtl_tcp can accept a TCP connection while its worker is dead and
             # never send the greeting; never block the reconnect loop forever.
-            header = await asyncio.wait_for(self._reader.readexactly(12), timeout=3.0)
+            header = await asyncio.wait_for(self._reader.readexactly(12), timeout=1.5)
             if header[:4] != b"RTL0":
                 raise RuntimeError(f"not an rtl_tcp server (header={header!r})")
             tuner_id = struct.unpack(">I", header[4:8])[0]
@@ -874,7 +875,7 @@ class RtltcpDevice(SdrDevice):
         # Decimation/FIR/FFT are synchronous CPU work; run them in the
         # default worker thread so one busy receiver never blocks the
         # asyncio event loop (audio, waterfall, scanner control).
-        chunk = await asyncio.to_thread(self._demod, raw)
+        chunk = await run_dsp_thread(lambda: self._demod(raw))
         chunk.iq_cu8 = raw
         return chunk
 

@@ -1,10 +1,32 @@
 """Abstract SDR device interface."""
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from typing import Callable, TypeVar
 
 from ..models import SdrInfo
+
+_T = TypeVar("_T")
+
+
+async def run_dsp_thread(func: Callable[[], _T]) -> _T:
+    """Run synchronous DSP in a worker thread, cancellation-safe.
+
+    If the asyncio task is cancelled (Stop/close), the worker thread cannot be
+    interrupted mid-convolution.  Wait for it before propagating cancellation
+    so device buffers/USB handles are never closed or freed underneath it.
+    """
+    loop = asyncio.get_running_loop()
+    future = loop.run_in_executor(None, func)
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        with contextlib.suppress(BaseException):
+            await future
+        raise
 
 # RF panorama (waterfall) parameters shared by the devices and the scan engine.
 # The panorama is sent in dB *above the tracked noise floor*: 0 dB is the noise

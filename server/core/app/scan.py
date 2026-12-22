@@ -44,6 +44,47 @@ PublishJson = Callable[[dict], Awaitable[None]]
 PublishAudio = Callable[[dict, bytes], Awaitable[None]]
 
 
+def _allocate_scan_shards(
+    ranges: list[list[tuple[int, str, str | None]]],
+    freqs: list[list[tuple[int, str, str | None]]],
+    max_scanners: int,
+) -> list[list[tuple[int, str, str | None]]]:
+    """Assign whole profile entries to scanner receivers.
+
+    * Each range entry is scanned by one dongle and never split.  If there
+      are fewer/equal ranges than scanner dongles, each of the first ranges
+      gets its own dedicated dongle; remaining dongles stay free.
+    * Single-frequency entries are assigned only to those free dongles (not
+      the ones busy scanning a range, and never the waterfall receiver).
+    * If ranges exceed the available scanner dongles they are balanced by
+      number of steps, and frequencies fall back to all scanner dongles so
+      no configured frequency is skipped.
+    """
+    count = max(1, int(max_scanners))
+    shards: list[list[tuple[int, str, str | None]]] = [[] for _ in range(count)]
+    loads = [0] * count
+    busy = 0
+    if ranges:
+        if len(ranges) <= count:
+            for idx, group in enumerate(ranges):
+                shards[idx].extend(group)
+                loads[idx] += len(group)
+            busy = len(ranges)
+        else:
+            for group in sorted(ranges, key=len, reverse=True):
+                target = min(range(count), key=lambda idx: loads[idx])
+                shards[target].extend(group)
+                loads[target] += len(group)
+            busy = count
+    if freqs:
+        targets = list(range(busy, count)) if busy < count else list(range(count))
+        for group in sorted(freqs, key=len, reverse=True):
+            target = min(targets, key=lambda idx: loads[idx])
+            shards[target].extend(group)
+            loads[target] += len(group)
+    return shards
+
+
 class ScanEngine:
     def __init__(
         self,
@@ -1050,20 +1091,29 @@ class ScanEngine:
                         )
                     extra_workers: list[ScanEngine] = []
                     try:
-                        extra_views = self._extra_scan_views() if len(plan) > 1 else []
-                        if extra_views:
-                            # Distribute profile steps across all dedicated
-                            # scanner receivers (interleaved so each dongle
-                            # gets an even share of every band).
-                            views = extra_views[: len(plan) - 1]
-                            count = len(views) + 1
-                            shards = [plan[i::count] for i in range(count)]
-                            plan = shards[0]
-                            for view, shard in zip(views, shards[1:]):
-                                if shard:
-                                    extra_workers.append(
-                                        await self._start_scan_worker(view, shard)
-                                    )
+                        entry_tasks = (
+                            None if self._plan_override is not None
+                            else self._build_entry_tasks()
+                        )
+                        extra_views = self._extra_scan_views() if entry_tasks else []
+                        if entry_tasks and extra_views:
+                            # Ranges get dedicated dongles (one entry per
+                            # dongle); discrete frequencies are spread only
+                            # over scanner dongles that are not busy with a
+                            # range.  The waterfall/spectrum receiver never
+                            # participates because it has role=spectrum.
+                            range_groups = [items for kind, items in entry_tasks if kind == "range"]
+                            freq_groups = [items for kind, items in entry_tasks if kind != "range"]
+                            shards = _allocate_scan_shards(
+                                range_groups, freq_groups, len(extra_views) + 1
+                            )
+                            if len(shards) > 1:
+                                plan = shards[0]
+                                for view, shard in zip(extra_views, shards[1:]):
+                                    if shard:
+                                        extra_workers.append(
+                                            await self._start_scan_worker(view, shard)
+                                        )
                         for freq, mode, name in plan:
                             # A manual tune (or the waterfall click) must interrupt
                             # the sweep right away, not after the whole plan.
@@ -1125,22 +1175,44 @@ class ScanEngine:
         safe = max(1_000, bandwidth // 2)
         return max(1_000, min(int(entry.step), safe))
 
+    def _entry_plan(self, entry) -> list[tuple[int, str, str | None]]:
+        items: list[tuple[int, str, str | None]] = []
+        if entry.kind == "freq" and entry.freq is not None:
+            items.append((entry.freq, entry.mode, entry.name))
+        elif entry.kind == "range" and entry.start is not None and entry.end is not None:
+            freq = entry.start
+            step = self._range_step(entry)
+            while freq <= entry.end and len(items) < 20_000:
+                items.append((freq, entry.mode, entry.name))
+                freq += step
+        return items
+
+    def _build_entry_tasks(self) -> list[tuple[str, list[tuple[int, str, str | None]]]]:
+        """Enabled profile entries as separate scan tasks (a range stays whole)."""
+        tasks: list[tuple[str, list[tuple[int, str, str | None]]]] = []
+        total = 0
+        for entry in self.profile.entries:
+            if not entry.enabled or total >= 20_000:
+                continue
+            items = self._entry_plan(entry)
+            if not items:
+                continue
+            if total + len(items) > 20_000:
+                items = items[: 20_000 - total]
+            tasks.append((str(entry.kind), items))
+            total += len(items)
+        return tasks
+
+    def _build_entry_plans(self) -> list[list[tuple[int, str, str | None]]]:
+        return [items for _kind, items in self._build_entry_tasks()]
+
     def _build_plan(self) -> list[tuple[int, str, str | None]]:
         override = getattr(self, "_plan_override", None)
         if override is not None:
             return list(override)
         plan: list[tuple[int, str, str | None]] = []
-        for entry in self.profile.entries:
-            if not entry.enabled:
-                continue
-            if entry.kind == "freq" and entry.freq is not None:
-                plan.append((entry.freq, entry.mode, entry.name))
-            elif entry.kind == "range" and entry.start is not None and entry.end is not None:
-                freq = entry.start
-                step = self._range_step(entry)
-                while freq <= entry.end and len(plan) < 20_000:
-                    plan.append((freq, entry.mode, entry.name))
-                    freq += step
+        for group in self._build_entry_plans():
+            plan.extend(group)
         return plan
 
     def _extra_scan_views(self) -> list:

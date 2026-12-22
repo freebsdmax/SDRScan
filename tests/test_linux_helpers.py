@@ -747,6 +747,37 @@ class FobosTests(unittest.TestCase):
         chunk = dev._demod_iq(iq)
         self.assertGreater(len(chunk.pcm), 0)
 
+    def test_scan_shard_allocation_ranges_and_frequencies(self):
+        from app.scan import _allocate_scan_shards
+        r1 = [(100_000_000 + i * 125_000, "wfm", "FM") for i in range(10)]
+        r2 = [(433_000_000 + i * 25_000, "nfm", "PMR") for i in range(4)]
+        freqs = [([(112_300_000 + i * 1_000_000, "am", f"f{i}")],) for i in range(8)]
+        fg = [f[0] for f in freqs]
+        # One range -> one dongle, free dongles split the frequencies.
+        shards = _allocate_scan_shards([r1], fg, 3)
+        self.assertEqual(shards[0], r1)
+        self.assertFalse(any(i[0] in [x[0] for x in r1] for i in (shards[1] + shards[2])))
+        self.assertEqual(len(shards[1]) + len(shards[2]), 8)
+        self.assertEqual(len(shards[1]), 4)
+        self.assertEqual(len(shards[2]), 4)
+        # Two ranges -> each dedicated dongle; only the third free dongle
+        # receives (all) discrete frequencies.
+        shards = _allocate_scan_shards([r1, r2], fg, 3)
+        self.assertEqual(shards[0], r1)
+        self.assertEqual(shards[1], r2)
+        self.assertEqual(len(shards[2]), 8)
+        # One range alone -> only one dongle works, others stay idle.
+        shards = _allocate_scan_shards([r1], [], 3)
+        self.assertEqual(shards[0], r1)
+        self.assertEqual(shards[1], [])
+        self.assertEqual(shards[2], [])
+        # Only frequencies -> distributed among all scanner dongles.
+        shards = _allocate_scan_shards([], fg, 3)
+        self.assertEqual([len(x) for x in shards], [3, 3, 2])
+        # More ranges than dongles -> balanced, frequencies still not lost.
+        shards = _allocate_scan_shards([r1, r2, r1], fg, 2)
+        self.assertEqual(len(shards[0]) + len(shards[1]), 24 + 8)
+
     def test_multi_extra_scan_views_and_plan_override(self):
         import asyncio
         from app.tuners.mock import MockDevice

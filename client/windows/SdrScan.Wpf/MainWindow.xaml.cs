@@ -869,26 +869,40 @@ public partial class MainWindow : Window
     {
         _manualRecording = false;
         ApplyRecordButton();
+        // Stop must silence audio immediately (including the 3 s jitter
+        // buffer) and drop queued waterfall frames, not only stop the
+        // server-side scanner.  The button on the Scanner tab is the global
+        // Stop for every live tab.
+        SetLive(false);
+        _audio.StopAll();
+        UpdatePauseButtons();
+        lock (_spectrumLock)
+            _spectrumPending.Clear();
         await SendSafe(new { type = "stop" });
     }
 
-    private void Live_Click(object sender, RoutedEventArgs e)
+    private void SetLive(bool live)
     {
-        _live = !_live;
+        _live = live;
         if (_live) _audio.StartLive();
         else _audio.StopLive();
         UpdatePauseButtons();
 
         var content = _live ? "🔊  Live" : "🔇  Live";
         var background = _live ? Green : (Brush)FindResource("Card2");
-        LiveBtn.Content = content;
-        LiveBtn.Background = background;
+        if (LiveBtn != null)
+        {
+            LiveBtn.Content = content;
+            LiveBtn.Background = background;
+        }
         if (SpecLiveBtn != null)
         {
             SpecLiveBtn.Content = content;
             SpecLiveBtn.Background = background;
         }
     }
+
+    private void Live_Click(object sender, RoutedEventArgs e) => SetLive(!_live);
 
     private async void Tune_Click(object sender, RoutedEventArgs e)
     {

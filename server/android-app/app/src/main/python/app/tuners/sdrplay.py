@@ -24,6 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from ..models import SdrInfo
+from .base import run_dsp_thread
 from .rtltcp import RtltcpDevice
 
 log = logging.getLogger(__name__)
@@ -923,7 +924,7 @@ class SdrplayDevice(RtltcpDevice):
             chunk.iq_cu8 = raw.tobytes()
             return chunk
 
-        return await asyncio.to_thread(_process)
+        return await run_dsp_thread(_process)
 
     async def skip(self) -> None:
         await self._take_iq_block()
