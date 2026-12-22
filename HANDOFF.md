@@ -36,6 +36,12 @@
 >   `pyflakes` (новые/изменённые файлы), `tests/test_linux_helpers.py` — 23 теста OK
 >   (добавлены 5 Fobos-тестов). Пересобраны Windows installers, Linux tarballs,
 >   Android client APK (debug, актуальный) и `Дистрибутив/`.
+> - Исправлено после живого теста: выбор 10/25/50 МГц в «Огляд» не менял 8 МГц, потому
+>   что `ScanEngine.set_sample_rate` сверялся с `MultiDevice.info.max_sample_rate`,
+>   который для multi равен текущей ширине панорамы (8 МГц). Добавлен
+>   `MultiDevice.sample_rate_limit()` (сумма аппаратных максимумов подключённых
+>   приёмников), проверка в `ScanEngine` использует его. Вживую проверены 10, 25 и
+>   50 МГц (state/device sample_rate и спектр в клиенте меняются на 10/25/50 МГц).
 > - Ограничение: нативный Android-сервер (APK) и нативный Android-клиент не запускались
 >   на устройстве; Android-клиент только пересобран Gradle. Реальный Debian-прогон
 >   (`LINUX_VERIFY.md`, раздел 4) остаётся обязательным.

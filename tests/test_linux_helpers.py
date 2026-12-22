@@ -575,6 +575,9 @@ class FobosTests(unittest.TestCase):
         self.assertEqual(self.multi._device_rate_target(dev, 2_400_000), 8_000_000)
         self.assertEqual(self.multi._device_rate_target(dev, 12_500_000), 12_500_000)
         self.assertEqual(self.multi._device_rate_target(dev, 60_000_000), 50_000_000)
+        multi = self.multi.MultiDevice([dev])
+        multi.slots[0].connected = True
+        self.assertEqual(multi.sample_rate_limit(), 50_000_000)
         cfg, errors = server_logic.build_config(
             {}, {"port": "47391", "fobos_serial": "ABC123", "fobos_sample_rate": "16000000"}
         )

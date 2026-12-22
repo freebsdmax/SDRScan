@@ -1042,6 +1042,18 @@ class MultiDevice(SdrDevice):
         return max(-40.0, min(40.0, diff))
 
     # -- settings --------------------------------------------------------
+    def sample_rate_limit(self) -> int:
+        """Largest panorama width the connected receivers can be asked for."""
+        total = 0
+        for slot in self.slots:
+            if not slot.connected:
+                continue
+            _, hi = _device_rate_bounds(slot.device)
+            total += hi
+        if total > 0:
+            return int(total)
+        return int(self.info.max_sample_rate or 3_200_000)
+
     def set_spectrum_bins(self, bins: int) -> None:
         bins = int(bins)
         if 128 <= bins <= 4096 and (bins & (bins - 1)) == 0:

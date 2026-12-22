@@ -398,6 +398,12 @@ class ScanEngine:
         except (TypeError, ValueError):
             return False
         max_rate = int(getattr(self.device.info, "max_sample_rate", 0) or 3_200_000)
+        limit_fn = getattr(self.device, "sample_rate_limit", None)
+        if callable(limit_fn):
+            try:
+                max_rate = max(max_rate, int(limit_fn()))
+            except Exception:  # noqa: BLE001
+                pass
         max_rate = max(3_200_000, max_rate)
         if value < 240_000 or value > max_rate:
             return False
