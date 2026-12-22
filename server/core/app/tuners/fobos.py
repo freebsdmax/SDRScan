@@ -491,6 +491,7 @@ class FobosDevice(RtltcpDevice):
         self._async_ready: deque[tuple[int, int]] = deque()
         self._async_ready_bytes = 0
         self._async_inflight: list[bool] = []
+        self._read_lock: asyncio.Lock | None = None
         self._stream_fail: str | None = None
         self._closing = False
         self._opened = False
@@ -767,7 +768,9 @@ class FobosDevice(RtltcpDevice):
             t = C.cast(tptr, C.POINTER(_UsbTransfer)).contents
             status = int(t.status)
             actual = int(t.actual_length)
-            idx = int(t.user_data) if t.user_data is not None else -1
+            # user_data stores index+1: ctypes returns None for a NULL
+            # c_void_p, so index 0 must not be encoded as 0.
+            idx = int(t.user_data) - 1 if t.user_data is not None else -1
         except Exception:  # noqa: BLE001
             return
         notify = False
@@ -870,7 +873,7 @@ class FobosDevice(RtltcpDevice):
                 t.length = transfer_bytes
                 t.actual_length = 0
                 t.callback = C.cast(callback, C.c_void_p).value
-                t.user_data = index
+                t.user_data = index + 1
                 t.buffer = C.addressof(buf)
                 t.num_iso_packets = 0
                 transfers.append(tptr)
@@ -1002,6 +1005,7 @@ class FobosDevice(RtltcpDevice):
         self._stream_fail = None
         self._stream_loop = asyncio.get_running_loop()
         self._stream_event = asyncio.Event()
+        self._read_lock = asyncio.Lock()
         self._reset_iq_state()
         try:
             await asyncio.to_thread(self._open_sync)
@@ -1020,6 +1024,7 @@ class FobosDevice(RtltcpDevice):
         await asyncio.to_thread(self._close_sync)
         self._stream_event = None
         self._stream_loop = None
+        self._read_lock = None
         self._freq = 0
         self._offset_hz = 0.0
         self._mix_phase = 0.0
@@ -1207,38 +1212,50 @@ class FobosDevice(RtltcpDevice):
         return f.view(np.complex64).ravel()
 
     async def read(self):
-        items = await self._take_chunk_items()
-        try:
-            iq = self._convert_chunk_items(items)
-        finally:
-            # Return the transfer buffers to USB as soon as conversion is done.
-            self._release_items(items)
-        if not len(iq):
-            raise ConnectionError("Fobos stream empty")
-        cu8 = (
-            _iq_to_cu8(iq * np.float32(1.0 / _ADC_MIDSCALE))
-            if self.want_iq_cu8 else None
-        )
-        chunk = self._demod_iq(iq)
-        chunk.iq_cu8 = cu8
-        return chunk
+        lock = self._read_lock
+        if lock is None:
+            lock = asyncio.Lock()
+        async with lock:
+            items = await self._take_chunk_items()
+            try:
+                iq = self._convert_chunk_items(items)
+            finally:
+                # Return the transfer buffers to USB as soon as conversion is done.
+                self._release_items(items)
+            if not len(iq):
+                raise ConnectionError("Fobos stream empty")
+            cu8 = (
+                _iq_to_cu8(iq * np.float32(1.0 / _ADC_MIDSCALE))
+                if self.want_iq_cu8 else None
+            )
+            chunk = self._demod_iq(iq)
+            chunk.iq_cu8 = cu8
+            return chunk
 
     async def skip(self) -> None:
-        items = await self._take_chunk_items()
-        self._release_items(items)
+        lock = self._read_lock
+        if lock is None:
+            lock = asyncio.Lock()
+        async with lock:
+            items = await self._take_chunk_items()
+            self._release_items(items)
 
     async def drain(self, quiet: float = 0.02, budget: float = 0.08) -> int:
-        discarded = 0
-        with self._async_lock:
-            items = list(self._async_ready)
-            self._async_ready.clear()
-            discarded = self._async_ready_bytes
-            self._async_ready_bytes = 0
-        self._release_items(items)
-        self._reset_iq_state()
-        if self._stream_event is not None:
-            self._stream_event.clear()
-        return discarded
+        lock = self._read_lock
+        if lock is None:
+            lock = asyncio.Lock()
+        async with lock:
+            discarded = 0
+            with self._async_lock:
+                items = list(self._async_ready)
+                self._async_ready.clear()
+                discarded = self._async_ready_bytes
+                self._async_ready_bytes = 0
+            self._release_items(items)
+            self._reset_iq_state()
+            if self._stream_event is not None:
+                self._stream_event.clear()
+            return discarded
 
     # -- controls --------------------------------------------------------
     async def tune(self, freq: int, mode: str) -> None:
@@ -1301,7 +1318,14 @@ class FobosDevice(RtltcpDevice):
             self._start_reader()
 
         try:
-            await asyncio.to_thread(reconfigure)
+            # Serialise with read(): stopping/freeing transfers while the
+            # pump is consuming/resubmitting them crashes or hangs libusb.
+            lock = self._read_lock
+            if lock is not None:
+                async with lock:
+                    await asyncio.to_thread(reconfigure)
+            else:
+                await asyncio.to_thread(reconfigure)
         except Exception as exc:  # noqa: BLE001
             log.warning("Fobos cannot set sample rate %s: %s", target, exc)
             self._stream_fail = f"Fobos reconfiguration failed: {exc}"

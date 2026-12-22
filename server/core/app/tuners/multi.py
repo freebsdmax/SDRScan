@@ -1138,9 +1138,10 @@ class MultiDevice(SdrDevice):
                 if not callable(setter):
                     continue
                 try:
-                    result = setter(target)
-                    if inspect.isawaitable(result):
-                        result = await result
+                    async with slot.io_lock:
+                        result = setter(target)
+                        if inspect.isawaitable(result):
+                            result = await result
                     changed = bool(result) or changed
                 except Exception as exc:  # noqa: BLE001
                     log.warning("multi: sample rate on %s failed: %s", slot.name, exc)
