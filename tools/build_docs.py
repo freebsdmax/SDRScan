@@ -165,6 +165,9 @@ def build_chm_pages() -> None:
         shutil.rmtree(chm_dir)
     chm_dir.mkdir(parents=True)
     shutil.copyfile(SRC / "styles.css", chm_dir / "styles.css")
+    img_src = SRC / "img"
+    if img_src.exists():
+        shutil.copytree(img_src, chm_dir / "img")
 
     for i, (name, title, group) in enumerate(PAGES):
         prev = (PAGES[i - 1][1], PAGES[i - 1][0]) if i > 0 else None
@@ -227,6 +230,9 @@ def cover_html(subtitle: str, title: str, lead: str, sections: list[str]) -> str
 
 
 def build_combined(name: str, subtitle: str, title: str, lead: str, sections: list[str]) -> Path:
+    img_src = SRC / "img"
+    if img_src.exists():
+        shutil.copytree(img_src, BUILD / "img", dirs_exist_ok=True)
     parts = [cover_html(subtitle, title, lead, sections)]
     for i, section in enumerate(sections):
         cls = "section first" if i == 0 else "section"

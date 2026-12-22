@@ -219,3 +219,24 @@ li > ul, li > ol { margin-top: 2px; }
 .cover h1 { border: none; font-size: 26pt; padding: 0; margin: 0 0 8px 0; }
 .cover .meta { margin-top: 30mm; color: var(--muted); font-size: 10pt; line-height: 1.7; }
 .cover .meta b { color: var(--ink); }
+
+
+/* Documentation screenshots */
+.shot {
+  margin: 10px 0 18px 0;
+  page-break-inside: avoid;
+}
+.shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.shot .cap {
+  margin-top: 6px;
+  font-size: 9.5pt;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.shot .cap b { color: var(--ink); }

@@ -4,7 +4,7 @@
 **сервер** із приймачами шукає, демодулює й записує сигнали, а **нативні клієнти** для Windows,
 Linux і Android слухають ефір, керують сервером, аналізують записи й зберігають архів.
 
-- Версія: `0.2.5a` (файл [`VERSION`](VERSION))
+- Версія: `0.2.5b` (файл [`VERSION`](VERSION))
 - Релізи та готові інсталятори: [GitHub Releases](../../releases/latest)
 - **Повна вікі-довідка українською:** [`docs/wiki/Home.md`](docs/wiki/Home.md)
 - Офлайн-довідник (PDF/CHM у дистрибутиві): [`docs/help/src`](docs/help/src)
@@ -13,19 +13,21 @@ Linux і Android слухають ефір, керують сервером, а�
 
 ## Скріншоти
 
-### Клієнт (Windows, реальний RTL-SDR R820T)
+### Клієнт (Windows, мульти-SDR: RTL-SDR + SDRplay RSP + Fobos SDR + HackRF One)
+
+Серійні номери приймачів на скріншотах приховано.
 
 | Сканер | Налаштування частот (частота + діапазон, смуги за режимами) |
 |---|---|
 | ![Сканер](docs/screenshots/client-windows-scanner.png) | ![Налаштування частот](docs/screenshots/client-windows-scanner-settings.png) |
 
-| Спектр і водоспад | Аналіз записів |
+| Спектр і водоспад | Пристрої (ролі й смуги мульти-SDR) |
 |---|---|
-| ![Спектр і водоспад](docs/screenshots/client-windows-spectrum.png) | ![Аналіз записів](docs/screenshots/client-windows-analysis.png) |
+| ![Спектр і водоспад](docs/screenshots/client-windows-spectrum.png) | ![Пристрої](docs/screenshots/client-windows-devices.png) |
 
-### Сервер (Windows)
-
-![Вікно сервера SDR Scan](docs/screenshots/server-windows-gui.png)
+| Аналіз записів | Сервер (вкладка «Пристрої») |
+|---|---|
+| ![Аналіз записів](docs/screenshots/client-windows-analysis.png) | ![Сервер](docs/screenshots/server-windows-gui.png) |
 
 ### Клієнт (Android)
 
@@ -230,7 +232,7 @@ JDK 17 + Android SDK (API 34) для APK, Edge для PDF, PyMuPDF для build_
 
 ```powershell
 # версія в усіх файлах
-python tools\set_version.py 0.2.5a
+python tools\set_version.py 0.2.5b
 
 # Windows: клієнт, сервер GUI, PyInstaller-сервер, інсталятори
 powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1
