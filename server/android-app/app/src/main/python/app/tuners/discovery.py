@@ -27,6 +27,7 @@ from .mock import MockDevice
 from .multi import MultiDevice
 from .rtltcp import RtltcpDevice
 from .fobos import FobosDevice, list_fobos_devices
+from .hackrf import HackrfDevice, list_hackrf_devices
 from .sdrplay import SdrplayDevice, list_sdrplay_devices
 from .sdrplay_bridge import SdrplayBridgeDevice
 
@@ -296,6 +297,8 @@ _ANDROID_ENDPOINT_KINDS = {
     "bridge": "sdrplay",
     "fobos": "fobos",
     "fobos_sdr": "fobos",
+    "hackrf": "hackrf",
+    "hackrf_one": "hackrf",
 }
 
 
@@ -793,6 +796,15 @@ def _make_fobos(serial: str = "", dev_id: str = "fobos0") -> FobosDevice:
     )
 
 
+def _make_hackrf(serial: str = "", dev_id: str = "hackrf0") -> HackrfDevice:
+    return HackrfDevice(
+        dev_id=dev_id,
+        sample_rate=config.HACKRF_SAMPLE_RATE,
+        gain=config.RTL_GAIN,
+        serial=serial,
+    )
+
+
 def _make_rtl_endpoint_device(host: str, port: int) -> RtltcpDevice:
     rtl = RtltcpDevice(
         host,
@@ -839,6 +851,8 @@ def _make_sdrplay_bridge_device(host: str, port: int, dev_id: str = "") -> Sdrpl
 def _make_android_endpoint_device(ep: AndroidEndpoint) -> SdrDevice:
     if ep.kind == "fobos":
         dev: SdrDevice = _make_fobos(serial="", dev_id=f"fobos-{ep.port}")
+    elif ep.kind == "hackrf":
+        dev = _make_hackrf(serial="", dev_id=f"hackrf-{ep.port}")
     elif ep.kind == "sdrplay":
         dev = _make_sdrplay_bridge_device(ep.host, ep.port, f"sdrplay-{ep.port}")
     else:
@@ -956,6 +970,17 @@ async def create_devices(kind: str | None = None) -> tuple[SdrDevice, object | N
             log.info("connected to Fobos SDR: %s", device.info.name)
         except Exception as exc:  # noqa: BLE001
             log.warning("Fobos not available yet (%s); waiting for device", exc)
+            with contextlib.suppress(Exception):
+                await device.close()
+        return device, None
+
+    if kind == "hackrf":
+        device = _make_hackrf()
+        try:
+            await device.open()
+            log.info("connected to HackRF: %s", device.info.name)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("HackRF not available yet (%s); waiting for device", exc)
             with contextlib.suppress(Exception):
                 await device.close()
         return device, None

@@ -10,6 +10,30 @@
 диалога не переносится, но исходники и этот файл — переносятся. Если пользователь указал
 папку с исходниками, сначала прочитать `HANDOFF.md`, затем `git status`, `git log -5`.
 
+> **HackRF One: поддержка на Windows, Linux и Android (2026-12-22).**
+> Добавлен общий Python-backend `server/core/app/tuners/hackrf.py` (ctypes + libhackrf:
+> `hackrf_device_list`, `hackrf_start_rx` callback в очередь, int8→complex64 /128,
+> 2–20 MS/s, 1–6000 МГц, LNA 0–40 дБ шагом 8 + VGA 0–62 дБ шагом 2 через диапазон
+> 0–50 дБ клиента, «Авто» = LNA 24 + VGA 24; bias tee off; IQ-запись через
+> `_signed_to_cu8`). Синхронизировано в Android-копию. Discovery: PnP/sysfs
+> `1d50:6089` (а также 604b/cc15), hot-add и waiting-слоты, явный backend
+> `hackrf` (`run-hackrf.ps1` / `run-hackrf.sh`), конфиг/env `hackrf_serial`,
+> `hackrf_sample_rate`, `SDRSCAN_HACKRF_*`. MultiDevice: usable 90 %, bounds
+> 2–20 МГц, пресеты 2/4/8/10/12.5/16/20, IQ-запись разрешена.
+> Windows: `tools/build_hackrf_windows.ps1` собирает `vendor/windows-hackrf/libhackrf.dll`
+> (libhackrf 2026.01.3 + libusb 1.0.27 static + Win32 pthread shim; зависит только
+> от KERNEL32), DLL кладётся инсталлятором рядом с сервером. Linux: нужны
+> `libhackrf0` и `99-hackrf.rules`. Android: `libhackrfusb.so` для arm64-v8a/x86_64
+> (исходники `android-usb/src/hackrf`, libusb с `SDRSCAN_HACKRF_USB_LIB` →
+> `HACKRF_USB_FD`), Kotlin `UsbSdr` распознаёт 1d50:6089, передаёт fd, endpoint
+> `hackrf 127.0.0.1:<port>`, `ServerBridge` задаёт `SDRSCAN_HACKRF_LIB`; один HackRF
+> одновременно. Клиенты: меню «Огляд» 2–20 МГц (Windows/Linux/Android), серверный
+> GUI Windows/Linux сохраняет `hackrf_*` и показывает HackRF в «Пристроях».
+> Проверено наживо на HackRF One fw 2024.02.1 (serial …0464DC23671017): auto
+> discovery, 2.4/4/8/10/12.5/16/20 MS/s, wfm/am, audio ratio ~0.9–1.0, спектр
+> ~15 fps, RSSI −34 дБ / SNR 27 дБ на 103.9 МГц. Тесты 34 OK. Android: debug и
+> release APK собраны; на реальном телефоне OTG не проверялось.
+
 > **Мульти-SDR: вкладка «Пристрої», ролі та індивідуальні смуги (2026-12-22).**
 > У `MultiDevice` додано `role` (`both`/`spectrum`/`scan`), `set_scanning()`,
 > `set_device_config()`, `panorama_frame()`; коли сканер і спектр — різні приймачі,

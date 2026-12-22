@@ -13,13 +13,14 @@ their own packages in the distribution).
    Fobos SDR (rev 2.x/3.x/4.x with agile firmware, USB `16d0:132e`): use
    WinUSB (Zadig or the official RigExpert Fobos driver); `libusb-1.0.dll` is
    already bundled with `rtl_tcp.exe` in the server folder, so no extra files
-   are required.
+   are required. HackRF One (USB `1d50:6089`): install WinUSB with Zadig;
+   `libhackrf.dll` is bundled in the server folder.
 2. In SDR Scan Server → Налаштування make sure the single **"Демо-режим
    (емулятор)"** checkbox is unchecked (it is off by default). Real SDR detection
-   is always automatic: the server finds every connected RTL-SDR, SDRplay RSP
-   and Fobos SDR, starts one local `rtl_tcp.exe -d <index>` per RTL-SDR (base
-   port + index, restarted if it exits), opens RSPs through the API and Fobos
-   through libusb, and combines two or more receivers into one wide stitched
+   is always automatic: the server finds every connected RTL-SDR, SDRplay RSP,
+   Fobos SDR and HackRF One, starts one local `rtl_tcp.exe -d <index>` per RTL-SDR (base
+   port + index, restarted if it exits), opens RSPs through the API, Fobos
+   through libusb and HackRF through libhackrf, and combines two or more receivers into one wide stitched
    panorama.
 3. The **"Пристрої"** tab lists every detected receiver with driver, state
    (working / waiting / error), what it is doing right now (VFO/demod/scanner or
@@ -53,10 +54,16 @@ silently switch to demo.
 - "Fobos SDR (libusb)" on the "Налаштування" tab: optional serial (blank =
   first receiver) and preferred sample rate (default 8 MS/s). The receiver is
   detected automatically by USB `16d0:132e` and opened directly through libusb.
-- The client's RF gain slider/field is used for RTL-SDR, SDRplay and Fobos:
-  for Fobos the 0…50 dB range maps onto its LNA (0/16/33 dB) and VGA steps
-  (2 dB), and the panorama/sample-rate menu shows the 8–50/64 MS/s Fobos
-  choices directly.
+- The client's RF gain slider/field is used for RTL-SDR, SDRplay, Fobos and
+  HackRF: for Fobos the 0…50 dB range maps onto its LNA (0/16/33 dB) and VGA
+  steps (2 dB), for HackRF onto LNA (8 dB steps, 0–40 dB) and VGA (2 dB steps,
+  0–62 dB); the panorama/sample-rate menu shows the 8–50/64 MS/s Fobos
+  choices or the 2–20 MS/s HackRF choices directly.
+- Explicit HackRF backend: `"backend": "hackrf"` (`run-hackrf.ps1`),
+  `hackrf_serial` (blank = first receiver), `hackrf_sample_rate` (2–20 MS/s,
+  default 8 MS/s); environment `SDRSCAN_HACKRF_SERIAL`,
+  `SDRSCAN_HACKRF_SAMPLE_RATE`, `SDRSCAN_HACKRF_LIB` (optional path to
+  `libhackrf.dll`).
 
 `auto` fields: `"backend": "auto"` (or `"mock"` for the demo checkbox),
 `"auto_rtl_tcp": true`, `"rtl_tcp_port": 1234` (base port), `"rtl_tcp_exe": ""`
@@ -102,7 +109,9 @@ restart. The server GUI writes this file from the "Налаштування" tab
   `SDRSCAN_RTL_TCP_PORT`, `SDRSCAN_DATA`, `SDRSCAN_SDRPLAY_SERIAL`,
   `SDRSCAN_SDRPLAY_SAMPLE_RATE`, `SDRSCAN_SDRPLAY_PPM`, `SDRSCAN_SDRPLAY_API`,
   `SDRSCAN_FOBOS_SERIAL`, `SDRSCAN_FOBOS_SAMPLE_RATE`,
-  `SDRSCAN_FOBOS_LIBUSB` (optional explicit path to `libusb-1.0.dll`).
+  `SDRSCAN_FOBOS_LIBUSB` (optional explicit path to `libusb-1.0.dll`),
+  `SDRSCAN_HACKRF_SERIAL`, `SDRSCAN_HACKRF_SAMPLE_RATE`,
+  `SDRSCAN_HACKRF_LIB` (optional explicit path to `libhackrf.dll`).
 
 ## Fobos SDR notes
 
@@ -119,3 +128,14 @@ restart. The server GUI writes this file from the "Налаштування" tab
   control maps 0–50 dB onto LNA (0/16/33 dB) and VGA (2 dB steps). Fobos agile has
   no hardware AGC, so **Авто** selects a high fixed gain (~49 dB: LNA +33 dB,
   VGA +16 dB).
+
+## HackRF One notes
+
+- Supported hardware: HackRF One (USB `1d50:6089`), 1 MHz–6 GHz, 2–20 MS/s,
+  interleaved signed 8-bit IQ through `libhackrf.dll` (statically linked with
+  libusb 1.0.27, no extra Python package). Install the WinUSB driver with
+  Zadig before first use. On Linux install `libhackrf0` and copy
+  `99-hackrf.rules` to `/etc/udev/rules.d/`.
+- The **Огляд** menu exposes 2/4/8/10/12.5/16/20 MS/s. RF gain 0–50 dB maps
+  onto LNA (0–40 dB in 8 dB steps) + VGA (0–62 dB in 2 dB steps); **Авто**
+  uses LNA 24 dB + VGA 24 dB. Bias tee is off by default.

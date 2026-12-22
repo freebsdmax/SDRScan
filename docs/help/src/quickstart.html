@@ -1,6 +1,6 @@
 <h1>Швидкий старт</h1>
 
-<p class="lead">Мінімум дій, щоб почути ефір: один сервер із SDR (RTL-SDR, SDRplay RSP або Fobos SDR) і
+<p class="lead">Мінімум дій, щоб почути ефір: один сервер із SDR (RTL-SDR, SDRplay RSP, Fobos SDR або HackRF One) і
 один клієнт у тій самій локальній мережі. Порт за замовчуванням — <b>47391</b>.</p>
 
 <h2>1. Підготуйте SDR</h2>
@@ -13,15 +13,17 @@
   <li><b>Windows, SDRplay RSP:</b> інсталятор сервера ставить офіційний SDRplay API 3.15 +
       драйвери RSP (задача «SDRplay API 3.15 + RSP driver», типово увімкнена); Zadig для RSP
       не потрібен — просто підключіть RSP.</li>
-  <li><b>Linux:</b> <code>sudo apt install rtl-sdr libusb-1.0-0</code> (для RTL-SDR і Fobos
-      SDR) або офіційний SDRplay API Linux (для RSP).</li>
+  <li><b>Linux:</b> <code>sudo apt install rtl-sdr libusb-1.0-0 libhackrf0</code> (для RTL-SDR,
+      Fobos SDR і HackRF One) або офіційний SDRplay API Linux (для RSP).</li>
   <li><b>Fobos SDR (rev 2.x/3.x/4.x):</b> потрібна agile-прошивка (<code>bcdDevice
       0x0101</code>) і драйвер WinUSB — на Windows через Zadig або офіційний драйвер
       RigExpert, на Linux <code>libusb-1.0-0</code> та правило <code>99-fobos-sdr.rules</code>.
       Сервер бачить його автоматично.</li>
+  <li><b>HackRF One:</b> драйвер WinUSB через Zadig, на Linux — <code>libhackrf0</code> і
+      правило <code>99-hackrf.rules</code>; 2–20 МГц, 1–6000 МГц, сервер знаходить автоматично.</li>
   <li><b>Android:</b> підключіть донгл через OTG-перехідник — жодних драйверів не треба,
-      усе всередині APK (RTL-SDR, SDRplay RSP на arm64 і Fobos SDR через вбудований
-      libusb; для Fobos потрібна agile-прошивка). Детально:
+      усе всередині APK (RTL-SDR, SDRplay RSP на arm64, Fobos SDR через вбудований
+      libusb і HackRF One через libhackrf; для Fobos потрібна agile-прошивка). Детально:
       <a href="server-android.html">Сервер · Android</a>.</li>
 </ul>
 

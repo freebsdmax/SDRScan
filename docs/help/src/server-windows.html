@@ -237,11 +237,26 @@ PRO) відкривається напряму через <code>libusb-1.0.dll</
       поясненням; демо-режим автоматично не вмикається.</li>
 </ul>
 
+<h2>HackRF One (native libhackrf)</h2>
+<p>HackRF One (USB <code>1d50:6089</code>) відкривається через вбудовану
+<code>libhackrf.dll</code> (статично зібрана з libusb 1.0.27). Потрібен драйвер WinUSB
+(Zadig → HackRF One → WinUSB).</p>
+<ul>
+  <li>Діапазон 1 МГц–6 ГГц, частоти дискретизації 2–20 MS/s (2/4/8/10/12.5/16/20 МГц),
+      8-бітні I/Q.</li>
+  <li>RF gain клієнта 0…50 дБ → LNA (0–40 дБ кроком 8 дБ) + VGA (0–62 дБ кроком 2 дБ);
+      «Авто» = LNA 24 дБ + VGA 24 дБ.</li>
+  <li><code>config.json</code>: <code>hackrf_serial</code>, <code>hackrf_sample_rate</code>
+      (типово 8000000); явний бекенд <code>"backend": "hackrf"</code> /
+      <code>run-hackrf.ps1</code>; змінні <code>SDRSCAN_HACKRF_SERIAL</code>,
+      <code>SDRSCAN_HACKRF_SAMPLE_RATE</code>, <code>SDRSCAN_HACKRF_LIB</code>.</li>
+</ul>
+
 <h2>Кілька SDR: автоматична широка панорама</h2>
-<p>Типовий <code>"backend": "auto"</code> знаходить усі підключені RTL-SDR, SDRplay RSP і
-Fobos SDR. Для кожного RTL-SDR запускається власний <code>rtl_tcp.exe</code>
+<p>Типовий <code>"backend": "auto"</code> знаходить усі підключені RTL-SDR, SDRplay RSP,
+Fobos SDR і HackRF One. Для кожного RTL-SDR запускається власний <code>rtl_tcp.exe</code>
 (<code>-d 0</code>, <code>-d 1</code>, …) на вільному локальному порту; SDRplay RSP
-відкриваються через API, Fobos SDR — через libusb. Якщо приймачів два або більше, їхні смуги зшиваються в одну
+відкриваються через API, Fobos SDR — через libusb, HackRF One — через libhackrf. Якщо приймачів два або більше, їхні смуги зшиваються в одну
 панораму:</p>
 <ul>
   <li>кожен приймач налаштовується на свою ділянку навколо спільного центру;</li>

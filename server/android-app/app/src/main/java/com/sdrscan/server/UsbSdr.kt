@@ -56,7 +56,8 @@ data class UsbStreamInfo(
  * (sdrplay_apiService + libsdrplay_api.so.3 cannot load into bionic); the helper
  * exposes a 16-bit IQ bridge on its own local port. Fobos SDR receivers share
  * the Android USB fd with the bundled libfobosusb.so through FOBOS_USB_FD and
- * run the same async agile protocol as the desktop Python core. The Python server receives
+ * run the same async agile protocol as the desktop Python core. HackRF
+ * receivers use the bundled libhackrfusb.so through HACKRF_USB_FD. The Python server receives
  * the typed endpoint list, stitches everything into a MultiDevice panorama and
  * watches [ENDPOINT_FILE] to add/remove receivers on USB attach/detach without
  * restarting the server.
@@ -71,6 +72,9 @@ object UsbSdr {
     const val FOBOS_VENDOR = 0x16D0
     const val FOBOS_PRODUCT = 0x132E
     private const val FOBOS_FD_ENV = "FOBOS_USB_FD"
+    const val HACKRF_VENDOR = 0x1D50
+    private val HACKRF_PRODUCTS = setOf(0x6089, 0x604B, 0xCC15)
+    private const val HACKRF_FD_ENV = "HACKRF_USB_FD"
     private const val ACTION_PERMISSION = "com.sdrscan.server.USB_PERMISSION"
     private const val MAX_LOG = 12_000
     private const val ENDPOINT_FILE = "rtl_endpoints.txt"
@@ -145,6 +149,7 @@ object UsbSdr {
                     granted = manager.hasPermission(dev),
                     kind = when {
                         isFobos(dev) -> "fobos"
+                        isHackrf(dev) -> "hackrf"
                         isSdrplay(dev) -> "sdrplay"
                         isRtl(dev) -> "rtl"
                         else -> "usb"
@@ -158,6 +163,7 @@ object UsbSdr {
         val product = String.format("%04x", dev.productId)
         val fallback = when {
             isFobos(dev) -> "Fobos SDR"
+            isHackrf(dev) -> "HackRF One"
             isSdrplay(dev) -> "SDRplay RSP"
             else -> "USB $vendor:$product"
         }
@@ -176,6 +182,9 @@ object UsbSdr {
     private fun isFobos(dev: UsbDevice): Boolean =
         dev.vendorId == FOBOS_VENDOR && dev.productId == FOBOS_PRODUCT
 
+    private fun isHackrf(dev: UsbDevice): Boolean =
+        dev.vendorId == HACKRF_VENDOR && dev.productId in HACKRF_PRODUCTS
+
     private fun rtlDevices(manager: UsbManager): List<UsbDevice> =
         manager.deviceList.values
             .filter { isRtl(it) }
@@ -191,8 +200,14 @@ object UsbSdr {
             .filter { isFobos(it) }
             .sortedWith(compareBy<UsbDevice> { it.deviceId })
 
+    private fun hackrfDevices(manager: UsbManager): List<UsbDevice> =
+        manager.deviceList.values
+            .filter { isHackrf(it) }
+            .sortedWith(compareBy<UsbDevice> { it.deviceId })
+
     private fun attachedSdrDevices(manager: UsbManager): List<UsbDevice> =
-        (rtlDevices(manager) + sdrplayDevices(manager) + fobosDevices(manager))
+        (rtlDevices(manager) + sdrplayDevices(manager) + fobosDevices(manager) +
+            hackrfDevices(manager))
             .sortedBy { it.deviceId }
 
     // -------------------------------------------------------------- endpoints
@@ -205,6 +220,7 @@ object UsbSdr {
             val kind = when (stream.transport) {
                 "sdrplay" -> "sdrplay"
                 "fobos" -> "fobos"
+                "hackrf" -> "hackrf"
                 else -> "rtl"
             }
             "$kind $host:${stream.port}"
@@ -297,7 +313,7 @@ object UsbSdr {
         running = false
         active.value = false
         publishStreams()
-        progress.value = "Пошук RTL-SDR / SDRplay / Fobos…"
+        progress.value = "Пошук RTL-SDR / SDRplay / Fobos / HackRF…"
 
         val manager = ctx.getSystemService(Context.USB_SERVICE) as? UsbManager
         if (manager == null) {
@@ -312,9 +328,12 @@ object UsbSdr {
         val attachedRtl = rtlDevices(manager)
         val attachedSdrplay = sdrplayDevices(manager)
         val attachedFobos = fobosDevices(manager)
-        if (attachedRtl.isEmpty() && attachedSdrplay.isEmpty() && attachedFobos.isEmpty()) {
-            status.value = "RTL-SDR / SDRplay / Fobos не знайдено"
-            appendLog("RTL-SDR, SDRplay або Fobos не знайдено. Підключіть приймач через OTG.")
+        val attachedHackrf = hackrfDevices(manager)
+        if (attachedRtl.isEmpty() && attachedSdrplay.isEmpty() && attachedFobos.isEmpty() &&
+            attachedHackrf.isEmpty()
+        ) {
+            status.value = "RTL-SDR / SDRplay / Fobos / HackRF не знайдено"
+            appendLog("RTL-SDR, SDRplay, Fobos або HackRF не знайдено. Підключіть приймач через OTG.")
             refreshDevices()
             if (!keepSessionOnFailure) sessionActive = false
             progress.value = null
@@ -331,8 +350,11 @@ object UsbSdr {
         if (attachedFobos.isNotEmpty()) {
             appendLog("Fobos detected: ${attachedFobos.size} -> ${attachedFobos.joinToString { describe(it) }}")
         }
+        if (attachedHackrf.isNotEmpty()) {
+            appendLog("HackRF detected: ${attachedHackrf.size} -> ${attachedHackrf.joinToString { describe(it) }}")
+        }
 
-        val attached = attachedRtl + attachedSdrplay + attachedFobos
+        val attached = attachedRtl + attachedSdrplay + attachedFobos + attachedHackrf
         val candidates = mutableListOf<UsbDevice>()
         var waitingUnlock = false
         for (dev in attached) {
@@ -365,7 +387,7 @@ object UsbSdr {
         progress.value = "Запуск приймачів…"
 
         val exe = File(ctx.applicationInfo.nativeLibraryDir, "libsdr_rtl_tcp.so")
-        val rtlCandidates = candidates.filter { !isSdrplay(it) && !isFobos(it) }
+        val rtlCandidates = candidates.filter { !isSdrplay(it) && !isFobos(it) && !isHackrf(it) }
         val useJniForSingle = mode == MODE_B && rtlCandidates.size == 1
         if (rtlCandidates.size > 1 && mode == MODE_B) {
             appendLog("режим B: для ${rtlCandidates.size} RTL-SDR запускаю окремі rtl_tcp процеси")
@@ -390,6 +412,15 @@ object UsbSdr {
                     continue
                 }
                 val stream = startFobosStream(manager, dev, port)
+                if (stream != null) started.add(stream)
+                continue
+            }
+            if (isHackrf(dev)) {
+                if (started.any { it.transport == "hackrf" }) {
+                    appendLog("HackRF: only one receiver is supported at a time; skipping ${describe(dev)}")
+                    continue
+                }
+                val stream = startHackrfStream(manager, dev, port)
                 if (stream != null) started.add(stream)
                 continue
             }
@@ -462,7 +493,7 @@ object UsbSdr {
         if (started.isEmpty()) {
             running = false
             active.value = false
-            status.value = "RTL-SDR / SDRplay / Fobos не запущено"
+            status.value = "RTL-SDR / SDRplay / Fobos / HackRF не запущено"
             appendLog("жоден приймач не запустився")
             if (!keepSessionOnFailure) sessionActive = false
             publishStreams()
@@ -537,6 +568,66 @@ object UsbSdr {
     }
 
     private fun fobosStreamAlive(stream: ActiveStream): Boolean {
+        return libusbStreamAlive(stream)
+    }
+
+    // --------------------------------------------------------------- HackRF
+
+    private fun setHackrfFd(fd: Int) {
+        try {
+            Os.setenv(HACKRF_FD_ENV, fd.toString(), true)
+        } catch (error: Exception) {
+            appendLog("HackRF: cannot set $HACKRF_FD_ENV: ${error.message}")
+        }
+    }
+
+    private fun clearHackrfFd() {
+        try {
+            Os.unsetenv(HACKRF_FD_ENV)
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Opens a HackRF and hands its Android USB fd to the Python core via
+     * HACKRF_USB_FD (read by the bundled libhackrfusb.so).
+     */
+    private fun startHackrfStream(
+        manager: UsbManager,
+        dev: UsbDevice,
+        port: Int,
+    ): ActiveStream? {
+        progress.value = "HackRF One (${describe(dev)})..."
+        val connection = try {
+            manager.openDevice(dev)
+        } catch (error: Exception) {
+            appendLog("openDevice(${describe(dev)}): ${error.message}")
+            null
+        }
+        if (connection == null) {
+            appendLog("HackRF: cannot open USB device ${describe(dev)}")
+            return null
+        }
+        val fd = connection.fileDescriptor
+        val target = NativeUsb.fdTarget(fd)
+        appendLog("${describe(dev)}: fd=$fd -> ${target.ifBlank { "?" }}, libhackrf stream")
+        if (fd < 0 || !NativeUsb.fdIsUsbDevice(fd)) {
+            appendLog("HackRF: fd $fd is not a USB device ($target)")
+            connection.close()
+            return null
+        }
+        setHackrfFd(fd)
+        return ActiveStream(
+            dev.deviceId, describe(dev), port, MODE_B, "hackrf",
+            connection, dev, 0, null, 0
+        )
+    }
+
+    private fun hackrfStreamAlive(stream: ActiveStream): Boolean {
+        return libusbStreamAlive(stream)
+    }
+
+    private fun libusbStreamAlive(stream: ActiveStream): Boolean {
         val ctx = appContext ?: return false
         val manager = ctx.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return false
         if (manager.deviceList.values.none { it.deviceId == stream.deviceId }) return false
@@ -712,6 +803,7 @@ object UsbSdr {
                 "jni" -> "працює: JNI (librtlsdr) на 127.0.0.1:${one.port}"
                 "sdrplay" -> "працює: SDRplay RSP (bridge) на 127.0.0.1:${one.port}"
                 "fobos" -> "працює: Fobos SDR (libusb) на 127.0.0.1:${one.port}"
+                "hackrf" -> "працює: HackRF One (libusb) на 127.0.0.1:${one.port}"
                 else -> "працює: rtl_tcp (процес) на 127.0.0.1:${one.port}"
             }
         }
@@ -785,13 +877,15 @@ object UsbSdr {
                         NativeUsb.nativeStop()
                     } else if (stream.transport == "fobos") {
                         clearFobosFd()
+                    } else if (stream.transport == "hackrf") {
+                        clearHackrfFd()
                     } else if (stream.pid > 0) {
                         NativeUsb.rtlTcpStop(stream.pid)
                     }
                 } catch (error: Exception) {
                     appendLog("stop ${stream.name}: ${error.message}")
                 }
-                if (stream.transport != "fobos") readChildLog(stream)
+                if (stream.transport != "fobos" && stream.transport != "hackrf") readChildLog(stream)
                 try {
                     stream.connection.close()
                 } catch (_: Exception) {
@@ -841,6 +935,7 @@ object UsbSdr {
             val isAlive = when (stream.transport) {
                 "jni" -> NativeUsb.nativeRunning()
                 "fobos" -> fobosStreamAlive(stream)
+                "hackrf" -> hackrfStreamAlive(stream)
                 else -> stream.pid > 9 && NativeUsb.rtlTcpAlive(stream.pid)
             }
             if (stream.transport == "rtl_tcp" || stream.transport == "sdrplay") {
@@ -857,12 +952,14 @@ object UsbSdr {
                     NativeUsb.nativeStop()
                 } else if (stream.transport == "fobos") {
                     clearFobosFd()
+                } else if (stream.transport == "hackrf") {
+                    clearHackrfFd()
                 } else if (stream.pid > 0) {
                     NativeUsb.rtlTcpStop(stream.pid)
                 }
             } catch (_: Exception) {
             }
-            if (stream.transport != "fobos") readChildLog(stream)
+            if (stream.transport != "fobos" && stream.transport != "hackrf") readChildLog(stream)
             try {
                 stream.connection.close()
             } catch (_: Exception) {
@@ -875,7 +972,7 @@ object UsbSdr {
         if (alive.isEmpty()) {
             running = false
             active.value = false
-            status.value = if (sessionActive) "очікування RTL-SDR / SDRplay / Fobos (підключіть приймач)" else "USB не запущено"
+            status.value = if (sessionActive) "очікування RTL-SDR / SDRplay / Fobos / HackRF (підключіть приймач)" else "USB не запущено"
             appendLog("усі USB-стріми завершилися")
         } else {
             running = true

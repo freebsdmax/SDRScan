@@ -672,15 +672,15 @@ class ScanEngine:
 
     def start_iq_recording(self, seconds: float | None = None) -> dict:
         driver = str(getattr(self.device.info, "driver", "") or "")
-        capable = driver in ("rtltcp", "sdrplay", "fobos")
+        capable = driver in ("rtltcp", "sdrplay", "fobos", "hackrf")
         if getattr(self.device, "is_multi", False):
             checker = getattr(self.device, "iq_capable", None)
             capable = bool(checker()) if callable(checker) else False
             if capable:
-                driver = "rtltcp/sdrplay/fobos"
+                driver = "rtltcp/sdrplay/fobos/hackrf"
         if not capable:
             raise ValueError(
-                "Запис IQ доступний лише з одним підключеним RTL-SDR, SDRplay або Fobos SDR (не mock і не кілька SDR)"
+                "Запис IQ доступний лише з одним підключеним RTL-SDR, SDRplay або HackRF/Fobos SDR (не mock і не кілька SDR)"
             )
         if self._iq_recorder is not None:
             return self.iq_recording_status()

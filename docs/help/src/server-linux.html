@@ -8,21 +8,22 @@
 <ul>
   <li>Python 3.10+ (на Ubuntu 22.04+/Debian 12+ — штатний), пакет <code>python3-venv</code> і <code>python3-pip</code>.</li>
   <li>Пакет <code>rtl-sdr</code> — містить <code>rtl_tcp</code> і правила udev для донгла;
-      для Fobos SDR — <code>libusb-1.0-0</code> і правило <code>99-fobos-sdr.rules</code>.</li>
+      для Fobos SDR — <code>libusb-1.0-0</code> і правило <code>99-fobos-sdr.rules</code>;
+      для HackRF One — <code>libhackrf0</code> і правило <code>99-hackrf.rules</code>.</li>
   <li>Для вікна сервера (необов'язково): <code>python3-gi</code> і
       <code>gir1.2-gtk-4.0</code> — ставить <code>./install-gui.sh</code>.</li>
   <li>Доступ до інтернету під час <code>./install.sh</code> (створюється venv і ставляться залежності).</li>
 </ul>
 
 <h2>Встановлення</h2>
-<pre><code>sudo apt install rtl-sdr libusb-1.0-0 python3-venv python3-pip
+<pre><code>sudo apt install rtl-sdr libusb-1.0-0 libhackrf0 python3-venv python3-pip
 tar xzf sdrscan-server-linux.tar.gz
 cd sdrscan-server-linux/linux
-chmod +x install.sh run.sh run-rtl.sh run-sdrplay.sh run-fobos.sh run-mock.sh configure.sh
+chmod +x install.sh run.sh run-rtl.sh run-sdrplay.sh run-fobos.sh run-hackrf.sh run-mock.sh configure.sh
 ./install.sh
 ./install-gui.sh    # необов'язково: GTK4-вікно сервера, значок і .desktop</code></pre>
-<p>Для Fobos SDR скопіюйте <code>99-fobos-sdr.rules</code> у
-<code>/etc/udev/rules.d/</code> і перезавантажте правила udev (або додайте користувача до
+<p>Для Fobos SDR скопіюйте <code>99-fobos-sdr.rules</code>, для HackRF One —
+<code>99-hackrf.rules</code> у <code>/etc/udev/rules.d/</code> і перезавантажте правила udev (або додайте користувача до
 <code>plugdev</code>).</p>
 <p>Скрипт <code>install.sh</code> створює <code>sdrscan-server-linux/linux/.venv</code>
 і встановлює залежності з <code>requirements.txt</code> (FastAPI, uvicorn, numpy та ін.).
@@ -52,12 +53,12 @@ IQ-записів, автозапуск застосунку й при вход�
       Сервер сам знаходить усі RTL-SDR, запускає для кожного власний
       <code>rtl_tcp -a 127.0.0.1 -p &lt;базовий+індекс&gt; -d &lt;індекс&gt;</code>
       (бінарник <code>rtl_tcp</code> має бути в <code>PATH</code>), відкриває всі
-      SDRplay RSP через API і всі Fobos SDR напряму через libusb. Якщо приймачів два або більше, їхні смуги зшиваються в одну
+      SDRplay RSP через API, усі Fobos SDR напряму через libusb і HackRF One через libhackrf. Якщо приймачів два або більше, їхні смуги зшиваються в одну
       широку панораму; VFO/звук/сканер обслуговує приймач, що покриває поточну частоту.</li>
   <li>Для явного одиночного <code>rtl_tcp</code> (наприклад, віддаленого) запустіть
       <code>rtl_tcp -a 127.0.0.1 -p 1234 &amp;</code> і <code>./run-rtl.sh</code>.
       Для явного лише SDRplay — <code>./run-sdrplay.sh</code>; лише Fobos —
-      <code>./run-fobos.sh</code>.</li>
+      <code>./run-fobos.sh</code>; лише HackRF One — <code>./run-hackrf.sh</code>.</li>
 </ol>
 
 <p>Якщо <code>rtl_tcp</code> запущено на іншій машині:</p>

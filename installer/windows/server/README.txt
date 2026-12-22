@@ -4,7 +4,7 @@ SDR Scan Server
 Запуск: Пуск → SDR Scan Server (або sdrscan-server.exe).
 
 Налаштування: %LOCALAPPDATA%\SdrScan\config.json
-  backend        : auto | mock | rtltcp | sdrplay | fobos   (типово auto)
+  backend        : auto | mock | rtltcp | sdrplay | fobos | hackrf   (типово auto)
   auto_rtl_tcp   : true        (у auto запускати rtl_tcp для кожного RTL-SDR)
   rtl_tcp_host   : 127.0.0.1   (лише явний rtltcp)
   rtl_tcp_port   : 1234        (у auto — базовий порт)
@@ -15,7 +15,7 @@ SDR Scan Server
   Автоматичне виявлення SDR працює завжди; окремих галочок SDRplay чи
   автозапуску rtl_tcp немає. У «Налаштуваннях» є лише галочка
   «Демо-режим (емулятор)» — вона типово знята.
-  - Сервер сам знаходить усі підключені RTL-SDR, SDRplay RSP і RigExpert Fobos SDR.
+  - Сервер сам знаходить усі підключені RTL-SDR, SDRplay RSP, RigExpert Fobos SDR і HackRF One.
   - Для кожного RTL-SDR запускається власний rtl_tcp.exe -d <індекс> на
     вільному локальному порту (базовий + індекс) і автоматично
     перезапускається, якщо процес завершився.
@@ -25,6 +25,8 @@ SDR Scan Server
   - Fobos SDR (rev 2.x/3.x з agile-прошивкою і rev 4.x) відкривається напряму
     через libusb-1.0 без rtl_tcp; якщо прошивка стокова або пристрій зайнятий,
     він так само показується як «очікування».
+  - HackRF One (USB 1d50:6089, 2–20 MS/s) відкривається напряму через
+    libhackrf.dll (у комплекті) без rtl_tcp; потрібен драйвер WinUSB (Zadig).
   - Один приймач працює як звичайний SDR; два й більше об'єднуються в одну
     широку панораму (ділянки 90 % смуги RTL-SDR / 92 % SDRplay
     перекриваються й вирівнюються за рівнем). VFO, Live-звук, сканер і
@@ -93,6 +95,21 @@ SDR Scan Server
   клієнта (0…50 дБ) керує LNA (0/16/33 дБ) і VGA (крок 2 дБ). Явний запуск:
   run-fobos.ps1; змінні SDRSCAN_FOBOS_SERIAL, SDRSCAN_FOBOS_SAMPLE_RATE.
 
+Справжній HackRF One (native libhackrf):
+  1. Вставте HackRF One (USB 1d50:6089). Для нього потрібен драйвер WinUSB:
+     Zadig → HackRF One → WinUSB → Replace Driver.
+  2. У сервері галочка «Демо-режим (емулятор)» має бути знята; сервер сам
+     знаходить HackRF. libhackrf.dll уже є в теці сервера.
+  3. У журналі: connected to HackRF: HackRF One ... (fw ...).
+  Параметри config.json:
+    backend              : hackrf
+    hackrf_serial        : ""          (порожньо — перший приймач)
+    hackrf_sample_rate   : 8000000     (2–20 МГц: 2, 4, 8, 10, 12.5, 16, 20)
+  Частоти дискретизації перемикаються у клієнті в меню «Огляд». RF gain
+  клієнта (0…50 дБ) керує LNA (0–40 дБ кроком 8 дБ) і VGA (0–62 дБ кроком
+  2 дБ); «Авто» = LNA 24 дБ + VGA 24 дБ. Явний запуск: run-hackrf.ps1;
+  змінні SDRSCAN_HACKRF_SERIAL, SDRSCAN_HACKRF_SAMPLE_RATE.
+
 Справжній SDR (RTL-SDR):
   У комплекті вже є rtl_tcp.exe, librtlsdr.dll, libusb-1.0.dll і
   драйвер-утиліта Zadig.
@@ -116,7 +133,8 @@ SDR Scan Server
   SDRSCAN_BACKEND=rtltcp, SDRSCAN_RTL_TCP_HOST, SDRSCAN_RTL_TCP_PORT);
   "backend": "sdrplay" — лише SDRplay ("sdrplay_serial", "sdrplay_sample_rate",
   "sdrplay_ppm"); "backend": "fobos" — лише Fobos SDR ("fobos_serial",
-  "fobos_sample_rate"); "backend": "mock" — примусовий демо-режим. У GUI цих
+  "fobos_sample_rate"); "backend": "hackrf" — лише HackRF One ("hackrf_serial",
+  "hackrf_sample_rate"); "backend": "mock" — примусовий демо-режим. У GUI цих
   перемикачів немає — там лише «Демо-режим (емулятор)».
 
 Записи та база: %LOCALAPPDATA%\SdrScan\data

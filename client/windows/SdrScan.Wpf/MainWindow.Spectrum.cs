@@ -811,6 +811,14 @@ public partial class MainWindow
             };
             rates = fobosRates.Where(r => r <= Math.Clamp(maxRate, 8_000_000, 64_000_000));
         }
+        else if (driver == "hackrf")
+        {
+            var hackrfRates = new[]
+            {
+                2_000_000, 4_000_000, 8_000_000, 10_000_000, 12_500_000, 16_000_000, 20_000_000,
+            };
+            rates = hackrfRates.Where(r => r <= Math.Clamp(maxRate, 2_000_000, 20_000_000));
+        }
         else if (driver == "sdrplay")
         {
             rates = rates.Where(r => r >= 2_000_000); // SDRplay API min rate 2 MS/s

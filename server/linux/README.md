@@ -7,9 +7,9 @@ run headless (`./run.sh`, systemd) or controlled from the native GTK4 window
 ## Install the SDR tools and Python dependencies
 
 ```bash
-sudo apt install rtl-sdr libusb-1.0-0 python3-venv python3-pip
+sudo apt install rtl-sdr libusb-1.0-0 libhackrf0 python3-venv python3-pip
 cd /path/to/sdrscan/server/linux
-chmod +x install.sh run.sh run-mock.sh run-rtl.sh run-sdrplay.sh run-fobos.sh
+chmod +x install.sh run.sh run-mock.sh run-rtl.sh run-sdrplay.sh run-fobos.sh run-hackrf.sh
 ./install.sh
 ```
 
@@ -18,14 +18,16 @@ receivers are supported through the native SDRplay API 3.x
 (`libsdrplay_api.so`); RigExpert Fobos SDR (hw rev 2.x/3.x/4.x with the agile
 firmware, USB `16d0:132e`) is opened directly through `libusb-1.0`. Install
 the SDRplay API Linux package for RSPs. For Fobos, install `libusb-1.0-0` and
-copy the udev rule once so a normal user can open the receiver:
+copy the udev rule once so a normal user can open the receiver. HackRF One
+(USB `1d50:6089`, 1–6000 MHz, 2–20 MS/s) uses `libhackrf0`; copy
+`99-hackrf.rules` as well:
 
 ```bash
-sudo cp 99-fobos-sdr.rules /etc/udev/rules.d/
+sudo cp 99-fobos-sdr.rules 99-hackrf.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-The automatic `auto` mode discovers RTL-SDR, SDRplay and Fobos receivers.
+The automatic `auto` mode discovers RTL-SDR, SDRplay, Fobos and HackRF receivers.
 
 ## Run with real SDR hardware (automatic, default)
 
@@ -35,13 +37,13 @@ The automatic `auto` mode discovers RTL-SDR, SDRplay and Fobos receivers.
 
 `run.sh` uses the default `"backend": "auto"`: it starts one local `rtl_tcp`
 per detected RTL-SDR (`-d 0`, `-d 1`, …, free local ports starting at
-`rtl_tcp_port`), opens every SDRplay RSP through the API and every Fobos SDR
-through libusb. Two or more receivers are combined into one wider stitched
-panorama (RTL-SDR slices use 90 % of the sample rate, SDRplay/Fobos 92 %;
-slices overlap and are level-aligned). One receiver handles VFO/audio/
+`rtl_tcp_port`), opens every SDRplay RSP through the API, every Fobos SDR
+through libusb and every HackRF One through libhackrf. Two or more receivers are combined into one wider stitched
+panorama (RTL-SDR slices use 90 % of the sample rate, SDRplay/Fobos 92 %,
+HackRF 90 %; slices overlap and are level-aligned). One receiver handles VFO/audio/
 scanning/recording while all receivers feed the spectrum and waterfall. The
 server falls back to the mock generator only when no physical SDR is detected
-at all; if an RTL-SDR, SDRplay RSP or Fobos SDR is attached but cannot be
+at all; if an RTL-SDR, SDRplay RSP, Fobos SDR or HackRF is attached but cannot be
 opened yet (busy, unavailable API, missing `rtl_tcp`, missing permissions or
 stock firmware), it keeps the receiver in the waiting state and retries
 instead of silently switching to demo. Set `SDRSCAN_AUTO_RTL=0` to skip
@@ -72,6 +74,11 @@ with tuning up to 8.8 GHz). Environment overrides:
 `SDRSCAN_FOBOS_LIBUSB`. Fobos requires the agile firmware (bcdDevice `0x0101`);
 stock firmware is reported as waiting with an explanatory error.
 
+HackRF One only: `./run-hackrf.sh` (or `SDRSCAN_BACKEND=hackrf`). Optional
+`hackrf_serial` (default first receiver) and `hackrf_sample_rate` (default
+8 MS/s; 2–20 MS/s: 2, 4, 8, 10, 12.5, 16, 20). Environment overrides:
+`SDRSCAN_HACKRF_SERIAL`, `SDRSCAN_HACKRF_SAMPLE_RATE`, `SDRSCAN_HACKRF_LIB`.
+
 ## Run with the demo generator
 
 ```bash
@@ -90,11 +97,12 @@ cards, header logo/status, tabs «Сервер», «Сканування», «П
 - «Сервер» — start/stop buttons, current signal card, connected clients,
   client addresses and the journal in a two-column card layout;
 - «Сканування» — scan state, profile view, ProScan import/export, clear list;
-- «Пристрої» — automatically discovered SDRs (RTL-SDR, SDRplay RSP, Fobos SDR)
-  with driver/status/role/panorama details;
+- «Пристрої» — automatically discovered SDRs (RTL-SDR, SDRplay RSP, Fobos SDR,
+  HackRF One) with driver/status/role/panorama details;
 - «Налаштування» — separate cards for network, signal source (explicit demo
   mode), RTL-SDR `rtl_tcp` port/gain/multi-overlap, Fobos serial/sample rate,
-  recordings/data folders, and startup; saves `config.json` and login autostart.
+  HackRF serial/sample rate, recordings/data folders, and startup; saves
+  `config.json` and login autostart.
 
 ```bash
 sudo apt install python3-gi gir1.2-gtk-4.0    # or ./install-gui.sh
@@ -136,7 +144,8 @@ journalctl -u sdrscan -f
 
 If `rtl_tcp` needs root to access the dongle, add the udev rule from the
 rtl-sdr package and add your user to the `plugdev` group. For Fobos SDR use
-`99-fobos-sdr.rules` from this folder (grants access via `uaccess`).
+`99-fobos-sdr.rules` from this folder, for HackRF One `99-hackrf.rules`
+(both grant access via `uaccess`).
 
 ## Notes
 

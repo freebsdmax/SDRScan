@@ -28,15 +28,18 @@ foreach ($abi in $Abis) {
     $lib = Join-Path $build "libsdrusb.so"
     $exe = Join-Path $build "sdr_rtl_tcp"
     $fobos = Join-Path $build "libfobosusb.so"
+    $hackrf = Join-Path $build "libhackrfusb.so"
     if (-not (Test-Path $lib)) { throw "missing $lib" }
     if (-not (Test-Path $exe)) { throw "missing $exe" }
     if (-not (Test-Path $fobos)) { throw "missing $fobos" }
+    if (-not (Test-Path $hackrf)) { throw "missing $hackrf" }
 
     $dest = Join-Path $jniLibs $abi
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
     Copy-Item $lib (Join-Path $dest "libsdrusb.so") -Force
     Copy-Item $exe (Join-Path $dest "libsdr_rtl_tcp.so") -Force
     Copy-Item $fobos (Join-Path $dest "libfobosusb.so") -Force
+    Copy-Item $hackrf (Join-Path $dest "libhackrfusb.so") -Force
     Write-Host "copied to $dest" -ForegroundColor Green
 }
 

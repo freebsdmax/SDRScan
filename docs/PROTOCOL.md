@@ -228,24 +228,26 @@ Content-Range: bytes 0-43/140844
 ## Сумісність
 
 Backend сервера (`config.json` → `backend`): `auto` (типово: усі RTL-SDR через власний
-`rtl_tcp` + усі SDRplay RSP; 2+ приймачі — одна широка зшита панорама; якщо пристрій
+`rtl_tcp`, усі SDRplay RSP через API, усі Fobos SDR через libusb і всі HackRF One через
+libhackrf; 2+ приймачі — одна широка зшита панорама; якщо пристрій
 знайдено, але він зайнятий/недоступний, він лишається в списку як `connected: false` і
 підключення повторюється, `mock` не вмикається), `mock` (демо: галочка в GUI або коли
 реальних SDR зовсім не знайдено), `rtltcp` (явно один зовнішній `rtl_tcp`), `sdrplay`
 (явно лише native SDRplay API 3.x: `sdrplay_serial`, `sdrplay_sample_rate` 2.0–3.2 MS/s,
-`sdrplay_ppm`). У `auto` додаткові поля: `auto_rtl_tcp` (типово `true`), `rtl_tcp_port`
+`sdrplay_ppm`), `fobos` (явно Fobos SDR: `fobos_serial`, `fobos_sample_rate`),
+`hackrf` (явно HackRF One: `hackrf_serial`, `hackrf_sample_rate` 2–20 MS/s). У `auto` додаткові поля: `auto_rtl_tcp` (типово `true`), `rtl_tcp_port`
 (базовий порт), `rtl_tcp_exe` (шлях або автопошук), `multi_overlap_percent` (0–50,
 типово 25 — перекриття двох внутрішніх ділянок; менше дає ширшу панораму, але VFO в
-центрі ближче до краю смуги). Фоновий спостерігач кожні 2 с додає нові RTL-SDR/SDRplay
-у працюючу панораму без перезапуску сервера.
+центрі ближче до краю смуги). Фоновий спостерігач кожні 2 с додає нові RTL-SDR,
+SDRplay, Fobos і HackRF у працюючу панораму без перезапуску сервера.
 
 Протокол версійований полем `version` у `hello`. Нові поля додаються без
 зміни наявних; клієнти мають ігнорувати невідомі `type` та поля.
 
 ## IQ API (0.2.4)
 
-Живий запис IQ доступний для одиночного RTL-SDR (`rtltcp`) або SDRplay (`sdrplay`);
-у мульти-SDR режимі (`multi`) повертає HTTP 400:
+Живий запис IQ доступний для одиночного RTL-SDR (`rtltcp`), SDRplay (`sdrplay`), Fobos (`fobos`)
+або HackRF One (`hackrf`); у мульти-SDR режимі (`multi`) повертає HTTP 400:
 
 | Метод | Шлях | Опис |
 |---|---|---|

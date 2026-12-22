@@ -53,6 +53,8 @@ DEFAULTS: dict = {
     "sdrplay_ppm": 0.0,
     "fobos_serial": "",
     "fobos_sample_rate": 8000000,
+    "hackrf_serial": "",
+    "hackrf_sample_rate": 8000000,
     "noise_gate": True,
     "noise_flatness": 0.50,
     "data_dir": "",
@@ -132,6 +134,12 @@ try:
     FOBOS_SAMPLE_RATE = int(_get("SDRSCAN_FOBOS_SAMPLE_RATE", "fobos_sample_rate"))
 except (TypeError, ValueError):
     FOBOS_SAMPLE_RATE = 8_000_000
+HACKRF_SERIAL = str(_get("SDRSCAN_HACKRF_SERIAL", "hackrf_serial") or "").strip()
+try:
+    HACKRF_SAMPLE_RATE = int(_get("SDRSCAN_HACKRF_SAMPLE_RATE", "hackrf_sample_rate"))
+except (TypeError, ValueError):
+    HACKRF_SAMPLE_RATE = 8_000_000
+HACKRF_SAMPLE_RATE = max(2_000_000, min(20_000_000, HACKRF_SAMPLE_RATE))
 
 
 def _parse_gain(raw) -> float | None:

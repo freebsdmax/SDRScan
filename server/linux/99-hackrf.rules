@@ -1,0 +1,5 @@
+#
+# HackRF One (USB 1d50:6089) - grant the active desktop user access through
+# logind/uaccess. Not needed when the distro's libhackrf0 package already
+# installs /lib/udev/rules.d/50-hackrf.rules.
+SUBSYSTEM=="usb", ATTR{idVendor}=="1d50", ATTR{idProduct}=="6089", MODE="0660", TAG+="uaccess"

@@ -327,7 +327,7 @@
                                        Text="Сервер зупинено — запустіть сервер, щоб побачити виявлені SDR."/>
                             <TextBlock Foreground="{StaticResource Muted}" FontSize="11" Margin="0,5,0,0"
                                        TextWrapping="Wrap"
-                                       Text="Автоматичне виявлення працює завжди: RTL-SDR обслуговуються через власний rtl_tcp, SDRplay RSP — через native API, Fobos SDR (rev 2.x/3.x/4.x) — напряму через libusb. Таблиця оновлюється щосекунди: роль (Спектр/Сканер/Універсальний), поточна дія, центр і смуга кожного приймача."/>
+                                       Text="Автоматичне виявлення працює завжди: RTL-SDR обслуговуються через власний rtl_tcp, SDRplay RSP — через native API, Fobos SDR (rev 2.x/3.x/4.x) — напряму через libusb, HackRF One — через libhackrf/libusb. Таблиця оновлюється щосекунди: роль (Спектр/Сканер/Універсальний), поточна дія, центр і смуга кожного приймача."/>
                         </StackPanel>
                     </Border>
 
@@ -450,10 +450,10 @@
                                         <CheckBox x:Name="DemoCheck"
                                                   Content="Демо-режим (емулятор) — без реальних SDR"
                                                   Checked="ModeChanged" Unchecked="ModeChanged"/>
-                                        <TextBlock Text="Автоматичне виявлення SDR працює завжди. Реальні RTL-SDR, SDRplay RSP і Fobos SDR використовуються, якщо знайдені; якщо реальних пристроїв немає — сервер сам переходить на демо-режим. Увімкніть цю галочку лише щоб примусово працювати без SDR."
+                                        <TextBlock Text="Автоматичне виявлення SDR працює завжди. Реальні RTL-SDR, SDRplay RSP, Fobos SDR і HackRF One використовуються, якщо знайдені; якщо реальних пристроїв немає — сервер сам переходить на демо-режим. Увімкніть цю галочку лише щоб примусово працювати без SDR."
                                                    Foreground="{StaticResource Muted}" FontSize="10"
                                                    Margin="0,5,0,0" TextWrapping="Wrap"/>
-                                        <TextBlock Text="RTL-SDR: для кожного донгла автоматично запускається власний rtl_tcp (потрібен драйвер WinUSB через Zadig). SDRplay RSP відкриваються через SDRplay API (Zadig для RSP не потрібен) — драйвери ставить інсталятор. Fobos SDR працює через бібліотеку libusb (у комплекті); для нього потрібен драйвер WinUSB (Zadig або офіційний драйвер Fobos SDR)."
+                                        <TextBlock Text="RTL-SDR: для кожного донгла автоматично запускається власний rtl_tcp (потрібен драйвер WinUSB через Zadig). SDRplay RSP відкриваються через SDRplay API (Zadig для RSP не потрібен) — драйвери ставить інсталятор. Fobos SDR працює через бібліотеку libusb (у комплекті); для нього потрібен драйвер WinUSB (Zadig або офіційний драйвер Fobos SDR). HackRF One працює через libhackrf.dll (у комплекті) з драйвером WinUSB (Zadig)."
                                                    Foreground="{StaticResource Muted}" FontSize="10"
                                                    Margin="0,5,0,0" TextWrapping="Wrap"/>
                                     </StackPanel>

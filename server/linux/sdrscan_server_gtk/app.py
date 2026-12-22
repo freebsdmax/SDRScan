@@ -577,8 +577,8 @@ class Window(Gtk.ApplicationWindow):
         hint = Gtk.Label(
             label=(
                 "Автоматично виявляються RTL-SDR (через локальний rtl_tcp), SDRplay RSP "
-                "(через native API) і Fobos SDR rev 2.x/3.x/4.x (напряму через libusb, "
-                "потрібна agile-прошивка). Запис/сканування працюють лише за наявності "
+                "(через native API), Fobos SDR rev 2.x/3.x/4.x (напряму через libusb, "
+                "потрібна agile-прошивка) і HackRF One (через libhackrf/libusb). Запис/сканування працюють лише за наявності "
                 "підключеного SDR; демо-режим вмикається тільки вручну."
             ),
             xalign=0,
@@ -672,7 +672,7 @@ class Window(Gtk.ApplicationWindow):
         card.append(self.demo_check)
         hint(
             card,
-            "Автовиявлення реальних SDR завжди увімкнене (RTL-SDR, SDRplay RSP, Fobos SDR). "
+            "Автовиявлення реальних SDR завжди увімкнене (RTL-SDR, SDRplay RSP, Fobos SDR, HackRF One). "
             "Якщо приймач підключено, але недоступний, сервер не перемикається на демо-режим. "
             "Увімкніть цей режим лише для перевірки без SDR.",
         )
@@ -721,6 +721,25 @@ class Window(Gtk.ApplicationWindow):
             "Fobos SDR rev 2.x/3.x: 8–50 МГц (8, 10, 12.5, 16, 20, 25, 32, 40, 50 MS/s); "
             "rev 4.x: 8–64 МГц. Потрібна agile-прошивка (bcdDevice 0x0101) і libusb-1.0; "
             "у Linux зазвичай достатньо пакета libusb-1.0-0 і udev-правила Fobos SDR.",
+        )
+
+        # HackRF One
+        card = make_card("HACKRF ONE (LIBHACKRF)")
+        grid = Gtk.Grid(column_spacing=12, row_spacing=8)
+        grid.attach(Gtk.Label(label="Серійний номер (порожньо = перший)", xalign=0), 0, 0, 1, 1)
+        self.hackrf_serial_entry = entry(cfg.get("hackrf_serial", ""))
+        grid.attach(self.hackrf_serial_entry, 1, 0, 1, 1)
+        grid.attach(Gtk.Label(label="Частота дискретизації, Гц", xalign=0), 0, 1, 1, 1)
+        self.hackrf_rate_entry = entry(cfg.get("hackrf_sample_rate", 8000000))
+        self.hackrf_rate_entry.set_width_chars(10)
+        self.hackrf_rate_entry.set_hexpand(False)
+        grid.attach(self.hackrf_rate_entry, 1, 1, 1, 1)
+        card.append(grid)
+        hint(
+            card,
+            "HackRF One (USB 1d50:6089): 1–6000 МГц, 2–20 MS/s (2, 4, 8, 10, 12.5, 16, 20 MS/s); "
+            "у Linux потрібен пакет libhackrf0 і udev-правило 99-hackrf.rules, "
+            "у Windows — WinUSB-драйвер (Zadig) і libhackrf.dll із комплекту сервера.",
         )
 
         # Recordings
@@ -839,6 +858,8 @@ class Window(Gtk.ApplicationWindow):
             "iq_recordings_dir": self.iq_dir_entry.get_text(),
             "fobos_serial": self.fobos_serial_entry.get_text(),
             "fobos_sample_rate": self.fobos_rate_entry.get_text(),
+            "hackrf_serial": self.hackrf_serial_entry.get_text(),
+            "hackrf_sample_rate": self.hackrf_rate_entry.get_text(),
         }
 
     def _save_config(self, show_errors: bool = True) -> bool:

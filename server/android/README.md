@@ -2,7 +2,7 @@
 
 Android is supported as a **best-effort** server host. The recommended server on
 Android is the native APK (`Сервер\Android\SdrScan-Server.apk`), which bundles
-librtlsdr, libusb (Fobos SDR), SDRplay API and DSD-FME and needs neither Termux
+librtlsdr, libusb (Fobos SDR), libhackrf (HackRF One), SDRplay API and DSD-FME and needs neither Termux
 nor root. This document covers the Termux fallback; PC or Raspberry Pi is still
 the recommended place for the server. Typical limits: battery/thermal
 throttling, USB OTG power, and aggressive Android background killing.
@@ -82,6 +82,17 @@ pkg install libusb
 
 The shared Python core implements the Fobos agile protocol directly (USB
 `16d0:132e`, rev 2.x/3.x/4.x); see the main documentation for desktop setup.
+
+## 5c. HackRF One
+
+On the **native Android APK** HackRF One (USB `1d50:6089`) works through OTG:
+the Kotlin USB layer opens the receiver and passes its fd in `HACKRF_USB_FD`
+to the bundled `libhackrfusb.so` (libhackrf 2026.01.3 + libusb 1.0.27). The
+Python core then streams 8-bit IQ, supports 1–6000 MHz and 2–20 MS/s, LNA/VGA
+gain, bias tee off, IQ recording and the same multi-SDR roles as on desktop.
+Only one HackRF receiver at a time is supported on Android; HackRF can be used
+together with RTL-SDR, SDRplay and Fobos in the same panorama. The native
+HackRF path has not yet been verified on a physical Android phone.
 
 ## 6. Autostart (optional)
 

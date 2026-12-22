@@ -1092,6 +1092,7 @@ private fun ServerTab(
                                         "jni" -> "JNI"
                                         "sdrplay" -> "SDRplay bridge"
                                         "fobos" -> "Fobos libusb"
+                                        "hackrf" -> "HackRF libusb"
                                         else -> "rtl_tcp"
                                     }})",
                                 color = Accent,
@@ -1265,7 +1266,7 @@ private fun ScanTab(
 }
 
 // ---------------------------------------------------------------------------
-// Tab: Пристрої (USB / RTL-SDR / SDRplay / Fobos)
+// Tab: Пристрої (USB / RTL-SDR / SDRplay / Fobos / HackRF)
 // ---------------------------------------------------------------------------
 @Composable
 private fun DevicesTab(
@@ -1352,6 +1353,7 @@ private fun DevicesTab(
                                         "jni" -> "JNI (librtlsdr)"
                                         "sdrplay" -> "SDRplay API (glibc bridge)"
                                         "fobos" -> "Fobos libusb"
+                                        "hackrf" -> "HackRF libusb"
                                         else -> "rtl_tcp (процес)"
                                     },
                                     color = Muted,
@@ -1469,7 +1471,7 @@ private fun DevicesTab(
             SectionCard(title = "Пристрої USB (${devices.size})") {
                 if (devices.isEmpty()) {
                     Text(
-                        "RTL-SDR, SDRplay або Fobos не знайдено. Підключіть приймач через OTG-перехідник " +
+                        "RTL-SDR, SDRplay, Fobos або HackRF не знайдено. Підключіть приймач через OTG-перехідник " +
                             "або USB-хаб із живленням і натисніть «Оновити».",
                         color = Muted,
                         fontSize = 11.sp,
@@ -1514,6 +1516,7 @@ private fun DevicesTab(
                                                     "jni" -> "JNI"
                                                     "sdrplay" -> "SDRplay bridge"
                                                     "fobos" -> "Fobos libusb"
+                                                    "hackrf" -> "HackRF libusb"
                                                     else -> "rtl_tcp"
                                                 } + ")"
                                         dev.granted -> "Дозвіл надано · готовий до запуску"
@@ -1697,7 +1700,7 @@ private fun SettingsTab(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Реальні RTL-SDR / SDRplay / Fobos використовуються завжди, коли підключені. Сервер більше " +
+                    "Реальні RTL-SDR / SDRplay / Fobos / HackRF використовуються завжди, коли підключені. Сервер більше " +
                         "не переходить у демо-режим сам: якщо USB не запустився, він покаже " +
                         "причину і чекатиме виправлення.",
                     color = Muted,

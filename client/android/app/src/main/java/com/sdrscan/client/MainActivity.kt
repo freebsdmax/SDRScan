@@ -732,6 +732,9 @@ private fun buildSpanRateItems(maxRate: Int, driver: String): List<SpanMenuItem>
             8_000_000, 10_000_000, 12_500_000, 16_000_000, 20_000_000,
             25_000_000, 32_000_000, 40_000_000, 50_000_000, 64_000_000,
         ).filter { it <= maxOf(8_000_000, minOf(64_000_000, limit)) }
+    } else if (driver.lowercase(Locale.US) == "hackrf") {
+        rates = listOf(2_000_000, 4_000_000, 8_000_000, 10_000_000, 12_500_000, 16_000_000, 20_000_000)
+            .filter { it <= maxOf(2_000_000, minOf(20_000_000, limit)) }
     } else if (driver.lowercase(Locale.US) == "sdrplay") {
         rates = rates.filter { it >= 2_000_000 }
     }

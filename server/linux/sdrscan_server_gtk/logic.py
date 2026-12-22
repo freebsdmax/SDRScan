@@ -23,6 +23,8 @@ DEFAULT_CONFIG: dict = {
     "sdrplay_ppm": 0.0,
     "fobos_serial": "",
     "fobos_sample_rate": 8000000,
+    "hackrf_serial": "",
+    "hackrf_sample_rate": 8000000,
     "noise_gate": True,
     "data_dir": "",
     "iq_recordings_dir": "",
@@ -125,6 +127,11 @@ def build_config(current: dict, form: dict) -> tuple[dict, list[str]]:
     if fobos_rate < 8_000_000 or fobos_rate > 64_000_000:
         fobos_rate = 8000000
     config["fobos_sample_rate"] = fobos_rate
+    config["hackrf_serial"] = str(form.get("hackrf_serial", config.get("hackrf_serial", "")) or "").strip()
+    hackrf_rate = _parse_int(form.get("hackrf_sample_rate", config.get("hackrf_sample_rate", 8000000)), 8000000)
+    if hackrf_rate < 2_000_000 or hackrf_rate > 20_000_000:
+        hackrf_rate = 8000000
+    config["hackrf_sample_rate"] = hackrf_rate
     return config, errors
 
 

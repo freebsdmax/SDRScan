@@ -75,7 +75,9 @@
 
 #define USBDEV_PATH		"/dev"
 #define USB_DEVTMPFS_PATH	"/dev/bus/usb"
-#ifdef SDRSCAN_FOBOS_USB_LIB
+#ifdef SDRSCAN_HACKRF_USB_LIB
+#define TERMUX_USB_ENV		"HACKRF_USB_FD"
+#elif defined(SDRSCAN_FOBOS_USB_LIB)
 #define TERMUX_USB_ENV		"FOBOS_USB_FD"
 #else
 #define TERMUX_USB_ENV		"TERMUX_USB_FD"

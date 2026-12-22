@@ -10,6 +10,9 @@ endif()
 if(NOT DEFINED LIBUSB_SRC)
     set(LIBUSB_SRC "${CMAKE_CURRENT_SOURCE_DIR}/../src/libusb-1.0.27")
 endif()
+if(NOT DEFINED HACKRF_SRC)
+    set(HACKRF_SRC "${CMAKE_CURRENT_SOURCE_DIR}/../src/hackrf")
+endif()
 
 set(LIBUSB_SOURCES
     "${LIBUSB_SRC}/libusb/core.c"
@@ -76,3 +79,17 @@ target_include_directories(fobosusb PRIVATE
 target_compile_definitions(fobosusb PRIVATE _GNU_SOURCE SDRSCAN_FOBOS_USB_LIB=1)
 target_link_libraries(fobosusb PRIVATE log m)
 target_link_options(fobosusb PRIVATE "-Wl,--build-id=none")
+
+# ------------------------------- HackRF ctypes libusb (in-process Python)
+# libhackrf compiled against the same private libusb build, using a separate
+# HACKRF_USB_FD env var so HackRF and Fobos can coexist on one Android device.
+add_library(hackrfusb SHARED ${LIBUSB_SOURCES} "${HACKRF_SRC}/hackrf.c")
+set_target_properties(hackrfusb PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(hackrfusb PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${LIBUSB_SRC}/libusb"
+    "${HACKRF_SRC}"
+)
+target_compile_definitions(hackrfusb PRIVATE _GNU_SOURCE SDRSCAN_HACKRF_USB_LIB=1 LIBRARY_VERSION="2026.01.3" LIBRARY_RELEASE="2026.01.3")
+target_link_libraries(hackrfusb PRIVATE log m)
+target_link_options(hackrfusb PRIVATE "-Wl,--build-id=none")

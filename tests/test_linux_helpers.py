@@ -718,5 +718,87 @@ class FobosTests(unittest.TestCase):
         self.assertEqual(cfg["fobos_sample_rate"], 8_000_000)
 
 
+class HackrfTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if str(ROOT / "server" / "core") not in sys.path:
+            sys.path.insert(0, str(ROOT / "server" / "core"))
+        from app.tuners import hackrf, multi
+        import span_menu
+        cls.hackrf = hackrf
+        cls.multi = multi
+        cls.span_menu = span_menu
+
+    def test_limits_and_rate_normalization(self):
+        dev = self.hackrf.HackrfDevice(sample_rate=8_000_000)
+        self.assertEqual(dev.info.driver, "hackrf")
+        self.assertEqual(dev.info.min_freq, 1_000_000)
+        self.assertEqual(dev.info.max_freq, 6_000_000_000)
+        self.assertEqual(dev.info.max_sample_rate, 20_000_000)
+        self.assertEqual(dev.normalize_sample_rate(1_000_000), 2_000_000)
+        self.assertEqual(dev.normalize_sample_rate(8_000_000), 8_000_000)
+        self.assertEqual(dev.normalize_sample_rate(12_500_000), 12_500_000)
+        self.assertEqual(dev.normalize_sample_rate(40_000_000), 20_000_000)
+
+    def test_gain_mapping(self):
+        dev = self.hackrf.HackrfDevice()
+        self.assertEqual(dev._gain_values(None), (24, 24, 0))
+        self.assertEqual(dev._gain_values(0.0), (0, 0, 0))
+        self.assertEqual(dev._gain_values(24.0), (24, 0, 0))
+        self.assertEqual(dev._gain_values(30.0), (24, 6, 0))
+        self.assertEqual(dev._gain_values(50.0), (40, 10, 0))
+
+    def test_raw_iq_and_cu8_conversion(self):
+        raw = struct.pack("<bbbb", 127, -128, 0, 64)
+        iq = self.hackrf.HackrfDevice._raw_to_iq(raw)
+        self.assertEqual(len(iq), 2)
+        self.assertAlmostEqual(float(iq[0].real), 127.0 / 128.0, places=5)
+        self.assertAlmostEqual(float(iq[0].imag), -1.0, places=5)
+        self.assertAlmostEqual(float(iq[1].real), 0.0, places=5)
+        self.assertAlmostEqual(float(iq[1].imag), 0.5, places=5)
+        cu8 = self.hackrf.HackrfDevice._signed_to_cu8(raw)
+        self.assertEqual(cu8, bytes((0xFF, 0x00, 0x80, 0xC0)))
+
+    def test_chunk_cadence_across_rates(self):
+        for rate in (2_000_000, 4_000_000, 8_000_000, 10_000_000, 12_500_000,
+                     16_000_000, 20_000_000):
+            dev = self.hackrf.HackrfDevice(sample_rate=rate)
+            self.assertEqual(dev._chunk_bytes, dev._chunk_samples * 2)
+            frame = dev._chunk_samples / float(rate) * dev._spectrum_emit_every
+            self.assertGreater(frame, 0.055)
+            self.assertLess(frame, 0.072)
+
+    def test_multi_rate_target_and_choices(self):
+        dev = self.hackrf.HackrfDevice(sample_rate=8_000_000)
+        self.assertEqual(self.multi._device_rate_target(dev, 1_000_000), 2_000_000)
+        self.assertEqual(self.multi._device_rate_target(dev, 12_500_000), 12_500_000)
+        self.assertEqual(self.multi._device_rate_target(dev, 40_000_000), 20_000_000)
+        multi = self.multi.MultiDevice([dev])
+        multi.slots[0].connected = True
+        self.assertEqual(multi.sample_rate_limit(), 20_000_000)
+        choices = self.multi._device_rate_choices(dev)
+        self.assertEqual(
+            choices,
+            [2_000_000, 4_000_000, 8_000_000, 10_000_000, 12_500_000, 16_000_000, 20_000_000],
+        )
+
+    def test_parser_span_options_for_hackrf(self):
+        rates = [r["hz"] for r in self.span_menu._rate_options(20_000_000, "hackrf")]
+        self.assertEqual(
+            rates,
+            [2_000_000, 4_000_000, 8_000_000, 10_000_000, 12_500_000, 16_000_000, 20_000_000],
+        )
+
+    def test_server_config_fields(self):
+        cfg, errors = server_logic.build_config(
+            {}, {"port": "47391", "hackrf_serial": "ABC123", "hackrf_sample_rate": "16000000"}
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(cfg["hackrf_serial"], "ABC123")
+        self.assertEqual(cfg["hackrf_sample_rate"], 16_000_000)
+        cfg, _ = server_logic.build_config({}, {"hackrf_sample_rate": "1"})
+        self.assertEqual(cfg["hackrf_sample_rate"], 8_000_000)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

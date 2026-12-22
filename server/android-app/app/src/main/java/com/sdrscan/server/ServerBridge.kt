@@ -33,6 +33,14 @@ object ServerBridge {
             } catch (error: Exception) {
                 UsbSdr.appendLog("Fobos libusb setup: ${error.message}")
             }
+            try {
+                val lib = File(context.applicationInfo.nativeLibraryDir, "libhackrfusb.so")
+                if (lib.isFile) {
+                    Os.setenv("SDRSCAN_HACKRF_LIB", lib.absolutePath, true)
+                }
+            } catch (error: Exception) {
+                UsbSdr.appendLog("HackRF lib setup: ${error.message}")
+            }
             if (!Python.isStarted()) {
                 Python.start(AndroidPlatform(context.applicationContext))
             }

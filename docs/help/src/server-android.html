@@ -2,7 +2,8 @@
 
 <p class="lead">APK <code>Сервер\Android\SdrScan-Server.apk</code> містить
 усередині Python-сервер, <code>librtlsdr</code>, <code>rtl_tcp</code>, вбудований
-<code>libfobosusb.so</code> (libusb 1.0.27 для Fobos SDR) і місток
+<code>libfobosusb.so</code> (libusb 1.0.27 для Fobos SDR), <code>libhackrfusb.so</code>
+(libhackrf для HackRF One) і місток
 SDRplay API 3.15 (<code>sdrplay_apiService</code> + glibc). Termux і root не потрібні —
 приймач підключається через OTG-перехідник.</p>
 
@@ -11,8 +12,8 @@ SDRplay API 3.15 (<code>sdrplay_apiService</code> + glibc). Termux і root не 
   <li>Телефон або планшет з Android 8.0+ (arm64; x86_64 — для емулятора).</li>
   <li>USB OTG-перехідник (для USB-C телефонів — OTG-кабель/адаптер, що підтримує
       передачу даних, а не лише зарядку). Для кількох донглів — USB-хаб із живленням.</li>
-  <li>Один або кілька RTL-SDR-донглів (RTL2832U), SDRplay RSP (на arm64) та/або один
-      RigExpert Fobos SDR (agile-прошивка): усі підключені приймачі автоматично
+  <li>Один або кілька RTL-SDR-донглів (RTL2832U), SDRplay RSP (на arm64), один
+      RigExpert Fobos SDR (agile-прошивка) та/або один HackRF One: усі підключені приймачі автоматично
       зшиваються в одну мульти-SDR панораму. SDRplay на x86_64-емуляторі не
       підтримується.</li>
 </ul>
@@ -85,9 +86,22 @@ SDRplay API 3.15 (<code>sdrplay_apiService</code> + glibc). Termux і root не 
       дискретизації вибирається в меню «Огляд» клієнта, RF gain — повзунком 0…50 дБ
       («Авто» вмикає високе фіксоване підсилення ~49 дБ, бо апаратного AGC в agile
       немає), IQ-запис — кнопкою «⏺ Записати IQ».</li>
-  <li>Одночасно підтримується один Fobos SDR; його можна поєднувати з RTL-SDR/SDRplay
+  <li>Одночасно підтримується один Fobos SDR; його можна поєднувати з RTL-SDR/SDRplay/HackRF
       у спільній панорамі. Від'єднання й повторне підключення Fobos прибирає та додає
       приймач без перезапуску Python-сервера.</li>
+</ol>
+
+<h2>HackRF One на Android</h2>
+<ol class="steps">
+  <li>Підключіть HackRF One через OTG-перехідник і натисніть <b>Оновити</b> у вкладці
+      <b>Пристрої</b>. У списку з'явиться <code>HackRF One (1d50:6089)</code>;
+      натисніть на рядок, щоб надати дозвіл USB.</li>
+  <li>Натисніть <b>▶ Запустити USB</b>. Kotlin USB-шар відкриває пристрій і передає fd
+      у <code>HACKRF_USB_FD</code> вбудованому <code>libhackrfusb.so</code>
+      (libhackrf + libusb 1.0.27); Python-ядро приймає 8-бітний IQ, демодулює й формує
+      панораму 2–20 МГц.</li>
+  <li>Одночасно підтримується один HackRF One; його можна поєднувати з RTL-SDR, SDRplay
+      і Fobos у спільній панорамі та використовувати ролі «Спектр»/«Сканер» у клієнтах.</li>
 </ol>
 
 <h3>Інші елементи вкладки</h3>

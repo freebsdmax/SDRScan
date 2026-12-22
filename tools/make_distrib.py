@@ -55,8 +55,9 @@ Windows\\SDRScan-Server-Setup.exe
   увімкнена типово).
   Після встановлення: Пуск → «SDR Scan Server».
   Автоматичне виявлення SDR працює завжди: у «Налаштуваннях» є лише галочка
-  «Демо-режим (емулятор)» (типово знята). Сервер сам знайде всі RTL-SDR, SDRplay RSP
-  і RigExpert Fobos SDR (rev 2.x/3.x/4.x з agile-прошивкою, native libusb),
+  «Демо-режим (емулятор)» (типово знята). Сервер сам знайде всі RTL-SDR, SDRplay RSP,
+  RigExpert Fobos SDR (rev 2.x/3.x/4.x з agile-прошивкою, native libusb)
+  та HackRF One (2–20 МГц, native libhackrf),
   запустить rtl_tcp для кожного RTL-SDR і зшие їхні спектри в ширшу панораму
   (2+ приймачі). «Зберегти налаштування» → вкладка «Сервер» → «Запустити».
   Вкладка «Пристрої» показує всі виявлені SDR, стан і що кожен робить зараз.
@@ -74,6 +75,8 @@ Windows\\SDRScan-Server-Setup.exe
   SDRplay RSP: Zadig не потрібен — API 3.15 і драйвери RSP ставить інсталятор.
   Fobos SDR: драйвер WinUSB (Zadig або офіційний RigExpert); libusb-1.0.dll уже
   в теці сервера; частоти дискретизації 8–50/64 МГц у меню «Огляд» клієнта.
+  HackRF One: драйвер WinUSB (Zadig); libhackrf.dll уже в теці сервера;
+  частоти дискретизації 2–20 МГц у меню «Огляд» клієнта.
   Типовий порт — 47391. У клієнті IP і порт вводяться окремими полями.
 
 Linux\\sdrscan-server-linux.tar.gz
@@ -81,23 +84,25 @@ Linux\\sdrscan-server-linux.tar.gz
     tar xzf sdrscan-server-linux.tar.gz
     cd sdrscan-server-linux/linux
     ./install.sh
-    ./run.sh            # auto: RTL-SDR (rtl_tcp) + SDRplay RSP + Fobos SDR (libusb)
+    ./run.sh            # auto: RTL-SDR (rtl_tcp) + SDRplay RSP + Fobos SDR + HackRF One
     ./run-rtl.sh        # явно RTL-SDR через зовнішній rtl_tcp (127.0.0.1:1234)
     ./run-sdrplay.sh    # явно SDRplay RSP через native API (SDRplay API Linux 3.15)
     ./run-fobos.sh      # явно Fobos SDR через libusb-1.0 (agile firmware)
+    ./run-hackrf.sh     # явно HackRF One через libhackrf (2–20 MS/s)
     ./run-mock.sh       # без заліза (емулятор)
   Вікно сервера GTK4 (як у Windows-сервері, 4 вкладки «Сервер», «Сканування»,
   «Пристрої», «Налаштування», журнал, ProScan, автозапуск):
     ./install-gui.sh    # python3-gi, GTK4, значок і .desktop
     ./run-gui.sh        # або ./run-gui.sh --start
-  Потрібні python3, python3-venv, libusb-1.0-0 і пакет rtl-sdr (або SDRplay API
-  Linux); для Fobos SDR — udev-правило linux/99-fobos-sdr.rules; деталі — в інструкції.
+  Потрібні python3, python3-venv, libusb-1.0-0, libhackrf0 і пакет rtl-sdr (або SDRplay API
+  Linux); для Fobos SDR — udev-правило linux/99-fobos-sdr.rules, для HackRF One —
+  linux/99-hackrf.rules; деталі — в інструкції.
   systemd-юніт: linux/sdrscan.service
 
 Android\\SdrScan-Server.apk
   Сервер для Android 8+ (arm64-v8a, x86_64).
-  Python-сервер, rtl_tcp, librtlsdr і libusb 1.0.27 (libfobosusb.so) уже
-  всередині — Termux і root не потрібні.
+  Python-сервер, rtl_tcp, librtlsdr, libusb 1.0.27 (libfobosusb.so) і libhackrf
+  (libhackrfusb.so) уже всередині — Termux і root не потрібні.
   У APK також вбудовано нативний декодер DSD-FME + mbelib (arm64-v8a, x86_64):
   цифрові режими p25/dmr/nxdn/nxdn96 і транкинг працюють без додаткових програм.
   Донгл підключається через OTG:
@@ -108,6 +113,8 @@ Android\\SdrScan-Server.apk
   один приймач) відкривається через OTG вбудованим libusb і працює з тими самими
   високошвидкісним USB-читачем, DSP, зміною частоти дискретизації та IQ-записом,
   що й на Windows/Linux. Частоти дискретизації Fobos 8–50/64 МГц — у «Огляд».
+  HackRF One (один приймач) так само відкривається через OTG вбудованим libhackrf;
+  частоти 2–20 МГц — у «Огляд».
   Автозапуск після перезавантаження: перемикач «Автозапуск при старті системи»;
   для автоматичного підтвердження USB-діалогу — «Автопідтвердження USB»
   (див. інструкцію: «Дозволити обмежені налаштування» + «Спеціальні можливості»).
@@ -121,7 +128,7 @@ Android\\SdrScan-Server.apk
 Оновлення: кнопка «⟳ Оновлення» у вікні сервера перевіряє GitHub Releases.
 Веб-інтерфейсу немає — сервер обслуговує лише нативні клієнти SDR Scan.
 Перевірка: http://IP-сервера:47391/api/health (поле "backend": "multi" для кількох SDR,
-"rtltcp", "sdrplay", "fobos" або "mock"; "devices" — склад приймачів).
+"rtltcp", "sdrplay", "fobos", "hackrf" або "mock"; "devices" — склад приймачів).
 """
 
 CLIENT_README = f"""SDR Scan Client {VERSION} — клієнт
@@ -176,8 +183,8 @@ Android\\SdrScan-Client.apk
 START_HERE = f"""SDR Scan {VERSION} — дистрибутив
 ================================
 
-SDR Scan — система автоматичного сканування радіоефіру на RTL-SDR, SDRplay RSP і
-RigExpert Fobos SDR: сервер із приймачами шукає, демодулює й записує сигнали, а нативні
+SDR Scan — система автоматичного сканування радіоефіру на RTL-SDR, SDRplay RSP,
+RigExpert Fobos SDR і HackRF One: сервер із приймачами шукає, демодулює й записує сигнали, а нативні
 клієнти (Windows, Linux, Android) слухають ефір, керують сервером і зберігають записи.
 
 Що в цій теці
@@ -196,13 +203,13 @@ RigExpert Fobos SDR: сервер із приймачами шукає, демо
 -------------
   1. Відкрийте «Інструкція_з_налаштування.pdf» → розділ «Швидкий старт».
   2. Встановіть сервер на пристрій, до якого підключено SDR (RTL-SDR / SDRplay RSP /
-     Fobos SDR):
+     Fobos SDR / HackRF One):
        Сервер\\Windows\\SDRScan-Server-Setup.exe
        Сервер\\Linux\\sdrscan-server-linux.tar.gz
        Сервер\\Android\\SdrScan-Server.apk
-     Windows/Linux-сервер у типовому режимі auto сам знаходить усі RTL-SDR, SDRplay RSP
-     і Fobos SDR; кілька приймачів зшиваються в одну ширшу панораму. Android-сервер
-     так само відкриває RTL-SDR, SDRplay RSP і Fobos SDR через OTG.
+     Windows/Linux-сервер у типовому режимі auto сам знаходить усі RTL-SDR, SDRplay RSP,
+     Fobos SDR і HackRF One; кілька приймачів зшиваються в одну ширшу панораму. Android-сервер
+     так само відкриває RTL-SDR, SDRplay RSP, Fobos SDR і HackRF One через OTG.
   3. Встановіть клієнт на будь-який пристрій у тій самій мережі:
        Клієнт\\Windows\\SDRScan-Client-Setup.exe
        Клієнт\\Linux\\sdrscan-client-linux.tar.gz
@@ -225,6 +232,9 @@ RigExpert Fobos SDR: сервер із приймачами шукає, демо
     WinUSB (Zadig або офіційний RigExpert); у Linux — libusb-1.0-0 + 99-fobos-sdr.rules.
     libusb-1.0.dll уже є в теці Windows-сервера. На Android Fobos працює через OTG
     у нативному APK (вбудований libusb; одночасно один Fobos).
+  * HackRF One (USB 1d50:6089): драйвер WinUSB через Zadig; libhackrf.dll уже в теці
+    Windows-сервера. У Linux — libhackrf0 + 99-hackrf.rules; на Android — вбудований
+    libhackrfusb.so через OTG (одночасно один HackRF), 2–20 МГц у «Огляд».
   * Android-сервер: донгл через OTG; після перезавантаження телефону
     розблокуйте екран — сервер сам підхопить донгл (див. інструкцію).
   * Брандмауер Windows має пропускати TCP 47391 для приватної мережі

@@ -24,6 +24,7 @@ from pathlib import Path
 from .. import config
 from .base import SdrDevice
 from .fobos import FobosDevice, list_fobos_devices
+from .hackrf import HackrfDevice, list_hackrf_devices
 from .mock import MockDevice
 from .multi import MultiDevice
 from .rtltcp import RtltcpDevice
@@ -34,6 +35,7 @@ log = logging.getLogger(__name__)
 LOCAL_HOST = "127.0.0.1"
 MAX_RTL_DEVICES = 8
 _RTL_PIDS = {"2832", "2838", "2880"}
+_HACKRF_PIDS = {"6089", "604b", "cc15"}
 
 
 # ---------------------------------------------------------------------------
@@ -229,20 +231,15 @@ def _enumerate_fobos_count() -> int:
     return 0
 
 
-def _enumerate_usb_counts() -> tuple[int, int, int]:
-    """Return (RTL-SDR, SDRplay RSP, Fobos SDR) USB counts in one pass."""
+def _enumerate_hackrf_count() -> int:
+    """Count HackRF USB devices even when libusb cannot open them yet."""
     if os.name == "nt":
         script = (
-            "$rtl=@(); $rsp=@(); $fobos=@(); "
-            "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
-            "Where-Object { $_.InstanceId -notmatch '&MI_' } | ForEach-Object { "
-            "  if ($_.InstanceId -match 'VID_0BDA&PID_(2832|2838|2880)') { $rtl += $_.InstanceId } "
-            "  elseif ($_.InstanceId -match 'VID_1DF7') { $rsp += $_.InstanceId } "
-            "  elseif ($_.InstanceId -match 'VID_16D0&PID_132E') { $fobos += $_.InstanceId } "
-            "}; "
-            "'RTL=' + (($rtl | Sort-Object -Unique) -join ';'); "
-            "'RSP=' + (($rsp | Sort-Object -Unique) -join ';'); "
-            "'FOBOS=' + (($fobos | Sort-Object -Unique) -join ';')"
+            "$ids = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
+            "Where-Object { $_.InstanceId -match 'VID_1D50&PID_(6089|604B|CC15)' -and "
+            "$_.InstanceId -notmatch '&MI_' } | "
+            "ForEach-Object { $_.InstanceId }; "
+            "if ($ids) { $ids | Sort-Object -Unique }"
         )
         try:
             kwargs: dict = {"capture_output": True, "text": True, "timeout": 6}
@@ -253,8 +250,61 @@ def _enumerate_usb_counts() -> tuple[int, int, int]:
                 **kwargs,
             )
             if res.returncode != 0:
-                return 0, 0, 0
-            rtl = rsp = fobos = 0
+                return 0
+            return len({
+                line.strip()
+                for line in str(res.stdout or "").splitlines()
+                if "VID_1D50" in line.upper()
+            })
+        except Exception as exc:  # noqa: BLE001
+            log.debug("HackRF PnP enumeration failed: %s", exc)
+            return 0
+    base = Path("/sys/bus/usb/devices")
+    if base.exists():
+        count = 0
+        try:
+            for entry in base.iterdir():
+                try:
+                    vid = (entry / "idVendor").read_text().strip().lower()
+                    pid = (entry / "idProduct").read_text().strip().lower()
+                except OSError:
+                    continue
+                if vid == "1d50" and pid in _HACKRF_PIDS:
+                    count += 1
+        except Exception:  # noqa: BLE001
+            return 0
+        return count
+    return 0
+
+
+def _enumerate_usb_counts() -> tuple[int, int, int, int]:
+    """Return (RTL-SDR, SDRplay RSP, Fobos SDR, HackRF) USB counts in one pass."""
+    if os.name == "nt":
+        script = (
+            "$rtl=@(); $rsp=@(); $fobos=@(); $hackrf=@(); "
+            "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
+            "Where-Object { $_.InstanceId -notmatch '&MI_' } | ForEach-Object { "
+            "  if ($_.InstanceId -match 'VID_0BDA&PID_(2832|2838|2880)') { $rtl += $_.InstanceId } "
+            "  elseif ($_.InstanceId -match 'VID_1DF7') { $rsp += $_.InstanceId } "
+            "  elseif ($_.InstanceId -match 'VID_16D0&PID_132E') { $fobos += $_.InstanceId } "
+            "  elseif ($_.InstanceId -match 'VID_1D50&PID_(6089|604B|CC15)') { $hackrf += $_.InstanceId } "
+            "}; "
+            "'RTL=' + (($rtl | Sort-Object -Unique) -join ';'); "
+            "'RSP=' + (($rsp | Sort-Object -Unique) -join ';'); "
+            "'FOBOS=' + (($fobos | Sort-Object -Unique) -join ';'); "
+            "'HACKRF=' + (($hackrf | Sort-Object -Unique) -join ';')"
+        )
+        try:
+            kwargs: dict = {"capture_output": True, "text": True, "timeout": 6}
+            if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                **kwargs,
+            )
+            if res.returncode != 0:
+                return 0, 0, 0, 0
+            rtl = rsp = fobos = hackrf = 0
             for line in str(res.stdout or "").splitlines():
                 if line.startswith("RTL="):
                     rtl = len([x for x in line[4:].strip().split(";") if x.strip()])
@@ -262,13 +312,15 @@ def _enumerate_usb_counts() -> tuple[int, int, int]:
                     rsp = len([x for x in line[4:].strip().split(";") if x.strip()])
                 elif line.startswith("FOBOS="):
                     fobos = len([x for x in line[6:].strip().split(";") if x.strip()])
-            return rtl, rsp, fobos
+                elif line.startswith("HACKRF="):
+                    hackrf = len([x for x in line[7:].strip().split(";") if x.strip()])
+            return rtl, rsp, fobos, hackrf
         except Exception as exc:  # noqa: BLE001
             log.debug("USB PnP enumeration failed: %s", exc)
-            return 0, 0, 0
+            return 0, 0, 0, 0
     base = Path("/sys/bus/usb/devices")
     if base.exists():
-        rtl = rsp = fobos = 0
+        rtl = rsp = fobos = hackrf = 0
         try:
             for entry in base.iterdir():
                 try:
@@ -282,10 +334,12 @@ def _enumerate_usb_counts() -> tuple[int, int, int]:
                     rsp += 1
                 elif vid == "16d0" and pid == "132e":
                     fobos += 1
+                elif vid == "1d50" and pid in _HACKRF_PIDS:
+                    hackrf += 1
         except Exception:  # noqa: BLE001
-            return 0, 0, 0
-        return rtl, rsp, fobos
-    return 0, 0, 0
+            return 0, 0, 0, 0
+        return rtl, rsp, fobos, hackrf
+    return 0, 0, 0, 0
 
 
 def parse_rtl_endpoints(raw: str | None) -> list[tuple[str, int]]:
@@ -584,6 +638,7 @@ class AutoDiscovery:
         self._rtl_indices = {entry.index for entry in manager.entries}
         self._extra_rsp = 0
         self._extra_fobos = 0
+        self._extra_hackrf = 0
 
     def start(self) -> None:
         if self._task is None:
@@ -615,7 +670,7 @@ class AutoDiscovery:
                 log.exception("auto: hot-plug scan failed")
 
     async def _scan_once(self) -> None:
-        rtl_usb, rsp_usb, fobos_usb = await asyncio.to_thread(_enumerate_usb_counts)
+        rtl_usb, rsp_usb, fobos_usb, hackrf_usb = await asyncio.to_thread(_enumerate_usb_counts)
         # --- new RTL-SDR dongles ------------------------------------------
         new_rtl = await self.manager.sync_new(rtl_count=rtl_usb)
         for host, port, index in new_rtl:
@@ -633,6 +688,7 @@ class AutoDiscovery:
         rsp_slots = [s for s in self.device.slots if s.device.info.driver == "sdrplay"]
         if rsp_usb <= len(rsp_slots):
             await self._scan_fobos_once(fobos_usb)
+            await self._scan_hackrf_once(hackrf_usb)
             return
         api_items = await asyncio.to_thread(list_sdrplay_devices)
         existing_ids = {s.device.info.id for s in self.device.slots}
@@ -660,6 +716,7 @@ class AutoDiscovery:
                 existing_ids.add(dev_id)
                 log.info("auto: hot-added %s (waiting for free RSP)", dev.info.name)
         await self._scan_fobos_once(fobos_usb)
+        await self._scan_hackrf_once(hackrf_usb)
 
     async def _scan_fobos_once(self, usb_count: int) -> None:
         """Hot-add newly attached Fobos SDR receivers (rev 2.x/3.x/4.x).
@@ -701,6 +758,42 @@ class AutoDiscovery:
                     self._extra_fobos += 1
                     dev_id = f"fobos-wait{self._extra_fobos}"
                 dev = _make_fobos(serial="", dev_id=dev_id)
+                if await self.device.add_device(dev):
+                    existing.add(dev_id)
+                    log.info("auto: hot-added %s (waiting for USB access)", dev.info.name)
+
+    async def _scan_hackrf_once(self, usb_count: int) -> None:
+        """Hot-add newly attached HackRF receivers (USB 1d50:6089)."""
+        existing_slots = [
+            s for s in self.device.slots
+            if str(s.device.info.driver or "").lower() == "hackrf"
+        ]
+        if usb_count <= len(existing_slots):
+            return
+        items = await asyncio.to_thread(list_hackrf_devices)
+        existing = {s.device.info.id for s in self.device.slots}
+        for item in items:
+            serial = str(item.get("serial") or "").strip()
+            dev_id = f"hackrf-{serial}" if serial else f"hackrf-{item.get('index', 0)}"
+            if dev_id in existing:
+                continue
+            dev = _make_hackrf(serial=serial, dev_id=dev_id)
+            if await self.device.add_device(dev):
+                existing.add(dev_id)
+                log.info("auto: hot-added %s", dev.info.name)
+        present = len([
+            s for s in self.device.slots
+            if str(s.device.info.driver or "").lower() == "hackrf"
+        ])
+        missing = int(usb_count) - len(items)
+        if missing > 0 and present < int(usb_count):
+            for _ in range(max(0, min(missing, 8))):
+                self._extra_hackrf += 1
+                dev_id = f"hackrf-wait{self._extra_hackrf}"
+                while dev_id in existing:
+                    self._extra_hackrf += 1
+                    dev_id = f"hackrf-wait{self._extra_hackrf}"
+                dev = _make_hackrf(serial="", dev_id=dev_id)
                 if await self.device.add_device(dev):
                     existing.add(dev_id)
                     log.info("auto: hot-added %s (waiting for USB access)", dev.info.name)
@@ -812,6 +905,15 @@ def _make_fobos(serial: str = "", dev_id: str = "fobos0") -> FobosDevice:
     )
 
 
+def _make_hackrf(serial: str = "", dev_id: str = "hackrf0") -> HackrfDevice:
+    return HackrfDevice(
+        dev_id=dev_id,
+        sample_rate=config.HACKRF_SAMPLE_RATE,
+        gain=config.RTL_GAIN,
+        serial=serial,
+    )
+
+
 def _make_rtl_endpoint_device(host: str, port: int) -> RtltcpDevice:
     rtl = RtltcpDevice(
         host,
@@ -914,6 +1016,25 @@ async def _build_auto() -> tuple[SdrDevice, AutoDiscovery | None]:
             int(fobos_usb), missing_fobos,
         )
 
+    hackrf_items = await asyncio.to_thread(list_hackrf_devices)
+    for item in hackrf_items:
+        serial = str(item.get("serial") or "").strip()
+        index = item.get("index", len(candidates))
+        dev_id = f"hackrf-{serial}" if serial else f"hackrf-{index}"
+        candidates.append(_make_hackrf(serial=serial, dev_id=dev_id))
+    try:
+        hackrf_usb = await asyncio.to_thread(_enumerate_hackrf_count)
+    except Exception:  # noqa: BLE001
+        hackrf_usb = 0
+    missing_hackrf = max(0, int(hackrf_usb) - len(hackrf_items))
+    for i in range(min(missing_hackrf, 8)):
+        candidates.append(_make_hackrf(serial="", dev_id=f"hackrf-wait{i}"))
+    if missing_hackrf:
+        log.info(
+            "auto: detected %d HackRF (%d unavailable in libusb, will keep retrying)",
+            int(hackrf_usb), missing_hackrf,
+        )
+
     if not candidates:
         # Nothing physical is attached: only now use the built-in demo.
         log.info("auto: no SDR hardware found; using demo (mock) receiver")
@@ -964,6 +1085,17 @@ async def create_devices(kind: str | None = None) -> tuple[SdrDevice, object | N
             log.info("connected to Fobos SDR: %s", device.info.name)
         except Exception as exc:  # noqa: BLE001
             log.warning("Fobos not available yet (%s); waiting for device", exc)
+            with contextlib.suppress(Exception):
+                await device.close()
+        return device, None
+
+    if kind == "hackrf":
+        device = _make_hackrf()
+        try:
+            await device.open()
+            log.info("connected to HackRF: %s", device.info.name)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("HackRF not available yet (%s); waiting for device", exc)
             with contextlib.suppress(Exception):
                 await device.close()
         return device, None

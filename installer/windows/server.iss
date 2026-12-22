@@ -28,6 +28,7 @@ Source: "..\..\dist\windows\server-gui-build\SdrScanServerGui.exe"; DestDir: "{a
 Source: "..\..\dist\windows\build\sdrscan-server.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\vendor\windows-sdrplay\SDRplay_RSP_API-Windows-3.15.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Tasks: sdrplay
 Source: "..\..\vendor\windows-rtlsdr\*"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\vendor\windows-hackrf\*"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\vendor\windows-dsd-fme\*"; DestDir: "{app}\dsd-fme"; Flags: ignoreversion
 Source: "server\README.txt"; DestDir: "{app}"; Flags: ignoreversion
 

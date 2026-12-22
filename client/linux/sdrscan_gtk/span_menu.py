@@ -18,6 +18,7 @@ FOBOS_RATES = [
     8_000_000, 10_000_000, 12_500_000, 16_000_000, 20_000_000,
     25_000_000, 32_000_000, 40_000_000, 50_000_000, 64_000_000,
 ]
+HACKRF_RATES = [2_000_000, 4_000_000, 8_000_000, 10_000_000, 12_500_000, 16_000_000, 20_000_000]
 SDRPLAY_MIN_RATE = 2_000_000
 
 
@@ -50,6 +51,12 @@ def _rate_options(max_rate: int, driver: str) -> list[dict[str, Any]]:
         rates = [r for r in FOBOS_RATES if r <= limit]
         if not rates:
             rates = [8_000_000]
+        return [_opt(r, format_span_rate(r), "rate") for r in rates]
+    if driver == "hackrf":
+        limit = max(2_000_000, min(20_000_000, max_rate))
+        rates = [r for r in HACKRF_RATES if r <= limit]
+        if not rates:
+            rates = [2_000_000]
         return [_opt(r, format_span_rate(r), "rate") for r in rates]
     rates = [r for r in SPAN_OPTIONS if r <= max_rate]
     if driver == "sdrplay":
