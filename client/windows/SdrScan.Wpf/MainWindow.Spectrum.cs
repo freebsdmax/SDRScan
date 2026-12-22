@@ -700,6 +700,10 @@ public partial class MainWindow
         if (!BandwidthChoices.TryGetValue(mode, out var choices)) choices = BandwidthChoices["nfm"];
         var defaultKhz = DefaultBandwidth.TryGetValue(mode, out var value) ? value : choices[choices.Length / 2];
         var wanted = _bandwidthByMode.TryGetValue(mode, out var remembered) ? remembered : defaultKhz;
+        // Heal stale/corrupted very narrow widths (e.g. an accidental 68 kHz
+        // WFM drag saved in settings) by falling back to the mode default.
+        var minChoiceKhz = choices.Min();
+        if (wanted < minChoiceKhz && defaultKhz >= minChoiceKhz) wanted = defaultKhz;
 
         var list = choices.ToList();
         if (!list.Any(c => Math.Abs(c - wanted) < 0.005)) list.Add(wanted);
@@ -1394,7 +1398,7 @@ public partial class MainWindow
         var half = Math.Min(0.5, (_bandwidthHz / 2.0) / VisibleSpan) * width;
         var leftX = vfo - half;
         var rightX = vfo + half;
-        const double grab = 8.0;
+        var grab = EdgeGrabPx(half);
 
         // grab the yellow squelch threshold line on the spectrum plot
         if (ReferenceEquals(sender, SpectrumImage) && IsNearThreshold(y, height))
@@ -1453,8 +1457,15 @@ public partial class MainWindow
             if (visible <= 0) return;
             var offsetHz = Math.Abs(fraction - VfoFraction()) * visible;
             var bandwidth = (int)Math.Round(offsetHz * 2.0 / 100.0) * 100;
+            var mode = SpecModeBox?.SelectedItem as string ?? TuneMode?.SelectedItem as string ?? "nfm";
+            var minBandwidth = 1000;
+            if (BandwidthChoices.TryGetValue(mode, out var choices) && choices.Length > 0)
+                minBandwidth = Math.Max(minBandwidth, (int)Math.Round(choices.Min() * 1000.0));
+            // At wide spans (e.g. HackRF 20 MHz) a 200 kHz pass-band is only a
+            // few pixels wide; use a tighter grab radius so clicks near the VFO
+            // tune instead of accidentally dragging the channel width.
             var maxBandwidth = (int)Math.Min(250_000, visible * 0.98);
-            bandwidth = Math.Max(1000, Math.Min(maxBandwidth, bandwidth));
+            bandwidth = Math.Max(minBandwidth, Math.Min(maxBandwidth, bandwidth));
             if (bandwidth != _bandwidthHz)
             {
                 _bandwidthHz = bandwidth;
@@ -1488,8 +1499,9 @@ public partial class MainWindow
 
         var vfoPx = VfoFraction() * width;
         var halfPx = Math.Min(0.5, (_bandwidthHz / 2.0) / Math.Max(1.0, VisibleSpan)) * width;
-        var nearEdge = Math.Abs(x - (vfoPx - halfPx)) <= 8.0 ||
-                       Math.Abs(x - (vfoPx + halfPx)) <= 8.0;
+        var edgeGrab = EdgeGrabPx(halfPx);
+        var nearEdge = Math.Abs(x - (vfoPx - halfPx)) <= edgeGrab ||
+                       Math.Abs(x - (vfoPx + halfPx)) <= edgeGrab;
         var py = e.GetPosition(element).Y;
         var nearThreshold = ReferenceEquals(sender, SpectrumImage) &&
                             IsNearThreshold(py, element.ActualHeight);
@@ -1653,9 +1665,17 @@ public partial class MainWindow
             await SendSafe(new { type = "offset", hz = offsetHz });
     }
 
+    private static double EdgeGrabPx(double halfPx) =>
+        Math.Min(8.0, Math.Max(2.5, halfPx * 0.45));
+
     private void CommitDraggedBandwidth()
     {
         var mode = (SpecModeBox.SelectedItem as string) ?? "nfm";
+        var minKhz = BandwidthChoices.TryGetValue(mode, out var choices) && choices.Length > 0
+            ? choices.Min()
+            : 1.0;
+        var minHz = Math.Max(1000, (int)Math.Round(minKhz * 1000.0));
+        if (_bandwidthHz < minHz) _bandwidthHz = minHz;
         _bandwidthByMode[mode] = _bandwidthHz / 1000.0;
         // rebuilds the combo list with the dragged value as a selectable entry
         ApplyModeBandwidth(mode);
