@@ -952,6 +952,8 @@ class MultiDevice(SdrDevice):
     def _attach_stitched_spectrum(self, active: _Slot, chunk: AudioChunk) -> None:
         # Prefer the chunk's own PSD over the cached one for the active slot.
         psd = _extract_psd(chunk)
+        if psd is None and not chunk.spectrum:
+            return
         if psd is not None:
             active.psd_db = psd
             active.psd_span_hz = float(chunk.psd_span_hz or chunk.spectrum_span_hz or active.span_hz)

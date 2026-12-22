@@ -303,6 +303,9 @@ class RtltcpDevice(SdrDevice):
         # the spectrum PSD is scaled by _spectrum_power_scale.
         self._input_iq_scale = 1.0
         self._spectrum_power_scale = 1.0
+        self._spectrum_emit_every = 1
+        self._spectrum_chunk_index = 0
+        self._last_noise_db: float | None = None
         self._mix_rot: np.ndarray | None = None
         self._mix_key: tuple[float, float, int] | None = None
         self._mix_rot_phase = 0.0
@@ -901,12 +904,22 @@ class RtltcpDevice(SdrDevice):
         spectrum = b""
         noise_db: float | None = None
         psd_db: np.ndarray | None = None
-        try:
-            spectrum, noise_db, psd_db = self._spectrum(iq)
-        except Exception:  # noqa: BLE001 - the waterfall must never break audio
-            spectrum = b""
-            noise_db = None
-            psd_db = None
+        interval = max(1, int(getattr(self, "_spectrum_emit_every", 1) or 1))
+        spectrum_due = True
+        if interval > 1:
+            idx = int(getattr(self, "_spectrum_chunk_index", 0))
+            spectrum_due = (idx % interval) == 0
+            self._spectrum_chunk_index = (idx + 1) % interval
+        if spectrum_due:
+            try:
+                spectrum, noise_db, psd_db = self._spectrum(iq)
+                self._last_noise_db = noise_db
+            except Exception:  # noqa: BLE001 - the waterfall must never break audio
+                spectrum = b""
+                noise_db = None
+                psd_db = None
+        else:
+            noise_db = getattr(self, "_last_noise_db", None)
         work_rate = sr
         try:
             # Software VFO + decimation (the fast high-rate path folds the

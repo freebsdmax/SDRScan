@@ -498,6 +498,7 @@ class FobosDevice(RtltcpDevice):
         self._io_lock = threading.Lock()
         self._input_iq_scale = float(_ADC_MIDSCALE)
         self._spectrum_power_scale = 1.0 / (_ADC_MIDSCALE * _ADC_MIDSCALE)
+        self._spectrum_emit_every = 5
         self._chunk_samples = 8192
         self._chunk_bytes = self._chunk_samples * 4
         self._conv_words = np.empty((0, 2), dtype=np.uint16)
@@ -508,13 +509,14 @@ class FobosDevice(RtltcpDevice):
     # -- geometry / rate helpers ----------------------------------------
     def _set_rate_sizes(self, rate: int) -> None:
         rate = max(8_000_000, int(rate))
-        # A chunk is an exact number of USB transfer buffers so conversion
-        # can read the transfer memory directly, with no intermediate copy.
-        transfer = _USB_TRANSFER_SAMPLES
-        target = max(1, int(round((rate * 0.068) / transfer)))
-        max_blocks = max(1, 540_672 // transfer)
-        blocks = max(1, min(target, max_blocks))
-        samples = blocks * transfer
+        # One USB transfer is ~13 ms at every sample rate: choose an even
+        # number of 4096-sample packs (8192-sample units).  Five chunks then
+        # make a ~66 ms spectrum frame, so the waterfall scrolls at a constant
+        # ~15 fps across 8..64 MS/s instead of speeding up with the span.
+        units = max(1, min(128, int(round(rate / 614_400.0))))
+        transfer = units * 8192
+        self._transfer_samples = transfer
+        samples = transfer
         self._chunk_samples = samples
         self._chunk_bytes = samples * 4
         self._block = self._chunk_bytes
@@ -846,7 +848,7 @@ class FobosDevice(RtltcpDevice):
         gen = self._reader_generation
         with self._stream_lock:
             self._stream_buf.clear()
-        transfer_samples = _USB_TRANSFER_SAMPLES
+        transfer_samples = int(getattr(self, "_transfer_samples", _USB_TRANSFER_SAMPLES))
         transfer_bytes = transfer_samples * 4
         count = _ASYNC_TRANSFER_COUNT
 
@@ -1040,6 +1042,7 @@ class FobosDevice(RtltcpDevice):
         self._mix_rot = None
         self._mix_key = None
         self._mix_rot_age = 0
+        self._spectrum_chunk_index = 0
 
     async def _take_chunk_items(self) -> list[tuple[int, int]]:
         need = self._chunk_bytes

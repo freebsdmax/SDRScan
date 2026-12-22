@@ -618,6 +618,15 @@ class FobosTests(unittest.TestCase):
         self.assertAlmostEqual(float(noise_n), float(noise_s), delta=0.1)
         self.assertLess(float(np.max(np.abs(psd_n - psd_s))), 0.1)
 
+    def test_waterfall_cadence_constant_across_rates(self):
+        for rate in (8_000_000, 10_000_000, 12_500_000, 16_000_000, 20_000_000,
+                     25_000_000, 32_000_000, 40_000_000, 50_000_000):
+            dev = self.fobos.FobosDevice(sample_rate=rate)
+            self.assertEqual(dev._spectrum_emit_every, 5)
+            frame = dev._chunk_samples / float(rate) * dev._spectrum_emit_every
+            self.assertGreater(frame, 0.060)
+            self.assertLess(frame, 0.072)
+
     def test_parser_span_options_for_fobos(self):
         rates = [r["hz"] for r in self.span_menu._rate_options(50_000_000, "fobos")]
         self.assertEqual(
