@@ -888,6 +888,10 @@ class MultiDevice(SdrDevice):
                             await slot.device.read()
                     if self._closed:
                         break
+                    # Some backends (SDRplay) can hand out buffered blocks
+                    # without ever suspending; yield so the event loop keeps
+                    # serving the active receiver and WebSocket clients.
+                    await asyncio.sleep(0.002)
                     continue
                 setter = getattr(slot.device, "set_compute_mode", None)
                 if callable(setter):

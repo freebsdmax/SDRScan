@@ -747,6 +747,65 @@ class FobosTests(unittest.TestCase):
         chunk = dev._demod_iq(iq)
         self.assertGreater(len(chunk.pcm), 0)
 
+    def test_scan_panorama_pacing_decoupled(self):
+        import asyncio
+        import time
+        from app.models import ScanProfile
+        from app.scan import ScanEngine
+        from app.tuners.base import AudioChunk
+
+        class FakeDev:
+            def panorama_frame(self):
+                return {
+                    "data": b"\x00" * 16, "bins": 16, "span_hz": 8e6,
+                    "freq": 103_900_000, "tuned": 103_900_000,
+                    "offset": 0.0, "mode": "wfm",
+                }
+
+            def spectrum_source_separate(self):
+                return True
+
+        engine = object.__new__(ScanEngine)
+        engine.device = FakeDev()
+        engine.current_mode = "wfm"
+        engine.profile = ScanProfile()
+        engine._stop = asyncio.Event()
+        engine._last_pano_emit = 0.0
+        engine.spectrum_fps = "auto"
+        engine._pano_loop_active = True
+        frames: list[float] = []
+
+        async def publish(payload):
+            frames.append(time.monotonic())
+
+        engine.publish_json = publish
+        self.assertAlmostEqual(engine._panorama_interval(), 0.066, places=3)
+        engine.spectrum_fps = "15"
+        self.assertAlmostEqual(engine._panorama_interval(), 1 / 15 - 0.004, places=3)
+        engine.spectrum_fps = "30"
+        self.assertAlmostEqual(engine._panorama_interval(), 1 / 30 - 0.004, places=3)
+        engine.spectrum_fps = "auto"
+
+        async def run():
+            task = asyncio.create_task(engine._forward_separate_panorama())
+            await asyncio.sleep(0.29)
+            engine._stop.set()
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            # The scan loop must not double-publish while the steady task owns
+            # the separate panorama.
+            before = len(frames)
+            await engine._emit_spectrum(AudioChunk(pcm=b"\x00\x00", rssi=-30.0, ts=0.0))
+            self.assertEqual(len(frames), before)
+
+        asyncio.run(run())
+        self.assertGreaterEqual(len(frames), 4)
+        gaps = [b - a for a, b in zip(frames, frames[1:])]
+        self.assertLess(max(gaps), 0.12)
+
     def test_spectrum_fps_pacing(self):
         dev = self.fobos.FobosDevice(sample_rate=8_000_000)
         self.assertEqual(dev._spectrum_emit_every, 5)

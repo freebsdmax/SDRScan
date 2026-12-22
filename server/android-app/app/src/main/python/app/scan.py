@@ -125,6 +125,7 @@ class ScanEngine:
         self._iq_record_seconds: float | None = None
         self._iq_record_started_mono = 0.0
         self._last_pano_emit = 0.0
+        self._pano_loop_active = False
 
     # -- digital decoder ------------------------------------------------
     def _decoder_snapshot(self) -> dict:
@@ -1039,6 +1040,13 @@ class ScanEngine:
                             self._forward_separate_listen(),
                             name=f"scan-listen-{self.device.info.id}",
                         )
+                    pano_task = None
+                    if self._separate_panorama_available():
+                        self._pano_loop_active = True
+                        pano_task = asyncio.create_task(
+                            self._forward_separate_panorama(),
+                            name=f"scan-pano-{self.device.info.id}",
+                        )
                     try:
                         for freq, mode, name in plan:
                             # A manual tune (or the waterfall click) must interrupt
@@ -1047,6 +1055,11 @@ class ScanEngine:
                                 break
                             await self._channel(freq, mode, name)
                     finally:
+                        if pano_task is not None:
+                            pano_task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError, Exception):
+                                await pano_task
+                        self._pano_loop_active = False
                         if listen_task is not None:
                             listen_task.cancel()
                             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -1647,6 +1660,77 @@ class ScanEngine:
             )
             seq += 1
 
+    def _separate_panorama_available(self) -> bool:
+        checker = getattr(self.device, "spectrum_source_separate", None)
+        if not callable(checker):
+            return False
+        try:
+            return bool(checker())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _panorama_interval(self) -> float:
+        fps_text = str(getattr(self, "spectrum_fps", "auto") or "auto").strip().lower()
+        if fps_text in ("", "auto"):
+            return 0.066
+        try:
+            value = float(fps_text)
+        except (TypeError, ValueError):
+            return 0.066
+        if value <= 0:
+            return 0.066
+        return max(0.02, min(0.25, 1.0 / value - 0.004))
+
+    async def _publish_panorama_frame(self) -> bool:
+        getter = getattr(self.device, "panorama_frame", None)
+        if not callable(getter):
+            return False
+        frame = None
+        with contextlib.suppress(Exception):
+            frame = getter()
+        if not frame or not frame.get("data"):
+            return False
+        self._last_pano_emit = time.monotonic()
+        await self.publish_json(
+            {
+                "type": "spectrum",
+                "freq": int(frame.get("freq") or 0),
+                "tuned": int(frame.get("tuned") or frame.get("freq") or 0),
+                "offset": float(frame.get("offset") or 0.0),
+                "mode": str(frame.get("mode") or self.current_mode),
+                "sr": round(float(frame.get("span_hz") or 0.0), 1),
+                "bins": int(frame.get("bins") or 0),
+                "lo": SPECTRUM_LO_DB,
+                "hi": SPECTRUM_HI_DB,
+                "squelch_db": round(float(self.profile.squelch_db), 1),
+                "data": base64.b64encode(frame["data"]).decode("ascii"),
+            }
+        )
+        return True
+
+    async def _forward_separate_panorama(self) -> None:
+        """Stream the panorama receiver at a steady FPS while another SDR scans.
+
+        Previously panorama frames were only attached to scan-loop reads, so
+        the waterfall stuttered with the scan step cadence (settle/measure
+        waits).  This task keeps the spectrum smooth and independent of the
+        frequency scanner.
+        """
+        next_at = time.monotonic()
+        while not self._stop.is_set():
+            try:
+                await self._publish_panorama_frame()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                pass
+            next_at += self._panorama_interval()
+            delay = next_at - time.monotonic()
+            if delay <= 0:
+                next_at = time.monotonic()
+                delay = 0.005
+            await asyncio.sleep(delay)
+
     async def _emit_spectrum(self, chunk: AudioChunk) -> None:
         """Broadcast the RF panorama around the hardware centre frequency."""
         separate = False
@@ -1656,33 +1740,14 @@ class ScanEngine:
                 separate = bool(checker())
         if separate:
             # A dedicated panorama receiver keeps producing frames while the
-            # scanner tunes another dongle; throttle to ~16 fps.
+            # scanner tunes another dongle.  When the steady panorama task is
+            # active it owns the stream; otherwise throttle fallback calls.
+            if self._pano_loop_active:
+                return
             now = time.monotonic()
             if now - self._last_pano_emit < 0.055:
                 return
-            getter = getattr(self.device, "panorama_frame", None)
-            frame = None
-            if callable(getter):
-                with contextlib.suppress(Exception):
-                    frame = getter()
-            if not frame or not frame.get("data"):
-                return
-            self._last_pano_emit = now
-            await self.publish_json(
-                {
-                    "type": "spectrum",
-                    "freq": int(frame.get("freq") or 0),
-                    "tuned": int(frame.get("tuned") or frame.get("freq") or 0),
-                    "offset": float(frame.get("offset") or 0.0),
-                    "mode": str(frame.get("mode") or self.current_mode),
-                    "sr": round(float(frame.get("span_hz") or 0.0), 1),
-                    "bins": int(frame.get("bins") or 0),
-                    "lo": SPECTRUM_LO_DB,
-                    "hi": SPECTRUM_HI_DB,
-                    "squelch_db": round(float(self.profile.squelch_db), 1),
-                    "data": base64.b64encode(frame["data"]).decode("ascii"),
-                }
-            )
+            await self._publish_panorama_frame()
             return
         if not chunk.spectrum or chunk.spectrum_bins <= 0:
             return
