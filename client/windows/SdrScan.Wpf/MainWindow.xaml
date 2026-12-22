@@ -1061,52 +1061,52 @@
                     <ScrollViewer Grid.Row="0" Grid.Column="0" HorizontalScrollBarVisibility="Auto"
                                   VerticalScrollBarVisibility="Disabled" Margin="0,0,0,4">
                         <StackPanel Orientation="Horizontal" Margin="2,2,2,4" VerticalAlignment="Center">
-                        <TextBlock Text="Частота" Style="{StaticResource Label}"/>
-                        <TextBox x:Name="SpecFreqBox" Width="108" Margin="8,0,0,0" Text="103.8856"
-                                 Style="{StaticResource NumberBox}" FontSize="13"
+                        <TextBlock Text="Частота" Style="{StaticResource Label}" FontSize="11"/>
+                        <TextBox x:Name="SpecFreqBox" Width="94" Margin="5,0,0,0" Text="103.8856"
+                                 Style="{StaticResource NumberBox}" FontSize="12"
                                  PreviewKeyDown="SpecFreq_PreviewKeyDown"
                                  ToolTip="Центральна частота панорами, MHz (Enter — застосувати, ↑/↓ — крок підстройки)"/>
-                        <TextBlock Text="MHz" Style="{StaticResource Label}" Margin="6,0,0,0"/>
-                        <Button x:Name="SpecTuneUpBtn" Content="▲" Click="SpecTuneUp_Click"
-                                Width="30" Margin="10,0,0,0" Padding="0" ToolTip="На крок вгору (↑)"/>
-                        <Button x:Name="SpecTuneDownBtn" Content="▼" Click="SpecTuneDown_Click"
-                                Width="30" Margin="3,0,0,0" Padding="0" ToolTip="На крок вниз (↓)"/>
-                        <TextBlock Text="Крок" Style="{StaticResource Label}" Margin="10,0,0,0"/>
-                        <TextBox x:Name="SpecStepBox" Width="60" Margin="5,0,0,0" Text="5.0"
-                                 Style="{StaticResource NumberBox}"
+                        <TextBlock Text="MHz" Style="{StaticResource Label}" FontSize="11" Margin="4,0,0,0"/>
+                        <Button x:Name="SpecTuneUpBtn" Content="▲" Click="SpecTuneUp_Click" FontSize="11"
+                                Width="24" Margin="6,0,0,0" Padding="0" ToolTip="На крок вгору (↑)"/>
+                        <Button x:Name="SpecTuneDownBtn" Content="▼" Click="SpecTuneDown_Click" FontSize="11"
+                                Width="24" Margin="2,0,0,0" Padding="0" ToolTip="На крок вниз (↓)"/>
+                        <TextBlock Text="Крок" Style="{StaticResource Label}" FontSize="11" Margin="8,0,0,0"/>
+                        <TextBox x:Name="SpecStepBox" Width="46" Margin="4,0,0,0" Text="5.0"
+                                 Style="{StaticResource NumberBox}" FontSize="12"
                                  TextChanged="StepBox_TextChanged"
                                  ToolTip="Крок підстройки, кГц (спільний зі вкладкою «Сканер»)"/>
-                        <TextBlock Text="кГц" Style="{StaticResource Label}" Margin="5,0,0,0"/>
-                        <TextBlock Text="Режим" Style="{StaticResource Label}" Margin="14,0,0,0"/>
-                        <ComboBox x:Name="SpecModeBox" Width="90" Margin="6,0,0,0"
+                        <TextBlock Text="кГц" Style="{StaticResource Label}" FontSize="11" Margin="4,0,0,0"/>
+                        <TextBlock Text="Режим" Style="{StaticResource Label}" FontSize="11" Margin="8,0,0,0"/>
+                        <ComboBox x:Name="SpecModeBox" Width="74" Margin="4,0,0,0" FontSize="11"
                                   ItemsSource="{StaticResource Modes}" SelectedIndex="1"
                                   SelectionChanged="SpecMode_Changed"/>
-                        <TextBlock Text="Смуга" Style="{StaticResource Label}" Margin="14,0,0,0"/>
-                        <ComboBox x:Name="SpecBwBox" Width="82" Margin="6,0,0,0"
+                        <TextBlock Text="Смуга" Style="{StaticResource Label}" FontSize="11" Margin="8,0,0,0"/>
+                        <ComboBox x:Name="SpecBwBox" Width="66" Margin="4,0,0,0" FontSize="11"
                                   SelectionChanged="SpecBw_Changed"
                                   ToolTip="Ширина каналу демодулятора, кГц. Можна також тягнути помаранчеві лінії на графіку."/>
-                        <TextBlock Text="кГц" Style="{StaticResource Label}" Margin="5,0,0,0"/>
-                        <TextBlock Text="Фільтр" Style="{StaticResource Label}" Margin="14,0,0,0"/>
-                        <ComboBox x:Name="SpecFilterBox" Width="162" Margin="6,0,0,0"
+                        <TextBlock Text="кГц" Style="{StaticResource Label}" FontSize="11" Margin="4,0,0,0"/>
+                        <TextBlock Text="Фільтр" Style="{StaticResource Label}" FontSize="11" Margin="8,0,0,0"/>
+                        <ComboBox x:Name="SpecFilterBox" Width="146" Margin="4,0,0,0" FontSize="11"
                                   SelectionChanged="SpecFilter_Changed"
                                   ToolTip="Вікно цифрового фільтра каналу (як у SDR#). Blackman-Harris 4 дає найвище придушення сусідніх станцій і шумів."/>
-                        <TextBlock Text="Порядок" Style="{StaticResource Label}" Margin="10,0,0,0"/>
-                        <ComboBox x:Name="SpecOrderBox" Width="76" Margin="6,0,0,0"
+                        <TextBlock Text="Порядок" Style="{StaticResource Label}" FontSize="11" Margin="8,0,0,0"/>
+                        <ComboBox x:Name="SpecOrderBox" Width="62" Margin="4,0,0,0" FontSize="11"
                                   SelectionChanged="SpecOrder_Changed"
                                   ToolTip="Порядок (кількість відліків) фільтра каналу. Авто = 250 для WFM і 1000 для інших режимів (як у SDR#)."/>
-                        <Button Content="Налаштувати" Click="SpecTune_Click" Margin="10,0,0,0"/>
-                        <Button x:Name="SpecLiveBtn" Content="🔇  Live" Click="Live_Click" Margin="8,0,0,0"
+                        <Button Content="Налаштувати" Click="SpecTune_Click" FontSize="11" Padding="7,3" Margin="8,0,0,0"/>
+                        <Button x:Name="SpecLiveBtn" Content="🔇  Live" Click="Live_Click" FontSize="11" Padding="7,3" Margin="6,0,0,0"
                                 ToolTip="Увімкнути / вимкнути прослуховування звуку"/>
-                        <Button x:Name="IqRecordBtn" Content="⏺  Записати IQ" Click="IqRecord_Click"
-                                Margin="8,0,0,0"
+                        <Button x:Name="IqRecordBtn" Content="⏺  Записати IQ" Click="IqRecord_Click" FontSize="11" Padding="7,3"
+                                Margin="6,0,0,0"
                                 ToolTip="Записати сирий IQ-потік із донгла (cu8) для аналізу"/>
-                        <TextBlock Text="FFT" Style="{StaticResource Label}" Margin="14,0,0,0"/>
-                        <ComboBox x:Name="SpecFftBox" Width="74" Margin="6,0,0,0"
+                        <TextBlock Text="FFT" Style="{StaticResource Label}" FontSize="11" Margin="8,0,0,0"/>
+                        <ComboBox x:Name="SpecFftBox" Width="62" Margin="4,0,0,0" FontSize="11"
                                   ItemsSource="{StaticResource FftSizes}" SelectedIndex="2"
                                   SelectionChanged="SpecFft_Changed"
                                   ToolTip="Розмір FFT для спектра/водоспаду"/>
-                        <TextBlock Text="Огляд" Style="{StaticResource Label}" Margin="14,0,0,0"/>
-                        <ComboBox x:Name="SpecSpanBox" Width="124" Margin="6,0,0,0"
+                        <TextBlock Text="Огляд" Style="{StaticResource Label}" FontSize="11" Margin="8,0,0,0"/>
+                        <ComboBox x:Name="SpecSpanBox" Width="112" Margin="4,0,0,0" FontSize="11"
                                   SelectionChanged="SpecSpan_Changed"
                                   ToolTip="Ширина панорами водоспаду (частота дискретизації донгла)"/>
                         </StackPanel>
