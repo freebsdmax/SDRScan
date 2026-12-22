@@ -30,7 +30,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gst", "1.0")
 
-from gi.repository import Gio, GLib, Gst, Gtk  # noqa: E402
+from gi.repository import Gio, GLib, Gst, Gtk, Pango  # noqa: E402
 
 import websockets  # noqa: E402
 
@@ -163,17 +163,47 @@ def _build_palette() -> list[tuple[int, int, int]]:
 PALETTE = _build_palette()
 
 CSS = """
-.title { font-size: 18px; font-weight: bold; }
-.big { font-size: 22px; font-weight: bold; }
+window { background-color: #0e151d; color: #e6edf5; font-size: 13px; }
+headerbar { background: #0e151d; border-bottom: 1px solid #1c2937; min-height: 44px; padding: 0 4px; }
+headerbar windowcontrols button { min-height: 22px; padding: 0 5px; background: transparent; border: none; }
+.card { background-color: #141d27; border: 1px solid #1f2d3d; border-radius: 12px; padding: 12px; }
+.panel { background-color: #111a24; border: 1px solid #1f2d3d; border-radius: 12px; padding: 4px; }
+entry { background: #1b2632; color: #e6edf5; border: 1px solid #263547; border-radius: 8px; min-height: 26px; padding: 0 6px; }
+entry:focus { border-color: #39d98a; }
+button { background: #1b2632; color: #e6edf5; border: 1px solid #263547; border-radius: 8px; min-height: 26px; padding: 0 8px; }
+button:hover { background: #243244; }
+button:disabled { opacity: 0.45; }
+button.primary { background: #39d98a; color: #04110a; border-color: #39d98a; font-weight: bold; }
+button.primary:hover { background: #4be39a; }
+button.danger-outline { border-color: #ff5d5d; color: #ffb3b3; }
+button.recording { background: #d94a4a; color: #ffffff; border-color: #ff5d5d; font-weight: bold; }
+button.recording-iq { background: #ffb020; color: #04110a; border-color: #ffb020; font-weight: bold; }
+button.flat { background: transparent; border-color: transparent; }
+.tab-btn { background: transparent; border: none; border-radius: 8px; padding: 4px 14px; min-height: 28px; color: #b8c7d6; font-weight: normal; box-shadow: none; }
+.tab-btn:hover { background: #1a2634; }
+.tab-btn:checked { background: #1e2c3c; color: #f2f6fa; font-weight: bold; box-shadow: inset 0 -2px #39d98a; }
+dropdown > button { background: #1b2632; color: #e6edf5; border: 1px solid #263547; border-radius: 8px; min-height: 26px; padding: 0 6px; }
+scale trough { background-color: #cfdae5; min-width: 4px; min-height: 4px; border-radius: 2px; }
+scale highlight { background-color: #39d98a; border-radius: 2px; }
+scale slider { background-color: #f2f6fa; border: 1px solid #8898a8; border-radius: 3px; }
+scrollbar slider { background: #3a4b5e; border-radius: 4px; min-width: 8px; min-height: 8px; }
+.section-title { color: #9fb0c2; font-size: 11px; font-weight: bold; }
 .muted { color: #8b98a5; }
 .accent { color: #39d98a; }
-.state { padding: 2px 8px; border-radius: 8px; background: #1b2532; }
-.state.recording { background: #ffb020; color: #04110a; }
-.state.scanning { color: #39d98a; }
+.big { font-size: 26px; font-weight: bold; }
+.pill { padding: 2px 9px; border-radius: 8px; background: #1b2a3a; color: #c6d4e2; font-size: 11px; }
+.pill.recording { background: #ffb020; color: #04110a; }
+.pill.listening, .pill.scanning { color: #39d98a; }
+list, listbox, listview, scrolledwindow, textview, viewport { background: transparent; background-color: transparent; color: #e6edf5; }
+listbox > row, list > row { padding: 3px 5px; border-radius: 6px; }
+listbox > row:selected, list > row:selected { background-color: #1c3350; color: #f2f6fa; }
+progressbar { background: transparent; background-color: transparent; }
+progressbar > trough { background-color: #1c2836; min-height: 6px; border-radius: 3px; border: none; }
+progressbar > trough > progress { background-color: #39d98a; min-height: 6px; border-radius: 3px; }
 .error { color: #ff5d5d; }
-.ticks { font-size: 8px; color: #8b98a5; }
-.recording { background: #ff5d5d; color: #ffffff; }
-.recording-iq { background: #ffb020; color: #04110a; }
+.ticks { font-size: 8px; color: #62758a; }
+.logo { font-size: 19px; font-weight: bold; }
+.hint { font-size: 11px; color: #8b98a5; }
 """
 
 
@@ -660,55 +690,71 @@ class ProfileEditor:
 
         self.rows = []
         for index, entry in enumerate(self.entries):
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
-            row.set_margin_top(3)
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            row.set_margin_top(2)
 
             enabled = Gtk.CheckButton()
             enabled.set_active(bool(entry.get("enabled", True)))
+            enabled.set_size_request(24, -1)
             row.append(enabled)
 
             kind = Gtk.DropDown.new_from_strings(["freq", "range"])
             kind.set_selected(0 if entry.get("kind", "freq") == "freq" else 1)
+            kind.set_size_request(108, -1)
             kind.connect("notify::selected", self._on_kind, index)
             row.append(kind)
 
             refs: dict = {"enabled": enabled, "kind": kind}
+            freq_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            freq_box.set_hexpand(True)
+            freq_box.set_size_request(360, -1)
 
             if entry.get("kind", "freq") == "freq":
                 freq = Gtk.Entry()
-                freq.set_width_chars(9)
+                freq.set_width_chars(8)
+                freq.set_size_request(112, -1)
                 freq.set_text(str(round(entry.get("freq", 0) / 1e6, 6)) if entry.get("freq") else "145.5")
-                row.append(freq)
+                freq_box.append(freq)
                 refs["freq"] = freq
-                row.append(Gtk.Label(label="MHz"))
+                unit = Gtk.Label(label="MHz")
+                unit.add_css_class("muted")
+                freq_box.append(unit)
             else:
-                start = Gtk.Entry(); start.set_width_chars(8)
+                start = Gtk.Entry(); start.set_width_chars(8); start.set_size_request(112, -1)
                 start.set_text(str(round(entry.get("start", 0) / 1e6, 6)))
-                end = Gtk.Entry(); end.set_width_chars(8)
+                end = Gtk.Entry(); end.set_width_chars(8); end.set_size_request(112, -1)
                 end.set_text(str(round(entry.get("end", 0) / 1e6, 6)))
-                step = Gtk.Entry(); step.set_width_chars(5)
+                step = Gtk.Entry(); step.set_width_chars(8); step.set_size_request(112, -1)
                 step.set_text(str(entry.get("step", 12500) / 1000))
-                row.append(start)
-                row.append(Gtk.Label(label="—"))
-                row.append(end)
-                row.append(step)
-                row.append(Gtk.Label(label="кГц"))
+                dash = Gtk.Label(label="—")
+                dash.add_css_class("muted")
+                step_unit = Gtk.Label(label="кГц крок")
+                step_unit.add_css_class("muted")
+                freq_box.append(start)
+                freq_box.append(dash)
+                freq_box.append(end)
+                freq_box.append(step)
+                freq_box.append(step_unit)
                 refs.update(start=start, end=end, step=step)
+            row.append(freq_box)
 
             mode = Gtk.DropDown.new_from_strings(["nfm", "am", "usb", "lsb", "wfm", "p25", "dmr", "nxdn", "nxdn96"])
             modes = ["nfm", "am", "usb", "lsb", "wfm", "p25", "dmr", "nxdn", "nxdn96"]
             mode.set_selected(modes.index(entry.get("mode", "nfm")) if entry.get("mode") in modes else 0)
+            mode.set_size_request(90, -1)
             row.append(mode)
             refs["mode"] = mode
 
             name = Gtk.Entry()
-            name.set_hexpand(True)
+            name.set_size_request(250, -1)
             name.set_text(entry.get("name") or "")
             name.set_placeholder_text("назва")
             row.append(name)
             refs["name"] = name
 
-            delete = Gtk.Button(label="✕")
+            delete = Gtk.Button(label="⋮")
+            delete.set_tooltip_text("Видалити рядок")
+            delete.set_size_request(34, -1)
             delete.connect("clicked", self._on_delete, index)
             row.append(delete)
 
@@ -742,11 +788,11 @@ class ProfileEditor:
             entry["mode"] = ["nfm", "am", "usb", "lsb", "wfm", "p25", "dmr", "nxdn", "nxdn96"][row["mode"].get_selected()]
             entry["name"] = row["name"].get_text().strip() or None
             if entry.get("kind") == "freq" and "freq" in row:
-                entry["freq"] = int(float(row["freq"].get_text() or 0) * 1e6)
+                entry["freq"] = int(round(float(row["freq"].get_text() or 0) * 1e6))
             elif entry.get("kind") == "range" and "start" in row:
-                entry["start"] = int(float(row["start"].get_text() or 0) * 1e6)
-                entry["end"] = int(float(row["end"].get_text() or 0) * 1e6)
-                entry["step"] = max(1000, int(float(row["step"].get_text() or 12.5) * 1000))
+                entry["start"] = int(round(float(row["start"].get_text() or 0) * 1e6))
+                entry["end"] = int(round(float(row["end"].get_text() or 0) * 1e6))
+                entry["step"] = max(1000, int(round(float(row["step"].get_text() or 12.5) * 1000)))
 
     def collect(self) -> list[dict]:
         self._collect()
@@ -763,7 +809,7 @@ class Window(Gtk.ApplicationWindow):
             self.set_icon_name("sdrscan")
         except Exception:
             pass
-        self.set_default_size(1060, 860)
+        self.set_default_size(1280, 820)
 
         self.player = Player()
         self.record_player = FilePlayer()
@@ -830,6 +876,8 @@ class Window(Gtk.ApplicationWindow):
         self._last_offset_send = 0.0
         self._pending_offset: float | None = None
         self._offset_timer = 0
+        self._tab_syncing = False
+        self._settings_open = False
 
         self.writer: WavWriter | None = None
         self.writer_path: Path | None = None
@@ -865,13 +913,33 @@ class Window(Gtk.ApplicationWindow):
         return False
 
     def _on_switch_page(self, _notebook, _page, page_num: int) -> None:
+        self._tab_syncing = True
+        try:
+            for index, button in enumerate(getattr(self, "tab_buttons", [])):
+                if button.get_active() != (index == page_num):
+                    button.set_active(index == page_num)
+        finally:
+            self._tab_syncing = False
         if hasattr(self, "analysis_tab"):
             if page_num == 2:
                 self.analysis_tab.refresh_local_combo()
                 if self.connected:
                     self.analysis_tab.iq_refresh_recordings()
-            elif page_num == 4:
+            elif page_num == 0:
                 self._refresh_local()
+
+    def _on_tab_toggled(self, button: Gtk.ToggleButton, index: int) -> None:
+        if self._tab_syncing:
+            return
+        if not button.get_active():
+            # Keep the selected tab active (radio behaviour).
+            self._tab_syncing = True
+            try:
+                button.set_active(True)
+            finally:
+                self._tab_syncing = False
+            return
+        self.notebook.set_current_page(index)
 
     def _on_active(self, *args) -> None:
         if self.is_active():
@@ -923,75 +991,109 @@ class Window(Gtk.ApplicationWindow):
     # -- UI ------------------------------------------------------------
     def _build(self) -> None:
         header = Gtk.HeaderBar()
-        header.set_title_widget(Gtk.Label(label="SDR Scan"))
+        header.add_css_class("app-header")
+        topbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        topbar.set_hexpand(True)
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        logo = Gtk.Label()
+        logo.set_markup(
+            '<span foreground="#39d98a" weight="bold" size="large">⌁ SDR</span>'
+            '<span weight="bold" size="large">Scan</span>'
+        )
+        logo.add_css_class("logo")
+        topbar.append(logo)
 
-        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        top.set_margin_top(8)
-        top.set_margin_start(10)
-        top.set_margin_end(10)
+        tabs = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        self.tab_buttons: list[Gtk.ToggleButton] = []
+        for index, title in enumerate(["Сканер", "Спектр", "Аналіз записів"]):
+            button = Gtk.ToggleButton(label=title)
+            button.add_css_class("tab-btn")
+            button.connect("toggled", self._on_tab_toggled, index)
+            tabs.append(button)
+            self.tab_buttons.append(button)
+        self._tab_syncing = True
+        self.tab_buttons[0].set_active(True)
+        self._tab_syncing = False
+        topbar.append(tabs)
 
         settings = load_client_settings()
+        rightbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
 
+        server_caption = Gtk.Label(label="Сервер")
+        server_caption.add_css_class("muted")
+        rightbar.append(server_caption)
         self.host_entry = Gtk.Entry()
-        self.host_entry.set_hexpand(True)
+        self.host_entry.set_width_chars(11)
+        self.host_entry.set_max_width_chars(16)
         self.host_entry.set_text(str(settings.get("host", "127.0.0.1")))
         self.host_entry.connect("activate", lambda *_: self._on_connect())
+        rightbar.append(self.host_entry)
 
+        port_caption = Gtk.Label(label="Порт")
+        port_caption.add_css_class("muted")
+        rightbar.append(port_caption)
         self.port_entry = Gtk.Entry()
-        self.port_entry.set_width_chars(6)
+        self.port_entry.set_width_chars(5)
+        self.port_entry.set_max_width_chars(6)
         self.port_entry.set_text(str(settings.get("port", 47391)))
         self.port_entry.connect("activate", lambda *_: self._on_connect())
+        rightbar.append(self.port_entry)
 
         self.connect_button = Gtk.Button(label="Підключитись")
         self.connect_button.connect("clicked", lambda *_: self._on_connect())
+        rightbar.append(self.connect_button)
+
+        self.conn_dot = Gtk.Label(label="●")
+        self.conn_dot.add_css_class("error")
         self.conn_label = Gtk.Label(label="offline")
         self.conn_label.add_css_class("muted")
+        rightbar.append(self.conn_dot)
+        rightbar.append(self.conn_label)
 
         self.update_button = Gtk.Button(label="⟳ Оновлення")
         self.update_button.set_tooltip_text("Перевірити, чи є нова версія SDR Scan на GitHub")
         self.update_button.connect("clicked", self._on_update_clicked)
+        rightbar.append(self.update_button)
+        header.set_title_widget(Gtk.Box())
+        header.pack_start(topbar)
+        header.pack_end(rightbar)
 
-        top.append(Gtk.Label(label="Сервер"))
-        top.append(self.host_entry)
-        top.append(Gtk.Label(label="Порт"))
-        top.append(self.port_entry)
-        top.append(self.connect_button)
-        top.append(self.conn_label)
-        top.append(self.update_button)
-
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.notebook = Gtk.Notebook()
+        self.notebook.set_show_tabs(False)
         self.notebook.set_vexpand(True)
         self.notebook.append_page(self._build_scanner(), Gtk.Label(label="Сканер"))
         self.notebook.append_page(self._build_spectrum(), Gtk.Label(label="Спектр"))
         self.analysis_tab = AnalysisPanel(self)
         self.notebook.append_page(self.analysis_tab.widget, Gtk.Label(label="Аналіз записів"))
-        self.notebook.append_page(self._build_profile(), Gtk.Label(label="Профіль"))
-        self.notebook.append_page(self._build_recordings(), Gtk.Label(label="Записи"))
         self.notebook.connect("switch-page", self._on_switch_page)
 
-        self.status_label = Gtk.Label(label="Готово")
+        self.status_label = Gtk.Label(label="Готово", xalign=0)
         self.status_label.add_css_class("muted")
-        self.status_label.set_margin_start(10)
+        self.status_label.set_margin_start(12)
+        self.status_label.set_margin_end(12)
         self.status_label.set_margin_bottom(6)
+        self.status_label.set_margin_top(4)
 
-        root.append(top)
         root.append(self.notebook)
         root.append(self.status_label)
-
         self.set_titlebar(header)
         self.set_child(root)
 
     def _build_scanner(self) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        box.set_margin_top(10)
-        box.set_margin_start(10)
-        box.set_margin_end(10)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        page.set_margin_top(10)
+        page.set_margin_start(10)
+        page.set_margin_end(10)
+        page.set_margin_bottom(8)
 
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        card.add_css_class("card")
+        card.set_margin_top(0)
+
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         self.state_label = Gtk.Label(label="idle")
-        self.state_label.add_css_class("state")
+        self.state_label.add_css_class("pill")
         self.freq_label = Gtk.Label(label="—")
         self.freq_label.add_css_class("big")
         self.mode_label = Gtk.Label(label="")
@@ -1000,8 +1102,16 @@ class Window(Gtk.ApplicationWindow):
         row.append(self.freq_label)
         row.append(self.mode_label)
 
-        self.rssi_label = Gtk.Label(label="Сила сигналу: —", xalign=0)
+        grid = Gtk.Grid(column_spacing=12, row_spacing=2)
+        left0 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        left0.set_size_request(175, -1)
+        capt0 = Gtk.Label(label="Сила сигналу")
+        capt0.add_css_class("muted")
+        self.rssi_label = Gtk.Label(label="—", xalign=0)
         self.rssi_label.add_css_class("accent")
+        left0.append(capt0)
+        left0.append(self.rssi_label)
+
         self.rssi_bar = Gtk.ProgressBar()
         self.rssi_bar.set_hexpand(True)
         self.rssi_bar.set_valign(Gtk.Align.CENTER)
@@ -1011,15 +1121,25 @@ class Window(Gtk.ApplicationWindow):
             tick = Gtk.Label(label=label)
             tick.add_css_class("ticks")
             ticks.append(tick)
+        bars0 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        bars0.append(self.rssi_bar)
+        bars0.append(ticks)
+        grid.attach(left0, 0, 0, 1, 1)
+        grid.attach(bars0, 1, 0, 1, 1)
 
-        self.snr_label = Gtk.Label(label="SNR: —", xalign=0)
+        left1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        left1.set_size_request(175, -1)
+        capt1 = Gtk.Label(label="SNR")
+        capt1.add_css_class("muted")
+        self.snr_label = Gtk.Label(label="—", xalign=0)
+        self.snr_label.add_css_class("accent")
+        left1.append(capt1)
+        left1.append(self.snr_label)
         self.snr_bar = Gtk.ProgressBar()
         self.snr_bar.set_hexpand(True)
         self.snr_bar.set_valign(Gtk.Align.CENTER)
-        snr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.snr_label.set_size_request(96, -1)
-        snr_row.append(self.snr_label)
-        snr_row.append(self.snr_bar)
+        grid.attach(left1, 0, 1, 1, 1)
+        grid.attach(self.snr_bar, 1, 1, 1, 1)
 
         self.decoder_label = Gtk.Label(label="", xalign=0)
         self.decoder_label.add_css_class("muted")
@@ -1028,96 +1148,102 @@ class Window(Gtk.ApplicationWindow):
 
         controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
         start = Gtk.Button(label="▶ Сканувати")
+        start.add_css_class("primary")
         start.connect("clicked", lambda *_: self.backend.send({"type": "start"}))
         stop = Gtk.Button(label="■ Стоп")
         stop.connect("clicked", lambda *_: self._stop_scanning())
         self.live_button = Gtk.Button(label="🔇 Live")
         self.live_button.connect("clicked", lambda *_: self._toggle_live())
         self.tune_entry = Gtk.Entry()
-        self.tune_entry.set_width_chars(9)
+        self.tune_entry.set_width_chars(8)
         self.tune_entry.set_text("103.8856")
         self.tune_entry.connect("activate", lambda *_: self._on_tune())
-        self.step_entry = Gtk.Entry()
-        self.step_entry.set_width_chars(4)
-        self.step_entry.set_text(str(load_client_settings().get("step_khz", 5.0)))
-        self.step_entry.connect("changed", self._on_step_changed)
         tune_up = Gtk.Button(label="▲")
         tune_up.set_tooltip_text("Крок вгору")
         tune_up.connect("clicked", lambda *_: self._step_tune(self.tune_entry, +1, "tune"))
         tune_down = Gtk.Button(label="▼")
         tune_down.set_tooltip_text("Крок вниз")
         tune_down.connect("clicked", lambda *_: self._step_tune(self.tune_entry, -1, "tune"))
+        self.step_entry = Gtk.Entry()
+        self.step_entry.set_width_chars(4)
+        self.step_entry.set_text(str(load_client_settings().get("step_khz", 5.0)))
+        self.step_entry.connect("changed", self._on_step_changed)
         self.tune_mode = Gtk.DropDown.new_from_strings(SPEC_MODES)
         self.tune_mode.set_selected(4)  # wfm
         self.tune_mode.connect("notify::selected", self._on_tune_mode_changed)
         tune_button = Gtk.Button(label="Налаштувати")
         tune_button.connect("clicked", lambda *_: self._on_tune())
         self._manual_record_btn = Gtk.Button(label="● Запис")
+        self._manual_record_btn.add_css_class("danger-outline")
         self._manual_record_btn.set_tooltip_text("Ручний запис поточного сигналу")
         self._manual_record_btn.connect("clicked", lambda *_: self._toggle_manual_record())
+
+        def caption(text: str) -> Gtk.Label:
+            label = Gtk.Label(label=text)
+            label.add_css_class("muted")
+            return label
+
         controls.append(start)
         controls.append(stop)
         controls.append(self.live_button)
-        controls.append(Gtk.Label(label="Частота"))
+        controls.append(caption("Ручна частота"))
         controls.append(self.tune_entry)
-        controls.append(Gtk.Label(label="MHz"))
-        controls.append(Gtk.Label(label="Крок"))
-        controls.append(self.step_entry)
-        controls.append(Gtk.Label(label="кГц"))
-        controls.append(tune_down)
+        controls.append(caption("MHz"))
         controls.append(tune_up)
+        controls.append(tune_down)
+        controls.append(caption("Крок"))
+        controls.append(self.step_entry)
+        controls.append(caption("кГц"))
+        controls.append(caption("Режим"))
         controls.append(self.tune_mode)
         controls.append(tune_button)
         controls.append(self._manual_record_btn)
 
-        self.signals_list = Gtk.ListBox()
-        scroller = Gtk.ScrolledWindow()
-        scroller.set_vexpand(True)
-        scroller.set_child(self.signals_list)
+        card.append(row)
+        card.append(grid)
+        card.append(self.decoder_label)
+        card.append(controls)
 
-        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        play = Gtk.Button(label="▶ Відтворити")
-        play.connect("clicked", lambda *_: self._play_server_selected())
-        self._pause_signal_btn = Gtk.Button(label="⏸ Пауза")
-        self._pause_signal_btn.set_tooltip_text("Пауза / продовжити відтворення запису")
-        self._pause_signal_btn.connect("clicked", lambda *_: self._toggle_pause_playback("server"))
-        save = Gtk.Button(label="⬇ Зберегти")
-        save.connect("clicked", lambda *_: self._save_server_selected())
-        actions.append(play)
-        actions.append(self._pause_signal_btn)
-        actions.append(save)
+        self._settings_toggle_btn = Gtk.Button(label="▸ Налаштування частот")
+        self._settings_toggle_btn.set_halign(Gtk.Align.START)
+        self._settings_toggle_btn.connect("clicked", lambda *_: self._toggle_settings_panel())
 
-        box.append(row)
-        box.append(self.rssi_label)
-        box.append(self.rssi_bar)
-        box.append(ticks)
-        box.append(snr_row)
-        box.append(self.decoder_label)
-        box.append(controls)
-        box.append(Gtk.Label(label="Останні сигнали (з сервера)", xalign=0))
-        box.append(scroller)
-        box.append(actions)
-        return box
+        self.settings_panel = self._build_profile()
+        self.recordings_panel = self._build_recordings()
+        self.scan_stack = Gtk.Stack()
+        self.scan_stack.set_vexpand(True)
+        self.scan_stack.set_hexpand(True)
+        self.scan_stack.add_named(self.settings_panel, "settings")
+        self.scan_stack.add_named(self.recordings_panel, "recordings")
+        self.scan_stack.set_visible_child_name("recordings")
+
+        page.append(card)
+        page.append(self._settings_toggle_btn)
+        page.append(self.scan_stack)
+        return page
+
+    def _toggle_settings_panel(self) -> None:
+        self._settings_open = not self._settings_open
+        self.scan_stack.set_visible_child_name("settings" if self._settings_open else "recordings")
+        self._settings_toggle_btn.set_label(
+            "▾ Налаштування частот" if self._settings_open else "▸ Налаштування частот"
+        )
 
     # ---------------------------------------------------------- spectrum
     def _build_spectrum(self) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
-        box.set_margin_top(8)
-        box.set_margin_start(8)
-        box.set_margin_end(8)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        page.set_margin_top(8)
+        page.set_margin_start(10)
+        page.set_margin_end(10)
+        page.set_margin_bottom(6)
 
-        self.spec_info = Gtk.Label(label="Спектр · очікування даних…", xalign=0)
-        self.spec_info.add_css_class("muted")
-        self.spec_signal = Gtk.Label(
-            label="Сигнал: — · SNR — · Поріг SNR: 8.5 дБ", xalign=0
-        )
-        self.spec_signal.add_css_class("accent")
+        self.spec_signal = Gtk.Label(label="")
 
-        # Tuning row (same controls as the Windows spectrum tab).
+        # One compact toolbar row, like the Windows spectrum tab.
         row0 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
         row0.append(Gtk.Label(label="Частота"))
         self.spec_tune_entry = Gtk.Entry()
-        self.spec_tune_entry.set_width_chars(9)
+        self.spec_tune_entry.set_width_chars(8)
         self.spec_tune_entry.set_text("103.8856")
         self.spec_tune_entry.connect("activate", lambda *_: self._on_spec_tune_clicked())
         row0.append(self.spec_tune_entry)
@@ -1128,8 +1254,8 @@ class Window(Gtk.ApplicationWindow):
         spec_down = Gtk.Button(label="▼")
         spec_down.set_tooltip_text("Крок вниз")
         spec_down.connect("clicked", lambda *_: self._step_tune(self.spec_tune_entry, -1, "spec"))
-        row0.append(spec_down)
         row0.append(spec_up)
+        row0.append(spec_down)
         row0.append(Gtk.Label(label="Крок"))
         self.spec_step_entry = Gtk.Entry()
         self.spec_step_entry.set_width_chars(4)
@@ -1144,7 +1270,7 @@ class Window(Gtk.ApplicationWindow):
         row0.append(self.spec_mode_dd)
         row0.append(Gtk.Label(label="Смуга"))
         self.spec_bw_entry = Gtk.Entry()
-        self.spec_bw_entry.set_width_chars(5)
+        self.spec_bw_entry.set_width_chars(4)
         self.spec_bw_entry.set_text("200")
         self.spec_bw_entry.connect("activate", lambda *_: self._on_spec_bw_committed())
         bw_focus = Gtk.EventControllerFocus()
@@ -1158,16 +1284,31 @@ class Window(Gtk.ApplicationWindow):
         self.spec_live_button = Gtk.Button(label="🔇 Live")
         self.spec_live_button.connect("clicked", lambda *_: self._toggle_live())
         row0.append(self.spec_live_button)
-        self.iq_record_button = Gtk.Button(label="● Запис IQ")
+        self.iq_record_button = Gtk.Button(label="● Записати IQ")
         self.iq_record_button.set_tooltip_text("Записати сирий потік IQ з приймача на сервері")
         self.iq_record_button.connect("clicked", lambda *_: self._toggle_iq_record())
         row0.append(self.iq_record_button)
+        row0.append(Gtk.Label(label="FFT"))
+        self.spec_fft_dd = Gtk.DropDown.new_from_strings([str(v) for v in FFT_OPTIONS])
+        if self._fft in FFT_OPTIONS:
+            self.spec_fft_dd.set_selected(FFT_OPTIONS.index(self._fft))
+        self.spec_fft_dd.connect("notify::selected", self._on_spec_fft_changed)
+        row0.append(self.spec_fft_dd)
+        row0.append(Gtk.Label(label="Огляд"))
+        self.span_dropdown = Gtk.DropDown.new_from_strings(["—"])
+        self.span_dropdown.set_size_request(170, -1)
+        self.span_dropdown.set_tooltip_text(
+            "Ширина панорами: для одного приймача — частота дискретизації, "
+            "для двох і більше — перекриття 0/10/25/50 %"
+        )
+        self.span_dropdown.connect("notify::selected", self._on_span_selected)
+        row0.append(self.span_dropdown)
 
         self.spec_area = Gtk.DrawingArea()
         self.spec_area.set_vexpand(True)
-        self.spec_area.set_size_request(-1, 380)
-        self.spec_area.set_draw_func(self._draw_spectrum)
         self.spec_area.set_hexpand(True)
+        self.spec_area.set_size_request(420, 300)
+        self.spec_area.set_draw_func(self._draw_spectrum)
         spec_click = Gtk.GestureClick()
         spec_click.connect("pressed", self._on_spec_click)
         self.spec_area.add_controller(spec_click)
@@ -1180,87 +1321,128 @@ class Window(Gtk.ApplicationWindow):
         spec_motion.connect("leave", self._on_spec_leave)
         self.spec_area.add_controller(spec_motion)
 
-        row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.fft_btn = Gtk.Button(label=f"FFT: {self._fft}")
-        self.fft_btn.connect("clicked", lambda *_: self._cycle_option("fft"))
-        self.span_dropdown = Gtk.DropDown.new_from_strings(["Огляд: —"])
-        self.span_dropdown.set_hexpand(True)
-        self.span_dropdown.set_tooltip_text(
-            "Ширина панорами: для одного приймача — частота дискретизації, "
-            "для двох і більше — перекриття 0/10/25/50 %"
-        )
-        self.span_dropdown.connect("notify::selected", self._on_span_selected)
-        self.avg_btn = Gtk.Button(label=f"Усередн.: {self._avg}")
-        self.avg_btn.connect("clicked", lambda *_: self._cycle_option("avg"))
-        self.flatten_check = Gtk.CheckButton(label="Рівний шум")
-        self.flatten_check.set_active(self._flatten)
-        self.flatten_check.connect("toggled", self._on_flatten_toggled)
-        self.iq_record_label = Gtk.Label(label="")
-        self.iq_record_label.add_css_class("muted")
-        row1.append(self.fft_btn)
-        row1.append(self.span_dropdown)
-        row1.append(self.avg_btn)
-        row1.append(self.flatten_check)
-        row1.append(self.iq_record_label)
+        # Right-hand "ВИГЛЯД" panel with vertical sliders (Windows layout).
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        panel.add_css_class("panel")
+        panel.set_size_request(118, -1)
+        panel.set_vexpand(True)
+        panel.set_valign(Gtk.Align.FILL)
+        title = Gtk.Label(label="ВИГЛЯД")
+        title.add_css_class("section-title")
+        panel.append(title)
 
-        def add_scalar(parent: Gtk.Box, name: str, label: str, lo: float, hi: float,
-                       step: float, value: float, digits: int):
-            wrap = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-            wrap.append(Gtk.Label(label=label))
-            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, step)
+        def add_vscale(name: str, caption: str, lo: float, hi: float, step: float,
+                       value: float, digits: int) -> None:
+            val_label = Gtk.Label(label="")
+            val_label.add_css_class("accent")
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, lo, hi, step)
             scale.set_value(value)
-            scale.set_size_request(110, -1)
             scale.set_digits(digits)
             scale.set_draw_value(False)
-            val_label = Gtk.Label(label="")
-            val_label.set_size_request(46, -1)
+            scale.set_inverted(False)
+            scale.set_size_request(-1, 58)
             scale.connect("value-changed", self._on_spec_scale_changed)
-            wrap.append(scale)
-            wrap.append(val_label)
-            parent.append(wrap)
+            cap = Gtk.Label(label=caption)
+            cap.add_css_class("hint")
+            panel.append(val_label)
+            panel.append(scale)
+            panel.append(cap)
             setattr(self, name + "_scale", scale)
             setattr(self, name + "_value", val_label)
 
-        row2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        add_scalar(row2, "contrast", "Контраст", 0.5, 4.0, 0.05, self._contrast, 2)
-        add_scalar(row2, "offset", "Зсув", -0.5, 0.9, 0.02, self._offset, 2)
-        add_scalar(row2, "zoom", "Зум", 1.0, 8.0, 0.1, self._zoom, 2)
+        add_vscale("zoom", "Зум", 1.0, 8.0, 0.1, self._zoom, 2)
+        add_vscale("contrast", "Контраст", 0.5, 4.0, 0.05, self._contrast, 2)
+        add_vscale("offset", "Зсув", -0.5, 0.9, 0.02, self._offset, 2)
 
-        row3 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        add_scalar(row3, "gain", "RF gain", 0.0, 50.0, 0.5, 0.0, 1)
+        gain_val_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.gain_value = Gtk.Label(label="")
+        self.gain_value.add_css_class("accent")
         self.rf_auto_button = Gtk.Button(label="Авто")
+        self.rf_auto_button.set_tooltip_text("Автоматичний RF gain")
         self.rf_auto_button.connect("clicked", lambda *_: self._rf_gain_auto())
-        row3.append(self.rf_auto_button)
-        auto_btn = Gtk.Button(label="Авто вигляд")
+        gain_val_row.append(self.gain_value)
+        gain_val_row.append(self.rf_auto_button)
+        panel.append(gain_val_row)
+        self.gain_scale = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, 0.0, 50.0, 0.5)
+        self.gain_scale.set_value(0.0)
+        self.gain_scale.set_digits(1)
+        self.gain_scale.set_draw_value(False)
+        self.gain_scale.set_size_request(-1, 58)
+        self.gain_scale.connect("value-changed", self._on_spec_scale_changed)
+        panel.append(self.gain_scale)
+        gain_cap = Gtk.Label(label="RF gain")
+        gain_cap.add_css_class("hint")
+        panel.append(gain_cap)
+
+        sep = Gtk.Separator()
+        panel.append(sep)
+        avg_cap = Gtk.Label(label="Усередн.")
+        avg_cap.add_css_class("hint")
+        panel.append(avg_cap)
+        self.avg_dd = Gtk.DropDown.new_from_strings([str(v) for v in AVG_OPTIONS])
+        if self._avg in AVG_OPTIONS:
+            self.avg_dd.set_selected(AVG_OPTIONS.index(self._avg))
+        self.avg_dd.set_halign(Gtk.Align.CENTER)
+        self.avg_dd.connect("notify::selected", self._on_avg_selected)
+        panel.append(self.avg_dd)
+        self.flatten_check = Gtk.CheckButton(label="Рівний шум")
+        self.flatten_check.set_active(self._flatten)
+        self.flatten_check.connect("toggled", self._on_flatten_toggled)
+        panel.append(self.flatten_check)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
+        auto_btn = Gtk.Button(label="Авто")
         auto_btn.connect("clicked", lambda *_: self._display_auto())
         reset_btn = Gtk.Button(label="Скинути")
         reset_btn.connect("clicked", lambda *_: self._display_reset())
-        row3.append(auto_btn)
-        row3.append(reset_btn)
+        buttons.append(auto_btn)
+        buttons.append(reset_btn)
+        panel.append(buttons)
 
-        row4 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        info_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.spec_info = Gtk.Label(label="Спектр · очікування даних…", xalign=0)
+        self.spec_info.add_css_class("muted")
+        self.spec_info.set_hexpand(True)
+        self.spec_info.set_wrap(True)
+        self.iq_record_label = Gtk.Label(label="", xalign=1)
+        self.iq_record_label.add_css_class("accent")
+        info_row.append(self.spec_info)
+        info_row.append(self.iq_record_label)
+
+        thr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.threshold_label = Gtk.Label(label="Поріг SNR: 8.5 дБ")
         minus = Gtk.Button(label="−0.5 дБ")
         minus.connect("clicked", lambda *_: self._threshold_step(-0.5))
         plus = Gtk.Button(label="+0.5 дБ")
         plus.connect("clicked", lambda *_: self._threshold_step(0.5))
-        row4.append(self.threshold_label)
-        row4.append(minus)
-        row4.append(plus)
-        hint = Gtk.Label(label="Клік/перетягування по панорамі — VFO; 0 дБ = шумова доріжка", xalign=0)
-        hint.add_css_class("muted")
-        row4.append(hint)
+        hint = Gtk.Label(
+            label="Клік або перетягування по панорамі/водоспаду — налаштування VFO; "
+                  "0 дБ = шумова доріжка; сірі лінії VFO/смуги показують поточний канал.",
+            xalign=0,
+        )
+        hint.add_css_class("hint")
+        hint.set_hexpand(True)
+        hint.set_wrap(True)
+        thr_row.append(self.threshold_label)
+        thr_row.append(minus)
+        thr_row.append(plus)
+        thr_row.append(hint)
 
-        box.append(self.spec_info)
-        box.append(self.spec_signal)
-        box.append(row0)
-        box.append(self.spec_area)
-        box.append(row1)
-        box.append(row2)
-        box.append(row3)
-        box.append(row4)
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        left.set_hexpand(True)
+        left.set_vexpand(True)
+        left.append(row0)
+        left.append(self.spec_area)
+        left.append(info_row)
+        left.append(thr_row)
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        outer.set_vexpand(True)
+        outer.set_hexpand(True)
+        outer.append(left)
+        outer.append(panel)
+        page.append(outer)
         self._refresh_spectrum_labels()
-        return box
+        return page
 
     def _span_label(self) -> str:
         span = self._span
@@ -1279,10 +1461,8 @@ class Window(Gtk.ApplicationWindow):
         state = getattr(self, "last_state", {}) or {}
         self.spec_signal.set_text(
             f"Сигнал: {state.get('rssi', -100):.1f} dBFS · "
-            f"SNR {state.get('snr', 0):.1f} дБ · Поріг SNR: {self._squelch:.1f} дБ"
+            f"SNR {state.get('snr', 0):.1f} дБ"
         )
-        self.fft_btn.set_label(f"FFT: {self._fft}")
-        self.avg_btn.set_label(f"Усередн.: {self._avg}")
         spec = self._spec
         if spec and spec.get("data"):
             sr = float(spec.get("sr") or self._state_sample_rate or 240000.0)
@@ -1310,7 +1490,9 @@ class Window(Gtk.ApplicationWindow):
         else:
             self.iq_record_label.set_text("")
         try:
-            self.iq_record_button.set_label("■ Зупинити IQ" if self._iq_recording_active else "● Запис IQ")
+            self.iq_record_button.set_label(
+                "■ Зупинити IQ" if self._iq_recording_active else "● Записати IQ"
+            )
             if self._iq_recording_active:
                 self.iq_record_button.add_css_class("recording-iq")
             else:
@@ -1341,7 +1523,7 @@ class Window(Gtk.ApplicationWindow):
             }]
             selected = 0
         self._span_options = options
-        labels = [f"Огляд: {opt['label']}" for opt in options]
+        labels = [str(opt["label"]) for opt in options]
         self._span_syncing = True
         try:
             self.span_dropdown.set_model(Gtk.StringList.new(labels))
@@ -1384,6 +1566,24 @@ class Window(Gtk.ApplicationWindow):
             self._avg = AVG_OPTIONS[(idx + 1) % len(AVG_OPTIONS)]
             self._send_spectrum_config()
         self._refresh_spectrum_labels()
+
+    def _on_spec_fft_changed(self, dropdown, _pspec) -> None:
+        if self._syncing_ui:
+            return
+        index = dropdown.get_selected()
+        if 0 <= index < len(FFT_OPTIONS):
+            self._fft = FFT_OPTIONS[index]
+            self._send_spectrum_config()
+            self._refresh_spectrum_labels()
+
+    def _on_avg_selected(self, dropdown, _pspec) -> None:
+        if self._syncing_ui:
+            return
+        index = dropdown.get_selected()
+        if 0 <= index < len(AVG_OPTIONS):
+            self._avg = AVG_OPTIONS[index]
+            self._send_spectrum_config()
+            self._refresh_spectrum_labels()
 
     def _send_spectrum_config(self):
         self.backend.send({
@@ -2021,6 +2221,11 @@ class Window(Gtk.ApplicationWindow):
                 cr, f"LO {lo_freq / 1e6:.4f} МГц", width / 2.0, 14, 10,
                 (0.66, 0.72, 0.78), "center",
             )
+        signal_text = self.spec_signal.get_text() if hasattr(self, "spec_signal") else ""
+        if signal_text:
+            self._draw_canvas_text(
+                cr, signal_text, width - 8, 14, 10, (0.224, 0.851, 0.541), "right"
+            )
         hover = self._spec_hover
         if hover is not None and width > 0:
             hx, hy = hover
@@ -2031,7 +2236,8 @@ class Window(Gtk.ApplicationWindow):
             else:
                 text = f"{offset / 1000.0:+.1f} кГц"
             self._draw_canvas_text(
-                cr, text, width - 8, 14, 10, (0.224, 0.851, 0.541), "right"
+                cr, text, width - 8, 28 if signal_text else 14, 10,
+                (0.95, 0.96, 0.98), "right",
             )
             cr.set_source_rgba(0.66, 0.72, 0.78, 0.35)
             cr.set_line_width(1)
@@ -2045,124 +2251,195 @@ class Window(Gtk.ApplicationWindow):
         cr.stroke()
 
     def _build_profile(self) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.set_margin_top(10)
-        box.set_margin_start(10)
-        box.set_margin_end(10)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
+        card.add_css_class("card")
+        card.set_vexpand(True)
+
+        title = Gtk.Label(label="ПРОФІЛЬ СКАНУВАННЯ", xalign=0)
+        title.add_css_class("section-title")
+        card.append(title)
+
+        headers = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        chk_spacer = Gtk.Label(label="")
+        chk_spacer.set_size_request(24, -1)
+        kind_head = Gtk.Label(label="Тип")
+        kind_head.add_css_class("hint")
+        kind_head.set_size_request(108, -1)
+        freq_head = Gtk.Label(label="Частота, MHz   /   діапазон: від — до, крок кГц", xalign=0)
+        freq_head.add_css_class("hint")
+        freq_head.set_hexpand(True)
+        mode_head = Gtk.Label(label="Режим")
+        mode_head.add_css_class("hint")
+        mode_head.set_size_request(90, -1)
+        name_head = Gtk.Label(label="Назва", xalign=0)
+        name_head.add_css_class("hint")
+        name_head.set_size_request(250, -1)
+        del_head = Gtk.Label(label="")
+        del_head.set_size_request(34, -1)
+        headers.append(chk_spacer)
+        headers.append(kind_head)
+        headers.append(freq_head)
+        headers.append(mode_head)
+        headers.append(name_head)
+        headers.append(del_head)
+        card.append(headers)
+
+        subhint = Gtk.Label(
+            label="Назва з колонки «Назва» потрапляє в ім'я файлу запису та в список записів.",
+            xalign=0,
+        )
+        subhint.add_css_class("hint")
+        card.append(subhint)
+
+        self.editor = ProfileEditor()
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_vexpand(True)
+        scroller.set_hexpand(True)
+        scroller.set_child(self.editor.box)
+        card.append(scroller)
 
         add_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         add_freq = Gtk.Button(label="＋ Частота")
         add_freq.connect("clicked", lambda *_: self.editor.add_freq())
         add_range = Gtk.Button(label="＋ Діапазон")
         add_range.connect("clicked", lambda *_: self.editor.add_range())
-        import_btn = Gtk.Button(label="📂 Імпорт ProScan:")
+        import_btn = Gtk.Button(label="Імпорт ProScan…")
         import_btn.set_tooltip_text("Імпорт списку каналів ProScan (CSV або HTML)")
         import_btn.connect("clicked", lambda *_: self._import_proscan())
-        export_btn = Gtk.Button(label="Експорт ProScan:")
+        export_btn = Gtk.Button(label="Експорт ProScan…")
         export_btn.set_tooltip_text("Експорт профілю у CSV або HTML для ProScan")
         export_btn.connect("clicked", lambda *_: self._export_proscan())
-        clear_btn = Gtk.Button(label="Очистити профіль")
+        clear_btn = Gtk.Button(label="Очистити список")
+        clear_btn.add_css_class("danger-outline")
         clear_btn.connect("clicked", lambda *_: self._clear_profile())
         add_row.append(add_freq)
         add_row.append(add_range)
         add_row.append(import_btn)
         add_row.append(export_btn)
         add_row.append(clear_btn)
-        box.append(add_row)
-
-        hint = Gtk.Label(
-            label="Рядок: увімкнено, тип (freq/range), частота (МГц) або початок–кінець (МГц) "
-                  "і крок (кГц), режим, назва. Зміни застосовуються кнопкою «Застосувати профіль».",
-            xalign=0,
-        )
-        hint.add_css_class("muted")
-        hint.set_wrap(True)
-        box.append(hint)
-
-        self.editor = ProfileEditor()
-        scroller = Gtk.ScrolledWindow()
-        scroller.set_vexpand(True)
-        scroller.set_child(self.editor.box)
 
         self.proscan_status_label = Gtk.Label(label="", xalign=0)
-        self.proscan_status_label.add_css_class("muted")
+        self.proscan_status_label.add_css_class("hint")
         self.proscan_status_label.set_wrap(True)
 
+        bw_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        bw_caption = Gtk.Label(label="Смуги, кГц")
+        bw_caption.add_css_class("muted")
+        bw_row.append(bw_caption)
+        self.bw_entries: dict[str, Gtk.Entry] = {}
+        for mode in SPEC_MODES:
+            bw_row.append(Gtk.Label(label=mode.upper()))
+            entry = Gtk.Entry()
+            entry.set_width_chars(4)
+            entry.set_max_width_chars(5)
+            entry.set_tooltip_text(f"Смуга демодулятора {mode.upper()}, кГц (0.5–250)")
+            entry.set_text(f"{DEFAULT_BANDWIDTH_KHZ.get(mode, 12.5):g}")
+            entry.connect("activate", lambda *_: self._apply_bandwidth_fields_only())
+            bw_row.append(entry)
+            self.bw_entries[mode] = entry
+
         params = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.squelch_entry = Gtk.Entry(); self.squelch_entry.set_width_chars(5)
+        self.squelch_entry = Gtk.Entry(); self.squelch_entry.set_width_chars(4)
         self.squelch_entry.set_text("8.5")
         self.min_entry = Gtk.Entry(); self.min_entry.set_width_chars(5)
         self.min_entry.set_text("400")
         self.hang_entry = Gtk.Entry(); self.hang_entry.set_width_chars(5)
         self.hang_entry.set_text("1200")
-        self.max_record_entry = Gtk.Entry(); self.max_record_entry.set_width_chars(5)
+        self.max_record_entry = Gtk.Entry(); self.max_record_entry.set_width_chars(4)
         self.max_record_entry.set_text("0")
         self.max_record_entry.set_tooltip_text("0 — використовувати значення з налаштувань сервера")
-        params.append(Gtk.Label(label="Поріг SNR, дБ"))
-        params.append(self.squelch_entry)
-        params.append(Gtk.Label(label="Мін. сигнал, мс"))
-        params.append(self.min_entry)
-        params.append(Gtk.Label(label="Утримання, мс"))
-        params.append(self.hang_entry)
-        params.append(Gtk.Label(label="Макс. запис, с"))
-        params.append(self.max_record_entry)
-        params.append(Gtk.Label(label="(0 — з налаштувань сервера)"))
 
-        bw_label = Gtk.Label(label="Смуги демодулятора за режимами, кГц (0.5–250):", xalign=0)
-        bw_label.add_css_class("muted")
-        bw_grid = Gtk.Grid(column_spacing=8, row_spacing=4)
-        self.bw_entries: dict[str, Gtk.Entry] = {}
-        for index, mode in enumerate(SPEC_MODES):
-            col = (index % 5) * 2
-            row_i = index // 5
-            bw_grid.attach(Gtk.Label(label=mode.upper()), col, row_i, 1, 1)
-            entry = Gtk.Entry()
-            entry.set_width_chars(6)
-            entry.set_text(f"{DEFAULT_BANDWIDTH_KHZ.get(mode, 12.5):g}")
-            entry.connect("activate", lambda *_: self._apply_bandwidth_fields_only())
-            bw_grid.attach(entry, col + 1, row_i, 1, 1)
-            self.bw_entries[mode] = entry
+        def param(label: str, widget: Gtk.Widget) -> None:
+            lab = Gtk.Label(label=label)
+            lab.add_css_class("muted")
+            params.append(lab)
+            params.append(widget)
 
-        apply_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        apply_button = Gtk.Button(label="Застосувати профіль")
+        param("Поріг SNR, дБ", self.squelch_entry)
+        param("Мін. сигнал, мс", self.min_entry)
+        param("Утримання, мс", self.hang_entry)
+        param("Макс. запис, с", self.max_record_entry)
+        hint = Gtk.Label(label="(0 — як на сервері)")
+        hint.add_css_class("hint")
+        params.append(hint)
+
+        apply_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        apply_button = Gtk.Button(label="Застосувати")
+        apply_button.add_css_class("primary")
         apply_button.connect("clicked", lambda *_: self._apply_profile())
         self.profile_status_label = Gtk.Label(label="", xalign=0)
-        self.profile_status_label.add_css_class("muted")
+        self.profile_status_label.add_css_class("hint")
         apply_row.append(apply_button)
         apply_row.append(self.profile_status_label)
 
-        box.append(scroller)
-        box.append(self.proscan_status_label)
-        box.append(params)
-        box.append(bw_label)
-        box.append(bw_grid)
-        box.append(apply_row)
-        return box
+        card.append(add_row)
+        card.append(self.proscan_status_label)
+        card.append(bw_row)
+        card.append(params)
+        card.append(apply_row)
+        return card
 
     def _build_recordings(self) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        box.set_margin_top(10)
-        box.set_margin_start(10)
-        box.set_margin_end(10)
+        columns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        columns.set_vexpand(True)
+        columns.set_hexpand(True)
 
-        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        sync = Gtk.Button(label="⟳ Синхронізувати з сервером")
+        # Left card: server recordings.
+        server_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        server_card.add_css_class("card")
+        server_card.set_hexpand(True)
+        server_card.set_vexpand(True)
+        server_title = Gtk.Label(label="ЗАПИСИ (СЕРВЕР)", xalign=0)
+        server_title.add_css_class("section-title")
+        server_card.append(server_title)
+        self.server_list = Gtk.ListBox()
+        self.server_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.signals_list = self.server_list
+        server_scroller = Gtk.ScrolledWindow()
+        server_scroller.set_vexpand(True)
+        server_scroller.set_hexpand(True)
+        server_scroller.set_child(self.server_list)
+        server_card.append(server_scroller)
+        server_buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        play_server = Gtk.Button(label="▶ Відтворити")
+        play_server.connect("clicked", lambda *_: self._play_server_selected())
+        self._pause_signal_btn = Gtk.Button(label="⏸ Пауза")
+        self._pause_signal_btn.set_tooltip_text("Пауза / продовжити відтворення запису")
+        self._pause_signal_btn.connect("clicked", lambda *_: self._toggle_pause_playback("server"))
+        save_server = Gtk.Button(label="⬇ Зберегти як…")
+        save_server.connect("clicked", lambda *_: self._save_server_selected())
+        server_buttons.append(play_server)
+        server_buttons.append(self._pause_signal_btn)
+        server_buttons.append(save_server)
+        server_card.append(server_buttons)
+
+        # Right card: local recordings.
+        local_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        local_card.add_css_class("card")
+        local_card.set_hexpand(True)
+        local_card.set_vexpand(True)
+        local_header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        local_title = Gtk.Label(label="ЛОКАЛЬНІ ЗАПИСИ", xalign=0)
+        local_title.add_css_class("section-title")
+        local_title.set_hexpand(True)
+        sync = Gtk.Button(label="⟳ Синхронізувати")
         sync.connect("clicked", lambda *_: self._start_sync())
-        choose = Gtk.Button(label="📂 Тека записів…")
-        choose.connect("clicked", lambda *_: self._choose_folder())
-        self.sync_label = Gtk.Label(label="")
-        self.sync_label.add_css_class("muted")
-        top.append(sync)
-        top.append(choose)
-        top.append(self.sync_label)
+        local_header.append(local_title)
+        local_header.append(sync)
+        local_card.append(local_header)
+
+        self.sync_label = Gtk.Label(label="додано: 0", xalign=0)
+        self.sync_label.add_css_class("hint")
+        local_card.append(self.sync_label)
 
         self.delete_after_check = Gtk.CheckButton(
-            label="Видаляти з сервера після синхронізації (вимкнено за замовчуванням)"
+            label="Видаляти з сервера після синхронізації"
         )
         self.delete_after_check.set_active(
             bool(load_client_settings().get("delete_after_sync", False))
         )
         self.delete_after_check.connect("toggled", self._on_delete_after_toggled)
+        local_card.append(self.delete_after_check)
 
         folder_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         folder_caption = Gtk.Label(label="Тека:")
@@ -2170,47 +2447,28 @@ class Window(Gtk.ApplicationWindow):
         self.folder_label = Gtk.Label(label=str(self.store.dir), xalign=0)
         self.folder_label.add_css_class("muted")
         self.folder_label.set_hexpand(True)
+        self.folder_label.set_ellipsize(Pango.EllipsizeMode.END)
+        change_folder = Gtk.Button(label="Змінити")
+        change_folder.connect("clicked", lambda *_: self._choose_folder())
         folder_row.append(folder_caption)
         folder_row.append(self.folder_label)
+        folder_row.append(change_folder)
+        local_card.append(folder_row)
 
-        columns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        columns.set_vexpand(True)
-
-        server_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
-        server_box.set_hexpand(True)
-        server_box.append(Gtk.Label(label="З сервера", xalign=0))
-        self.server_list = Gtk.ListBox()
-        server_scroller = Gtk.ScrolledWindow()
-        server_scroller.set_vexpand(True)
-        server_scroller.set_child(self.server_list)
-        server_box.append(server_scroller)
-        server_buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        play_server = Gtk.Button(label="▶ Відтворити")
-        play_server.connect("clicked", lambda *_: self._play_server_selected())
-        pause_server = Gtk.Button(label="⏸ Пауза")
-        pause_server.connect("clicked", lambda *_: self._toggle_pause_playback("server"))
-        save_server = Gtk.Button(label="⬇ Зберегти")
-        save_server.connect("clicked", lambda *_: self._save_server_selected())
-        server_buttons.append(play_server)
-        server_buttons.append(pause_server)
-        server_buttons.append(save_server)
-        server_box.append(server_buttons)
-
-        local_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
-        local_box.set_hexpand(True)
-        local_box.append(Gtk.Label(label="Локально", xalign=0))
         self.local_list = Gtk.ListBox()
+        self.local_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
         local_scroller = Gtk.ScrolledWindow()
         local_scroller.set_vexpand(True)
+        local_scroller.set_hexpand(True)
         local_scroller.set_child(self.local_list)
-        local_box.append(local_scroller)
+        local_card.append(local_scroller)
 
         local_buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         play = Gtk.Button(label="▶ Відтворити")
         play.connect("clicked", lambda *_: self._play_local_selected())
         self._pause_local_btn = Gtk.Button(label="⏸ Пауза")
         self._pause_local_btn.connect("clicked", lambda *_: self._toggle_pause_playback("local"))
-        folder = Gtk.Button(label="📂 Відкрити")
+        folder = Gtk.Button(label="📂 Тека")
         folder.connect("clicked", lambda *_: self._open_recordings_folder())
         delete = Gtk.Button(label="✕ Видалити")
         delete.connect("clicked", lambda *_: self._delete_local_selected())
@@ -2221,16 +2479,11 @@ class Window(Gtk.ApplicationWindow):
         local_buttons.append(folder)
         local_buttons.append(delete)
         local_buttons.append(clear)
-        local_box.append(local_buttons)
+        local_card.append(local_buttons)
 
-        columns.append(server_box)
-        columns.append(local_box)
-
-        box.append(top)
-        box.append(self.delete_after_check)
-        box.append(folder_row)
-        box.append(columns)
-        return box
+        columns.append(server_card)
+        columns.append(local_card)
+        return columns
 
     # -- profile form / ProScan ------------------------------------------
     def _message(self, title: str, text: str, warn: bool = False,
@@ -2773,6 +3026,8 @@ class Window(Gtk.ApplicationWindow):
         self.connected = connected
         self.conn_label.set_text("online" if connected else "offline")
         self.conn_label.set_css_classes(["muted"] if not connected else [])
+        if hasattr(self, "conn_dot"):
+            self.conn_dot.set_css_classes(["accent"] if connected else ["error"])
         self.connect_button.set_label("Відключитись" if connected else "Підключитись")
         if not connected:
             self._manual_recording = False
@@ -2860,14 +3115,14 @@ class Window(Gtk.ApplicationWindow):
         self.last_state = dict(state)
         name = state.get("state", "idle")
         self.state_label.set_text(name)
-        self.state_label.set_css_classes(["state", name])
+        self.state_label.set_css_classes(["pill", name])
         freq = state.get("freq", 0) or 0
         self.freq_label.set_text(f"{freq / 1e6:.4f} MHz" if freq else "—")
         self.mode_label.set_text(str(state.get("mode", "")).upper())
         rssi = float(state.get("rssi", -100.0) or -100.0)
         snr = float(state.get("snr", 0.0) or 0.0)
-        self.rssi_label.set_text(f"Сила сигналу: {rssi:.1f} dBFS")
-        self.snr_label.set_text(f"SNR: {snr:.1f} дБ")
+        self.rssi_label.set_text(f"{rssi:.1f} dBFS")
+        self.snr_label.set_text(f"{snr:.1f} дБ")
         self.rssi_bar.set_fraction(max(0.0, min(1.0, (rssi + 120.0) / 120.0)))
         self.snr_bar.set_fraction(max(0.0, min(1.0, snr / 30.0)))
 
@@ -2946,6 +3201,10 @@ class Window(Gtk.ApplicationWindow):
             try:
                 self.flatten_check.set_active(self._flatten)
                 self.gain_scale.set_value(0.0 if self._gain is None else self._gain)
+                if self._fft in FFT_OPTIONS and self.spec_fft_dd.get_selected() != FFT_OPTIONS.index(self._fft):
+                    self.spec_fft_dd.set_selected(FFT_OPTIONS.index(self._fft))
+                if self._avg in AVG_OPTIONS and self.avg_dd.get_selected() != AVG_OPTIONS.index(self._avg):
+                    self.avg_dd.set_selected(AVG_OPTIONS.index(self._avg))
             finally:
                 self._syncing_ui = False
             topology_key = repr((
@@ -3269,7 +3528,7 @@ class Window(Gtk.ApplicationWindow):
         text = f"синхронізовано: {added}"
         if removed:
             text += f", видалено з сервера: {removed}"
-        self.sync_label.set_text(text)
+        self.sync_label.set_text(f"додано: {added}" + (f", видалено з сервера: {removed}" if removed else ""))
         self._status(text)
         return False
 
@@ -3304,7 +3563,14 @@ class Application(Gtk.Application):
         Gst.init(None)
         settings = Gtk.Settings.get_default()
         if settings is not None:
-            settings.set_property("gtk-application-prefer-dark-theme", True)
+            try:
+                scheme = getattr(Gtk, "InterfaceColorScheme", None)
+                if scheme is not None and hasattr(scheme, "DARK"):
+                    settings.set_property("gtk-interface-color-scheme", scheme.DARK)
+                else:
+                    settings.set_property("gtk-application-prefer-dark-theme", True)
+            except Exception:  # noqa: BLE001
+                pass
         provider = Gtk.CssProvider()
         provider.load_from_data(CSS.encode("utf-8"))
         Gtk.StyleContext.add_provider_for_display(

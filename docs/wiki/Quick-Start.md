@@ -38,7 +38,7 @@
 | Платформа | Файл у дистрибутиві | Запуск |
 |---|---|---|
 | Windows | `Клієнт\Windows\SDRScan-Client-Setup.exe` | Пуск → SDR Scan Client |
-| Linux | `Клієнт\Linux\sdrscan-client-linux.tar.gz` | `tar xzf … && cd sdrscan-client-linux/sdrscan_gtk && ./install.sh && ./run.sh` (вкладки: Сканер, Спектр, Аналіз записів, Профіль, Записи) |
+| Linux | `Клієнт\Linux\sdrscan-client-linux.tar.gz` | `tar xzf … && cd sdrscan-client-linux/sdrscan_gtk && ./install.sh && ./run.sh` (вкладки: Сканер, Спектр, Аналіз записів; профіль і записи — у «Сканері») |
 | Android | `Клієнт\Android\SdrScan-Client.apk` | Відкрити застосунок SDR Scan |
 
 ## 4. Підключіться й увімкніть скан

@@ -64,13 +64,18 @@ Open the native Linux client or enter the printed LAN IP and port (default
 
 ## Server window (GTK4)
 
-The native server window mirrors the Windows/Android server tabs: «Сервер»
-(start/stop, signal state, connected clients, addresses, journal/log),
-«Сканування» (profile view, ProScan import/export, clear profile),
-«Пристрої» (automatically discovered SDRs with driver/status/role/panorama
-details) and «Налаштування» (host/port, explicit demo mode, RTL-SDR `rtl_tcp`
-port/gain/multi-overlap, retention, max recording seconds, data folder, IQ
-recordings folder, auto-start on app start and at login).
+The native server window mirrors the Windows server GUI (dark theme, rounded
+cards, header logo/status, tabs «Сервер», «Сканування», «Пристрої»,
+«Налаштування»):
+
+- «Сервер» — start/stop buttons, current signal card, connected clients,
+  client addresses and the journal in a two-column card layout;
+- «Сканування» — scan state, profile view, ProScan import/export, clear list;
+- «Пристрої» — automatically discovered SDRs with driver/status/role/panorama
+  details;
+- «Налаштування» — separate cards for network, signal source (explicit demo
+  mode), RTL-SDR `rtl_tcp` port/gain/multi-overlap, recordings/data folders,
+  and startup; saves `config.json` and login autostart.
 
 ```bash
 sudo apt install python3-gi gir1.2-gtk-4.0    # or ./install-gui.sh

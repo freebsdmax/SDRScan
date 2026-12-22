@@ -29,35 +29,42 @@ Fedora package names: `python3-gobject`, `gtk4`, `python3-numpy`,
 
 Targets: Ubuntu 22.04+, Debian 12+, Fedora 39+.
 
-## Tabs and features
+## Window and tabs
 
-- **Сканер** - scan state, frequency/mode, RSSI/SNR bars, decoder status
-  (P25/DMR/NXDN), `Сканувати`/`Стоп`, `Live` audio, manual tuning with step
-  up/down (kHz step is remembered), `● Запис` manual recording, latest server
-  signals with play/pause/save.
-- **Спектр** - live panorama + waterfall, own tuning row (frequency, step,
-  mode, bandwidth kHz, tune), `Live`, `● Запис IQ` (start/stop server-side raw
-  IQ recording), FFT, span/overlap menu, averaging, noise flattening,
-  contrast/offset/zoom/RF gain, SNR threshold, VFO/passband/threshold
-  overlays, frequency scale, click and drag tuning, hover frequency readout.
-- **Аналіз записів** - local WAV files: waveform, spectrogram, zoom,
-  contrast, offset, volume, FFT size, click/drag cursor, playback/stop. IQ
-  files and saved IQ recordings: panorama + waterfall, VFO/passband/time
-  cursor, Zoom/Contrast/Offset/Volume, FFT and average/flatten, demodulation
-  (AM/NFM/WFM/USB/LSB) with streaming playback, seek, file scan with signal
-  list, IQ recording manager (delete selected/all), server IQ folder.
-  With a connected server an opened IQ file is uploaded to the server and
-  analysed there; without a connection it is analysed locally with NumPy
-  (`python3-numpy`).
-- **Профіль** - profile editor (frequency/range rows, mode, name, enable),
-  add/remove rows, ProScan import (CSV/HTML, duplicates skipped), ProScan
-  export (CSV/HTML, ranges expanded), clear list, squelch/min signal/hang/max
-  recording seconds, per-mode demodulator bandwidth fields (0.5-250 kHz);
-  Apply sends the profile and all bandwidths to the server.
-- **Записи** - server recordings and local WAV recordings, sync with optional
-  delete-from-server after sync (off by default), recordings folder chooser,
-  play/pause, save server recording to file, open folder, delete selected,
-  clear local (with confirmation).
+The dark GTK4 window mirrors the Windows client: header with logo, three
+tabs (**Сканер**, **Спектр**, **Аналіз записів**), server host/port fields,
+connect button, online/offline indicator and the update button.
+
+- **Сканер** - scan state card, frequency/mode, RSSI/SNR bars, decoder status
+  (P25/DMR/NXDN), `▶ Сканувати`/`■ Стоп`, `Live` audio, manual tuning with
+  kHz step and up/down buttons, mode, `Налаштувати`, `● Запис` manual
+  recording. The collapsible `▸ Налаштування частот` button opens the
+  **Профіль сканування** panel (frequency/range rows, mode, name, add/remove,
+  ProScan import/export, clear list, squelch/min signal/hang/max recording,
+  per-mode bandwidths, `Застосувати`) in place of the recordings area. When
+  collapsed, the two recording cards are shown: **ЗАПИСИ (СЕРВЕР)** and
+  **ЛОКАЛЬНІ ЗАПИСИ** with sync (optional delete-from-server after sync,
+  off by default), recordings folder chooser, play/pause, save server
+  recording, open folder, delete and clear local.
+- **Спектр** - compact tuning toolbar (frequency, step, mode, bandwidth,
+  `Налаштувати`, `Live`, `● Записати IQ`, FFT, `Огляд` span/overlap menu),
+  panorama + waterfall with click/drag tuning and hover readout, status/hint
+  rows, and a full-height right **ВИГЛЯД** panel with vertical Zoom,
+  Contrast, Offset and RF gain controls, averaging, noise flattening,
+  Auto/Reset and the SNR threshold stepper. With a connected server the
+  `Огляд` menu offers sample rates or multi-RX overlap (0/10/25/50 %).
+- **Аналіз записів** - top rows for `Відкрити WAV…`/recent local recording and
+  `Відкрити IQ…`/saved IQ recording, `Керувати…` and `Папка IQ…`, IQ
+  format/rate/center fields, `Сканувати файл`, and demodulation controls. The
+  left area shows waveform, spectrogram, info, click/drag cursor,
+  playback/stop, FFT and seek; the full-height right **ВИГЛЯД** panel holds
+  Zoom/Contrast/Offset/Volume, averaging, noise flattening and Auto/Reset.
+  With a connected server an opened IQ file is uploaded and analysed there;
+  without a connection it is analysed locally with NumPy (`python3-numpy`).
+- Window styling follows the Windows apps: dark cards with rounded borders,
+  green accent, pill status badges, dark tables/list boxes and styled
+  scrollbars. `install.sh` installs/serves the GTK4, GStreamer, PyGObject,
+  NumPy and `websockets` dependencies as before.
 
 ## Paths and settings
 

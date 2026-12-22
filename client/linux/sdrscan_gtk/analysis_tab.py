@@ -144,29 +144,33 @@ class AnalysisPanel:
         return IqApi(self.window.backend.url)
 
     def _build(self) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         box.set_margin_top(8)
-        box.set_margin_start(8)
-        box.set_margin_end(8)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
         box.set_margin_bottom(6)
 
-        # WAV row
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        left.set_hexpand(True)
+        left.set_vexpand(True)
+
+        # Row 1: open WAV / recent local recording (same order as Windows).
         row0 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        open_wav = Gtk.Button(label="📂 Відкрити WAV:")
+        open_wav = Gtk.Button(label="📂 Відкрити WAV…")
         open_wav.connect("clicked", lambda *_: self._wav_open_clicked())
         row0.append(open_wav)
-        label = Gtk.Label(label="або з останніх записів")
+        label = Gtk.Label(label="або локальний запис")
         label.add_css_class("muted")
         row0.append(label)
         self.wav_combo = Gtk.DropDown.new_from_strings(["—"])
         self.wav_combo.set_hexpand(True)
         self.wav_combo.connect("notify::selected", self._wav_combo_changed)
         row0.append(self.wav_combo)
-        box.append(row0)
+        left.append(row0)
 
-        # IQ row
+        # Row 2: open IQ / saved IQ recordings / manager / server folder.
         row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.iq_open_btn = Gtk.Button(label="📂 Відкрити IQ:")
+        self.iq_open_btn = Gtk.Button(label="📂 Відкрити IQ…")
         self.iq_open_btn.connect("clicked", lambda *_: self._iq_open_clicked())
         row1.append(self.iq_open_btn)
         label = Gtk.Label(label="або IQ-запис")
@@ -176,19 +180,19 @@ class AnalysisPanel:
         self.iq_combo.set_hexpand(True)
         self.iq_combo.connect("notify::selected", self._iq_combo_changed)
         row1.append(self.iq_combo)
-        self.manage_iq_btn = Gtk.Button(label="Керувати")
+        self.manage_iq_btn = Gtk.Button(label="Керувати…")
         self.manage_iq_btn.set_tooltip_text("Керування IQ-записами: вибрати кілька чи всі")
         self.manage_iq_btn.set_sensitive(False)
         self.manage_iq_btn.connect("clicked", lambda *_: self._manage_iq_clicked())
-        self.iq_dir_btn = Gtk.Button(label="Тека IQ")
+        self.iq_dir_btn = Gtk.Button(label="📁 Папка IQ…")
         self.iq_dir_btn.set_tooltip_text("Тека, куди сервер зберігає IQ-записи")
         self.iq_dir_btn.set_sensitive(False)
         self.iq_dir_btn.connect("clicked", lambda *_: self._iq_dir_clicked())
         row1.append(self.manage_iq_btn)
         row1.append(self.iq_dir_btn)
-        box.append(row1)
+        left.append(row1)
 
-        # IQ source / scan row
+        # Row 3: IQ file parameters / scan / demodulation.
         row2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         row2.append(Gtk.Label(label="Формат"))
         self.iq_format_dd = Gtk.DropDown.new_from_strings(IQ_FORMATS)
@@ -208,9 +212,10 @@ class AnalysisPanel:
         self.iq_scan_btn.connect("clicked", lambda *_: self._iq_scan_clicked())
         row2.append(self.iq_scan_btn)
         self.iq_scan_combo = Gtk.DropDown.new_from_strings(["—"])
-        self.iq_scan_combo.set_size_request(240, -1)
+        self.iq_scan_combo.set_size_request(230, -1)
         self.iq_scan_combo.connect("notify::selected", self._iq_scan_selected)
         self.iq_scan_combo.set_visible(False)
+        row2.append(self.iq_scan_combo)
 
         self.iq_demod_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.iq_demod_box.append(Gtk.Label(label="Демодуляція"))
@@ -234,9 +239,8 @@ class AnalysisPanel:
         self.iq_vfo_unit.add_css_class("muted")
         self.iq_demod_box.append(self.iq_vfo_unit)
         self.iq_demod_box.set_visible(False)
-        row2.append(self.iq_scan_combo)
-        box.append(row2)
-        box.append(self.iq_demod_box)
+        row2.append(self.iq_demod_box)
+        left.append(row2)
 
         # focus leave handlers for IQ entries
         for entry in (self.iq_bw_entry, self.iq_vfo_entry):
@@ -247,14 +251,14 @@ class AnalysisPanel:
         self.info_label = Gtk.Label(label="", xalign=0)
         self.info_label.add_css_class("muted")
         self.info_label.set_wrap(True)
-        self.info_label.set_max_width_chars(120)
-        box.append(self.info_label)
+        self.info_label.set_max_width_chars(140)
+        left.append(self.info_label)
 
-        # main drawing area
+        # main drawing area + right "ВИГЛЯД" panel with vertical sliders
         self.area = Gtk.DrawingArea()
         self.area.set_hexpand(True)
         self.area.set_vexpand(True)
-        self.area.set_size_request(-1, 320)
+        self.area.set_size_request(-1, 300)
         self.area.set_draw_func(self._draw)
         click = Gtk.GestureClick()
         click.connect("pressed", self._on_click)
@@ -267,20 +271,73 @@ class AnalysisPanel:
         motion.connect("motion", self._on_motion)
         motion.connect("leave", self._on_leave)
         self.area.add_controller(motion)
-        box.append(self.area)
+        left.append(self.area)
 
-        # row: range / peak labels
-        row_labels = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.range_label = Gtk.Label(label="", xalign=0)
-        self.range_label.add_css_class("muted")
-        self.range_label.set_hexpand(True)
-        self.peak_label = Gtk.Label(label="", xalign=1)
-        self.peak_label.add_css_class("accent")
-        row_labels.append(self.range_label)
-        row_labels.append(self.peak_label)
-        box.append(row_labels)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        panel.add_css_class("panel")
+        panel.set_size_request(118, -1)
+        panel.set_vexpand(True)
+        panel.set_valign(Gtk.Align.FILL)
+        panel_title = Gtk.Label(label="ВИГЛЯД")
+        panel_title.add_css_class("section-title")
+        panel.append(panel_title)
 
-        # playback row
+        def add_vscale(name: str, caption: str, lo: float, hi: float, step: float,
+                       value: float, digits: int) -> None:
+            val = Gtk.Label(label="")
+            val.add_css_class("accent")
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, lo, hi, step)
+            scale.set_value(value)
+            scale.set_digits(digits)
+            scale.set_draw_value(False)
+            scale.set_inverted(False)
+            scale.set_size_request(-1, 52)
+            scale.connect("value-changed", self._display_slider_changed)
+            cap = Gtk.Label(label=caption)
+            cap.add_css_class("hint")
+            panel.append(val)
+            panel.append(scale)
+            panel.append(cap)
+            setattr(self, name + "_scale", scale)
+            setattr(self, name + "_value", val)
+
+        add_vscale("zoom", "Зум", 1.0, 8.0, 0.1, 1.0, 2)
+        add_vscale("contrast", "Контраст", 0.5, 4.0, 0.05, 1.0, 2)
+        add_vscale("offset", "Зсув", -0.5, 0.9, 0.02, 0.0, 2)
+        add_vscale("volume", "Гучність", 0.0, 1.0, 0.05, 1.0, 2)
+
+        sep = Gtk.Separator()
+        panel.append(sep)
+        self.avg_dd = Gtk.DropDown.new_from_strings([str(v) for v in IQ_AVG_OPTIONS])
+        self.avg_dd.set_selected(IQ_AVG_OPTIONS.index(8))
+        self.avg_dd.set_halign(Gtk.Align.CENTER)
+        self.avg_dd.connect("notify::selected", self._iq_wf_opt_changed)
+        panel.append(self.avg_dd)
+        self.flatten_check = Gtk.CheckButton(label="Рівний шум")
+        self.flatten_check.set_active(True)
+        self.flatten_check.set_halign(Gtk.Align.CENTER)
+        self.flatten_check.connect("toggled", self._iq_wf_opt_changed)
+        panel.append(self.flatten_check)
+        opts_buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
+        auto_btn = Gtk.Button(label="Авто")
+        auto_btn.connect("clicked", lambda *_: self._auto_display())
+        reset_btn = Gtk.Button(label="Скинути")
+        reset_btn.connect("clicked", lambda *_: self._reset_display())
+        opts_buttons.append(auto_btn)
+        opts_buttons.append(reset_btn)
+        panel.append(opts_buttons)
+        hint = Gtk.Label(
+            label="зум — час;\nконтраст, зсув,\nгучність — звук;\nIQ-водоспад:\nусередн., шум."
+        )
+        hint.add_css_class("hint")
+        hint.set_justify(Gtk.Justification.CENTER)
+        panel.append(hint)
+
+        # Text values kept for drawing overlays / info; not separate widgets now.
+        self.range_label = Gtk.Label(label="")
+        self.peak_label = Gtk.Label(label="")
+
+        # playback / seek row
         row3 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.play_btn = Gtk.Button(label="▶ Відтворити")
         self.play_btn.connect("clicked", lambda *_: self._play_toggle())
@@ -304,63 +361,9 @@ class AnalysisPanel:
         self.seek_scale.set_sensitive(False)
         self.seek_scale.connect("value-changed", self._seek_changed)
         row3.append(self.seek_scale)
-        box.append(row3)
-
-        # display sliders row
-        row4 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-
-        def add_scale(name: str, text: str, lo: float, hi: float, step: float,
-                      digits: int) -> Gtk.Scale:
-            wrap = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-            wrap.append(Gtk.Label(label=text))
-            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, step)
-            scale.set_size_request(120, -1)
-            scale.set_digits(digits)
-            scale.set_draw_value(False)
-            scale.connect("value-changed", self._display_slider_changed)
-            wrap.append(scale)
-            val = Gtk.Label(label="")
-            val.set_size_request(50, -1)
-            wrap.append(val)
-            row4.append(wrap)
-            setattr(self, name + "_scale", scale)
-            setattr(self, name + "_value", val)
-            return scale
-
-        add_scale("zoom", "Зум", 1.0, 8.0, 0.1, 2)
-        add_scale("contrast", "Контраст", 0.5, 4.0, 0.05, 2)
-        add_scale("offset", "Зсув", -0.5, 0.9, 0.02, 2)
-        add_scale("volume", "Гучність", 0.0, 1.0, 0.05, 2)
-        box.append(row4)
-
-        # IQ waterfall options row
-        row5 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        label = Gtk.Label(label="Усередн.")
-        label.add_css_class("muted")
-        row5.append(label)
-        self.avg_dd = Gtk.DropDown.new_from_strings([str(v) for v in IQ_AVG_OPTIONS])
-        self.avg_dd.set_selected(IQ_AVG_OPTIONS.index(8))
-        self.avg_dd.connect("notify::selected", self._iq_wf_opt_changed)
-        row5.append(self.avg_dd)
-        self.flatten_check = Gtk.CheckButton(label="Рівний шум")
-        self.flatten_check.set_active(True)
-        self.flatten_check.connect("toggled", self._iq_wf_opt_changed)
-        row5.append(self.flatten_check)
-        auto_btn = Gtk.Button(label="Авто")
-        auto_btn.connect("clicked", lambda *_: self._auto_display())
-        reset_btn = Gtk.Button(label="Скинути")
-        reset_btn.connect("clicked", lambda *_: self._reset_display())
-        row5.append(auto_btn)
-        row5.append(reset_btn)
-        hint = Gtk.Label(
-            label="Клік по осцилограмі/спектрограмі — позиція (WAV) або VFO і час (IQ); "
-                  "перетягування — те саме; колесо/слайдери — масштаб і вигляд."
-        )
-        hint.add_css_class("muted")
-        hint.set_wrap(True)
-        hint.set_max_width_chars(60)
-        row5.append(hint)
-        box.append(row5)
+        left.append(row3)
+        box.append(left)
+        box.append(panel)
         self._set_iq_controls_enabled(False)
         return box
 
@@ -712,6 +715,7 @@ class AnalysisPanel:
             self.play_btn.set_label("▶ Відтворити")
             self._update_time_ui()
             self._update_range_label()
+            self._status("Відтворення завершено")
             self.area.queue_draw()
             return
         pos = self.wav_player.position()
@@ -725,6 +729,7 @@ class AnalysisPanel:
                 self.play_btn.set_label("▶ Відтворити")
                 self._update_time_ui()
                 self._update_range_label()
+                self._status("Відтворення завершено")
                 self.area.queue_draw()
                 return
         zoomed = self.zoom > 1.001
@@ -972,8 +977,13 @@ class AnalysisPanel:
         self._wf_surface = None
         self._wf_cache_buf = None
         self.iq_scan_signals = []
-        self.iq_scan_combo.set_visible(False)
-        self.iq_scan_combo.set_model(Gtk.StringList.new(["—"]))
+        self._syncing = True
+        try:
+            self.iq_scan_combo.set_visible(False)
+            self.iq_scan_combo.set_model(Gtk.StringList.new(["—"]))
+            self.iq_scan_combo.set_selected(0)
+        finally:
+            self._syncing = False
         self._set_iq_controls_enabled(True)
         self.zoom = 1.0
         self.contrast = LIVE_CONTRAST
@@ -1023,8 +1033,13 @@ class AnalysisPanel:
         self._wf_surface = None
         self._wf_cache_buf = None
         self.iq_scan_signals = []
-        self.iq_scan_combo.set_model(Gtk.StringList.new(["—"]))
-        self.iq_scan_combo.set_visible(False)
+        self._syncing = True
+        try:
+            self.iq_scan_combo.set_model(Gtk.StringList.new(["—"]))
+            self.iq_scan_combo.set_selected(0)
+            self.iq_scan_combo.set_visible(False)
+        finally:
+            self._syncing = False
         self._set_iq_controls_enabled(False)
         self._update_info()
         self._update_time_ui()
@@ -1522,14 +1537,12 @@ class AnalysisPanel:
             self._syncing = True
             try:
                 if labels:
-                    self.iq_scan_combo.set_model(Gtk.StringList.new(labels))
-                    try:
-                        self.iq_scan_combo.set_selected(Gtk.INVALID_LIST_POSITION)
-                    except Exception:  # noqa: BLE001
-                        pass
+                    self.iq_scan_combo.set_model(Gtk.StringList.new(["—"] + labels))
+                    self.iq_scan_combo.set_selected(0)
                     self.iq_scan_combo.set_visible(True)
                 else:
                     self.iq_scan_combo.set_model(Gtk.StringList.new(["—"]))
+                    self.iq_scan_combo.set_selected(0)
                     self.iq_scan_combo.set_visible(False)
             finally:
                 self._syncing = False
@@ -1544,7 +1557,7 @@ class AnalysisPanel:
     def _iq_scan_selected(self, dropdown, _pspec) -> None:
         if self._syncing or self.iq_info is None:
             return
-        index = dropdown.get_selected()
+        index = dropdown.get_selected() - 1
         if index < 0 or index >= len(self.iq_scan_signals):
             return
         sig = self.iq_scan_signals[index]
@@ -1590,6 +1603,7 @@ class AnalysisPanel:
         )
         self._manage_dialog = dialog
         dialog.present()
+        self._status(f"IQ-записів: {len(dialog.items)}")
 
     def _after_manage_changed(self) -> None:
         self.iq_refresh_recordings()
@@ -1903,6 +1917,12 @@ class AnalysisPanel:
                 "Відкрийте WAV-файл або IQ-файл/запис для аналізу",
                 width / 2.0, height / 2.0, 13.0, TEXT_MUTED, "center",
             )
+        range_text = self.range_label.get_text() if hasattr(self, "range_label") else ""
+        peak_text = self.peak_label.get_text() if hasattr(self, "peak_label") else ""
+        if range_text:
+            self._draw_text(cr, range_text, width - 8, 14, 10, TEXT_MUTED, "right")
+        if peak_text:
+            self._draw_text(cr, peak_text, width - 8, spec_top + 14, 10, ACCENT, "right")
 
     def _draw_panel_frame(self, cr, x: float, y: float, w: float, h: float) -> None:
         cr.set_source_rgb(0.14, 0.19, 0.26)
@@ -1998,7 +2018,7 @@ class AnalysisPanel:
             frac = max(0.0, min(1.0, hx / max(1, width)))
             when = self.wav_view_start + frac * view
             self._draw_text(
-                cr, f"Час {analysis.format_time(when)}", width - 8, spec_top + 14, 10,
+                cr, f"Час {analysis.format_time(when)}", width - 8, spec_top + 28, 10,
                 ACCENT, "right",
             )
 
@@ -2173,10 +2193,6 @@ class AnalysisPanel:
                 f"{self.iq_bw_khz:g} кГц"
             )
             self._draw_text(cr, vfo_text, width / 2.0, 14, 10, YELLOW, "center")
-            self._draw_text(
-                cr, f"{self._format_iq_freq(left)} : {self._format_iq_freq(left + span)}",
-                width - 8, 14, 10, TEXT_MUTED, "right",
-            )
             if self._hover is not None and self._hover[1] < spec_top:
                 hx, _hy = self._hover
                 frac = max(0.0, min(1.0, hx / max(1, width)))
