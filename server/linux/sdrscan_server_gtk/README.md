@@ -5,8 +5,11 @@ Windows server GUI and the Android server app. The dark card layout follows
 the Windows server window: header with logo/status and update button, a
 two-column Server tab (controls/signal/clients/addresses on the left, journal
 on the right), a profile card on the Scan tab, a device card, and separate
-settings cards for network, signal source, RTL-SDR/rtl_tcp, recordings and
-startup.
+settings cards for network, signal source, RTL-SDR/rtl_tcp, Fobos SDR
+(serial/sample rate), recordings and startup.
+
+Automatic mode discovers RTL-SDR (via rtl_tcp), SDRplay RSP (native API) and
+RigExpert Fobos SDR rev 2.x/3.x/4.x with agile firmware (direct libusb).
 
 - **Сервер** - start/stop the server core, live signal state (frequency, mode,
   RSSI, SNR), connected clients, server addresses and the server log.

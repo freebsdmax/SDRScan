@@ -4,7 +4,7 @@ SDR Scan Server
 Запуск: Пуск → SDR Scan Server (або sdrscan-server.exe).
 
 Налаштування: %LOCALAPPDATA%\SdrScan\config.json
-  backend        : auto | mock | rtltcp | sdrplay   (типово auto)
+  backend        : auto | mock | rtltcp | sdrplay | fobos   (типово auto)
   auto_rtl_tcp   : true        (у auto запускати rtl_tcp для кожного RTL-SDR)
   rtl_tcp_host   : 127.0.0.1   (лише явний rtltcp)
   rtl_tcp_port   : 1234        (у auto — базовий порт)
@@ -15,13 +15,16 @@ SDR Scan Server
   Автоматичне виявлення SDR працює завжди; окремих галочок SDRplay чи
   автозапуску rtl_tcp немає. У «Налаштуваннях» є лише галочка
   «Демо-режим (емулятор)» — вона типово знята.
-  - Сервер сам знаходить усі підключені RTL-SDR і SDRplay RSP.
+  - Сервер сам знаходить усі підключені RTL-SDR, SDRplay RSP і RigExpert Fobos SDR.
   - Для кожного RTL-SDR запускається власний rtl_tcp.exe -d <індекс> на
     вільному локальному порту (базовий + індекс) і автоматично
     перезапускається, якщо процес завершився.
   - Усі SDRplay RSP відкриваються через native API; якщо RSP зайнятий іншою
     програмою, він визначається через USB PnP і показується як «очікування»
     (сервер повторює підключення), а не замінюється демо-режимом.
+  - Fobos SDR (rev 2.x/3.x з agile-прошивкою і rev 4.x) відкривається напряму
+    через libusb-1.0 без rtl_tcp; якщо прошивка стокова або пристрій зайнятий,
+    він так само показується як «очікування».
   - Один приймач працює як звичайний SDR; два й більше об'єднуються в одну
     широку панораму (ділянки 90 % смуги RTL-SDR / 92 % SDRplay
     перекриваються й вирівнюються за рівнем). VFO, Live-звук, сканер і
@@ -75,6 +78,21 @@ SDR Scan Server
   Запуск без GUI: run-sdrplay.ps1. Шлях до DLL можна задати змінною
   SDRSCAN_SDRPLAY_API.
 
+Справжній Fobos SDR (native libusb, agile firmware):
+  1. Вставте Fobos SDR (USB 16d0:132e). Для нього потрібен драйвер WinUSB:
+     Zadig → Fobos SDR → WinUSB → Replace Driver (або офіційний драйвер RigExpert).
+  2. У сервері галочка «Демо-режим (емулятор)» має бути знята; сервер сам
+     знаходить Fobos SDR. libusb-1.0.dll уже є в теці сервера поруч із rtl_tcp.
+  3. У журналі: connected to Fobos SDR: Fobos SDR ... (hw 3.0.0, fw ...).
+  Параметри config.json:
+    backend              : fobos
+    fobos_serial         : ""          (порожньо — перший приймач)
+    fobos_sample_rate    : 8000000     (rev 2/3: 8/10/12.5/16/20/25/32/40/50 МГц;
+                                        rev 4: 8–64 МГц)
+  Частоти дискретизації перемикаються у клієнті в меню «Огляд». RF gain
+  клієнта (0…50 дБ) керує LNA (0/16/33 дБ) і VGA (крок 2 дБ). Явний запуск:
+  run-fobos.ps1; змінні SDRSCAN_FOBOS_SERIAL, SDRSCAN_FOBOS_SAMPLE_RATE.
+
 Справжній SDR (RTL-SDR):
   У комплекті вже є rtl_tcp.exe, librtlsdr.dll, libusb-1.0.dll і
   драйвер-утиліта Zadig.
@@ -97,7 +115,8 @@ SDR Scan Server
   "backend": "rtltcp" — зовнішній rtl_tcp ("rtl_tcp_host", "rtl_tcp_port" /
   SDRSCAN_BACKEND=rtltcp, SDRSCAN_RTL_TCP_HOST, SDRSCAN_RTL_TCP_PORT);
   "backend": "sdrplay" — лише SDRplay ("sdrplay_serial", "sdrplay_sample_rate",
-  "sdrplay_ppm"); "backend": "mock" — примусовий демо-режим. У GUI цих
+  "sdrplay_ppm"); "backend": "fobos" — лише Fobos SDR ("fobos_serial",
+  "fobos_sample_rate"); "backend": "mock" — примусовий демо-режим. У GUI цих
   перемикачів немає — там лише «Демо-режим (емулятор)».
 
 Записи та база: %LOCALAPPDATA%\SdrScan\data

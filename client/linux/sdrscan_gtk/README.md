@@ -52,7 +52,10 @@ connect button, online/offline indicator and the update button.
   rows, and a full-height right **ВИГЛЯД** panel with vertical Zoom,
   Contrast, Offset and RF gain controls, averaging, noise flattening,
   Auto/Reset and the SNR threshold stepper. With a connected server the
-  `Огляд` menu offers sample rates or multi-RX overlap (0/10/25/50 %).
+  `Огляд` menu offers sample rates or multi-RX overlap (0/10/25/50 %). For a
+  connected RigExpert Fobos SDR the menu offers its hardware rates
+  8/10/12.5/16/20/25/32/40/50/64 MS/s (as supported by the board revision) and
+  manual tuning accepts up to 9 GHz.
 - **Аналіз записів** - top rows for `Відкрити WAV…`/recent local recording and
   `Відкрити IQ…`/saved IQ recording, `Керувати…` and `Папка IQ…`, IQ
   format/rate/center fields, `Сканувати файл`, and demodulation controls. The

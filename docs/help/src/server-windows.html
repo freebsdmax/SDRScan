@@ -9,8 +9,9 @@
 <ul>
   <li>Windows 10 або 11, 64-бітна (x64).</li>
   <li>Права адміністратора — для встановлення та правила брандмауера.</li>
-  <li>Один або кілька RTL-SDR-донглів (RTL2832U з тюнером R820T / R828D або сумісний)
-      та/або SDRplay RSP1/RSP1A/RSP1B/RSP2/RSPduo/RSPdx/RSPdxR2.</li>
+  <li>Один або кілька RTL-SDR-донглів (RTL2832U з тюнером R820T / R828D або сумісний),
+      SDRplay RSP1/RSP1A/RSP1B/RSP2/RSPduo/RSPdx/RSPdxR2 та/або RigExpert Fobos SDR
+      (rev 2.x/3.x/4.x з agile-прошивкою).</li>
   <li>Донгли підключайте напряму в USB-порт ПК, бажано USB 2.0 (через USB-хаб
       можливі обриви потоку).</li>
 </ul>
@@ -18,7 +19,9 @@
 <h2>Крок 1. Драйвер WinUSB через Zadig</h2>
 <p>Windows не має «рідного» драйвера для RTL-SDR, тому один раз треба замінити
 драйвер інтерфейсу донгла на <b>WinUSB</b>. Це робиться утилітою <b>Zadig</b>, яка
-входить до інсталятора сервера.</p>
+входить до інсталятора сервера. Той самий драйвер WinUSB потрібен і для Fobos SDR
+(виберіть у Zadig <code>Fobos SDR</code>; можна також поставити офіційний драйвер
+RigExpert).</p>
 <ol class="steps">
   <li>Підключіть донгл до USB-порту ПК.</li>
   <li>Запустіть Zadig: меню Пуск → <b>SDR Scan Server</b> → <b>Zadig (драйвер RTL-SDR)</b>
@@ -188,7 +191,7 @@ X.Y.Z»</b> (клік відкриває завантаження у брауз�
   <tr><td><code>bandwidth_by_mode</code></td><td>Смуги за режимами (Гц): wfm, nfm, am, usb, lsb, p25, dmr, nxdn, nxdn96.</td></tr>
   <tr><td><code>spectrum_fft</code>, <code>sample_rate</code>, <code>spectrum_avg</code>, <code>spectrum_flatten</code></td><td>Спільні параметри панорами/водоспаду.</td></tr>
   <tr><td><code>noise_gate</code>, <code>noise_flatness</code></td><td>Фільтр спектральної пласкості.</td></tr>
-  <tr><td><code>rtl_gain</code>, <code>dsd_trunking</code>, <code>dsd_channel_map</code>, <code>dsd_group_list</code></td><td>Підсилення та транкинг DSD-FME.</td></tr>
+  <tr><td><code>rtl_gain</code>, <code>fobos_serial</code>, <code>fobos_sample_rate</code>, <code>dsd_trunking</code>, <code>dsd_channel_map</code>, <code>dsd_group_list</code></td><td>Підсилення, параметри Fobos SDR та транкинг DSD-FME.</td></tr>
 </table>
 <h2>SDRplay RSP: API, драйвер і запуск</h2>
 <p>Інсталятор сервера містить офіційний <code>SDRplay_RSP_API-Windows-3.15.exe</code>.
@@ -214,11 +217,29 @@ RSP1A, RSP1B, RSP2, RSPduo, RSPdx, RSPdxR2.</p>
 встановлено в нестандартне місце — задайте <code>SDRSCAN_SDRPLAY_API</code> як повний шлях
 до <code>sdrplay_api.dll</code>.</p>
 
+<h2>RigExpert Fobos SDR (native libusb, agile firmware)</h2>
+<p>Fobos SDR (USB <code>16d0:132e</code>, ревізії 2.x/3.x з agile-прошивкою та 4.x/Fobos
+PRO) відкривається напряму через <code>libusb-1.0.dll</code>, яка вже лежить у теці
+сервера поруч із <code>rtl_tcp.exe</code>. Потрібен драйвер WinUSB (Zadig або офіційний
+драйвер RigExpert).</p>
+<ul>
+  <li>Rev 2.x/3.x: 8, 10, 12.5, 16, 20, 25, 32, 40, 50 MS/s, діапазон 50 МГц–6 ГГц.</li>
+  <li>Rev 4.x/Fobos PRO: 8–64 MS/s, діапазон 50 МГц–8.8 ГГц.</li>
+  <li>RF gain клієнта (0…50 дБ) перетворюється на LNA 0/16/33 дБ + VGA кроком 2 дБ.</li>
+  <li><code>config.json</code>: <code>fobos_serial</code> (порожньо — перший приймач),
+      <code>fobos_sample_rate</code> (типово 8000000); явний бекенд
+      <code>"backend": "fobos"</code> / <code>run-fobos.ps1</code>; змінні середовища
+      <code>SDRSCAN_FOBOS_SERIAL</code>, <code>SDRSCAN_FOBOS_SAMPLE_RATE</code>,
+      <code>SDRSCAN_FOBOS_LIBUSB</code>.</li>
+  <li>Якщо пристрій має стокову прошивку або зайнятий, він показується як «очікування» з
+      поясненням; демо-режим автоматично не вмикається.</li>
+</ul>
+
 <h2>Кілька SDR: автоматична широка панорама</h2>
-<p>Типовий <code>"backend": "auto"</code> знаходить усі підключені RTL-SDR і SDRplay RSP.
-Для кожного RTL-SDR запускається власний <code>rtl_tcp.exe</code>
+<p>Типовий <code>"backend": "auto"</code> знаходить усі підключені RTL-SDR, SDRplay RSP і
+Fobos SDR. Для кожного RTL-SDR запускається власний <code>rtl_tcp.exe</code>
 (<code>-d 0</code>, <code>-d 1</code>, …) на вільному локальному порту; SDRplay RSP
-відкриваються через API. Якщо приймачів два або більше, їхні смуги зшиваються в одну
+відкриваються через API, Fobos SDR — через libusb. Якщо приймачів два або більше, їхні смуги зшиваються в одну
 панораму:</p>
 <ul>
   <li>кожен приймач налаштовується на свою ділянку навколо спільного центру;</li>

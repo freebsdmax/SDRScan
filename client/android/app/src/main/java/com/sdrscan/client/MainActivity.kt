@@ -277,7 +277,7 @@ fun ScannerTab(status: Status, signals: List<Recording>) {
     val modes = listOf("nfm", "wfm", "am", "usb", "lsb", "p25", "dmr", "nxdn", "nxdn96")
 
     fun sendTune(mhz: Double) {
-        if (mhz < 0.1 || mhz > 2000.0) return
+        if (mhz < 0.1 || mhz > 9000.0) return
         tune = String.format(Locale.US, "%.4f", mhz)
         SdrService.send(context, SdrService.ACTION_TUNE) {
             putExtra(SdrService.EXTRA_FREQ, (mhz * 1e6).toLong())
@@ -723,7 +723,12 @@ private fun buildSpanRateItems(maxRate: Int, driver: String): List<SpanMenuItem>
     val limit = maxOf(240_000, maxRate)
     var rates = listOf(240_000, 480_000, 960_000, 1_200_000, 2_000_000, 2_400_000, 3_200_000)
         .filter { it <= limit }
-    if (driver.lowercase(Locale.US) == "sdrplay") {
+    if (driver.lowercase(Locale.US) == "fobos") {
+        rates = listOf(
+            8_000_000, 10_000_000, 12_500_000, 16_000_000, 20_000_000,
+            25_000_000, 32_000_000, 40_000_000, 50_000_000, 64_000_000,
+        ).filter { it <= maxOf(8_000_000, minOf(64_000_000, limit)) }
+    } else if (driver.lowercase(Locale.US) == "sdrplay") {
         rates = rates.filter { it >= 2_000_000 }
     }
     if (rates.isEmpty()) rates = listOf(limit)

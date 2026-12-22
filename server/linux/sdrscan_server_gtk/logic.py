@@ -21,6 +21,8 @@ DEFAULT_CONFIG: dict = {
     "sdrplay_serial": "",
     "sdrplay_sample_rate": 2400000,
     "sdrplay_ppm": 0.0,
+    "fobos_serial": "",
+    "fobos_sample_rate": 8000000,
     "noise_gate": True,
     "data_dir": "",
     "iq_recordings_dir": "",
@@ -118,6 +120,11 @@ def build_config(current: dict, form: dict) -> tuple[dict, list[str]]:
 
     config["data_dir"] = str(form.get("data_dir", "") or "").strip()
     config["iq_recordings_dir"] = str(form.get("iq_recordings_dir", "") or "").strip()
+    config["fobos_serial"] = str(form.get("fobos_serial", config.get("fobos_serial", "")) or "").strip()
+    fobos_rate = _parse_int(form.get("fobos_sample_rate", config.get("fobos_sample_rate", 8000000)), 8000000)
+    if fobos_rate < 8_000_000 or fobos_rate > 64_000_000:
+        fobos_rate = 8000000
+    config["fobos_sample_rate"] = fobos_rate
     return config, errors
 
 

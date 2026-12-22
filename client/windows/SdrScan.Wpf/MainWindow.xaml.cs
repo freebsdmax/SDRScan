@@ -941,7 +941,7 @@ public partial class MainWindow : Window
         var stepKhz = CurrentStepKhz();
         mhz += direction * stepKhz / 1000.0;
         if (mhz < 0.1) mhz = 0.1;
-        if (mhz > 2000.0) mhz = 2000.0;
+        if (mhz > 9000.0) mhz = 9000.0;
 
         var onSpectrum = ReferenceEquals(box, SpecFreqBox);
         var mode = onSpectrum

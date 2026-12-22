@@ -576,9 +576,10 @@ class Window(Gtk.ApplicationWindow):
         card.append(self.devices_summary)
         hint = Gtk.Label(
             label=(
-                "Автоматично виявляються RTL-SDR (через локальний rtl_tcp) та SDRplay RSP "
-                "(через native API). Запис/сканування працюють лише за наявності підключеного SDR; "
-                "демо-режим вмикається тільки вручну."
+                "Автоматично виявляються RTL-SDR (через локальний rtl_tcp), SDRplay RSP "
+                "(через native API) і Fobos SDR rev 2.x/3.x/4.x (напряму через libusb, "
+                "потрібна agile-прошивка). Запис/сканування працюють лише за наявності "
+                "підключеного SDR; демо-режим вмикається тільки вручну."
             ),
             xalign=0,
         )
@@ -671,9 +672,9 @@ class Window(Gtk.ApplicationWindow):
         card.append(self.demo_check)
         hint(
             card,
-            "Автовиявлення реальних SDR завжди увімкнене. Якщо RTL-SDR або SDRplay RSP "
-            "підключено, але недоступне, сервер не перемикається на демо-режим. Увімкніть "
-            "цей режим лише для перевірки без SDR.",
+            "Автовиявлення реальних SDR завжди увімкнене (RTL-SDR, SDRplay RSP, Fobos SDR). "
+            "Якщо приймач підключено, але недоступний, сервер не перемикається на демо-режим. "
+            "Увімкніть цей режим лише для перевірки без SDR.",
         )
 
         # RTL-SDR / rtl_tcp
@@ -701,6 +702,25 @@ class Window(Gtk.ApplicationWindow):
             "стосується лише кількох RTL-SDR (0–50 %, типово 25 %; 0 % — без перекриття). "
             "RTL-SDR відкриваються через локальний rtl_tcp; якщо dongle зайнятий іншою "
             "програмою, він перейде в очікування.",
+        )
+
+        # Fobos SDR
+        card = make_card("FOBOS SDR (LIBUSB)")
+        grid = Gtk.Grid(column_spacing=12, row_spacing=8)
+        grid.attach(Gtk.Label(label="Серійний номер (порожньо = перший)", xalign=0), 0, 0, 1, 1)
+        self.fobos_serial_entry = entry(cfg.get("fobos_serial", ""))
+        grid.attach(self.fobos_serial_entry, 1, 0, 1, 1)
+        grid.attach(Gtk.Label(label="Частота дискретизації, Гц", xalign=0), 0, 1, 1, 1)
+        self.fobos_rate_entry = entry(cfg.get("fobos_sample_rate", 8000000))
+        self.fobos_rate_entry.set_width_chars(10)
+        self.fobos_rate_entry.set_hexpand(False)
+        grid.attach(self.fobos_rate_entry, 1, 1, 1, 1)
+        card.append(grid)
+        hint(
+            card,
+            "Fobos SDR rev 2.x/3.x: 8–50 МГц (8, 10, 12.5, 16, 20, 25, 32, 40, 50 MS/s); "
+            "rev 4.x: 8–64 МГц. Потрібна agile-прошивка (bcdDevice 0x0101) і libusb-1.0; "
+            "у Linux зазвичай достатньо пакета libusb-1.0-0 і udev-правила Fobos SDR.",
         )
 
         # Recordings
@@ -817,6 +837,8 @@ class Window(Gtk.ApplicationWindow):
             "max_record_seconds": self.max_record_entry.get_text(),
             "data_dir": self.data_dir_entry.get_text(),
             "iq_recordings_dir": self.iq_dir_entry.get_text(),
+            "fobos_serial": self.fobos_serial_entry.get_text(),
+            "fobos_sample_rate": self.fobos_rate_entry.get_text(),
         }
 
     def _save_config(self, show_errors: bool = True) -> bool:

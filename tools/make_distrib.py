@@ -55,7 +55,8 @@ Windows\\SDRScan-Server-Setup.exe
   увімкнена типово).
   Після встановлення: Пуск → «SDR Scan Server».
   Автоматичне виявлення SDR працює завжди: у «Налаштуваннях» є лише галочка
-  «Демо-режим (емулятор)» (типово знята). Сервер сам знайде всі RTL-SDR і SDRplay RSP,
+  «Демо-режим (емулятор)» (типово знята). Сервер сам знайде всі RTL-SDR, SDRplay RSP
+  і RigExpert Fobos SDR (rev 2.x/3.x/4.x з agile-прошивкою, native libusb),
   запустить rtl_tcp для кожного RTL-SDR і зшие їхні спектри в ширшу панораму
   (2+ приймачі). «Зберегти налаштування» → вкладка «Сервер» → «Запустити».
   Вкладка «Пристрої» показує всі виявлені SDR, стан і що кожен робить зараз.
@@ -71,6 +72,8 @@ Windows\\SDRScan-Server-Setup.exe
   показується як «очікування» і не замінюється демо.
   RTL-SDR: один раз замінити драйвер через Zadig (Bulk-In, Interface 0 → WinUSB).
   SDRplay RSP: Zadig не потрібен — API 3.15 і драйвери RSP ставить інсталятор.
+  Fobos SDR: драйвер WinUSB (Zadig або офіційний RigExpert); libusb-1.0.dll уже
+  в теці сервера; частоти дискретизації 8–50/64 МГц у меню «Огляд» клієнта.
   Типовий порт — 47391. У клієнті IP і порт вводяться окремими полями.
 
 Linux\\sdrscan-server-linux.tar.gz
@@ -78,15 +81,17 @@ Linux\\sdrscan-server-linux.tar.gz
     tar xzf sdrscan-server-linux.tar.gz
     cd sdrscan-server-linux/linux
     ./install.sh
-    ./run.sh            # auto: усі RTL-SDR (по rtl_tcp) + усі SDRplay RSP
+    ./run.sh            # auto: RTL-SDR (rtl_tcp) + SDRplay RSP + Fobos SDR (libusb)
     ./run-rtl.sh        # явно RTL-SDR через зовнішній rtl_tcp (127.0.0.1:1234)
     ./run-sdrplay.sh    # явно SDRplay RSP через native API (SDRplay API Linux 3.15)
+    ./run-fobos.sh      # явно Fobos SDR через libusb-1.0 (agile firmware)
     ./run-mock.sh       # без заліза (емулятор)
   Вікно сервера GTK4 (як у Windows-сервері, 4 вкладки «Сервер», «Сканування»,
   «Пристрої», «Налаштування», журнал, ProScan, автозапуск):
     ./install-gui.sh    # python3-gi, GTK4, значок і .desktop
     ./run-gui.sh        # або ./run-gui.sh --start
-  Потрібні python3, python3-venv і пакет rtl-sdr (або SDRplay API Linux); деталі — в інструкції.
+  Потрібні python3, python3-venv, libusb-1.0-0 і пакет rtl-sdr (або SDRplay API
+  Linux); для Fobos SDR — udev-правило linux/99-fobos-sdr.rules; деталі — в інструкції.
   systemd-юніт: linux/sdrscan.service
 
 Android\\SdrScan-Server.apk
@@ -111,7 +116,7 @@ Android\\SdrScan-Server.apk
 Оновлення: кнопка «⟳ Оновлення» у вікні сервера перевіряє GitHub Releases.
 Веб-інтерфейсу немає — сервер обслуговує лише нативні клієнти SDR Scan.
 Перевірка: http://IP-сервера:47391/api/health (поле "backend": "multi" для кількох SDR,
-"rtltcp", "sdrplay" або "mock"; "devices" — склад приймачів).
+"rtltcp", "sdrplay", "fobos" або "mock"; "devices" — склад приймачів).
 """
 
 CLIENT_README = f"""SDR Scan Client {VERSION} — клієнт
@@ -133,12 +138,13 @@ Linux\\sdrscan-client-linux.tar.gz
     cd sdrscan-client-linux/sdrscan_gtk
     ./install.sh
     ./run.sh
-  Вкладки: «Сканер» (скани, Live, частота/крок, ручний запис, останні сигнали),
-  «Спектр» (панорама, водоспад, VFO, смуги, поріг, запис IQ), «Аналіз записів»
-  (WAV: осцилограма, спектрограма, відтворення, зум; IQ-файли та IQ-записи:
-  панорама, водоспад, демодуляція, сканування, керування записами, тека IQ),
-  «Профіль» (редактор, ProScan, смуги за режимами, макс. запис),
-  «Записи» (сервер/локально, синхронізація, пауза, тека).
+  Три вкладки: «Сканер» (стан, скани, Live, частота/крок, ручний запис;
+  «▸ Налаштування частот» розгортає профіль, а в згорнутому стані — картки
+  серверних і локальних записів), «Спектр» (панорама, водоспад, VFO, смуги,
+  поріг, запис IQ, права панель «ВИГЛЯД»; «Огляд» для Fobos — 8–64 МГц),
+  «Аналіз записів» (WAV: осцилограма, спектрограма, відтворення, зум; IQ-файли
+  та IQ-записи: панорама, водоспад, демодуляція, сканування, керування
+  записами, тека IQ; права панель «ВИГЛЯД»). Темна тема з картками як у Windows.
   Потрібні GTK4, PyGObject, GStreamer і python3-numpy (локальний IQ без сервера;
   з підключеним сервером IQ-файл завантажується на сервер). Деталі — в інструкції.
 
@@ -165,9 +171,9 @@ Android\\SdrScan-Client.apk
 START_HERE = f"""SDR Scan {VERSION} — дистрибутив
 ================================
 
-SDR Scan — система автоматичного сканування радіоефіру на RTL-SDR і SDRplay RSP:
-сервер із приймачами шукає, демодулює й записує сигнали, а нативні клієнти
-(Windows, Linux, Android) слухають ефір, керують сервером і зберігають записи.
+SDR Scan — система автоматичного сканування радіоефіру на RTL-SDR, SDRplay RSP і
+RigExpert Fobos SDR: сервер із приймачами шукає, демодулює й записує сигнали, а нативні
+клієнти (Windows, Linux, Android) слухають ефір, керують сервером і зберігають записи.
 
 Що в цій теці
 -------------
@@ -184,12 +190,13 @@ SDR Scan — система автоматичного сканування ра
 З чого почати
 -------------
   1. Відкрийте «Інструкція_з_налаштування.pdf» → розділ «Швидкий старт».
-  2. Встановіть сервер на пристрій, до якого підключено SDR (RTL-SDR / SDRplay RSP):
+  2. Встановіть сервер на пристрій, до якого підключено SDR (RTL-SDR / SDRplay RSP /
+     Fobos SDR):
        Сервер\\Windows\\SDRScan-Server-Setup.exe
        Сервер\\Linux\\sdrscan-server-linux.tar.gz
        Сервер\\Android\\SdrScan-Server.apk
-     Windows/Linux-сервер у типовому режимі auto сам знаходить усі RTL-SDR і SDRplay
-     RSP; кілька приймачів зшиваються в одну ширшу панораму.
+     Windows/Linux-сервер у типовому режимі auto сам знаходить усі RTL-SDR, SDRplay RSP
+     і Fobos SDR; кілька приймачів зшиваються в одну ширшу панораму.
   3. Встановіть клієнт на будь-який пристрій у тій самій мережі:
        Клієнт\\Windows\\SDRScan-Client-Setup.exe
        Клієнт\\Linux\\sdrscan-client-linux.tar.gz
@@ -208,6 +215,9 @@ SDR Scan — система автоматичного сканування ра
     (Пуск → SDR Scan Server → Zadig), виберіть Bulk-In, Interface 0 → WinUSB.
   * SDRplay RSP (Windows): драйвер SDRplay API 3.15 уже в інсталяторі сервера
     (задача «SDRplay API 3.15 + RSP driver»); Zadig для RSP не потрібен.
+  * Fobos SDR (rev 2.x/3.x/4.x): потрібна agile-прошивка (bcdDevice 0x0101) і драйвер
+    WinUSB (Zadig або офіційний RigExpert); у Linux — libusb-1.0-0 + 99-fobos-sdr.rules.
+    libusb-1.0.dll уже є в теці Windows-сервера.
   * Android-сервер: донгл через OTG; після перезавантаження телефону
     розблокуйте екран — сервер сам підхопить донгл (див. інструкцію).
   * Брандмауер Windows має пропускати TCP 47391 для приватної мережі

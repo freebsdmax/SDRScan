@@ -10,6 +10,7 @@ from .discovery import (
     create_devices,
     find_rtl_tcp_exe,
 )
+from .fobos import FobosDevice, list_fobos_devices
 from .mock import MockDevice
 from .multi import MultiDevice
 from .rtltcp import RtltcpDevice
@@ -19,8 +20,8 @@ log = logging.getLogger(__name__)
 
 __all__ = [
     "AudioChunk", "SdrDevice", "MockDevice", "RtltcpDevice", "SdrplayDevice",
-    "MultiDevice", "RtlProcessManager", "create_device", "create_devices",
-    "find_rtl_tcp_exe",
+    "FobosDevice", "MultiDevice", "RtlProcessManager", "create_device", "create_devices",
+    "find_rtl_tcp_exe", "list_fobos_devices", "list_sdrplay_devices",
 ]
 
 

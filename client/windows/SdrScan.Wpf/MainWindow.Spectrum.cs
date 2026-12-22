@@ -780,8 +780,19 @@ public partial class MainWindow
         if (maxRate < 240_000) maxRate = 240_000;
         var rates = new[] { 240_000, 480_000, 960_000, 1_200_000, 2_000_000, 2_400_000, 3_200_000 }
             .Where(r => r <= maxRate);
-        if (driver == "sdrplay")
+        if (driver == "fobos")
+        {
+            var fobosRates = new[]
+            {
+                8_000_000, 10_000_000, 12_500_000, 16_000_000, 20_000_000,
+                25_000_000, 32_000_000, 40_000_000, 50_000_000, 64_000_000,
+            };
+            rates = fobosRates.Where(r => r <= Math.Clamp(maxRate, 8_000_000, 64_000_000));
+        }
+        else if (driver == "sdrplay")
+        {
             rates = rates.Where(r => r >= 2_000_000); // SDRplay API min rate 2 MS/s
+        }
         var result = rates.Select(r => new SpanOption(r, FormatSpanRate(r))).ToList();
         if (result.Count == 0)
             result.Add(new SpanOption(maxRate, FormatSpanRate(maxRate)));
@@ -1287,7 +1298,7 @@ public partial class MainWindow
     private async Task TuneManualAsync(double mhz, string mode)
     {
         if (mhz < 0.1) mhz = 0.1;
-        if (mhz > 2000.0) mhz = 2000.0;
+        if (mhz > 9000.0) mhz = 9000.0;
         var text = mhz.ToString("0.0000", CultureInfo.InvariantCulture);
         _syncingMode = true;
         try

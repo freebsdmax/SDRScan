@@ -1,0 +1,5 @@
+#
+# RigExpert Fobos SDR (USB 16d0:132e) - grant the active desktop user access
+# through logind/uaccess. Original rule from RigExpert libfobos (LGPL-2.1+).
+#
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="16d0", ATTRS{idProduct}=="132e", MODE="0660", TAG+="uaccess"

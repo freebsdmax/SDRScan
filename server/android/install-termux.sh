@@ -3,7 +3,7 @@ set -euo pipefail
 
 echo "== SDR Scan server: Termux install =="
 pkg update -y
-pkg install -y python python-numpy rtl-sdr termux-api
+pkg install -y python python-numpy rtl-sdr termux-api libusb
 
 python -m pip install --upgrade pip
 # numpy comes from the Termux package to avoid a long source build

@@ -302,6 +302,8 @@ public partial class MainWindow : Window
         config.SdrplaySerial = _loadedConfig.SdrplaySerial;
         config.SdrplaySampleRate = _loadedConfig.SdrplaySampleRate;
         config.SdrplayPpm = _loadedConfig.SdrplayPpm;
+        config.FobosSerial = _loadedConfig.FobosSerial;
+        config.FobosSampleRate = _loadedConfig.FobosSampleRate;
         config.RetentionHours = retention;
         config.MaxRecordSeconds = maxRecord;
         config.DataDir = DataDirBox.Text.Trim();

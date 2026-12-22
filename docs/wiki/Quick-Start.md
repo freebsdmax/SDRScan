@@ -1,6 +1,6 @@
 # Швидкий старт
 
-Мінімум дій, щоб почути ефір: один сервер із SDR (RTL-SDR та/або SDRplay RSP) і один
+Мінімум дій, щоб почути ефір: один сервер із SDR (RTL-SDR, SDRplay RSP або Fobos SDR) і один
 клієнт у тій самій локальній мережі. Порт за замовчуванням — **47391**.
 
 ## 1. Підготуйте SDR
@@ -13,8 +13,12 @@
   + драйвер RSP** (задача «SDRplay API 3.15 + RSP driver» позначена типово). Zadig для
   RSP не потрібен — просто підключіть RSP; у типовому режимі `auto` сервер знайде його
   сам (разом з RTL-SDR).
-- **Linux:** `sudo apt install rtl-sdr` (для RTL-SDR) або офіційний SDRplay API Linux
-  (для RSP); для RTL-SDR перевірте, що користувач у групі `plugdev`.
+- **Linux:** `sudo apt install rtl-sdr libusb-1.0-0` (для RTL-SDR і Fobos SDR) або
+  офіційний SDRplay API Linux (для RSP); для RTL-SDR перевірте, що користувач у групі
+  `plugdev`, для Fobos — скопіюйте `99-fobos-sdr.rules` у `/etc/udev/rules.d/`.
+- **Fobos SDR:** потрібна agile-прошивка (`bcdDevice 0x0101`) і драйвер WinUSB (Windows:
+  Zadig або офіційний драйвер RigExpert; Linux: `libusb-1.0-0` + udev-правило). Сервер
+  знаходить його автоматично; у меню «Огляд» доступні 8–50/64 МГц.
 - **Android:** підключіть приймач через OTG-перехідник (дані, не лише зарядка). Для
   RTL-SDR драйвери не потрібні — `librtlsdr` вбудований в APK. Для **SDRplay RSP** (arm64)
   APK містить офіційний Linux ARM64 SDRplay API 3.15 і запускає його через окремий

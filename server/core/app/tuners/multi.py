@@ -39,6 +39,7 @@ log = logging.getLogger(__name__)
 _USABLE_FRACTION = {
     "sdrplay": 0.92,
     "rtltcp": 0.90,
+    "fobos": 0.92,
     "mock": 0.90,
 }
 _CENTER_OVERLAP_FRACTION = 0.25   # even device count: overlap of the two inner slices
@@ -48,6 +49,45 @@ _LEVEL_EMA = 0.25                 # smoothing of per-receiver level alignment
 def usable_fraction(device: SdrDevice) -> float:
     driver = str(getattr(getattr(device, "info", None), "driver", "") or "").lower()
     return _USABLE_FRACTION.get(driver, 0.90)
+
+
+def _device_rate_bounds(device: SdrDevice) -> tuple[int, int]:
+    """Allowed IQ sample-rate range for a receiver driver."""
+    info = getattr(device, "info", None)
+    driver = str(getattr(info, "driver", "") or "").lower()
+    max_rate = int(
+        getattr(device, "max_sample_rate", 0)
+        or getattr(info, "max_sample_rate", 0)
+        or 3_200_000
+    )
+    if driver == "sdrplay":
+        hi = min(3_200_000, max(2_000_000, max_rate))
+        return 2_000_000, hi
+    if driver == "fobos":
+        lo = int(getattr(device, "min_sample_rate", 0) or 8_000_000)
+        hi = max(lo, max_rate)
+        return lo, hi
+    hi = min(3_200_000, max(240_000, max_rate))
+    return 240_000, hi
+
+
+def _device_rate_target(device: SdrDevice, desired: int | float | None) -> int:
+    """Clamp/round a desired rate to one accepted by this receiver."""
+    lo, hi = _device_rate_bounds(device)
+    try:
+        value = int(round(float(desired))) if desired else lo
+    except (TypeError, ValueError):
+        value = lo
+    value = max(lo, min(hi, value))
+    normalizer = getattr(device, "normalize_sample_rate", None)
+    if callable(normalizer):
+        try:
+            snapped = int(normalizer(value))
+            if snapped > 0:
+                value = max(lo, min(hi, snapped))
+        except Exception:  # noqa: BLE001
+            pass
+    return value
 
 
 def compute_layout(widths: list[float], overlap_fraction: float = _CENTER_OVERLAP_FRACTION) -> tuple[list[float], float]:
@@ -282,7 +322,7 @@ class MultiDevice(SdrDevice):
             name=f"{len(self.slots)} SDR",
             driver="multi",
             min_freq=max(int(getattr(s.device.info, "min_freq", 0) or 0) for s in self.slots),
-            max_freq=min(int(getattr(s.device.info, "max_freq", 2_000_000_000) or 2_000_000_000) for s in self.slots),
+            max_freq=min(int(getattr(s.device.info, "max_freq", 9_000_000_000) or 9_000_000_000) for s in self.slots),
             sample_rate=0,
             tuner="",
             max_sample_rate=0,
@@ -384,11 +424,7 @@ class MultiDevice(SdrDevice):
         for slot in self.slots:
             current = int(getattr(slot.device, "sample_rate", 0) or slot.device.info.sample_rate or 240_000)
             target = desired if desired >= 240_000 else current
-            driver = str(slot.device.info.driver or "").lower()
-            lo = 2_000_000 if driver == "sdrplay" else 240_000
-            hi = int(getattr(slot.device, "max_sample_rate", 0) or slot.device.info.max_sample_rate or 3_200_000)
-            hi = max(lo, min(3_200_000, hi))
-            target = max(lo, min(hi, int(target)))
+            target = _device_rate_target(slot.device, target)
             slot.desired_rate = target
             setter = getattr(slot.device, "set_sample_rate", None)
             if slot.connected and callable(setter) and target != current:
@@ -506,17 +542,13 @@ class MultiDevice(SdrDevice):
         if any(s.device.info.id == dev_id for s in self.slots):
             return False
         slot = _Slot(device=device, connected=False)
-        driver = str(device.info.driver or "").lower()
-        lo = 2_000_000 if driver == "sdrplay" else 240_000
-        hi = int(getattr(device, "max_sample_rate", 0) or device.info.max_sample_rate or 3_200_000)
-        hi = max(lo, min(3_200_000, hi))
         saved = int(
             sample_rate
             or self._base_sample_rate
             or config.receiver_settings().get("sample_rate")
             or 2_400_000
         )
-        slot.desired_rate = max(lo, min(hi, saved))
+        slot.desired_rate = _device_rate_target(device, saved)
         slot.target_center = int(round(self._center)) if self._center else 100_000_000
         slot.target_mode = self._mode
         self.slots.append(slot)
@@ -568,7 +600,8 @@ class MultiDevice(SdrDevice):
         connected = [s for s in self.slots if s.connected]
         return (
             len(connected) == 1
-            and str(connected[0].device.info.driver or "").lower() in ("rtltcp", "sdrplay")
+            and str(connected[0].device.info.driver or "").lower()
+            in ("rtltcp", "sdrplay", "fobos")
         )
 
     def span_choices(self, percents: tuple[float, ...] = (0.0, 10.0, 25.0, 50.0)) -> list[dict]:
@@ -1085,11 +1118,7 @@ class MultiDevice(SdrDevice):
         changed = False
         async with self._topo_lock:
             for slot in self.slots:
-                driver = str(slot.device.info.driver or "").lower()
-                lo = 2_000_000 if driver == "sdrplay" else 240_000
-                hi = int(getattr(slot.device, "max_sample_rate", 0) or slot.device.info.max_sample_rate or 3_200_000)
-                hi = max(lo, min(3_200_000, hi))
-                target = max(lo, min(hi, int(round(per))))
+                target = _device_rate_target(slot.device, per)
                 slot.desired_rate = target
                 if not slot.connected:
                     continue

@@ -19,6 +19,8 @@ public sealed class ServerConfig
     public string SdrplaySerial { get; set; } = "";
     public int SdrplaySampleRate { get; set; } = 2400000;
     public double SdrplayPpm { get; set; }
+    public string FobosSerial { get; set; } = "";
+    public int FobosSampleRate { get; set; } = 8000000;
     public string DataDir { get; set; } = "";
     public string IqRecordingsDir { get; set; } = "";
     public int RetentionHours { get; set; } = 72;

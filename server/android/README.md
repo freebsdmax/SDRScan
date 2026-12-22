@@ -59,6 +59,21 @@ Notes:
   Android USB permission dialog.
 - Only one process can own the dongle at a time.
 
+## 5b. RigExpert Fobos SDR (Termux, experimental)
+
+Install the libusb package and start the server under `termux-usb` so the
+patched libusb receives the USB file descriptor:
+
+```bash
+pkg install libusb
+./run-fobos.sh                       # run under termux-usb -r -e ./run-fobos.sh <device>
+```
+
+The shared Python core implements the Fobos agile protocol directly (USB
+`16d0:132e`, rev 2.x/3.x/4.x); the native Android app does not yet open Fobos
+through its Kotlin USB layer, so on phones use Termux for this receiver for
+now.
+
 ## 6. Autostart (optional)
 
 Termux:Boot (F-Droid) can run a script at boot. Put this in

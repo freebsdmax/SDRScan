@@ -421,7 +421,18 @@ class RtltcpDevice(SdrDevice):
         base_ratio = ratio
         best_ratio = None
         best_distance = None
-        for candidate in range(max(1, base_ratio - 3), base_ratio + 4):
+        # First look close to the nominal 240 kS/s demod rate, then widen
+        # the search so high-rate receivers (e.g. Fobos 8..64 MS/s) can
+        # still land on a rate that is an exact multiple of 16 kHz audio.
+        candidates = list(range(max(1, base_ratio - 3), base_ratio + 4))
+        low_ratio = max(1, int(math.ceil(sr / 400_000.0)))
+        high_ratio = int(math.floor(sr / 200_000.0))
+        if high_ratio - low_ratio <= 256 and high_ratio >= low_ratio:
+            near = set(candidates)
+            for candidate in range(low_ratio, high_ratio + 1):
+                if candidate not in near:
+                    candidates.append(candidate)
+        for candidate in candidates:
             work = sr / candidate
             if not (200_000.0 <= work <= 400_000.0):
                 continue
@@ -429,6 +440,10 @@ class RtltcpDevice(SdrDevice):
             if steps < 1 or abs(work / steps - OUT_SR) >= 1e-3:
                 continue
             distance = abs(candidate - base_ratio)
+            # Nearby ratios win; for the widened search prefer a work rate
+            # close to the 240 kS/s nominal demodulator rate.
+            if candidate > base_ratio + 3 or candidate < base_ratio - 3:
+                distance = 1_000.0 + abs(work - DEMOD_SR)
             if best_distance is None or distance < best_distance:
                 best_distance = distance
                 best_ratio = candidate

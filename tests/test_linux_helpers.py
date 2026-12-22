@@ -499,5 +499,91 @@ class ServerLogicTests(unittest.TestCase):
         self.assertIn("зупинено", server_logic.discovery_summary({}, [], False))
 
 
+class FobosTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if str(ROOT / "server" / "core") not in sys.path:
+            sys.path.insert(0, str(ROOT / "server" / "core"))
+        from app.tuners import fobos, multi
+        import span_menu
+        cls.fobos = fobos
+        cls.multi = multi
+        cls.span_menu = span_menu
+
+    def test_rate_normalization_rev3_and_rev4(self):
+        dev = self.fobos.FobosDevice(sample_rate=2_400_000)
+        self.assertEqual(dev.normalize_sample_rate(8_000_000), 8_000_000)
+        self.assertEqual(dev.normalize_sample_rate(9_000_000), 8_000_000)
+        self.assertEqual(dev.normalize_sample_rate(120_000_000), 50_000_000)
+        dev._limits = self.fobos._LIMITS[4]
+        self.assertEqual(dev.normalize_sample_rate(61_000_000), 61_000_000)
+        self.assertEqual(dev.normalize_sample_rate(100_000_000), 64_000_000)
+
+    def test_gain_mapping_uses_lna_and_vga_steps(self):
+        dev = self.fobos.FobosDevice()
+        self.assertEqual(dev._gain_codes(None), (0, 16))
+        self.assertEqual(dev._gain_codes(0.0), (0, 0))
+        self.assertEqual(dev._gain_codes(16.0), (2, 0))
+        self.assertEqual(dev._gain_codes(33.0), (3, 0))
+        self.assertEqual(dev._gain_codes(50.0), (3, 8))
+        self.assertEqual(dev._gain_codes(100.0), (3, 8))
+
+    def test_raw_conversion_flags_and_dc(self):
+        fobos = self.fobos
+        n = fobos._PACK_SAMPLES
+        raw = [[int(fobos._ADC_MIDSCALE) + 10, int(fobos._ADC_MIDSCALE) - 10]] * n
+        # Set the IQ flag in the first two words: I comes from word 0.
+        raw[0][0] |= fobos._USB_FLAG_IQ
+        raw[0][1] |= fobos._USB_FLAG_IQ
+        buf = bytearray()
+        for a, b in raw:
+            buf += struct.pack("<HH", a, b)
+        iq = fobos._convert_raw_iq(bytes(buf), dc_remove=False)
+        self.assertEqual(len(iq), n)
+        self.assertAlmostEqual(float(iq[1].real), 10.0 / 8192.0, places=5)
+        self.assertAlmostEqual(float(iq[1].imag), -10.0 / 8192.0, places=5)
+        iq_dc = fobos._convert_raw_iq(bytes(buf), dc_remove=True)
+        self.assertLess(abs(complex(iq_dc.mean())), 1e-5)
+
+        # Two packs with the ORDER flag: the pair is delivered swapped.
+        words = []
+        for pack_value in (1000, 2000):
+            for idx in range(n):
+                words.append([int(fobos._ADC_MIDSCALE) + pack_value, int(fobos._ADC_MIDSCALE)])
+        # Put the order/iq flags into both first words of the first pack only
+        # (the flag intersection is read from the very first sample pair).
+        words[0][0] |= fobos._USB_FLAG_IQ | fobos._USB_FLAG_ORDER
+        words[0][1] |= fobos._USB_FLAG_IQ | fobos._USB_FLAG_ORDER
+        buf = b"".join(struct.pack("<HH", a, b) for a, b in words)
+        iq = fobos._convert_raw_iq(buf, dc_remove=False)
+        # Second-first order: output pack 0 came from source pack 1 (2000).
+        self.assertAlmostEqual(float(iq[2].real), 2000.0 / 8192.0, places=4)
+        self.assertAlmostEqual(float(iq[n].real), 1000.0 / 8192.0, places=4)
+
+    def test_parser_span_options_for_fobos(self):
+        rates = [r["hz"] for r in self.span_menu._rate_options(50_000_000, "fobos")]
+        self.assertEqual(
+            rates,
+            [8_000_000, 10_000_000, 12_500_000, 16_000_000, 20_000_000,
+             25_000_000, 32_000_000, 40_000_000, 50_000_000],
+        )
+        rates64 = [r["hz"] for r in self.span_menu._rate_options(64_000_000, "fobos")]
+        self.assertEqual(rates64[-1], 64_000_000)
+
+    def test_multi_rate_target_and_server_config_fields(self):
+        dev = self.fobos.FobosDevice(sample_rate=8_000_000)
+        self.assertEqual(self.multi._device_rate_target(dev, 2_400_000), 8_000_000)
+        self.assertEqual(self.multi._device_rate_target(dev, 12_500_000), 12_500_000)
+        self.assertEqual(self.multi._device_rate_target(dev, 60_000_000), 50_000_000)
+        cfg, errors = server_logic.build_config(
+            {}, {"port": "47391", "fobos_serial": "ABC123", "fobos_sample_rate": "16000000"}
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(cfg["fobos_serial"], "ABC123")
+        self.assertEqual(cfg["fobos_sample_rate"], 16_000_000)
+        cfg, _ = server_logic.build_config({}, {"fobos_sample_rate": "1"})
+        self.assertEqual(cfg["fobos_sample_rate"], 8_000_000)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

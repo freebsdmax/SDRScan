@@ -13,9 +13,9 @@ class ScanEntry(BaseModel):
     """One line of a scan profile: a single frequency or a range."""
 
     kind: Literal["freq", "range"] = "freq"
-    freq: int | None = Field(default=None, ge=100_000, le=2_000_000_000)
-    start: int | None = Field(default=None, ge=100_000, le=2_000_000_000)
-    end: int | None = Field(default=None, ge=100_000, le=2_000_000_000)
+    freq: int | None = Field(default=None, ge=100_000, le=9_000_000_000)
+    start: int | None = Field(default=None, ge=100_000, le=9_000_000_000)
+    end: int | None = Field(default=None, ge=100_000, le=9_000_000_000)
     step: int = Field(default=12_500, ge=1_000, le=5_000_000)
     mode: Mode = "nfm"
     name: str | None = None

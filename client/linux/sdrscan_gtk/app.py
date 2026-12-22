@@ -1876,14 +1876,14 @@ class Window(Gtk.ApplicationWindow):
         if mhz is None:
             self._status("Некоректна частота")
             return
-        mhz = max(0.1, min(2000.0, mhz + direction * self._current_step_khz() / 1000.0))
+        mhz = max(0.1, min(9000.0, mhz + direction * self._current_step_khz() / 1000.0))
         mode = self._current_spec_mode() if source == "spec" else self._current_tune_mode()
         self._tune_manual(mhz, mode)
 
     def _tune_manual(self, mhz: float, mode: str) -> None:
         if mode not in SPEC_MODES:
             mode = "nfm"
-        mhz = max(0.1, min(2000.0, float(mhz)))
+        mhz = max(0.1, min(9000.0, float(mhz)))
         text = f"{mhz:.4f}"
         self.tune_entry.set_text(text)
         self.spec_tune_entry.set_text(text)

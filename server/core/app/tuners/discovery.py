@@ -23,6 +23,7 @@ from pathlib import Path
 
 from .. import config
 from .base import SdrDevice
+from .fobos import FobosDevice, list_fobos_devices
 from .mock import MockDevice
 from .multi import MultiDevice
 from .rtltcp import RtltcpDevice
@@ -183,18 +184,14 @@ def _enumerate_sdrplay_count() -> int:
     return 0
 
 
-def _enumerate_usb_counts() -> tuple[int, int]:
-    """Return (RTL-SDR count, SDRplay RSP count) using one PnP/sysfs pass."""
+def _enumerate_fobos_count() -> int:
+    """Count Fobos SDR USB devices even when libusb cannot open them yet."""
     if os.name == "nt":
         script = (
-            "$rtl=@(); $rsp=@(); "
-            "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
-            "Where-Object { $_.InstanceId -notmatch '&MI_' } | ForEach-Object { "
-            "  if ($_.InstanceId -match 'VID_0BDA&PID_(2832|2838|2880)') { $rtl += $_.InstanceId } "
-            "  elseif ($_.InstanceId -match 'VID_1DF7') { $rsp += $_.InstanceId } "
-            "}; "
-            "'RTL=' + (($rtl | Sort-Object -Unique) -join ';'); "
-            "'RSP=' + (($rsp | Sort-Object -Unique) -join ';')"
+            "$ids = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
+            "Where-Object { $_.InstanceId -match 'VID_16D0&PID_132E' } | "
+            "ForEach-Object { $_.InstanceId }; "
+            "if ($ids) { $ids | Sort-Object -Unique }"
         )
         try:
             kwargs: dict = {"capture_output": True, "text": True, "timeout": 6}
@@ -205,20 +202,73 @@ def _enumerate_usb_counts() -> tuple[int, int]:
                 **kwargs,
             )
             if res.returncode != 0:
-                return 0, 0
-            rtl = rsp = 0
+                return 0
+            return len({
+                line.strip()
+                for line in str(res.stdout or "").splitlines()
+                if "VID_16D0" in line.upper() and "PID_132E" in line.upper()
+            })
+        except Exception as exc:  # noqa: BLE001
+            log.debug("Fobos PnP enumeration failed: %s", exc)
+            return 0
+    base = Path("/sys/bus/usb/devices")
+    if base.exists():
+        count = 0
+        try:
+            for entry in base.iterdir():
+                try:
+                    vid = (entry / "idVendor").read_text().strip().lower()
+                    pid = (entry / "idProduct").read_text().strip().lower()
+                except OSError:
+                    continue
+                if vid == "16d0" and pid == "132e":
+                    count += 1
+        except Exception:  # noqa: BLE001
+            return 0
+        return count
+    return 0
+
+
+def _enumerate_usb_counts() -> tuple[int, int, int]:
+    """Return (RTL-SDR, SDRplay RSP, Fobos SDR) USB counts in one pass."""
+    if os.name == "nt":
+        script = (
+            "$rtl=@(); $rsp=@(); $fobos=@(); "
+            "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
+            "Where-Object { $_.InstanceId -notmatch '&MI_' } | ForEach-Object { "
+            "  if ($_.InstanceId -match 'VID_0BDA&PID_(2832|2838|2880)') { $rtl += $_.InstanceId } "
+            "  elseif ($_.InstanceId -match 'VID_1DF7') { $rsp += $_.InstanceId } "
+            "  elseif ($_.InstanceId -match 'VID_16D0&PID_132E') { $fobos += $_.InstanceId } "
+            "}; "
+            "'RTL=' + (($rtl | Sort-Object -Unique) -join ';'); "
+            "'RSP=' + (($rsp | Sort-Object -Unique) -join ';'); "
+            "'FOBOS=' + (($fobos | Sort-Object -Unique) -join ';')"
+        )
+        try:
+            kwargs: dict = {"capture_output": True, "text": True, "timeout": 6}
+            if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                **kwargs,
+            )
+            if res.returncode != 0:
+                return 0, 0, 0
+            rtl = rsp = fobos = 0
             for line in str(res.stdout or "").splitlines():
                 if line.startswith("RTL="):
                     rtl = len([x for x in line[4:].strip().split(";") if x.strip()])
                 elif line.startswith("RSP="):
                     rsp = len([x for x in line[4:].strip().split(";") if x.strip()])
-            return rtl, rsp
+                elif line.startswith("FOBOS="):
+                    fobos = len([x for x in line[6:].strip().split(";") if x.strip()])
+            return rtl, rsp, fobos
         except Exception as exc:  # noqa: BLE001
             log.debug("USB PnP enumeration failed: %s", exc)
-            return 0, 0
+            return 0, 0, 0
     base = Path("/sys/bus/usb/devices")
     if base.exists():
-        rtl = rsp = 0
+        rtl = rsp = fobos = 0
         try:
             for entry in base.iterdir():
                 try:
@@ -230,10 +280,12 @@ def _enumerate_usb_counts() -> tuple[int, int]:
                     rtl += 1
                 elif vid == "1df7":
                     rsp += 1
+                elif vid == "16d0" and pid == "132e":
+                    fobos += 1
         except Exception:  # noqa: BLE001
-            return 0, 0
-        return rtl, rsp
-    return 0, 0
+            return 0, 0, 0
+        return rtl, rsp, fobos
+    return 0, 0, 0
 
 
 def parse_rtl_endpoints(raw: str | None) -> list[tuple[str, int]]:
@@ -531,6 +583,7 @@ class AutoDiscovery:
         self._closing = False
         self._rtl_indices = {entry.index for entry in manager.entries}
         self._extra_rsp = 0
+        self._extra_fobos = 0
 
     def start(self) -> None:
         if self._task is None:
@@ -562,7 +615,7 @@ class AutoDiscovery:
                 log.exception("auto: hot-plug scan failed")
 
     async def _scan_once(self) -> None:
-        rtl_usb, rsp_usb = await asyncio.to_thread(_enumerate_usb_counts)
+        rtl_usb, rsp_usb, fobos_usb = await asyncio.to_thread(_enumerate_usb_counts)
         # --- new RTL-SDR dongles ------------------------------------------
         new_rtl = await self.manager.sync_new(rtl_count=rtl_usb)
         for host, port, index in new_rtl:
@@ -579,6 +632,7 @@ class AutoDiscovery:
         # --- new SDRplay RSP receivers ------------------------------------
         rsp_slots = [s for s in self.device.slots if s.device.info.driver == "sdrplay"]
         if rsp_usb <= len(rsp_slots):
+            await self._scan_fobos_once(fobos_usb)
             return
         api_items = await asyncio.to_thread(list_sdrplay_devices)
         existing_ids = {s.device.info.id for s in self.device.slots}
@@ -605,6 +659,51 @@ class AutoDiscovery:
             if await self.device.add_device(dev):
                 existing_ids.add(dev_id)
                 log.info("auto: hot-added %s (waiting for free RSP)", dev.info.name)
+        await self._scan_fobos_once(fobos_usb)
+
+    async def _scan_fobos_once(self, usb_count: int) -> None:
+        """Hot-add newly attached Fobos SDR receivers (rev 2.x/3.x/4.x).
+
+        Only enumerate with libusb when the cheap USB PnP/sysfs count shows
+        more devices than we already track: opening libusb handles for every
+        receiver while one is actively streaming is unnecessary and unstable
+        with older Windows libusb builds.
+        """
+        existing_slots = [
+            s for s in self.device.slots
+            if str(s.device.info.driver or "").lower() == "fobos"
+        ]
+        if usb_count <= len(existing_slots):
+            return
+        items = await asyncio.to_thread(list_fobos_devices)
+        existing = {s.device.info.id for s in self.device.slots}
+        for item in items:
+            serial = str(item.get("serial") or "").strip()
+            if not serial:
+                continue
+            dev_id = f"fobos-{serial}"
+            if dev_id in existing:
+                continue
+            dev = _make_fobos(serial=serial, dev_id=dev_id)
+            if await self.device.add_device(dev):
+                existing.add(dev_id)
+                log.info("auto: hot-added %s", dev.info.name)
+        present = len([
+            s for s in self.device.slots
+            if str(s.device.info.driver or "").lower() == "fobos"
+        ])
+        missing = int(usb_count) - len(items)
+        if missing > 0 and present < int(usb_count):
+            for _ in range(max(0, min(missing, 8))):
+                self._extra_fobos += 1
+                dev_id = f"fobos-wait{self._extra_fobos}"
+                while dev_id in existing:
+                    self._extra_fobos += 1
+                    dev_id = f"fobos-wait{self._extra_fobos}"
+                dev = _make_fobos(serial="", dev_id=dev_id)
+                if await self.device.add_device(dev):
+                    existing.add(dev_id)
+                    log.info("auto: hot-added %s (waiting for USB access)", dev.info.name)
 
 
 # ---------------------------------------------------------------------------
@@ -704,6 +803,15 @@ def _make_sdrplay(serial: str = "", dev_id: str = "sdrplay0") -> SdrplayDevice:
     )
 
 
+def _make_fobos(serial: str = "", dev_id: str = "fobos0") -> FobosDevice:
+    return FobosDevice(
+        dev_id=dev_id,
+        sample_rate=config.FOBOS_SAMPLE_RATE,
+        gain=config.RTL_GAIN,
+        serial=serial,
+    )
+
+
 def _make_rtl_endpoint_device(host: str, port: int) -> RtltcpDevice:
     rtl = RtltcpDevice(
         host,
@@ -787,6 +895,25 @@ async def _build_auto() -> tuple[SdrDevice, AutoDiscovery | None]:
             int(sdrplay_usb), missing_rsp,
         )
 
+    fobos_items = await asyncio.to_thread(list_fobos_devices)
+    for item in fobos_items:
+        serial = str(item.get("serial") or "").strip()
+        index = item.get("index", len(candidates))
+        dev_id = f"fobos-{serial}" if serial else f"fobos-{index}"
+        candidates.append(_make_fobos(serial=serial, dev_id=dev_id))
+    try:
+        fobos_usb = await asyncio.to_thread(_enumerate_fobos_count)
+    except Exception:  # noqa: BLE001
+        fobos_usb = 0
+    missing_fobos = max(0, int(fobos_usb) - len(fobos_items))
+    for i in range(min(missing_fobos, 8)):
+        candidates.append(_make_fobos(serial="", dev_id=f"fobos-wait{i}"))
+    if missing_fobos:
+        log.info(
+            "auto: detected %d Fobos SDR (%d unavailable in libusb, will keep retrying)",
+            int(fobos_usb), missing_fobos,
+        )
+
     if not candidates:
         # Nothing physical is attached: only now use the built-in demo.
         log.info("auto: no SDR hardware found; using demo (mock) receiver")
@@ -826,6 +953,17 @@ async def create_devices(kind: str | None = None) -> tuple[SdrDevice, object | N
             log.info("connected to SDRplay API: %s", device.info.name)
         except Exception as exc:  # noqa: BLE001
             log.warning("SDRplay not available yet (%s); waiting for device", exc)
+            with contextlib.suppress(Exception):
+                await device.close()
+        return device, None
+
+    if kind == "fobos":
+        device = _make_fobos()
+        try:
+            await device.open()
+            log.info("connected to Fobos SDR: %s", device.info.name)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Fobos not available yet (%s); waiting for device", exc)
             with contextlib.suppress(Exception):
                 await device.close()
         return device, None

@@ -12,6 +12,8 @@
   "sdrplay_serial": "",
   "sdrplay_sample_rate": 2400000,
   "sdrplay_ppm": 0.0,
+  "fobos_serial": "",
+  "fobos_sample_rate": 8000000,
   "noise_gate": true,
   "data_dir": "",
   "retention_hours": 72,
