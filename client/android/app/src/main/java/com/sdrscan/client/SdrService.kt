@@ -31,6 +31,7 @@ class SdrService : Service(), SdrClient.Listener {
         const val ACTION_START = "com.sdrscan.START"
         const val ACTION_STOP = "com.sdrscan.STOP"
         const val ACTION_TUNE = "com.sdrscan.TUNE"
+        const val ACTION_MODE = "com.sdrscan.MODE"
         const val ACTION_PROFILE = "com.sdrscan.PROFILE"
         const val ACTION_LIVE_ON = "com.sdrscan.LIVE_ON"
         const val ACTION_LIVE_OFF = "com.sdrscan.LIVE_OFF"
@@ -190,6 +191,10 @@ class SdrService : Service(), SdrClient.Listener {
             ACTION_MULTI_OVERLAP -> client.send(
                 JSONObject().put("type", "multi_overlap")
                     .put("percent", intent.getDoubleExtra(EXTRA_PERCENT, 25.0))
+            )
+            ACTION_MODE -> client.send(
+                JSONObject().put("type", "mode")
+                    .put("mode", intent.getStringExtra(EXTRA_MODE) ?: "nfm")
             )
             ACTION_BANDWIDTH -> client.send(
                 JSONObject().put("type", "bandwidth")

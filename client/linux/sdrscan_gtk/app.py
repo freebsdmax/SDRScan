@@ -1806,6 +1806,8 @@ class Window(Gtk.ApplicationWindow):
         mode = SPEC_MODES[index]
         self._sync_mode_dropdowns(mode)
         self._send_bandwidth_for_mode(mode)
+        if self.connected:
+            self.backend.send({"type": "mode", "mode": mode})
         self._refresh_spectrum_labels()
 
     def _on_spec_mode_changed(self, dropdown, _pspec) -> None:
@@ -1817,6 +1819,8 @@ class Window(Gtk.ApplicationWindow):
         mode = SPEC_MODES[index]
         self._sync_mode_dropdowns(mode)
         self._send_bandwidth_for_mode(mode)
+        if self.connected:
+            self.backend.send({"type": "mode", "mode": mode})
         self._refresh_spectrum_labels()
         self.spec_area.queue_draw()
 

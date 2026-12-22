@@ -571,6 +571,9 @@ async def _handle_ws(msg: dict) -> None:
             await state.hub.publish_json({"type": "error", "message": "bad tune request"})
             return
         await engine.tune(freq, mode)
+    elif kind == "mode":
+        if await engine.set_mode(msg.get("mode")):
+            await state.hub.publish_json({"type": "state", **engine.snapshot()})
     elif kind == "record":
         await engine.set_manual_record(bool(msg.get("on", True)))
     elif kind == "spectrum_config":

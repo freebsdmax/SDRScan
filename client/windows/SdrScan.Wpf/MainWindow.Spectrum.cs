@@ -731,20 +731,42 @@ public partial class MainWindow
     {
         if (!_spectrumReady || _syncingMode) return;
         var mode = (SpecModeBox.SelectedItem as string) ?? "nfm";
+        _syncingMode = true;
+        try
+        {
+            if (!string.Equals(TuneMode.SelectedItem as string, mode, StringComparison.OrdinalIgnoreCase))
+                TuneMode.SelectedItem = mode;
+        }
+        finally
+        {
+            _syncingMode = false;
+        }
         ApplyModeBandwidth(mode);
-        TuneMode.SelectedItem = mode;
         SaveSettings();
         await SendBandwidthAsync();
+        if (_client.Connected && _settingsLoaded)
+            await SendSafe(new { type = "mode", mode });
     }
 
     private async void TuneMode_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (!_spectrumReady || _syncingMode) return;
         var mode = (TuneMode.SelectedItem as string) ?? "nfm";
+        _syncingMode = true;
+        try
+        {
+            if (!string.Equals(SpecModeBox.SelectedItem as string, mode, StringComparison.OrdinalIgnoreCase))
+                SpecModeBox.SelectedItem = mode;
+        }
+        finally
+        {
+            _syncingMode = false;
+        }
         ApplyModeBandwidth(mode);
-        SpecModeBox.SelectedItem = mode;
         SaveSettings();
         await SendBandwidthAsync();
+        if (_client.Connected && _settingsLoaded)
+            await SendSafe(new { type = "mode", mode });
     }
 
     private async void SpecBw_Changed(object sender, SelectionChangedEventArgs e)

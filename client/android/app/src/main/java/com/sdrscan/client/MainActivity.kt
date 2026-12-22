@@ -446,6 +446,9 @@ fun ScannerTab(status: Status, signals: List<Recording>) {
                             onClick = {
                                 mode = option
                                 modeMenu = false
+                                SdrService.send(context, SdrService.ACTION_MODE) {
+                                    putExtra(SdrService.EXTRA_MODE, option)
+                                }
                             },
                         )
                     }

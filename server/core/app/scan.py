@@ -483,6 +483,28 @@ class ScanEngine:
         self._gain_save_handle = loop.call_later(0.6, config.save_gain, value)
         return True
 
+    async def set_mode(self, mode: object) -> bool:
+        """Switch the demodulation mode without retuning frequency or VFO offset."""
+        value = str(mode or "").strip().lower()
+        if value not in ("nfm", "am", "usb", "lsb", "wfm", *DIGITAL_MODES):
+            return False
+        if self._manual is not None:
+            lo, old_mode = self._manual
+            if value != old_mode:
+                # Keep (LO, offset): _listen() restarts on the same centre and
+                # applies the new mode; its loop exits because the tuple changed.
+                self._manual = (lo, value)
+                self.current_mode = value
+                self.current_freq = int(round(lo + self._offset_hz))
+                self._apply_mode_bandwidth(value)
+                self._schedule_tune_save()
+                await self._emit_state()
+            return True
+        self.current_mode = value
+        self._apply_mode_bandwidth(value)
+        await self._emit_state()
+        return True
+
     def set_profile(self, profile: ScanProfile) -> None:
         self.profile = profile
         self._reload = True
