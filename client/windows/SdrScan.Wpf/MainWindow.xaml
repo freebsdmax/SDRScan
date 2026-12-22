@@ -449,6 +449,9 @@
                     <RadioButton x:Name="TabSpectrum" Content="Спектр" Style="{StaticResource TitleTab}"
                                  GroupName="MainTabsNav" Checked="TitleTab_Checked"
                                  ToolTip="Спектр і водоспад"/>
+                    <RadioButton x:Name="TabDevices" Content="Пристрої" Style="{StaticResource TitleTab}"
+                                 GroupName="MainTabsNav" Checked="TitleTab_Checked"
+                                 ToolTip="Підключені SDR, ролі та смуги в мульти-SDR"/>
                     <RadioButton x:Name="TabAnalysis" Content="Аналіз записів" Style="{StaticResource TitleTab}"
                                  GroupName="MainTabsNav" Checked="TitleTab_Checked"
                                  ToolTip="Аналіз WAV та IQ-записів"/>
@@ -1245,6 +1248,32 @@
                             </StackPanel>
                         </ScrollViewer>
                     </Border>
+                </Grid>
+            </TabItem>
+
+            <!-- ============================ devices / roles ============================ -->
+            <TabItem x:Name="DevicesTab" Header="  Пристрої  ">
+                <Grid Margin="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" Background="{StaticResource Card}" BorderBrush="{StaticResource Line}"
+                            BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,0,0,8">
+                        <StackPanel>
+                            <TextBlock Text="Пристрої та розподіл роботи" FontSize="15" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="DevicesSummary" Foreground="{StaticResource Muted}"
+                                       FontSize="11" Margin="0,5,0,0" TextWrapping="Wrap"
+                                       Text="Підключені SDR і їхні ролі у мульти-SDR."/>
+                            <TextBlock Foreground="{StaticResource Muted}" FontSize="10" Margin="0,6,0,0"
+                                       TextWrapping="Wrap"
+                                       Text="Роль визначає, чим займається приймач: «Спектр» тримає панораму й ручне прослуховування, «Сканер» ходить по частотах профілю та записує сигнали, «Універсальний» може і те, і те. Смуга (Fs) задається окремо для кожного приймача."/>
+                        </StackPanel>
+                    </Border>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel x:Name="DevicesList"/>
+                    </ScrollViewer>
                 </Grid>
             </TabItem>
 

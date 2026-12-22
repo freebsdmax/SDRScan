@@ -929,10 +929,12 @@ class Window(Gtk.ApplicationWindow):
         finally:
             self._tab_syncing = False
         if hasattr(self, "analysis_tab"):
-            if page_num == 2:
+            if page_num == 3:
                 self.analysis_tab.refresh_local_combo()
                 if self.connected:
                     self.analysis_tab.iq_refresh_recordings()
+            elif page_num == 2:
+                self._render_devices_tab()
             elif page_num == 0:
                 self._refresh_local()
 
@@ -1013,7 +1015,7 @@ class Window(Gtk.ApplicationWindow):
 
         tabs = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         self.tab_buttons: list[Gtk.ToggleButton] = []
-        for index, title in enumerate(["Сканер", "Спектр", "Аналіз записів"]):
+        for index, title in enumerate(["Сканер", "Спектр", "Пристрої", "Аналіз записів"]):
             button = Gtk.ToggleButton(label=title)
             button.add_css_class("tab-btn")
             button.connect("toggled", self._on_tab_toggled, index)
@@ -1072,6 +1074,7 @@ class Window(Gtk.ApplicationWindow):
         self.notebook.set_vexpand(True)
         self.notebook.append_page(self._build_scanner(), Gtk.Label(label="Сканер"))
         self.notebook.append_page(self._build_spectrum(), Gtk.Label(label="Спектр"))
+        self.notebook.append_page(self._build_devices(), Gtk.Label(label="Пристрої"))
         self.analysis_tab = AnalysisPanel(self)
         self.notebook.append_page(self.analysis_tab.widget, Gtk.Label(label="Аналіз записів"))
         self.notebook.connect("switch-page", self._on_switch_page)
@@ -1087,6 +1090,262 @@ class Window(Gtk.ApplicationWindow):
         root.append(self.status_label)
         self.set_titlebar(header)
         self.set_child(root)
+
+    def _build_devices(self) -> Gtk.Widget:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        page.set_margin_top(10)
+        page.set_margin_start(10)
+        page.set_margin_end(10)
+        page.set_margin_bottom(8)
+
+        header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        title = Gtk.Label(label="Пристрої та розподіл роботи", xalign=0)
+        title.add_css_class("section-title")
+        header.append(title)
+        self.devices_summary_label = Gtk.Label(label="Підключені SDR і їхні ролі у мульти-SDR.", xalign=0)
+        self.devices_summary_label.add_css_class("muted")
+        self.devices_summary_label.set_wrap(True)
+        header.append(self.devices_summary_label)
+        hint = Gtk.Label(
+            label=(
+                "Роль визначає, чим займається приймач: «Спектр» тримає панораму й ручне "
+                "прослуховування, «Сканер» ходить по частотах профілю та записує сигнали, "
+                "«Універсальний» може і те, і те. Смуга (Fs) задається окремо для кожного приймача."
+            ),
+            xalign=0,
+        )
+        hint.add_css_class("muted")
+        hint.set_wrap(True)
+        header.append(hint)
+        page.append(header)
+
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_vexpand(True)
+        scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self._devices_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        scroller.set_child(self._devices_box)
+        page.append(scroller)
+
+        self._devices_rows: dict[str, dict] = {}
+        self._devices_ui_key = ""
+        self._devices_syncing = False
+        return page
+
+    def _device_activity_text(self, device: dict) -> str:
+        if device.get("connected") is False:
+            error = str(device.get("error") or "").strip()
+            return f"очікування: {error}" if error else "очікування підключення"
+        activity = str(device.get("activity") or "")
+        return {
+            "scanning": "сканерить частоти профілю",
+            "recording": "знайшов сигнал — записує",
+            "listening": "ручне прослуховування (VFO)",
+            "spectrum": "показує спектр / панораму",
+            "scan_ready": "готовий сканувати частоти",
+            "standby": "у резерві",
+        }.get(activity, "підключено")
+
+    @staticmethod
+    def _device_center_text(device: dict) -> str:
+        parts: list[str] = []
+        try:
+            center = float(device.get("center_hz") or 0)
+        except (TypeError, ValueError):
+            center = 0.0
+        try:
+            span = float(device.get("span_hz") or device.get("desired_rate") or 0)
+        except (TypeError, ValueError):
+            span = 0.0
+        try:
+            fs = float(device.get("desired_rate") or device.get("sample_rate") or 0)
+        except (TypeError, ValueError):
+            fs = 0.0
+        if center > 0:
+            parts.append(f"центр {center / 1e6:.4f} МГц")
+        if span > 0:
+            parts.append(f"смуга {span / 1e6:.3g} МГц")
+        if fs > 0:
+            parts.append(f"Fs {fs / 1e6:.3g} MS/s")
+        return " · ".join(parts)
+
+    def _render_devices_tab(self) -> None:
+        box = getattr(self, "_devices_box", None)
+        if box is None:
+            return
+        devices = list(getattr(self, "_state_devices", []) or [])
+        multi = len(devices) > 1 or bool(getattr(self, "_hello_device", {}).get("driver") == "multi")
+        key = repr((multi, [
+            (
+                item.get("id"), item.get("connected", True), item.get("work_role", "both"),
+                item.get("desired_rate"), tuple(item.get("rate_choices") or []),
+                item.get("driver"), item.get("name"),
+            )
+            for item in devices
+        ]))
+        if key != getattr(self, "_devices_ui_key", ""):
+            self._devices_ui_key = key
+            self._rebuild_devices_tab(devices, multi)
+        if hasattr(self, "devices_summary_label"):
+            connected = sum(1 for d in devices if d.get("connected", True))
+            if not devices:
+                summary = "Пристрої не знайдені. Підключіть SDR до сервера."
+            elif multi:
+                summary = (
+                    f"{connected} з {len(devices)} підключено · мульти-SDR: ролі та смуга "
+                    "налаштовуються окремо для кожного приймача."
+                )
+            else:
+                summary = "1 приймач: роль не потрібна, панорама й сканер працюють на ньому."
+            self.devices_summary_label.set_text(summary)
+        rows = getattr(self, "_devices_rows", {})
+        for device in devices:
+            row = rows.get(str(device.get("id") or ""))
+            if not row:
+                continue
+            try:
+                row["activity"].set_text(self._device_activity_text(device))
+                row["center"].set_text(self._device_center_text(device))
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _rebuild_devices_tab(self, devices: list[dict], multi: bool) -> None:
+        box = getattr(self, "_devices_box", None)
+        if box is None:
+            return
+        self._devices_syncing = True
+        try:
+            child = box.get_first_child()
+            while child is not None:
+                nxt = child.get_next_sibling()
+                box.remove(child)
+                child = nxt
+            self._devices_rows = {}
+            if not devices:
+                empty = Gtk.Label(label="Немає підключених пристроїв.", xalign=0)
+                empty.add_css_class("muted")
+                box.append(empty)
+                return
+            role_values = ["both", "spectrum", "scan"]
+            role_labels = [
+                "Універсальний (спектр + скан)",
+                "Тільки спектр / панорама",
+                "Тільки сканер частот",
+            ]
+            for device in devices:
+                dev_id = str(device.get("id") or "")
+                card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+                card.add_css_class("card")
+                card.set_margin_top(2)
+                card.set_margin_bottom(2)
+
+                info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                info.set_hexpand(True)
+                name = Gtk.Label(label=str(device.get("name") or dev_id), xalign=0)
+                name.add_css_class("bold")
+                info.append(name)
+                sub_parts = [str(device.get("driver") or ""), dev_id]
+                tuner = str(device.get("tuner") or "").strip()
+                if tuner and tuner != device.get("driver"):
+                    sub_parts.append(tuner)
+                sub = Gtk.Label(label=" · ".join(p for p in sub_parts if p), xalign=0)
+                sub.add_css_class("muted")
+                info.append(sub)
+                activity = Gtk.Label(label=self._device_activity_text(device), xalign=0)
+                activity.add_css_class("accent")
+                activity.set_wrap(True)
+                info.append(activity)
+                center = Gtk.Label(label=self._device_center_text(device), xalign=0)
+                center.add_css_class("muted")
+                center.set_wrap(True)
+                info.append(center)
+                card.append(info)
+
+                role_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                role_box.set_size_request(240, -1)
+                role_cap = Gtk.Label(label="Роль у мульти-SDR", xalign=0)
+                role_cap.add_css_class("muted")
+                role_box.append(role_cap)
+                role_dd = Gtk.DropDown.new_from_strings(role_labels)
+                work_role = str(device.get("work_role") or "both").lower()
+                role_dd.set_selected(role_values.index(work_role) if work_role in role_values else 0)
+                role_dd.set_sensitive(bool(multi) and device.get("connected", True) is not False)
+                role_dd.connect(
+                    "notify::selected",
+                    lambda dd, _pspec, did=dev_id, old=work_role: self._on_device_role_changed(dd, did, old),
+                )
+                role_box.append(role_dd)
+                card.append(role_box)
+
+                rate_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                rate_box.set_size_request(140, -1)
+                rate_cap = Gtk.Label(label="Смуга (Fs), MS/s", xalign=0)
+                rate_cap.add_css_class("muted")
+                rate_box.append(rate_cap)
+                rates = []
+                for value in list(device.get("rate_choices") or []):
+                    try:
+                        hz = int(value)
+                    except (TypeError, ValueError):
+                        continue
+                    if hz > 0 and hz not in rates:
+                        rates.append(hz)
+                try:
+                    desired = int(device.get("desired_rate") or device.get("sample_rate") or 0)
+                except (TypeError, ValueError):
+                    desired = 0
+                if desired > 0 and desired not in rates:
+                    rates.append(desired)
+                rates.sort()
+                rate_labels = [f"{hz / 1e6:.3g} MS/s" for hz in rates]
+                rate_dd = Gtk.DropDown.new_from_strings(rate_labels or ["—"])
+                if rates and desired in rates:
+                    rate_dd.set_selected(rates.index(desired))
+                rate_dd.set_sensitive(len(rates) > 1 and device.get("connected", True) is not False)
+                rate_dd.connect(
+                    "notify::selected",
+                    lambda dd, _pspec, did=dev_id, values=rates, old=desired: self._on_device_rate_changed(
+                        dd, did, values, old
+                    ),
+                )
+                rate_box.append(rate_dd)
+                card.append(rate_box)
+
+                box.append(card)
+                self._devices_rows[dev_id] = {
+                    "activity": activity,
+                    "center": center,
+                    "role": role_dd,
+                    "rate": rate_dd,
+                }
+        finally:
+            self._devices_syncing = False
+
+    def _on_device_role_changed(self, dropdown, dev_id: str, old_role: str) -> None:
+        if getattr(self, "_devices_syncing", False):
+            return
+        values = ["both", "spectrum", "scan"]
+        index = dropdown.get_selected()
+        if not (0 <= index < len(values)):
+            return
+        role = values[index]
+        if role == old_role:
+            return
+        if self.connected:
+            self.backend.send({"type": "device_config", "id": dev_id, "role": role})
+            self._status(f"Роль приймача змінено: {role}")
+
+    def _on_device_rate_changed(self, dropdown, dev_id: str, rates: list[int], old_rate: int) -> None:
+        if getattr(self, "_devices_syncing", False):
+            return
+        index = dropdown.get_selected()
+        if not (0 <= index < len(rates)):
+            return
+        hz = rates[index]
+        if hz == old_rate:
+            return
+        if self.connected:
+            self.backend.send({"type": "device_config", "id": dev_id, "sample_rate": hz})
+            self._status(f"Смугу приймача змінено: {hz / 1e6:.3g} MS/s")
 
     def _build_scanner(self) -> Gtk.Widget:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -3242,6 +3501,7 @@ class Window(Gtk.ApplicationWindow):
             if topology_key != self._span_topology_key:
                 self._span_topology_key = topology_key
                 self._update_span_menu()
+            self._render_devices_tab()
             spec = self._spec
             if spec:
                 self.spec_info.set_text(

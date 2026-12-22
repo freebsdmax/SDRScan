@@ -627,6 +627,50 @@ class FobosTests(unittest.TestCase):
             self.assertGreater(frame, 0.060)
             self.assertLess(frame, 0.072)
 
+    def test_multi_device_role_partition_and_panorama_frame(self):
+        import numpy as np
+        from app.tuners.mock import MockDevice
+
+        a, b = MockDevice("dev-a"), MockDevice("dev-b")
+        md = self.multi.MultiDevice([a, b])
+        a.info.driver = "fobos"
+        a.sample_rate = 8_000_000
+        a.info.sample_rate = 8_000_000
+        b.info.driver = "rtltcp"
+        b.sample_rate = 2_400_000
+        b.info.sample_rate = 2_400_000
+        md.slots[0].role = "spectrum"
+        md.slots[1].role = "scan"
+        for slot in md.slots:
+            slot.connected = True
+        self.assertEqual([s.device.info.id for s in md._pano_slots(True)], ["dev-a"])
+        self.assertEqual([s.device.info.id for s in md._scan_slots(True)], ["dev-b"])
+        md.set_scanning(True)
+        md._scan_active = md.slots[1]
+        self.assertTrue(md.spectrum_source_separate())
+        md._opened = True
+        md._center = 103_900_000
+        md._user_offset = 0.0
+        md._mode = "wfm"
+        md._half_span = 4_000_000.0
+        md.slots[0].span_hz = 8_000_000.0
+        md.slots[0].usable_hz = 7_360_000.0
+        md.slots[1].span_hz = 2_400_000.0
+        md.slots[1].usable_hz = 2_160_000.0
+        md.slots[0].psd_db = np.zeros(64, dtype=np.float32)
+        md.slots[1].psd_db = np.zeros(64, dtype=np.float32)
+        import time as _time
+        md.slots[0].psd_time = _time.monotonic()
+        md.slots[1].psd_time = _time.monotonic()
+        frame = md.panorama_frame()
+        self.assertIsNotNone(frame)
+        self.assertEqual(frame["bins"], len(frame["data"]))
+        self.assertEqual(frame["freq"], 103_900_000)
+        self.assertEqual(frame["mode"], "wfm")
+        self.assertAlmostEqual(frame["span_hz"], 8_000_000.0, places=0)
+        md.set_scanning(False)
+        self.assertFalse(md.spectrum_source_separate())
+
     def test_parser_span_options_for_fobos(self):
         rates = [r["hz"] for r in self.span_menu._rate_options(50_000_000, "fobos")]
         self.assertEqual(

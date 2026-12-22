@@ -178,20 +178,44 @@ data class SdrDeviceInfo(
     val id: String = "",
     val name: String = "",
     val driver: String = "",
+    val tuner: String = "",
     val sampleRate: Int = 0,
     val maxSampleRate: Int = 0,
     val connected: Boolean = true,
+    val workRole: String = "both",
+    val activity: String = "",
+    val desiredRate: Int = 0,
+    val rateChoices: List<Int> = emptyList(),
+    val centerHz: Double = 0.0,
+    val spanHz: Double = 0.0,
 ) {
     companion object {
-        fun fromJson(json: JSONObject) = SdrDeviceInfo(
-            id = json.optString("id", ""),
-            name = json.optString("name", ""),
-            driver = json.optString("driver", ""),
-            sampleRate = json.optInt("sample_rate", 0),
-            maxSampleRate = json.optInt("max_sample_rate", 0),
-            connected = if (json.has("connected") && !json.isNull("connected"))
-                json.optBoolean("connected", true) else true,
-        )
+        fun fromJson(json: JSONObject): SdrDeviceInfo {
+            val sr = json.optInt("sample_rate", 0)
+            val rates = mutableListOf<Int>()
+            json.optJSONArray("rate_choices")?.let { array ->
+                for (index in 0 until array.length()) {
+                    val value = array.optInt(index, 0)
+                    if (value > 0) rates.add(value)
+                }
+            }
+            return SdrDeviceInfo(
+                id = json.optString("id", ""),
+                name = json.optString("name", ""),
+                driver = json.optString("driver", ""),
+                tuner = json.optString("tuner", ""),
+                sampleRate = sr,
+                maxSampleRate = json.optInt("max_sample_rate", 0),
+                connected = if (json.has("connected") && !json.isNull("connected"))
+                    json.optBoolean("connected", true) else true,
+                workRole = json.optString("work_role", "both").ifBlank { "both" },
+                activity = json.optString("activity", ""),
+                desiredRate = json.optInt("desired_rate", sr),
+                rateChoices = rates,
+                centerHz = json.optDouble("center_hz", 0.0),
+                spanHz = json.optDouble("span_hz", 0.0),
+            )
+        }
     }
 }
 

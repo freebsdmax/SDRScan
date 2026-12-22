@@ -106,6 +106,7 @@ class ScanEngine:
         self._iq_recorder: iq_engine.IqRecorder | None = None
         self._iq_record_seconds: float | None = None
         self._iq_record_started_mono = 0.0
+        self._last_pano_emit = 0.0
 
     # -- digital decoder ------------------------------------------------
     def _decoder_snapshot(self) -> dict:
@@ -271,6 +272,28 @@ class ScanEngine:
             result["span_choices"] = chooser() if callable(chooser) else []
         except Exception:  # noqa: BLE001
             result["span_choices"] = []
+        for item in devices:
+            if not isinstance(item, dict):
+                continue
+            item.setdefault("work_role", "both")
+            item.setdefault("active", bool(item.get("connected")))
+            item.setdefault("scan_active", False)
+            item.setdefault("in_panorama", bool(item.get("connected")))
+            item.setdefault("desired_rate", int(item.get("sample_rate") or 0))
+            item.setdefault("rate_choices", [])
+            if not item.get("connected"):
+                activity = "waiting"
+            elif self.state in ("scanning", "recording") and item.get("scan_active"):
+                activity = self.state
+            elif self.state == "listening" and item.get("active"):
+                activity = "listening"
+            elif item.get("in_panorama"):
+                activity = "spectrum"
+            elif item.get("work_role") in ("scan", "both"):
+                activity = "scan_ready"
+            else:
+                activity = "standby"
+            item["activity"] = activity
         return result
 
     def devices_snapshot(self) -> dict:
@@ -504,6 +527,29 @@ class ScanEngine:
         self._apply_mode_bandwidth(value)
         await self._emit_state()
         return True
+
+    async def set_device_config(
+        self, dev_id: object = None, *, role: object = None, sample_rate: object = None
+    ) -> bool:
+        """Configure one receiver's role / IQ rate (multi-SDR panel)."""
+        setter = getattr(self.device, "set_device_config", None)
+        if callable(setter):
+            try:
+                result = setter(dev_id, role=role, sample_rate=sample_rate)
+                if inspect.isawaitable(result):
+                    result = await result
+            except Exception as exc:  # noqa: BLE001
+                log.warning("device_config failed: %s", exc)
+                return False
+            if result:
+                await self._emit_state()
+            return bool(result)
+        if sample_rate is not None and (not dev_id or str(dev_id) == str(self.device.info.id)):
+            ok = await self.set_sample_rate(int(sample_rate))
+            if ok:
+                await self._emit_state()
+            return ok
+        return False
 
     def set_profile(self, profile: ScanProfile) -> None:
         self.profile = profile
@@ -868,9 +914,17 @@ class ScanEngine:
 
     async def _safe_close(self) -> None:
         self._opened = False
+        self._set_scanning(False)
         await self._stop_decoder()
         with contextlib.suppress(Exception):
             await self.device.close()
+
+    def _set_scanning(self, active: bool) -> None:
+        """Notify a multi-SDR device that the engine is scanning (or listening)."""
+        setter = getattr(self.device, "set_scanning", None)
+        if callable(setter):
+            with contextlib.suppress(Exception):
+                setter(bool(active))
 
     async def _run(self) -> None:
         try:
@@ -897,12 +951,16 @@ class ScanEngine:
                     self._reload = False
                     self.state = "scanning"
                     await self._emit_state()
-                    for freq, mode, name in plan:
-                        # A manual tune (or the waterfall click) must interrupt
-                        # the sweep right away, not after the whole plan.
-                        if self._stop.is_set() or self._reload or self._manual is not None:
-                            break
-                        await self._channel(freq, mode, name)
+                    self._set_scanning(True)
+                    try:
+                        for freq, mode, name in plan:
+                            # A manual tune (or the waterfall click) must interrupt
+                            # the sweep right away, not after the whole plan.
+                            if self._stop.is_set() or self._reload or self._manual is not None:
+                                break
+                            await self._channel(freq, mode, name)
+                    finally:
+                        self._set_scanning(False)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 - keep the engine alive
@@ -1300,6 +1358,7 @@ class ScanEngine:
     # -- manual listening ----------------------------------------------
     async def _listen(self, freq: int, mode: str) -> None:
         await self._ensure_open()
+        self._set_scanning(False)
         digital = mode in DIGITAL_MODES
         if digital:
             await self._ensure_decoder(mode, True)
@@ -1432,6 +1491,7 @@ class ScanEngine:
         the engine sleeps; when listening starts they are read as fast as
         possible and flood the client with stale frames (laggy waterfall).
         """
+        self._set_scanning(False)
         skipper = getattr(self.device, "skip", None)
         if not callable(skipper):
             await asyncio.sleep(0.1)
@@ -1461,6 +1521,41 @@ class ScanEngine:
 
     async def _emit_spectrum(self, chunk: AudioChunk) -> None:
         """Broadcast the RF panorama around the hardware centre frequency."""
+        separate = False
+        checker = getattr(self.device, "spectrum_source_separate", None)
+        if callable(checker):
+            with contextlib.suppress(Exception):
+                separate = bool(checker())
+        if separate:
+            # A dedicated panorama receiver keeps producing frames while the
+            # scanner tunes another dongle; throttle to ~16 fps.
+            now = time.monotonic()
+            if now - self._last_pano_emit < 0.055:
+                return
+            getter = getattr(self.device, "panorama_frame", None)
+            frame = None
+            if callable(getter):
+                with contextlib.suppress(Exception):
+                    frame = getter()
+            if not frame or not frame.get("data"):
+                return
+            self._last_pano_emit = now
+            await self.publish_json(
+                {
+                    "type": "spectrum",
+                    "freq": int(frame.get("freq") or 0),
+                    "tuned": int(frame.get("tuned") or frame.get("freq") or 0),
+                    "offset": float(frame.get("offset") or 0.0),
+                    "mode": str(frame.get("mode") or self.current_mode),
+                    "sr": round(float(frame.get("span_hz") or 0.0), 1),
+                    "bins": int(frame.get("bins") or 0),
+                    "lo": SPECTRUM_LO_DB,
+                    "hi": SPECTRUM_HI_DB,
+                    "squelch_db": round(float(self.profile.squelch_db), 1),
+                    "data": base64.b64encode(frame["data"]).decode("ascii"),
+                }
+            )
+            return
         if not chunk.spectrum or chunk.spectrum_bins <= 0:
             return
         await self.publish_json(

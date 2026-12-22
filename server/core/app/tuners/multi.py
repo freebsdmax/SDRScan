@@ -90,6 +90,34 @@ def _device_rate_target(device: SdrDevice, desired: int | float | None) -> int:
     return value
 
 
+def _device_rate_choices(device: SdrDevice, current: int = 0) -> list[int]:
+    """Reasonable IQ sample-rate presets for the per-device settings UI."""
+    info = getattr(device, "info", None)
+    driver = str(getattr(info, "driver", "") or "").lower()
+    lo, hi = _device_rate_bounds(device)
+    if driver == "fobos":
+        raw = [8, 10, 12.5, 16, 20, 25, 32, 40, 50]
+        if hi >= 64_000_000:
+            raw.append(64)
+        values = [int(r * 1_000_000) for r in raw]
+    elif driver == "sdrplay":
+        values = [2_000_000, 2_400_000, 3_200_000]
+    elif driver == "mock":
+        values = [240_000, 480_000, 960_000, 1_200_000, 2_000_000, 2_400_000, 3_200_000]
+    else:
+        values = [1_200_000, 2_000_000, 2_400_000, 3_200_000]
+    out: list[int] = []
+    for value in values + ([int(current)] if current else []):
+        try:
+            target = _device_rate_target(device, value)
+        except Exception:  # noqa: BLE001
+            continue
+        if lo <= target <= hi and target not in out:
+            out.append(target)
+    out.sort()
+    return out
+
+
 def compute_layout(widths: list[float], overlap_fraction: float = _CENTER_OVERLAP_FRACTION) -> tuple[list[float], float]:
     """Place receiver slice centres around 0 and return (centres, half_span).
 
@@ -259,6 +287,7 @@ def stitch_psd(
 @dataclass
 class _Slot:
     device: SdrDevice
+    role: str = "both"          # "both" | "spectrum" | "scan"
     usable_hz: float = 0.0
     span_hz: float = 0.0
     x: float = 0.0
@@ -268,6 +297,7 @@ class _Slot:
     target_mode: str = "nfm"
     physical_offset: float = 0.0
     desired_rate: int = 0
+    bandwidth_hz: int | None = None
     io_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=4))
     psd_db: np.ndarray | None = None
@@ -288,8 +318,15 @@ class MultiDevice(SdrDevice):
     def __init__(self, devices: list[SdrDevice], *, preopened: bool = False) -> None:
         if not devices:
             raise ValueError("MultiDevice needs at least one receiver")
+        saved = config.receiver_settings()
+        saved_roles = saved.get("device_roles") or {}
         self.slots: list[_Slot] = [
-            _Slot(device=device, connected=bool(preopened)) for device in devices
+            _Slot(
+                device=device,
+                connected=bool(preopened),
+                role=str(saved_roles.get(str(device.info.id), "both") or "both"),
+            )
+            for device in devices
         ]
         self._all_slot_count = len(self.slots)
         self._preopened = bool(preopened)
@@ -307,8 +344,13 @@ class MultiDevice(SdrDevice):
         self._base_sample_rate = 0
         self._level_offsets: dict[int, float] | None = None
         self._tune_gen = 0
+        # Scanner works independently from the panorama/listen receiver(s):
+        # set_scanning(True) routes tune/read/bandwidth to one scan slot while
+        # the panorama keeps its own centre, mode and stitched spectrum.
+        self._scanning = False
+        self._scan_target: tuple[int, str] | None = None
+        self._scan_active: _Slot | None = None
 
-        saved = config.receiver_settings()
         self.spectrum_bins = int(saved.get("fft") or 1024)
         self.spectrum_avg = int(saved.get("avg") or 8)
         self.spectrum_flatten = bool(saved.get("flatten", True))
@@ -332,6 +374,54 @@ class MultiDevice(SdrDevice):
         self._update_info()
 
     # -- helpers ---------------------------------------------------------
+    def _pano_slots(self, connected: bool = True) -> list[_Slot]:
+        slots = [
+            s for s in self.slots
+            if s.role in ("both", "spectrum") and (not connected or s.connected)
+        ]
+        if not slots:
+            # If every receiver was assigned to scanning, still keep a
+            # panorama/listen fallback instead of leaving the client blind.
+            slots = [
+                s for s in self.slots
+                if s.role == "scan" and (not connected or s.connected)
+            ]
+        return slots
+
+    def _scan_slots(self, connected: bool = True) -> list[_Slot]:
+        slots = [
+            s for s in self.slots
+            if s.role in ("both", "scan") and (not connected or s.connected)
+        ]
+        if not slots:
+            slots = [
+                s for s in self.slots
+                if s.role == "spectrum" and (not connected or s.connected)
+            ]
+        return slots
+
+    def _is_pano_slot(self, slot: _Slot) -> bool:
+        return slot in self._pano_slots(connected=False)
+
+    def _is_scan_slot(self, slot: _Slot) -> bool:
+        return slot in self._scan_slots(connected=False)
+
+    def _choose_scan_slot(self) -> _Slot | None:
+        connected = [s for s in self.slots if s.connected]
+        ordered = (
+            [s for s in connected if s.role == "scan"]
+            + [s for s in connected if s.role == "both"]
+            + [s for s in connected if s.role == "spectrum"]
+        )
+        if not ordered:
+            return None
+        previous = self._scan_active
+        if previous is not None and previous.connected and previous in ordered:
+            return previous
+        if previous is not None:
+            self._drain_queue(previous.queue)
+        return ordered[0]
+
     def _layout(self, silent: bool = False) -> None:
         for slot in self.slots:
             span = float(slot.desired_rate or getattr(slot.device, "sample_rate", 0) or getattr(slot.device.info, "sample_rate", 0) or 0)
@@ -339,7 +429,7 @@ class MultiDevice(SdrDevice):
                 span = float(slot.device.info.sample_rate or 240_000)
             slot.span_hz = span
             slot.usable_hz = span * usable_fraction(slot.device)
-        connected = [slot for slot in self.slots if slot.connected]
+        connected = self._pano_slots(connected=True)
         connected_ids = {id(slot) for slot in connected}
         for slot in self.slots:
             if id(slot) not in connected_ids:
@@ -382,8 +472,9 @@ class MultiDevice(SdrDevice):
             str(getattr(s.device.info, "tuner", "") or getattr(s.device.info, "name", "") or s.device.info.driver)
             for s in self.slots
         )
+        pano = self._pano_slots(connected=False)
         self.info.sample_rate = int(round(2.0 * self._half_span))
-        self.info.max_sample_rate = int(round(sum(s.usable_hz for s in self.slots)))
+        self.info.max_sample_rate = int(round(sum(s.usable_hz for s in pano)))
         # The client uses sample_rate as the current panorama width and caps
         # its span choices at max_sample_rate.  Report the actual stitched
         # width for both so it draws/treats the frame as one wide receiver.
@@ -420,10 +511,14 @@ class MultiDevice(SdrDevice):
         self._rates_configured = True
         saved = config.receiver_settings()
         desired = int(saved.get("sample_rate") or 0)
+        overrides = saved.get("device_rates") or {}
         rates: list[int] = []
+        pano_rates: list[int] = []
         for slot in self.slots:
             current = int(getattr(slot.device, "sample_rate", 0) or slot.device.info.sample_rate or 240_000)
-            target = desired if desired >= 240_000 else current
+            slot_id = str(slot.device.info.id)
+            saved_rate = int(overrides.get(slot_id) or 0)
+            target = saved_rate if saved_rate > 0 else (desired if desired >= 240_000 else current)
             target = _device_rate_target(slot.device, target)
             slot.desired_rate = target
             setter = getattr(slot.device, "set_sample_rate", None)
@@ -437,7 +532,10 @@ class MultiDevice(SdrDevice):
                 except Exception as exc:  # noqa: BLE001
                     log.warning("multi: cannot set %s sample rate %s: %s", slot.name, target, exc)
             rates.append(int(target))
-        self._base_sample_rate = int(round(sum(rates) / max(1, len(rates))) if rates else 0)
+            if slot.role in ("both", "spectrum"):
+                pano_rates.append(int(target))
+        chosen = pano_rates or rates
+        self._base_sample_rate = int(round(sum(chosen) / max(1, len(chosen))) if chosen else 0)
         self._layout()
         self._update_info()
 
@@ -452,9 +550,8 @@ class MultiDevice(SdrDevice):
     def _choose_slot(self, offset: float) -> _Slot | None:
         best: _Slot | None = None
         best_dist = float("inf")
-        for slot in self.slots:
-            if not slot.connected:
-                continue
+        pano = self._pano_slots(connected=True)
+        for slot in pano:
             dist = abs(offset - slot.x)
             if dist <= slot.usable_hz / 2.0 + 1e-6:
                 if dist < best_dist:
@@ -462,9 +559,7 @@ class MultiDevice(SdrDevice):
                     best_dist = dist
         if best is not None:
             return best
-        for slot in self.slots:
-            if not slot.connected:
-                continue
+        for slot in pano:
             dist = abs(offset - slot.x)
             if dist < best_dist:
                 best = slot
@@ -519,19 +614,25 @@ class MultiDevice(SdrDevice):
         await self._apply_receiver_settings()
         self._opened = True
         self._tune_gen += 1
+        if not self._center:
+            self._center = 100_000_000
 
         for slot in self.slots:
-            slot.target_center = int(round(self._center + slot.x)) if self._center else 100_000_000
+            if self._is_pano_slot(slot):
+                slot.target_center = int(round(self._center + slot.x))
+                slot.physical_offset = 0.0
+            elif not slot.target_center:
+                slot.target_center = int(round(self._center))
             slot.target_mode = self._mode
-            slot.physical_offset = 0.0
         self._workers = [
             asyncio.create_task(self._pump(slot), name=f"multi-{slot.device.info.id}")
             for slot in self.slots
         ]
         log.info(
-            "multi-SDR ready: %s | span %.3f MHz",
+            "multi-SDR ready: %s | span %.3f MHz | roles %s",
             self.info.name,
             self.info.sample_rate / 1e6,
+            ", ".join(f"{s.device.info.id}={s.role}" for s in self.slots),
         )
 
     async def add_device(self, device: SdrDevice, sample_rate: int | None = None) -> bool:
@@ -541,11 +642,19 @@ class MultiDevice(SdrDevice):
         dev_id = str(device.info.id or "")
         if any(s.device.info.id == dev_id for s in self.slots):
             return False
-        slot = _Slot(device=device, connected=False)
+        saved_cfg = config.receiver_settings()
+        saved_roles = saved_cfg.get("device_roles") or {}
+        saved_rates = saved_cfg.get("device_rates") or {}
+        slot = _Slot(
+            device=device,
+            connected=False,
+            role=str(saved_roles.get(dev_id, "both") or "both"),
+        )
         saved = int(
             sample_rate
+            or saved_rates.get(dev_id)
             or self._base_sample_rate
-            or config.receiver_settings().get("sample_rate")
+            or saved_cfg.get("sample_rate")
             or 2_400_000
         )
         slot.desired_rate = _device_rate_target(device, saved)
@@ -557,7 +666,7 @@ class MultiDevice(SdrDevice):
             return True
         slot.worker = asyncio.create_task(self._pump(slot), name=f"multi-{dev_id}")
         self._workers.append(slot.worker)
-        log.info("multi: hot-added %s (waiting for connection)", slot.name)
+        log.info("multi: hot-added %s (role=%s, waiting for connection)", slot.name, slot.role)
         return True
 
     async def remove_device(self, dev_id: str) -> bool:
@@ -585,6 +694,8 @@ class MultiDevice(SdrDevice):
                 await slot.device.close()
         if self._active is slot:
             self._active = None
+        if self._scan_active is slot:
+            self._scan_active = None
         if self._level_offsets is not None:
             self._level_offsets.pop(id(slot), None)
         self._workers = [task for task in self._workers if not task.done()]
@@ -596,8 +707,8 @@ class MultiDevice(SdrDevice):
         return True
 
     def iq_capable(self) -> bool:
-        """Single connected RTL-SDR / SDRplay in auto mode can record raw IQ."""
-        connected = [s for s in self.slots if s.connected]
+        """Single connected panorama receiver can record raw IQ."""
+        connected = self._pano_slots(connected=True)
         return (
             len(connected) == 1
             and str(connected[0].device.info.driver or "").lower()
@@ -606,7 +717,7 @@ class MultiDevice(SdrDevice):
 
     def span_choices(self, percents: tuple[float, ...] = (0.0, 10.0, 25.0, 50.0)) -> list[dict]:
         """Available panorama widths for each overlap percentage (2+ receivers)."""
-        connected = [s for s in self.slots if s.connected]
+        connected = self._pano_slots(connected=True)
         if len(connected) < 2:
             return []
         widths = [s.usable_hz for s in connected]
@@ -635,7 +746,7 @@ class MultiDevice(SdrDevice):
                 self._layout(silent=True)
                 return True
             self._layout()
-            connected = [s for s in self.slots if s.connected]
+            connected = self._pano_slots(connected=True)
             if len(connected) >= 2 and self._center:
                 await self._retune_locked()
             else:
@@ -663,6 +774,8 @@ class MultiDevice(SdrDevice):
                 await slot.device.close()
             slot.device.info.connected = False
         self._active = None
+        self._scan_active = None
+        self._scanning = False
         self._update_info()
 
     async def _pump(self, slot: _Slot) -> None:
@@ -684,10 +797,19 @@ class MultiDevice(SdrDevice):
                         # Re-apply settings lost by the reconnect.
                         self._sync_call(slot, "set_spectrum_bins", self.spectrum_bins)
                         self._sync_call(slot, "set_waterfall_config", avg=self.spectrum_avg, flatten=self.spectrum_flatten)
-                        if self.bandwidth_hz is not None:
-                            self._sync_call(slot, "set_bandwidth", self.bandwidth_hz)
-                        await slot.device.tune(slot.target_center, slot.target_mode)
-                        slot.device.set_offset(slot.physical_offset)
+                        slot_bw = slot.bandwidth_hz
+                        if slot_bw is None and self._is_pano_slot(slot):
+                            slot_bw = self.bandwidth_hz
+                        if slot_bw is not None:
+                            self._sync_call(slot, "set_bandwidth", slot_bw)
+                        if self._scanning and slot is self._scan_active and self._scan_target:
+                            center, mode = self._scan_target
+                            phys_offset = 0.0
+                        else:
+                            center, mode = slot.target_center, slot.target_mode
+                            phys_offset = slot.physical_offset
+                        await slot.device.tune(center, mode)
+                        slot.device.set_offset(phys_offset)
                     slot.connected = True
                     slot.error = ""
                     slot.psd_db = None
@@ -710,14 +832,14 @@ class MultiDevice(SdrDevice):
                     slot.psd_db = psd
                     slot.psd_span_hz = float(chunk.psd_span_hz or chunk.spectrum_span_hz or slot.span_hz)
                     slot.psd_time = time.monotonic()
-                if slot is self._active:
+                if slot is self._active or (self._scanning and slot is self._scan_active):
                     self._enqueue(slot.queue, chunk)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
                 error_text = str(exc)
                 was_connected = slot.connected
-                was_active = slot is self._active
+                was_active = slot is self._active or (self._scanning and slot is self._scan_active)
                 slot.connected = False
                 slot.error = error_text
                 slot.device.info.connected = False
@@ -757,7 +879,9 @@ class MultiDevice(SdrDevice):
                 queue.put_nowait(item)
 
     # -- tuning ----------------------------------------------------------
-    async def _tune_slot(self, slot: _Slot) -> None:
+    async def _tune_device_slot(
+        self, slot: _Slot, center: int, mode: str, offset: float = 0.0
+    ) -> None:
         if not slot.connected:
             return
         try:
@@ -767,8 +891,8 @@ class MultiDevice(SdrDevice):
             # the latest target once it is back online.
             return
         try:
-            await slot.device.tune(slot.target_center, self._mode)
-            slot.device.set_offset(0.0)
+            await slot.device.tune(int(center), str(mode or "nfm"))
+            slot.device.set_offset(float(offset))
             drain = getattr(slot.device, "drain", None)
             if callable(drain):
                 with contextlib.suppress(Exception):
@@ -789,9 +913,43 @@ class MultiDevice(SdrDevice):
         finally:
             slot.io_lock.release()
 
+    async def _tune_slot(self, slot: _Slot) -> None:
+        await self._tune_device_slot(slot, slot.target_center, slot.target_mode, 0.0)
+
+    async def _retune_scan_locked(self) -> None:
+        """Tune only the active scanner receiver (lock held)."""
+        if not self._scanning:
+            return
+        slot = self._choose_scan_slot()
+        self._scan_active = slot
+        if slot is None or not slot.connected or self._scan_target is None:
+            return
+        center, mode = self._scan_target
+        slot.target_center = int(center)
+        slot.target_mode = str(mode or "nfm")
+        slot.physical_offset = 0.0
+        self._tune_gen += 1
+        await self._tune_device_slot(slot, center, mode, 0.0)
+        self._drain_queue(slot.queue)
+
+    def set_scanning(self, active: bool) -> None:
+        """Route tune/read/bandwidth to a scan receiver while panorama keeps running."""
+        active = bool(active)
+        if active == self._scanning:
+            return
+        self._scanning = active
+        if active:
+            self._scan_active = self._choose_scan_slot()
+            if self._scan_active is not None:
+                self._drain_queue(self._scan_active.queue)
+        else:
+            if self._scan_active is not None:
+                self._drain_queue(self._scan_active.queue)
+            self._scan_active = None
+
     async def _retune_locked(self) -> None:
-        """Apply current layout positions to connected receivers (lock held)."""
-        connected = [s for s in self.slots if s.connected]
+        """Apply current layout positions to connected panorama receivers (lock held)."""
+        connected = self._pano_slots(connected=True)
         if not connected:
             self._active = None
             self._user_offset = 0.0
@@ -799,23 +957,22 @@ class MultiDevice(SdrDevice):
             return
         self._tune_gen += 1
         gen = self._tune_gen
-        for slot in self.slots:
-            if slot.connected:
-                slot.target_center = int(round(self._center + slot.x)) if self._center else slot.target_center
+        for slot in connected:
+            slot.target_center = int(round(self._center + slot.x)) if self._center else slot.target_center
             slot.target_mode = self._mode
             slot.physical_offset = 0.0
-        await asyncio.gather(*[self._tune_slot(s) for s in self.slots])
+        await asyncio.gather(*[self._tune_slot(s) for s in connected])
         if gen != self._tune_gen:
             return
-        if any(s.connected for s in self.slots) is False:
+        if not any(s.connected for s in self._pano_slots(connected=True)):
             self._layout()
             self._active = None
             self._user_offset = 0.0
             return
         # A tune failure may have removed a receiver from the layout.
-        if len([s for s in self.slots if s.connected]) != len(connected):
+        if len(self._pano_slots(connected=True)) != len(connected):
             self._layout()
-        for slot in self.slots:
+        for slot in connected:
             self._drain_queue(slot.queue)
         self._active = None
         limit = max(1.0, self.sample_rate * 0.47) if self.sample_rate > 0 else 0.0
@@ -836,12 +993,18 @@ class MultiDevice(SdrDevice):
             if self._closed or not self._opened:
                 return
             self._layout()
-            if not any(s.connected for s in self.slots):
+            if self._scanning:
+                if self._scan_active is not None and not self._scan_active.connected:
+                    self._scan_active = None
+                await self._retune_scan_locked()
+            if not any(s.connected for s in self._pano_slots(connected=True)):
                 self._active = None
                 self._user_offset = 0.0
-                self._tune_gen += 1
+                if not self._scanning:
+                    self._tune_gen += 1
                 for slot in self.slots:
                     self._drain_queue(slot.queue)
+                self._update_info()
                 self._topology_event.set()
                 return
             await self._retune_locked()
@@ -853,6 +1016,10 @@ class MultiDevice(SdrDevice):
         async with self._topo_lock:
             if not self._opened:
                 raise RuntimeError("multi device is not open")
+            if self._scanning:
+                self._scan_target = (int(freq), str(mode or "nfm"))
+                await self._retune_scan_locked()
+                return
             self._center = int(freq)
             self._mode = str(mode or "nfm")
             self._user_offset = 0.0
@@ -866,6 +1033,17 @@ class MultiDevice(SdrDevice):
             return False
         if not math.isfinite(value):
             return False
+        if self._scanning:
+            slot = self._scan_active or self._choose_scan_slot()
+            if slot is None:
+                return False
+            limit = max(1.0, slot.span_hz * 0.47)
+            value = max(-limit, min(limit, value))
+            self._scan_active = slot
+            result = slot.device.set_offset(value)
+            self._tune_gen += 1
+            self._drain_queue(slot.queue)
+            return True if result is None else bool(result)
         limit = max(1.0, self.sample_rate * 0.47)
         value = max(-limit, min(limit, value))
         self._user_offset = value
@@ -882,6 +1060,80 @@ class MultiDevice(SdrDevice):
         result = chosen.device.set_offset(chosen.physical_offset)
         self._active = chosen
         return True if result is None else bool(result)
+
+    async def set_device_config(
+        self,
+        dev_id: object,
+        *,
+        role: object = None,
+        sample_rate: object = None,
+    ) -> bool:
+        """Change one receiver's work role and/or IQ rate while running."""
+        if self._closed:
+            return False
+        target_id = str(dev_id or "")
+        slot = next((s for s in self.slots if str(s.device.info.id) == target_id), None)
+        if slot is None:
+            return False
+        new_role: str | None = None
+        if role is not None:
+            new_role = str(role).strip().lower()
+            if new_role not in ("both", "spectrum", "scan"):
+                return False
+        new_rate: int | None = None
+        if sample_rate is not None:
+            try:
+                requested = int(float(sample_rate))
+            except (TypeError, ValueError):
+                return False
+            if requested < 240_000 or requested > 64_000_000:
+                return False
+            new_rate = _device_rate_target(slot.device, requested)
+
+        changed = False
+        async with self._topo_lock:
+            if new_role is not None and new_role != slot.role:
+                slot.role = new_role
+                changed = True
+                saved_roles = dict(config.receiver_settings().get("device_roles") or {})
+                saved_roles[str(slot.device.info.id)] = new_role
+                config.save_receiver_settings({"device_roles": saved_roles})
+            if new_rate is not None:
+                old_rate = int(slot.desired_rate or getattr(slot.device, "sample_rate", 0) or 0)
+                if new_rate != old_rate or new_rate != int(getattr(slot.device, "sample_rate", 0) or 0):
+                    slot.desired_rate = new_rate
+                    changed = True
+                    saved_rates = dict(config.receiver_settings().get("device_rates") or {})
+                    saved_rates[str(slot.device.info.id)] = new_rate
+                    config.save_receiver_settings({"device_rates": saved_rates})
+                    setter = getattr(slot.device, "set_sample_rate", None)
+                    if slot.connected and callable(setter):
+                        try:
+                            async with slot.io_lock:
+                                result = setter(new_rate)
+                                if inspect.isawaitable(result):
+                                    result = await result
+                        except Exception as exc:  # noqa: BLE001
+                            log.warning("multi: cannot set %s rate %s: %s", slot.name, new_rate, exc)
+            if not changed:
+                return True
+            self._layout()
+            if not self._opened:
+                self._update_info()
+                return True
+            if self._scanning:
+                if slot is self._scan_active and not slot.connected:
+                    self._scan_active = None
+                await self._retune_scan_locked()
+            if self._center and any(s.connected for s in self._pano_slots(connected=True)):
+                await self._retune_locked()
+            else:
+                self._update_info()
+        log.info(
+            "multi: device %s config -> role=%s rate=%s",
+            slot.name, slot.role, slot.desired_rate,
+        )
+        return True
 
     # -- data path -------------------------------------------------------
     def notify_failure(self) -> None:
@@ -900,7 +1152,17 @@ class MultiDevice(SdrDevice):
         while True:
             if self._closed:
                 raise ConnectionError("multi: closed")
-            slot = self._active
+            if self._scanning:
+                slot = self._scan_active
+                if slot is None or not slot.connected or not self._is_scan_slot(slot):
+                    slot = self._choose_scan_slot()
+                    if slot is not None:
+                        self._scan_active = slot
+            else:
+                slot = self._active
+                if slot is not None and not self._is_pano_slot(slot):
+                    self._active = None
+                    slot = None
             if slot is None or not slot.connected:
                 if any(s.connected for s in self.slots):
                     # Topology change is in progress; wait until it promotes
@@ -925,7 +1187,8 @@ class MultiDevice(SdrDevice):
                 if self._closed:
                     raise ConnectionError("multi: closed")
                 continue
-            if self._active is not slot or not slot.connected:
+            current = self._scan_active if self._scanning else self._active
+            if current is not slot or not slot.connected:
                 # Active receiver changed while this frame was queued.
                 continue
             if isinstance(item, BaseException):
@@ -935,42 +1198,36 @@ class MultiDevice(SdrDevice):
                     continue
                 raise ConnectionError(f"multi: {slot.name}: {item}")
             chunk: AudioChunk = item
-            if len([s for s in self.slots if s.connected]) > 1:
+            pano = self._pano_slots(connected=True)
+            if len(pano) > 1 and slot in pano:
                 self._attach_stitched_spectrum(slot, chunk)
             return chunk
 
     async def skip(self) -> None:
         await asyncio.sleep(0.03)
-        if self._active is not None:
-            self._drain_queue(self._active.queue)
+        slot = self._scan_active if self._scanning else self._active
+        if slot is not None:
+            self._drain_queue(slot.queue)
 
     async def drain(self, quiet: float = 0.02, budget: float = 0.08) -> int:
-        if self._active is not None:
-            self._drain_queue(self._active.queue)
+        slot = self._scan_active if self._scanning else self._active
+        if slot is not None:
+            self._drain_queue(slot.queue)
         return 0
 
-    def _attach_stitched_spectrum(self, active: _Slot, chunk: AudioChunk) -> None:
-        # Prefer the chunk's own PSD over the cached one for the active slot.
-        psd = _extract_psd(chunk)
-        if psd is None and not chunk.spectrum:
-            return
-        if psd is not None:
-            active.psd_db = psd
-            active.psd_span_hz = float(chunk.psd_span_hz or chunk.spectrum_span_hz or active.span_hz)
-            active.psd_time = time.monotonic()
-
+    def _stitched_ready(self, active: _Slot | None = None) -> list[_Slot]:
         now = time.monotonic()
         ready = [
-            s for s in self.slots
+            s for s in self._pano_slots(connected=True)
             if s.psd_db is not None
             and len(s.psd_db) > 1
             and s.span_hz > 0
             and (s is active or (s.connected and now - s.psd_time < 3.0))
         ]
-        if not ready:
-            return
         ready.sort(key=lambda s: s.x)
+        return ready
 
+    def _stitched_bytes(self, ready: list[_Slot]) -> tuple[bytes, float]:
         # Align receiver levels along the overlap of adjacent slices.  Small
         # gain/full-scale differences between RTL-SDR and SDRplay would
         # otherwise show as a step at the seam.
@@ -1020,9 +1277,50 @@ class MultiDevice(SdrDevice):
             int(self.spectrum_bins),
             flatten=self.spectrum_flatten,
         )
+        return panorama, 2.0 * self._half_span
+
+    def _attach_stitched_spectrum(self, active: _Slot, chunk: AudioChunk) -> None:
+        # Prefer the chunk's own PSD over the cached one for the active slot.
+        psd = _extract_psd(chunk)
+        if psd is None and not chunk.spectrum:
+            return
+        if psd is not None:
+            active.psd_db = psd
+            active.psd_span_hz = float(chunk.psd_span_hz or chunk.spectrum_span_hz or active.span_hz)
+            active.psd_time = time.monotonic()
+
+        ready = self._stitched_ready(active)
+        if not ready:
+            return
+        panorama, span = self._stitched_bytes(ready)
         chunk.spectrum = panorama
         chunk.spectrum_bins = len(panorama)
-        chunk.spectrum_span_hz = 2.0 * self._half_span
+        chunk.spectrum_span_hz = span
+
+    def spectrum_source_separate(self) -> bool:
+        """True while the scanner uses a receiver outside the panorama group."""
+        if not self._scanning or self._scan_active is None:
+            return False
+        return self._scan_active not in self._pano_slots(connected=True)
+
+    def panorama_frame(self) -> dict | None:
+        """Latest stitched panorama from cached PSDs of the panorama group."""
+        if not self._opened:
+            return None
+        ready = self._stitched_ready(None)
+        if not ready:
+            return None
+        data, span = self._stitched_bytes(ready)
+        center = int(round(self._center or 100_000_000))
+        return {
+            "data": data,
+            "bins": len(data),
+            "span_hz": float(span),
+            "freq": center,
+            "tuned": int(round(center + self._user_offset)),
+            "offset": float(self._user_offset),
+            "mode": self._mode,
+        }
 
     @staticmethod
     def _overlap_diff(prev: _Slot, cur: _Slot, prev_align: float) -> float | None:
@@ -1045,11 +1343,9 @@ class MultiDevice(SdrDevice):
 
     # -- settings --------------------------------------------------------
     def sample_rate_limit(self) -> int:
-        """Largest panorama width the connected receivers can be asked for."""
+        """Largest panorama width the panorama receivers can be asked for."""
         total = 0
-        for slot in self.slots:
-            if not slot.connected:
-                continue
+        for slot in self._pano_slots(connected=True):
             _, hi = _device_rate_bounds(slot.device)
             total += hi
         if total > 0:
@@ -1079,14 +1375,22 @@ class MultiDevice(SdrDevice):
 
     def set_bandwidth(self, hz: int | None) -> None:
         if hz is None:
-            self.bandwidth_hz = None
+            value: int | None = None
         else:
-            hz = int(hz)
-            if not (500 <= hz <= 250_000):
+            try:
+                value = int(hz)
+            except (TypeError, ValueError):
                 return
-            self.bandwidth_hz = hz
-        for slot in self.slots:
-            self._sync_call(slot, "set_bandwidth", self.bandwidth_hz)
+            if not (500 <= value <= 250_000):
+                return
+        if not self._scanning:
+            self.bandwidth_hz = value
+            targets = self._pano_slots(connected=True) or self.slots
+        else:
+            targets = [self._scan_active] if self._scan_active is not None else []
+        for slot in targets:
+            slot.bandwidth_hz = value
+            self._sync_call(slot, "set_bandwidth", value)
 
     async def set_gain(self, db: float | None) -> bool:
         if db is None:
@@ -1127,11 +1431,17 @@ class MultiDevice(SdrDevice):
         if self.info.sample_rate and abs(hz - self.info.sample_rate) <= max(1000, 0.005 * self.info.sample_rate):
             # Clients often echo the current stitched span back to the server.
             return True
-        active_count = max(1, len([s for s in self.slots if s.connected]))
+        max_rate = self.sample_rate_limit()
+        if hz > max_rate:
+            return False
+        pano = self._pano_slots(connected=True)
+        if not pano:
+            return False
+        active_count = max(1, len(pano))
         per = hz / active_count
         changed = False
         async with self._topo_lock:
-            for slot in self.slots:
+            for slot in pano:
                 target = _device_rate_target(slot.device, per)
                 slot.desired_rate = target
                 if not slot.connected:
@@ -1149,11 +1459,11 @@ class MultiDevice(SdrDevice):
                     log.warning("multi: sample rate on %s failed: %s", slot.name, exc)
             if not changed:
                 return False
-            rates = [int(s.desired_rate or 0) for s in self.slots]
+            rates = [int(s.desired_rate or 0) for s in pano]
             self._base_sample_rate = int(round(sum(rates) / max(1, len(rates))))
             self._layout()
             self._level_offsets = None
-            if self._center and any(s.connected for s in self.slots):
+            if self._center and any(s.connected for s in self._pano_slots(connected=True)):
                 await self._retune_locked()
         return True
 
@@ -1164,17 +1474,38 @@ class MultiDevice(SdrDevice):
     # -- reporting -------------------------------------------------------
     def describe_devices(self) -> list[dict]:
         out: list[dict] = []
+        pano_ids = {id(s) for s in self._pano_slots(connected=False)}
         for slot in self.slots:
             item = slot.device.info.model_dump()
+            current_rate = int(
+                slot.desired_rate
+                or getattr(slot.device, "sample_rate", 0)
+                or item.get("sample_rate")
+                or 0
+            )
+            item["sample_rate"] = current_rate
+            if self._scanning and slot is self._scan_active and self._scan_target:
+                center_hz = int(self._scan_target[0])
+            elif id(slot) in pano_ids:
+                center_hz = int(round(self._center + slot.x)) if self._center else int(slot.target_center or 0)
+            else:
+                center_hz = int(slot.target_center or self._center or 0)
             item.update(
                 {
                     "role": "active" if slot is self._active else "panorama",
+                    "work_role": slot.role,
+                    "active": bool(slot is self._active),
+                    "scan_active": bool(self._scanning and slot is self._scan_active),
+                    "in_panorama": bool(id(slot) in pano_ids),
                     "connected": bool(slot.connected),
                     "error": slot.error,
-                    "center_hz": int(round(self._center + slot.x)) if self._center else int(slot.target_center or 0),
+                    "center_hz": center_hz,
+                    "desired_rate": current_rate,
+                    "rate_choices": _device_rate_choices(slot.device, current_rate),
                     "slice_offset_hz": round(slot.x, 1),
                     "span_hz": round(slot.span_hz, 1),
                     "usable_hz": round(slot.usable_hz, 1),
+                    "bandwidth_hz": slot.bandwidth_hz,
                     "psd_age_ms": int((time.monotonic() - slot.psd_time) * 1000) if slot.psd_time else None,
                 }
             )

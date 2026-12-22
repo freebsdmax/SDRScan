@@ -574,6 +574,13 @@ async def _handle_ws(msg: dict) -> None:
     elif kind == "mode":
         if await engine.set_mode(msg.get("mode")):
             await state.hub.publish_json({"type": "state", **engine.snapshot()})
+    elif kind == "device_config":
+        if await engine.set_device_config(
+            msg.get("id") or msg.get("device_id"),
+            role=msg.get("role"),
+            sample_rate=msg.get("sample_rate", msg.get("rate")),
+        ):
+            await state.hub.publish_json({"type": "state", **engine.snapshot()})
     elif kind == "record":
         await engine.set_manual_record(bool(msg.get("on", True)))
     elif kind == "spectrum_config":

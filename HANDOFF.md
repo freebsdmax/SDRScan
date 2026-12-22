@@ -10,6 +10,20 @@
 диалога не переносится, но исходники и этот файл — переносятся. Если пользователь указал
 папку с исходниками, сначала прочитать `HANDOFF.md`, затем `git status`, `git log -5`.
 
+> **Мульти-SDR: вкладка «Пристрої», ролі та індивідуальні смуги (2026-12-22).**
+> У `MultiDevice` додано `role` (`both`/`spectrum`/`scan`), `set_scanning()`,
+> `set_device_config()`, `panorama_frame()`; коли сканер і спектр — різні приймачі,
+> сканер ходить по профілю, а панорама будується з кешованих PSD спектр-приймача
+> (`ScanEngine._emit_spectrum` бере `panorama_frame`, ~16 fps). `set_sample_rate`
+> застосовується до panorama-групи; `set_bandwidth` під час сканування — до сканера.
+> Нові WS-команда `device_config` (`id`, `role`, `sample_rate`), поля
+> `work_role/activity/desired_rate/rate_choices` у `state.devices[]`, конфіг
+> `device_roles`/`device_rates`. Клієнти Windows (нова вкладка «Пристрої» + комбі
+> роль/смуга), Linux GTK і Android отримали відповідні вкладки; протокол і довідка
+> оновлені. Наживо перевірено Fobos=spectrum + RTL-SDR=scan: RTL сканує частоти
+> профілю, Fobos безперервно віддає панораму 16 МГц на 103.899 МГц, activity
+> `scanning`/`spectrum` у стані; тести `tests/test_linux_helpers.py` — 27 OK.
+
 > **Виправлено: перемикання модуляції на льоту (2026-12-22).** Вибір режиму в списку
 > клієнта раніше надсилав лише `bandwidth` і не змінював `current_mode` сервера — треба
 > було ще раз тиснути «Налаштувати». Додано WS-команду `mode` і `ScanEngine.set_mode()`:

@@ -68,6 +68,10 @@ DEFAULTS: dict = {
     "bandwidth_by_mode": {"wfm": 200000, "dmr": 12500, "nxdn": 8000, "nxdn96": 12500},
     "spectrum_avg": 8,
     "spectrum_flatten": True,
+    # Per-receiver work assignment and IQ rate overrides in multi-SDR mode:
+    # {"device-id": "both"|"spectrum"|"scan"}, {"device-id": rate_hz}.
+    "device_roles": {},
+    "device_rates": {},
 }
 
 
@@ -230,12 +234,28 @@ def receiver_settings() -> dict:
     avg = _as_int(_config.get("spectrum_avg"), 2)
     avg = max(1, min(12, avg))
     flatten = _parse_bool(_config.get("spectrum_flatten", True), True)
+    raw_roles = _config.get("device_roles")
+    roles: dict[str, str] = {}
+    if isinstance(raw_roles, dict):
+        for key, value in raw_roles.items():
+            role = str(value or "").strip().lower()
+            if isinstance(key, str) and key.strip() and role in ("both", "spectrum", "scan"):
+                roles[key.strip()] = role
+    raw_rates = _config.get("device_rates")
+    rates: dict[str, int] = {}
+    if isinstance(raw_rates, dict):
+        for key, value in raw_rates.items():
+            hz = _as_int(value, 0)
+            if isinstance(key, str) and key.strip() and 240_000 <= hz <= 64_000_000:
+                rates[key.strip()] = hz
     return {
         "fft": fft,
         "sample_rate": sample_rate,
         "bandwidth_by_mode": bandwidths,
         "avg": avg,
         "flatten": flatten,
+        "device_roles": roles,
+        "device_rates": rates,
     }
 
 

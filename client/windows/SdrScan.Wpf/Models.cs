@@ -67,6 +67,17 @@ public sealed class SdrDevice
     public int MaxSampleRate { get; set; } = 2_400_000;
     public double? GainDb { get; set; }
     public bool Connected { get; set; } = true;
+    public string Error { get; set; } = "";
+    public string? Role { get; set; }
+    public string WorkRole { get; set; } = "both";
+    public bool Active { get; set; }
+    public bool ScanActive { get; set; }
+    public bool InPanorama { get; set; } = true;
+    public string Activity { get; set; } = "";
+    public int DesiredRate { get; set; }
+    public List<int>? RateChoices { get; set; }
+    public double? CenterHz { get; set; }
+    public double? SpanHz { get; set; }
 }
 
 public sealed class SpanChoice

@@ -42,6 +42,7 @@ class SdrService : Service(), SdrClient.Listener {
         const val ACTION_REFRESH = "com.sdrscan.REFRESH"
         const val ACTION_SET_STORAGE = "com.sdrscan.SET_STORAGE"
         const val ACTION_GAIN = "com.sdrscan.GAIN"
+        const val ACTION_DEVICE_CONFIG = "com.sdrscan.DEVICE_CONFIG"
         const val ACTION_SPECTRUM_CONFIG = "com.sdrscan.SPECTRUM_CONFIG"
         const val ACTION_SAMPLE_RATE = "com.sdrscan.SAMPLE_RATE"
         const val ACTION_MULTI_OVERLAP = "com.sdrscan.MULTI_OVERLAP"
@@ -196,6 +197,13 @@ class SdrService : Service(), SdrClient.Listener {
                 JSONObject().put("type", "mode")
                     .put("mode", intent.getStringExtra(EXTRA_MODE) ?: "nfm")
             )
+            ACTION_DEVICE_CONFIG -> {
+                val deviceId = intent.getStringExtra(EXTRA_ID) ?: return START_STICKY
+                val payload = JSONObject().put("type", "device_config").put("id", deviceId)
+                if (intent.hasExtra(EXTRA_MODE)) payload.put("role", intent.getStringExtra(EXTRA_MODE))
+                if (intent.hasExtra(EXTRA_HZ)) payload.put("sample_rate", intent.getIntExtra(EXTRA_HZ, 0))
+                client.send(payload)
+            }
             ACTION_BANDWIDTH -> client.send(
                 JSONObject().put("type", "bandwidth")
                     .put("hz", intent.getIntExtra(EXTRA_HZ, 12500))

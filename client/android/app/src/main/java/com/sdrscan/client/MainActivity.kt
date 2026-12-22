@@ -243,11 +243,11 @@ fun App(initialHost: String, initialPort: Int) {
         Spacer(Modifier.height(8.dp))
 
         TabRow(selectedTabIndex = tab) {
-            listOf("Сканер", "Спектр", "Профіль", "Записи").forEachIndexed { index, title ->
+            listOf("Сканер", "Спектр", "Профіль", "Пристрої", "Записи").forEachIndexed { index, title ->
                 Tab(
                     selected = tab == index,
                     onClick = { tab = index },
-                    text = { Text(title, fontSize = 12.sp) },
+                    text = { Text(title, fontSize = 11.sp) },
                 )
             }
         }
@@ -256,6 +256,7 @@ fun App(initialHost: String, initialPort: Int) {
             0 -> ScannerTab(status, signals)
             1 -> SpectrumTab(status, profile)
             2 -> ProfileTab(profile, status)
+            3 -> DevicesTab(status)
             else -> RecordingsTab(signals, local)
         }
     }
@@ -1327,6 +1328,182 @@ fun ParamField(label: String, value: String, modifier: Modifier = Modifier, onCh
         singleLine = true,
         label = { Text(label, fontSize = 10.sp) },
     )
+}
+
+/* ---------------------------------------------------------------------- */
+/* Devices / work distribution                                            */
+/* ---------------------------------------------------------------------- */
+private fun deviceActivityLabel(dev: SdrDeviceInfo): String {
+    if (!dev.connected) return "очікування підключення"
+    return when (dev.activity) {
+        "scanning" -> "сканерить частоти профілю"
+        "recording" -> "знайшов сигнал — записує"
+        "listening" -> "ручне прослуховування (VFO)"
+        "spectrum" -> "показує спектр / панораму"
+        "scan_ready" -> "готовий сканувати частоти"
+        "standby" -> "у резерві"
+        else -> "підключено"
+    }
+}
+
+private fun deviceRoleLabel(role: String): String = when (role) {
+    "spectrum" -> "Тільки спектр / панорама"
+    "scan" -> "Тільки сканер частот"
+    else -> "Універсальний (спектр + скан)"
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DevicesTab(status: Status) {
+    val context = LocalContext.current
+    val devices = status.devices
+    val multi = devices.size > 1 || status.multi == true
+    Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
+        Text(
+            "Пристрої та розподіл роботи",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color(0xFFE6EDF3),
+        )
+        Text(
+            "Роль визначає, чим займається приймач: «Спектр» тримає панораму й ручне " +
+                "прослуховування, «Сканер» ходить по частотах профілю та записує сигнали. " +
+                "Смуга (Fs) задається окремо для кожного приймача.",
+            fontSize = 11.sp,
+            color = Muted,
+            modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
+        )
+        if (devices.isEmpty()) {
+            Text("Немає підключених пристроїв.", color = Muted, fontSize = 12.sp)
+            return@Column
+        }
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 16.dp),
+        ) {
+            items(devices, key = { it.id }) { dev ->
+                DeviceCard(dev, multi, context)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DeviceCard(dev: SdrDeviceInfo, multi: Boolean, context: Context) {
+    var role by remember(dev.id, dev.workRole) { mutableStateOf(dev.workRole.ifBlank { "both" }) }
+    var roleMenu by remember { mutableStateOf(false) }
+    var rate by remember(dev.id, dev.desiredRate) {
+        mutableStateOf(if (dev.desiredRate > 0) dev.desiredRate else dev.sampleRate)
+    }
+    var rateMenu by remember { mutableStateOf(false) }
+    val roleOptions = listOf("both", "spectrum", "scan")
+    val rates = (dev.rateChoices.ifEmpty { listOf(dev.desiredRate) })
+        .filter { it > 0 }.distinct().sorted()
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = androidx.compose.material3.CardDefaults.cardColors(
+            containerColor = Color(0xFF141C26),
+        ),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Text(dev.name.ifBlank { dev.id }, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Text(
+                listOf(dev.driver, dev.id, dev.tuner).filter { it.isNotBlank() && it != dev.driver }
+                    .joinToString(" · "),
+                color = Muted,
+                fontSize = 10.sp,
+            )
+            Text(
+                deviceActivityLabel(dev),
+                color = if (dev.connected) Accent else Muted,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 5.dp),
+            )
+            val parts = mutableListOf<String>()
+            if (dev.centerHz > 0) parts.add(String.format(Locale.US, "центр %.4f МГц", dev.centerHz / 1e6))
+            val span = if (dev.spanHz > 0) dev.spanHz else dev.desiredRate.toDouble()
+            if (span > 0) parts.add(String.format(Locale.US, "смуга %.3f МГц", span / 1e6))
+            if (dev.desiredRate > 0) parts.add(String.format(Locale.US, "Fs %.3f MS/s", dev.desiredRate / 1e6))
+            if (parts.isNotEmpty()) {
+                Text(parts.joinToString(" · "), color = Muted, fontSize = 10.sp)
+            }
+            if (multi) {
+                Spacer(Modifier.height(8.dp))
+                ExposedDropdownMenuBox(
+                    expanded = roleMenu,
+                    onExpandedChange = { if (dev.connected) roleMenu = it },
+                ) {
+                    OutlinedTextField(
+                        value = deviceRoleLabel(role),
+                        onValueChange = {},
+                        readOnly = true,
+                        enabled = dev.connected,
+                        singleLine = true,
+                        label = { Text("Роль у мульти-SDR", fontSize = 10.sp) },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = roleMenu) },
+                        modifier = Modifier.fillMaxWidth().menuAnchor(),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = roleMenu,
+                        onDismissRequest = { roleMenu = false },
+                    ) {
+                        roleOptions.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(deviceRoleLabel(option), fontSize = 12.sp) },
+                                onClick = {
+                                    role = option
+                                    roleMenu = false
+                                    SdrService.send(context, SdrService.ACTION_DEVICE_CONFIG) {
+                                        putExtra(SdrService.EXTRA_ID, dev.id)
+                                        putExtra(SdrService.EXTRA_MODE, option)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+            if (rates.size > 1) {
+                Spacer(Modifier.height(6.dp))
+                ExposedDropdownMenuBox(
+                    expanded = rateMenu,
+                    onExpandedChange = { if (dev.connected) rateMenu = it },
+                ) {
+                    OutlinedTextField(
+                        value = String.format(Locale.US, "%.3f MS/s", rate / 1e6),
+                        onValueChange = {},
+                        readOnly = true,
+                        enabled = dev.connected,
+                        singleLine = true,
+                        label = { Text("Смуга (Fs)", fontSize = 10.sp) },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = rateMenu) },
+                        modifier = Modifier.fillMaxWidth().menuAnchor(),
+                    )
+                    ExposedDropdownMenu(
+                        expanded = rateMenu,
+                        onDismissRequest = { rateMenu = false },
+                    ) {
+                        rates.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(String.format(Locale.US, "%.3f MS/s", option / 1e6), fontSize = 12.sp) },
+                                onClick = {
+                                    rate = option
+                                    rateMenu = false
+                                    SdrService.send(context, SdrService.ACTION_DEVICE_CONFIG) {
+                                        putExtra(SdrService.EXTRA_ID, dev.id)
+                                        putExtra(SdrService.EXTRA_HZ, option)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /* ---------------------------------------------------------------------- */

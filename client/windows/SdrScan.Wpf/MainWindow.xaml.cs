@@ -532,6 +532,7 @@ public partial class MainWindow : Window
                 }
             }
 
+            UpdateDevicesTab(state);
             FreqText.Text = state.Freq > 0 ? $"{state.Freq / 1e6:0.0000} MHz" : "—";
             ModeText.Text = state.Mode.ToUpperInvariant();
 
