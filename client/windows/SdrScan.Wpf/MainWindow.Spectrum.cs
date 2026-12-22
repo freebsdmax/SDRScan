@@ -587,6 +587,23 @@ public partial class MainWindow
         }
     }
 
+    private void SyncServerGain(double? gainDb)
+    {
+        if (RfGainSlider == null || RfGainValue == null) return;
+        if (_syncingRfGain || _gainSendTimer?.IsEnabled == true) return;
+        if (RfGainSlider.IsMouseCaptureWithin) return;
+        var localAuto = RfGainValue.Text == "авто";
+        if (!gainDb.HasValue || !double.IsFinite(gainDb.Value))
+        {
+            if (!localAuto)
+                ApplyServerGain(null);
+            return;
+        }
+        var value = Math.Clamp(gainDb.Value, RfGainSlider.Minimum, RfGainSlider.Maximum);
+        if (localAuto || Math.Abs(RfGainSlider.Value - value) > 0.05)
+            ApplyServerGain(value);
+    }
+
     private void RfGainSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_syncingRfGain || !_spectrumReady || RfGainSlider == null || RfGainValue == null) return;

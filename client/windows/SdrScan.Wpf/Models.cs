@@ -156,6 +156,7 @@ public sealed class StateMsg
     public double Snr { get; set; }
     public double NoiseFloor { get; set; } = -80;
     public string Profile { get; set; } = "default";
+    public SdrDevice? Device { get; set; }
     public bool ManualRecord { get; set; }
     public long LoFreq { get; set; }
     public double OffsetHz { get; set; }

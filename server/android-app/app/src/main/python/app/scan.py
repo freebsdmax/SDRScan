@@ -1033,6 +1033,12 @@ class ScanEngine:
                     self.state = "scanning"
                     await self._emit_state()
                     self._set_scanning(True)
+                    listen_task = None
+                    if self._separate_listen_available():
+                        listen_task = asyncio.create_task(
+                            self._forward_separate_listen(),
+                            name=f"scan-listen-{self.device.info.id}",
+                        )
                     try:
                         for freq, mode, name in plan:
                             # A manual tune (or the waterfall click) must interrupt
@@ -1041,6 +1047,10 @@ class ScanEngine:
                                 break
                             await self._channel(freq, mode, name)
                     finally:
+                        if listen_task is not None:
+                            listen_task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError, Exception):
+                                await listen_task
                         self._set_scanning(False)
                 except asyncio.CancelledError:
                     raise
@@ -1599,6 +1609,43 @@ class ScanEngine:
         if not consumed:
             # Never return without yielding: the caller loops immediately.
             await asyncio.sleep(0.02)
+
+    def _separate_listen_available(self) -> bool:
+        checker = getattr(self.device, "listen_stream_separate", None)
+        if not callable(checker):
+            return False
+        try:
+            return bool(checker())
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def _forward_separate_listen(self) -> None:
+        """Relay live VFO audio from the panorama receiver while another SDR scans."""
+        reader = getattr(self.device, "listen_read", None)
+        if not callable(reader):
+            return
+        seq = 0
+        while not self._stop.is_set():
+            try:
+                chunk = await reader()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                await asyncio.sleep(0.05)
+                continue
+            if chunk is None or not chunk.pcm:
+                continue
+            await self.publish_audio(
+                {
+                    "type": "audio",
+                    "rec_id": "live",
+                    "seq": seq,
+                    "sr": config.AUDIO_SR,
+                    "rssi": round(chunk.rssi, 1),
+                },
+                chunk.pcm,
+            )
+            seq += 1
 
     async def _emit_spectrum(self, chunk: AudioChunk) -> None:
         """Broadcast the RF panorama around the hardware centre frequency."""

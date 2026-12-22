@@ -50,6 +50,7 @@ public partial class MainWindow : Window
     private bool _syncingStep;
     private bool _settingsLoaded;
     private bool _serverWasListening;
+    private volatile string _serverState = "idle";
     private int _preferredSpanHz = 2_400_000;
     private List<SdrDevice> _stateDevices = new();
     private List<SpanChoice> _stateSpanChoices = new();
@@ -516,6 +517,7 @@ public partial class MainWindow : Window
     {
         Dispatcher.BeginInvoke(new Action(() =>
         {
+            _serverState = state.State;
             StateBadge.Text = state.State;
             StateBadge.Foreground = state.State switch
             {
@@ -543,6 +545,8 @@ public partial class MainWindow : Window
             }
 
             UpdateDevicesTab(state);
+            if (state.Device != null)
+                SyncServerGain(state.Device.GainDb);
             FreqText.Text = state.Freq > 0 ? $"{state.Freq / 1e6:0.0000} MHz" : "—";
             ModeText.Text = state.Mode.ToUpperInvariant();
 
@@ -681,7 +685,9 @@ public partial class MainWindow : Window
                 _writer.Write(pcm, 0, pcm.Length);
         }
 
-        if (_live)
+        // During frequency scanning only the dedicated VFO stream ("live")
+        // belongs on the speakers; scanner recordings must not leak into it.
+        if (_live && (meta.RecId == "live" || _serverState == "listening"))
             _audio.AddLive(pcm);
     }
 

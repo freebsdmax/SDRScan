@@ -591,6 +591,23 @@ class MultiDevice(SdrDevice):
                 best_dist = dist
         return best
 
+    def _slot_compute_mode(self, slot: _Slot) -> str:
+        """How much DSP a receiver needs right now.
+
+        `full` — the VFO/listen receiver or the active scanner channel
+        (demodulated audio + spectrum); `spectrum` — a panorama-only slice
+        that still feeds the stitched waterfall but never needs audio; `skip`
+        — scan-only receivers that are idle (just keep the stream drained).
+        """
+        if not slot.connected:
+            return "skip"
+        if self._scanning and slot is self._scan_active:
+            return "full"
+        pano = self._pano_slots(connected=True)
+        if slot in pano:
+            return "full" if slot is self._active else "spectrum"
+        return "skip"
+
     # -- lifecycle -------------------------------------------------------
     async def open(self) -> None:
         if self._opened:
@@ -857,6 +874,25 @@ class MultiDevice(SdrDevice):
                     continue
 
                 gen = self._tune_gen
+                mode = self._slot_compute_mode(slot)
+                if mode == "skip":
+                    # Scan-only receiver while idle: keep its stream drained
+                    # without running demodulation/FFT on every block.  This
+                    # keeps several connected SDRs from starving the active
+                    # receiver of CPU (which caused choppy live audio).
+                    skipper = getattr(slot.device, "skip", None)
+                    async with slot.io_lock:
+                        if callable(skipper):
+                            await skipper()
+                        else:
+                            await slot.device.read()
+                    if self._closed:
+                        break
+                    continue
+                setter = getattr(slot.device, "set_compute_mode", None)
+                if callable(setter):
+                    with contextlib.suppress(Exception):
+                        setter(mode)
                 async with slot.io_lock:
                     chunk = await slot.device.read()
                 if self._closed:
@@ -976,6 +1012,18 @@ class MultiDevice(SdrDevice):
             return
         self._scanning = active
         if active:
+            # Keep a dedicated panorama/VFO receiver alive for listening
+            # while the scanner uses a different slot.
+            pano = self._pano_slots(connected=True)
+            if self._active is not None and (
+                not self._active.connected or self._active not in pano
+            ):
+                self._active = None
+            if self._active is None:
+                chosen = self._choose_slot(self._user_offset)
+                self._active = chosen if chosen in pano else None
+            if self._active is not None:
+                self._drain_queue(self._active.queue)
             self._scan_active = self._choose_scan_slot()
             if self._scan_active is not None:
                 self._drain_queue(self._scan_active.queue)
@@ -1339,6 +1387,43 @@ class MultiDevice(SdrDevice):
         if not self._scanning or self._scan_active is None:
             return False
         return self._scan_active not in self._pano_slots(connected=True)
+
+    def listen_stream_separate(self) -> bool:
+        """True while a panorama receiver keeps the manual VFO audio alive."""
+        if not self.spectrum_source_separate():
+            return False
+        slot = self._active
+        return (
+            slot is not None
+            and slot.connected
+            and slot is not self._scan_active
+            and self._is_pano_slot(slot)
+        )
+
+    async def listen_read(self) -> AudioChunk | None:
+        """Next VFO audio block from the panorama receiver while scanning.
+
+        The scanner consumes `read()` (the scan slot) and the stitched
+        panorama is emitted by `panorama_frame()`; this method lets the scan
+        engine relay live audio for the manually tuned VFO frequency in
+        parallel when the two roles live on different SDRs.
+        """
+        if not self.listen_stream_separate():
+            return None
+        slot = self._active
+        if slot is None:
+            return None
+        try:
+            item = await asyncio.wait_for(slot.queue.get(), timeout=0.5)
+        except asyncio.TimeoutError:
+            return None
+        if self._closed:
+            raise ConnectionError("multi: closed")
+        if not self.listen_stream_separate() or self._active is not slot:
+            return None
+        if isinstance(item, BaseException):
+            return None
+        return item
 
     def panorama_frame(self) -> dict | None:
         """Latest stitched panorama from cached PSDs of the panorama group."""

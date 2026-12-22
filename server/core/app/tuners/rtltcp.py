@@ -321,6 +321,9 @@ class RtltcpDevice(SdrDevice):
         self.spectrum_bins = SPECTRUM_BINS
         # None -> use DEFAULT_BANDWIDTHS[mode]; set from the client.
         self.bandwidth_hz: int | None = None
+        # Multi-SDR work mode: "full" (audio + spectrum), "spectrum"
+        # (spectrum/PSD only; no demodulation) or "skip" (no DSP at all).
+        self._compute_mode = "full"
         # Channel/IF FIR settings: window preset, order (0 = auto:
         # WFM 250, others 1000 — like SDR# Radio filter defaults) and the
         # post-demod audio low-pass ("Filter Audio").
@@ -652,6 +655,23 @@ class RtltcpDevice(SdrDevice):
             self._audio_tail = np.zeros(0, dtype=np.float32)
             self._base_tail = np.zeros(0, dtype=np.float32)
         return True
+
+    def set_compute_mode(self, mode: str) -> None:
+        """Select how much DSP this receiver runs while it is not the VFO."""
+        value = str(mode or "full").strip().lower()
+        if value not in ("full", "spectrum", "skip"):
+            value = "full"
+        if value == getattr(self, "_compute_mode", "full"):
+            return
+        self._compute_mode = value
+        if value == "full":
+            # Audio/filter state was idle while this receiver only fed the
+            # panorama; start its demodulator cleanly when it becomes the VFO.
+            self._iq_tail = np.zeros(0, dtype=np.complex64)
+            self._decim_tail = np.zeros(0, dtype=np.complex64)
+            self._base_tail = np.zeros(0, dtype=np.float32)
+            self._audio_tail = np.zeros(0, dtype=np.float32)
+            self._mix_phase = 0.0
 
     def _effective_filter_order(self) -> int:
         try:
@@ -1089,6 +1109,20 @@ class RtltcpDevice(SdrDevice):
                 psd_db = None
         else:
             noise_db = getattr(self, "_last_noise_db", None)
+        if getattr(self, "_compute_mode", "full") == "spectrum":
+            power = float(np.mean(np.abs(iq) ** 2)) if len(iq) else 0.0
+            rssi = 10.0 * math.log10(power + 1e-12)
+            return AudioChunk(
+                pcm=b"",
+                rssi=float(rssi),
+                ts=time.time(),
+                spectrum=spectrum or None,
+                spectrum_bins=len(spectrum),
+                spectrum_span_hz=sr,
+                noise_db=noise_db,
+                psd_db=psd_db,
+                psd_span_hz=sr,
+            )
         work_rate = sr
         try:
             # Software VFO + decimation (the fast high-rate path folds the

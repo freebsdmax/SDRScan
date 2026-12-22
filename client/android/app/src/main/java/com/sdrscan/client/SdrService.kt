@@ -311,7 +311,10 @@ class SdrService : Service(), SdrClient.Listener {
         synchronized(recLock) {
             if (recInfo?.id == recId) wav?.write(pcm)
         }
-        if (SdrState.live.value && pcm.isNotEmpty()) {
+        val stateText = SdrState.status.value.state
+        if (SdrState.live.value && pcm.isNotEmpty() &&
+            (recId == "live" || stateText == "listening")
+        ) {
             val track = ensureAudio()
             if (track == null) {
                 Log.w("SdrScanAudio", "no AudioTrack")

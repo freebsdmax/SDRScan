@@ -690,6 +690,63 @@ class FobosTests(unittest.TestCase):
         md.set_scanning(False)
         self.assertFalse(md.spectrum_source_separate())
 
+    def test_multi_compute_modes_and_listen_stream(self):
+        import asyncio
+        from app.tuners.base import AudioChunk
+        from app.tuners.mock import MockDevice
+
+        a, b, c = MockDevice("dev-a"), MockDevice("dev-b"), MockDevice("dev-c")
+        md = self.multi.MultiDevice([a, b, c])
+        md.slots[0].role = "spectrum"
+        md.slots[1].role = "scan"
+        md.slots[2].role = "both"
+        for slot in md.slots:
+            slot.connected = True
+        md._opened = True
+        md._active = md.slots[0]
+        md._user_offset = 0.0
+        md._center = 103_900_000
+        # Listening: active receiver is full, other panorama slice only PSD,
+        # idle scan receiver is skipped completely.
+        self.assertEqual(md._slot_compute_mode(md.slots[0]), "full")
+        self.assertEqual(md._slot_compute_mode(md.slots[2]), "spectrum")
+        self.assertEqual(md._slot_compute_mode(md.slots[1]), "skip")
+        self.assertFalse(md.listen_stream_separate())
+        # Scanning on the scan role while a separate panorama receiver keeps
+        # the VFO listening stream alive.
+        md.set_scanning(True)
+        self.assertEqual(md._scan_active, md.slots[1])
+        self.assertIs(md._active, md.slots[0])
+        self.assertTrue(md.spectrum_source_separate())
+        self.assertTrue(md.listen_stream_separate())
+        self.assertEqual(md._slot_compute_mode(md.slots[0]), "full")
+        self.assertEqual(md._slot_compute_mode(md.slots[1]), "full")
+        self.assertEqual(md._slot_compute_mode(md.slots[2]), "spectrum")
+        chunk = AudioChunk(pcm=b"\x01\x00\x02\x00", rssi=-25.0, ts=1.0)
+        md._enqueue(md.slots[0].queue, chunk)
+        got = asyncio.run(md.listen_read())
+        self.assertIs(got, chunk)
+        md.set_scanning(False)
+        self.assertFalse(md.listen_stream_separate())
+        self.assertIsNone(asyncio.run(md.listen_read()))
+        self.assertEqual(md._slot_compute_mode(md.slots[1]), "skip")
+
+    def test_compute_mode_spectrum_only_and_skip(self):
+        import numpy as np
+        dev = self.fobos.FobosDevice(sample_rate=8_000_000)
+        dev._mode = "wfm"
+        dev.bandwidth_hz = 200_000
+        iq = (0.2 * np.exp(1j * 0.01 * np.arange(8192))).astype(np.complex64)
+        dev.set_compute_mode("spectrum")
+        chunk = dev._demod_iq(iq)
+        self.assertEqual(chunk.pcm, b"")
+        self.assertIsNotNone(chunk.psd_db)
+        self.assertTrue(chunk.spectrum)
+        self.assertEqual(dev._compute_mode, "spectrum")
+        dev.set_compute_mode("full")
+        chunk = dev._demod_iq(iq)
+        self.assertGreater(len(chunk.pcm), 0)
+
     def test_spectrum_fps_pacing(self):
         dev = self.fobos.FobosDevice(sample_rate=8_000_000)
         self.assertEqual(dev._spectrum_emit_every, 5)
