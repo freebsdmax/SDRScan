@@ -380,8 +380,10 @@ class RtltcpDevice(SdrDevice):
 
     # -- lifecycle ------------------------------------------------------
     async def open(self) -> None:
-        if self._writer is not None:
+        if self._writer is not None and not self._writer.is_closing():
             return
+        if self._writer is not None:
+            await self.close()
         try:
             self._reader, self._writer = await asyncio.wait_for(
                 asyncio.open_connection(self.host, self.port), timeout=3.0)
@@ -406,8 +408,12 @@ class RtltcpDevice(SdrDevice):
                 await self._cmd(self.CMD_SET_PPM, self.ppm)
             await asyncio.sleep(0.05)
             self.info.connected = True
-        except Exception:
-            await self.close()
+        except BaseException:
+            # Also clean up on asyncio cancellation/timeout: otherwise a
+            # half-open connection would make the next open() return early
+            # and leave the receiver toggling 'waiting for connection'.
+            with contextlib.suppress(Exception):
+                await self.close()
             raise
 
     async def close(self) -> None:
@@ -865,7 +871,10 @@ class RtltcpDevice(SdrDevice):
             raw = await asyncio.wait_for(self._reader.readexactly(self._block), timeout=1.0)
         except asyncio.TimeoutError as exc:
             raise ConnectionError("rtl_tcp stream timeout") from exc
-        chunk = self._demod(raw)
+        # Decimation/FIR/FFT are synchronous CPU work; run them in the
+        # default worker thread so one busy receiver never blocks the
+        # asyncio event loop (audio, waterfall, scanner control).
+        chunk = await asyncio.to_thread(self._demod, raw)
         chunk.iq_cu8 = raw
         return chunk
 

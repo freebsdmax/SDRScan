@@ -747,6 +747,44 @@ class FobosTests(unittest.TestCase):
         chunk = dev._demod_iq(iq)
         self.assertGreater(len(chunk.pcm), 0)
 
+    def test_multi_extra_scan_views_and_plan_override(self):
+        import asyncio
+        from app.tuners.mock import MockDevice
+        from app.scan import ScanEngine
+
+        a, b, c = MockDevice("scan-a"), MockDevice("scan-b"), MockDevice("pano")
+        md = self.multi.MultiDevice([a, b, c])
+        md.slots[0].role = "scan"
+        md.slots[1].role = "scan"
+        md.slots[2].role = "spectrum"
+        for slot in md.slots:
+            slot.connected = True
+        md._opened = True
+        md._active = md.slots[2]
+        md._center = 100_000_000
+        md.set_scanning(True)
+        self.assertIs(md._scan_active, md.slots[0])
+        views = md.extra_scan_views()
+        self.assertEqual(len(views), 1)
+        self.assertIs(views[0]._slot, md.slots[1])
+        md.register_extra_scan_slot(md.slots[1], True)
+        self.assertEqual(md._slot_compute_mode(md.slots[0]), "full")
+        self.assertEqual(md._slot_compute_mode(md.slots[1]), "full")
+        described = {d["id"]: d for d in md.describe_devices()}
+        self.assertTrue(described["scan-a"]["scan_active"])
+        self.assertTrue(described["scan-b"]["scan_active"])
+        self.assertFalse(described["pano"]["scan_active"])
+        md.register_extra_scan_slot(md.slots[1], False)
+        self.assertEqual(md._slot_compute_mode(md.slots[1]), "skip")
+        md.set_scanning(False)
+        self.assertEqual(md.extra_scan_views(), [])
+        # Worker engines use a plan override without touching the profile.
+        from app.models import ScanProfile
+        engine = object.__new__(ScanEngine)
+        engine._plan_override = [(100_000_000, "nfm", "x")]
+        engine.profile = ScanProfile()
+        self.assertEqual(engine._build_plan(), [(100_000_000, "nfm", "x")])
+
     def test_scan_panorama_pacing_decoupled(self):
         import asyncio
         import time
@@ -1054,6 +1092,72 @@ class ChannelFilterTests(unittest.TestCase):
         dev.set_channel_filter(audio=False)
         self.assertFalse(dev.filter_audio)
         self.assertIs(dev._filter_audio_lowpass(high, rate), high)
+
+
+class SdrplayYieldTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if str(ROOT / "server" / "core") not in sys.path:
+            sys.path.insert(0, str(ROOT / "server" / "core"))
+
+    def test_buffered_iq_block_yields_event_loop(self):
+        import asyncio
+        from app.tuners.sdrplay import SdrplayDevice
+
+        dev = SdrplayDevice(sample_rate=2_400_000)
+        block = dev._block_samples
+        dev._cb_i = bytearray(block * 4)
+        dev._cb_q = bytearray(block * 4)
+        dev._cb_samples = block * 2
+        dev._initialised = True
+        dev._cb_event = asyncio.Event()
+
+        async def run():
+            started = []
+
+            async def other():
+                started.append(True)
+
+            task = asyncio.create_task(other())
+            ib, qb = await dev._take_iq_block()
+            ran_before_return = bool(started)
+            await task
+            return ran_before_return, len(ib), len(qb)
+
+        ran, lib, lqb = asyncio.run(run())
+        self.assertTrue(ran, "buffered SDRplay read must yield to the event loop")
+        self.assertEqual(lib, block * 2)
+        self.assertEqual(lqb, block * 2)
+
+    def test_rtltcp_open_cancel_releases_connection(self):
+        import asyncio
+        from app.tuners.rtltcp import RtltcpDevice
+
+        async def run():
+            async def handler(reader, writer):
+                try:
+                    await reader.read(64)
+                except Exception:
+                    pass
+                finally:
+                    writer.close()
+
+            server = await asyncio.start_server(handler, "127.0.0.1", 0)
+            port = server.sockets[0].getsockname()[1]
+            dev = RtltcpDevice("127.0.0.1", port, sample_rate=2_400_000)
+            task = asyncio.create_task(dev.open())
+            await asyncio.sleep(0.08)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            server.close()
+            await server.wait_closed()
+            return dev._writer, dev._reader, dev.info.connected
+
+        writer, reader, connected = asyncio.run(run())
+        self.assertIsNone(writer)
+        self.assertIsNone(reader)
+        self.assertFalse(connected)
 
 
 if __name__ == "__main__":

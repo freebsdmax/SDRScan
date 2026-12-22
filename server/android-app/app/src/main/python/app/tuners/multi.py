@@ -358,6 +358,8 @@ class MultiDevice(SdrDevice):
         self._scanning = False
         self._scan_target: tuple[int, str] | None = None
         self._scan_active: _Slot | None = None
+        self._extra_scan_slots: set[int] = set()
+        self._last_reconn_notify: dict[int, float] = {}
         self.spectrum_fps = "auto"
         self.channel_filter_window = config.normalize_filter_window(
             saved.get("filter_window", "blackman-harris-4")
@@ -601,12 +603,48 @@ class MultiDevice(SdrDevice):
         """
         if not slot.connected:
             return "skip"
-        if self._scanning and slot is self._scan_active:
+        if self._scanning and (slot is self._scan_active or id(slot) in self._extra_scan_slots):
             return "full"
         pano = self._pano_slots(connected=True)
         if slot in pano:
             return "full" if slot is self._active else "spectrum"
         return "skip"
+
+    @staticmethod
+    def _preopen_rate(slot: _Slot) -> int:
+        saved = config.receiver_settings()
+        desired = int(saved.get("sample_rate") or 0)
+        overrides = saved.get("device_rates") or {}
+        slot_id = str(slot.device.info.id)
+        current = int(getattr(slot.device, "sample_rate", 0) or slot.device.info.sample_rate or 240_000)
+        saved_rate = int(overrides.get(slot_id) or 0)
+        driver = str(getattr(slot.device.info, "driver", "") or "").lower()
+        if saved_rate > 0:
+            target = saved_rate
+        elif driver == "hackrf" and desired == 2_400_000 and current >= 8_000_000:
+            target = current
+        else:
+            target = desired if desired >= 240_000 else current
+        return _device_rate_target(slot.device, target)
+
+    @staticmethod
+    async def _apply_preopen_rate(slot: _Slot, target: int | None = None) -> None:
+        # Fobos applies the rate metadata when closed, so its first open can
+        # start directly at the configured 10+ MS/s instead of opening at
+        # 8 MS/s and doing a risky live reconfiguration that sometimes needs
+        # a full reconnect.
+        if str(getattr(slot.device.info, "driver", "") or "").lower() != "fobos":
+            return
+        rate = int(target if target is not None else (slot.desired_rate or MultiDevice._preopen_rate(slot)))
+        if rate <= 0:
+            return
+        setter = getattr(slot.device, "set_sample_rate", None)
+        if not callable(setter):
+            return
+        with contextlib.suppress(Exception):
+            result = setter(rate)
+            if inspect.isawaitable(result):
+                await result
 
     # -- lifecycle -------------------------------------------------------
     async def open(self) -> None:
@@ -620,6 +658,7 @@ class MultiDevice(SdrDevice):
                 previous_error = slot.error
                 try:
                     if not slot.connected:
+                        await self._apply_preopen_rate(slot, self._preopen_rate(slot))
                         await asyncio.wait_for(slot.device.open(), timeout=5.0)
                     slot.connected = True
                     slot.error = ""
@@ -837,6 +876,7 @@ class MultiDevice(SdrDevice):
             try:
                 if not slot.connected:
                     async with slot.io_lock:
+                        await self._apply_preopen_rate(slot)
                         await asyncio.wait_for(slot.device.open(), timeout=5.0)
                         slot.device.info.connected = True
                         if slot.desired_rate:
@@ -875,7 +915,16 @@ class MultiDevice(SdrDevice):
 
                 gen = self._tune_gen
                 mode = self._slot_compute_mode(slot)
-                if mode == "skip":
+                scan_like = self._scanning and (
+                    slot is self._scan_active or id(slot) in self._extra_scan_slots
+                )
+                # Scanner receivers never need more than two queued blocks
+                # (settle + two-block measurement).  While the queue is full
+                # drain raw samples instead of demodulating blocks the scanner
+                # would discard anyway; this keeps multi-dongle scans light.
+                if mode == "skip" or (
+                    mode == "full" and scan_like and slot.queue.qsize() >= 2
+                ):
                     # Scan-only receiver while idle: keep its stream drained
                     # without running demodulation/FFT on every block.  This
                     # keeps several connected SDRs from starving the active
@@ -899,6 +948,10 @@ class MultiDevice(SdrDevice):
                         setter(mode)
                 async with slot.io_lock:
                     chunk = await slot.device.read()
+                # Yield after every block: some backends return buffered data
+                # synchronously, and the active receiver must never starve the
+                # scanner/control/WebSocket tasks.
+                await asyncio.sleep(0)
                 if self._closed:
                     break
                 if gen != self._tune_gen:
@@ -909,20 +962,37 @@ class MultiDevice(SdrDevice):
                     slot.psd_db = psd
                     slot.psd_span_hz = float(chunk.psd_span_hz or chunk.spectrum_span_hz or slot.span_hz)
                     slot.psd_time = time.monotonic()
-                if slot is self._active or (self._scanning and slot is self._scan_active):
+                if slot is self._active or (
+                    self._scanning
+                    and (slot is self._scan_active or id(slot) in self._extra_scan_slots)
+                ):
                     self._enqueue(slot.queue, chunk)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
                 error_text = str(exc)
                 was_connected = slot.connected
-                was_active = slot is self._active or (self._scanning and slot is self._scan_active)
+                was_active = slot is self._active or (
+                    self._scanning
+                    and (slot is self._scan_active or id(slot) in self._extra_scan_slots)
+                )
+                self._extra_scan_slots.discard(id(slot))
                 slot.connected = False
                 slot.error = error_text
                 slot.device.info.connected = False
                 with contextlib.suppress(Exception):
                     await slot.device.close()
-                if was_connected:
+                # A failed reconnect (not only a live stream failure) can
+                # mean the helper process (rtl_tcp) is stuck serving a dead
+                # client; let discovery restart it, throttled so a genuinely
+                # missing dongle does not churn processes every second.
+                notify_now = was_connected
+                if not notify_now:
+                    last_notify = self._last_reconn_notify.get(id(slot), 0.0)
+                    if time.monotonic() - last_notify >= 8.0:
+                        notify_now = True
+                        self._last_reconn_notify[id(slot)] = time.monotonic()
+                if notify_now:
                     notify = getattr(slot.device, "notify_failure", None)
                     if callable(notify):
                         with contextlib.suppress(Exception):
@@ -1016,6 +1086,7 @@ class MultiDevice(SdrDevice):
             return
         self._scanning = active
         if active:
+            self._extra_scan_slots.clear()
             # Keep a dedicated panorama/VFO receiver alive for listening
             # while the scanner uses a different slot.
             pano = self._pano_slots(connected=True)
@@ -1032,6 +1103,10 @@ class MultiDevice(SdrDevice):
             if self._scan_active is not None:
                 self._drain_queue(self._scan_active.queue)
         else:
+            for extra in self.slots:
+                if id(extra) in self._extra_scan_slots:
+                    self._drain_queue(extra.queue)
+            self._extra_scan_slots.clear()
             if self._scan_active is not None:
                 self._drain_queue(self._scan_active.queue)
             self._scan_active = None
@@ -1392,6 +1467,72 @@ class MultiDevice(SdrDevice):
             return False
         return self._scan_active not in self._pano_slots(connected=True)
 
+    def extra_scan_views(self) -> list["MultiScanSlotView"]:
+        """Connected scan-role receivers besides the primary scanner slot."""
+        if not self._scanning:
+            return []
+        views: list["MultiScanSlotView"] = []
+        for slot in self.slots:
+            if slot.role != "scan" or not slot.connected:
+                continue
+            if slot is self._scan_active:
+                continue
+            views.append(MultiScanSlotView(self, slot))
+        return views
+
+    def register_extra_scan_slot(self, slot: _Slot, active: bool) -> None:
+        if active and self._scanning and slot.connected and slot is not self._scan_active:
+            self._extra_scan_slots.add(id(slot))
+            slot.psd_time = 0.0
+        else:
+            self._extra_scan_slots.discard(id(slot))
+
+    async def scan_tune(self, slot: _Slot, freq: int, mode: str) -> None:
+        if not self._opened:
+            raise RuntimeError("multi device is not open")
+        slot.target_center = int(freq)
+        slot.target_mode = str(mode or "nfm")
+        slot.physical_offset = 0.0
+        await self._tune_device_slot(slot, slot.target_center, slot.target_mode, 0.0)
+        self._drain_queue(slot.queue)
+
+    def scan_set_bandwidth(self, slot: _Slot, hz: int | None) -> None:
+        slot.bandwidth_hz = hz
+        self._sync_call(slot, "set_bandwidth", hz)
+
+    def scan_skip(self, slot: _Slot) -> None:
+        self._drain_queue(slot.queue)
+
+    async def scan_drain(self, slot: _Slot, quiet: float = 0.02, budget: float = 0.08) -> int:
+        self._drain_queue(slot.queue)
+        drain = getattr(slot.device, "drain", None)
+        if callable(drain):
+            with contextlib.suppress(Exception):
+                result = drain(quiet=quiet, budget=budget)
+                if inspect.isawaitable(result):
+                    await result
+        return 1
+
+    async def scan_read(self, slot: _Slot) -> AudioChunk:
+        if not self._opened:
+            raise RuntimeError("multi device is not open")
+        while True:
+            if self._closed:
+                raise ConnectionError("multi: closed")
+            if not slot.connected:
+                raise ConnectionError(f"multi: {slot.name}: receiver unavailable")
+            try:
+                item = await asyncio.wait_for(slot.queue.get(), timeout=1.0)
+            except asyncio.TimeoutError as exc:
+                if self._closed:
+                    raise ConnectionError("multi: closed") from exc
+                if not slot.connected:
+                    raise ConnectionError(f"multi: {slot.name}: receiver unavailable") from exc
+                continue
+            if isinstance(item, BaseException):
+                raise ConnectionError(f"multi: {slot.name}: {item}")
+            return item
+
     def listen_stream_separate(self) -> bool:
         """True while a panorama receiver keeps the manual VFO audio alive."""
         if not self.spectrum_source_separate():
@@ -1656,7 +1797,10 @@ class MultiDevice(SdrDevice):
                     "role": "active" if slot is self._active else "panorama",
                     "work_role": slot.role,
                     "active": bool(slot is self._active),
-                    "scan_active": bool(self._scanning and slot is self._scan_active),
+                    "scan_active": bool(
+                        self._scanning
+                        and (slot is self._scan_active or id(slot) in self._extra_scan_slots)
+                    ),
                     "in_panorama": bool(id(slot) in pano_ids),
                     "connected": bool(slot.connected),
                     "error": slot.error,
@@ -1672,3 +1816,47 @@ class MultiDevice(SdrDevice):
             )
             out.append(item)
         return out
+
+
+class MultiScanSlotView(SdrDevice):
+    """Scan-engine facade for one extra scan-role receiver inside MultiDevice.
+
+    The MultiDevice pumps every slot; this view only exposes the per-slot
+    tune/read/drain operations so the scan engine can distribute the profile
+    frequency plan across several scanner dongles in parallel.
+    """
+
+    is_multi = True
+
+    def __init__(self, multi: MultiDevice, slot: _Slot) -> None:
+        self._multi = multi
+        self._slot = slot
+        self.info = slot.device.info
+
+    async def open(self) -> None:
+        if not self._slot.connected:
+            raise ConnectionError(f"{self._slot.name} is not connected")
+        self._multi.register_extra_scan_slot(self._slot, True)
+
+    async def close(self) -> None:
+        self._multi.register_extra_scan_slot(self._slot, False)
+        self._multi._drain_queue(self._slot.queue)
+
+    async def tune(self, freq: int, mode: str) -> None:
+        await self._multi.scan_tune(self._slot, freq, mode)
+
+    def set_offset(self, hz: float) -> bool:
+        return True
+
+    async def read(self) -> AudioChunk:
+        return await self._multi.scan_read(self._slot)
+
+    async def skip(self) -> None:
+        self._multi.scan_skip(self._slot)
+        await asyncio.sleep(0.01)
+
+    async def drain(self, quiet: float = 0.02, budget: float = 0.08) -> int:
+        return await self._multi.scan_drain(self._slot, quiet=quiet, budget=budget)
+
+    def set_bandwidth(self, hz: int | None) -> None:
+        self._multi.scan_set_bandwidth(self._slot, hz)

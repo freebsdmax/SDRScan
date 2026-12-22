@@ -869,6 +869,7 @@ class SdrplayDevice(RtltcpDevice):
                 raise ConnectionError(self._failed)
             if not self._initialised:
                 raise ConnectionError("SDRplay device is not open")
+            got: tuple[bytes, bytes] | None = None
             with self._cb_lock:
                 if self._cb_samples >= block:
                     ib = bytes(self._cb_i[: block * 2])
@@ -877,8 +878,15 @@ class SdrplayDevice(RtltcpDevice):
                     del self._cb_q[: block * 2]
                     self._cb_samples -= block
                     self._cb_notified = self._cb_samples >= block
-                    return ib, qb
-                self._cb_notified = False
+                    got = (ib, qb)
+                else:
+                    self._cb_notified = False
+            if got is not None:
+                # The API callback thread can keep the buffer non-empty; yield
+                # after each block so a tight read()/skip() loop can never
+                # starve the event loop (scanner, stop command, WebSockets).
+                await asyncio.sleep(0)
+                return got
             if event is None:
                 raise ConnectionError("SDRplay stream unavailable")
             event.clear()
@@ -900,18 +908,22 @@ class SdrplayDevice(RtltcpDevice):
         n = len(ib) // 2
         if n <= 0:
             raise ConnectionError("SDRplay stream empty")
-        i = np.frombuffer(ib, dtype="<i2").astype(np.float32) / _SDRPLAY_FULL_SCALE
-        q = np.frombuffer(qb, dtype="<i2").astype(np.float32) / _SDRPLAY_FULL_SCALE
-        iq = (i + 1j * q).astype(np.complex64, copy=False)
-        # Live IQ recording keeps the existing cu8 format.
-        iu = np.clip(i * 127.5 + 127.5, 0.0, 255.0).astype(np.uint8)
-        qu = np.clip(q * 127.5 + 127.5, 0.0, 255.0).astype(np.uint8)
-        raw = np.empty(n * 2, dtype=np.uint8)
-        raw[0::2] = iu
-        raw[1::2] = qu
-        chunk = self._demod_iq(iq)
-        chunk.iq_cu8 = raw.tobytes()
-        return chunk
+
+        def _process():
+            i = np.frombuffer(ib, dtype="<i2").astype(np.float32) / _SDRPLAY_FULL_SCALE
+            q = np.frombuffer(qb, dtype="<i2").astype(np.float32) / _SDRPLAY_FULL_SCALE
+            iq = (i + 1j * q).astype(np.complex64, copy=False)
+            # Live IQ recording keeps the existing cu8 format.
+            iu = np.clip(i * 127.5 + 127.5, 0.0, 255.0).astype(np.uint8)
+            qu = np.clip(q * 127.5 + 127.5, 0.0, 255.0).astype(np.uint8)
+            raw = np.empty(n * 2, dtype=np.uint8)
+            raw[0::2] = iu
+            raw[1::2] = qu
+            chunk = self._demod_iq(iq)
+            chunk.iq_cu8 = raw.tobytes()
+            return chunk
+
+        return await asyncio.to_thread(_process)
 
     async def skip(self) -> None:
         await self._take_iq_block()

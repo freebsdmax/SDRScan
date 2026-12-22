@@ -1240,19 +1240,27 @@ class FobosDevice(RtltcpDevice):
             lock = asyncio.Lock()
         async with lock:
             items = await self._take_chunk_items()
-            try:
+
+            def _process():
                 iq = self._convert_chunk_items(items)
+                if not len(iq):
+                    return None
+                cu8 = (
+                    _iq_to_cu8(iq * np.float32(1.0 / _ADC_MIDSCALE))
+                    if self.want_iq_cu8 else None
+                )
+                chunk = self._demod_iq(iq)
+                chunk.iq_cu8 = cu8
+                return chunk
+
+            try:
+                chunk = await asyncio.to_thread(_process)
             finally:
-                # Return the transfer buffers to USB as soon as conversion is done.
+                # Return the transfer buffers to USB on the event-loop thread
+                # once the worker copied/converted them.
                 self._release_items(items)
-            if not len(iq):
+            if chunk is None:
                 raise ConnectionError("Fobos stream empty")
-            cu8 = (
-                _iq_to_cu8(iq * np.float32(1.0 / _ADC_MIDSCALE))
-                if self.want_iq_cu8 else None
-            )
-            chunk = self._demod_iq(iq)
-            chunk.iq_cu8 = cu8
             return chunk
 
     async def skip(self) -> None:

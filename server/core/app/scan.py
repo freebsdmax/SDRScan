@@ -69,6 +69,7 @@ class ScanEngine:
         self._stop = asyncio.Event()
         self._manual: tuple[int, str] | None = None
         self._reload = False
+        self._plan_override: list[tuple[int, str, str | None]] | None = None
         self._opened = False
         self._floor_init = False
         self._pre: deque[tuple[float, bytes, float]] = deque(maxlen=30)
@@ -1047,7 +1048,22 @@ class ScanEngine:
                             self._forward_separate_panorama(),
                             name=f"scan-pano-{self.device.info.id}",
                         )
+                    extra_workers: list[ScanEngine] = []
                     try:
+                        extra_views = self._extra_scan_views() if len(plan) > 1 else []
+                        if extra_views:
+                            # Distribute profile steps across all dedicated
+                            # scanner receivers (interleaved so each dongle
+                            # gets an even share of every band).
+                            views = extra_views[: len(plan) - 1]
+                            count = len(views) + 1
+                            shards = [plan[i::count] for i in range(count)]
+                            plan = shards[0]
+                            for view, shard in zip(views, shards[1:]):
+                                if shard:
+                                    extra_workers.append(
+                                        await self._start_scan_worker(view, shard)
+                                    )
                         for freq, mode, name in plan:
                             # A manual tune (or the waterfall click) must interrupt
                             # the sweep right away, not after the whole plan.
@@ -1064,6 +1080,7 @@ class ScanEngine:
                             listen_task.cancel()
                             with contextlib.suppress(asyncio.CancelledError, Exception):
                                 await listen_task
+                        await self._stop_scan_workers(extra_workers)
                         self._set_scanning(False)
                 except asyncio.CancelledError:
                     raise
@@ -1109,6 +1126,9 @@ class ScanEngine:
         return max(1_000, min(int(entry.step), safe))
 
     def _build_plan(self) -> list[tuple[int, str, str | None]]:
+        override = getattr(self, "_plan_override", None)
+        if override is not None:
+            return list(override)
         plan: list[tuple[int, str, str | None]] = []
         for entry in self.profile.entries:
             if not entry.enabled:
@@ -1122,6 +1142,54 @@ class ScanEngine:
                     plan.append((freq, entry.mode, entry.name))
                     freq += step
         return plan
+
+    def _extra_scan_views(self) -> list:
+        getter = getattr(self.device, "extra_scan_views", None)
+        if not callable(getter):
+            return []
+        try:
+            return list(getter() or [])
+        except Exception:  # noqa: BLE001
+            log.exception("cannot enumerate extra scan receivers")
+            return []
+
+    async def _start_scan_worker(self, view, shard: list[tuple[int, str, str | None]]):
+        """Run an independent channel scanner on one extra scan-role receiver."""
+
+        async def _publish(payload: dict) -> None:
+            kind = payload.get("type")
+            if kind in ("signal_start", "signal_end", "signal_discard"):
+                await self.publish_json(payload)
+
+        async def _noop(*_args, **_kwargs) -> None:
+            return None
+
+        worker = ScanEngine(view, self.storage, _publish, self.publish_audio)
+        worker.profile = self.profile
+        worker.bandwidth_hz = self.bandwidth_hz
+        worker.bandwidth_by_mode = dict(self.bandwidth_by_mode)
+        worker.spectrum_bins = self.spectrum_bins
+        worker.spectrum_fps = self.spectrum_fps
+        worker.channel_filter_window = self.filter_window
+        worker.channel_filter_order = self.filter_order
+        worker.filter_audio = self.filter_audio
+        worker._plan_override = list(shard)
+        # Only the main engine owns the panorama/live stream and public state.
+        worker._emit_state = _noop
+        worker._emit_spectrum = _noop
+        await worker.start(clear_manual=False)
+        return worker
+
+    async def _stop_scan_workers(self, workers: list["ScanEngine"]) -> None:
+        for worker in workers:
+            worker._stop.set()
+            worker._reload = True
+        for worker in workers:
+            task, worker._task = worker._task, None
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
 
     async def _flush_stale_iq(self) -> None:
         """Drop IQ buffered for the previous frequency after retuning.
@@ -1646,7 +1714,14 @@ class ScanEngine:
             except Exception:  # noqa: BLE001
                 await asyncio.sleep(0.05)
                 continue
-            if chunk is None or not chunk.pcm:
+            if chunk is None:
+                # Also yields when the separate-listen condition briefly
+                # flips false inside listen_read(); otherwise this loop would
+                # spin without ever returning to the event loop.
+                await asyncio.sleep(0.01)
+                continue
+            if not chunk.pcm:
+                await asyncio.sleep(0.005)
                 continue
             await self.publish_audio(
                 {
@@ -1658,6 +1733,7 @@ class ScanEngine:
                 },
                 chunk.pcm,
             )
+            await asyncio.sleep(0)
             seq += 1
 
     def _separate_panorama_available(self) -> bool:

@@ -743,17 +743,24 @@ class HackrfDevice(RtltcpDevice):
         if not self._opened:
             raise RuntimeError("HackRF device is not open")
         raw = await self._take_raw_chunk()
-        iq = self._raw_to_iq(raw)
-        if not len(iq):
+
+        def _process():
+            iq = self._raw_to_iq(raw)
+            if not len(iq):
+                return None
+            # HackRF is zero-IF: the MAX2837/MAX5864 chain leaves a strong DC
+            # offset at the LO frequency.  Without this block the spectrum shows a
+            # saturated ~60 kHz white stripe at the centre (and the waterfall
+            # burns out), so remove the per-block complex mean before DSP.
+            iq -= np.complex64(iq.mean())
+            chunk = self._demod_iq(iq)
+            if self.want_iq_cu8:
+                chunk.iq_cu8 = self._signed_to_cu8(raw)
+            return chunk
+
+        chunk = await asyncio.to_thread(_process)
+        if chunk is None:
             raise ConnectionError("HackRF stream empty")
-        # HackRF is zero-IF: the MAX2837/MAX5864 chain leaves a strong DC
-        # offset at the LO frequency.  Without this block the spectrum shows a
-        # saturated ~60 kHz white stripe at the centre (and the waterfall
-        # burns out), so remove the per-block complex mean before DSP.
-        iq -= np.complex64(iq.mean())
-        chunk = self._demod_iq(iq)
-        if self.want_iq_cu8:
-            chunk.iq_cu8 = self._signed_to_cu8(raw)
         return chunk
 
     async def skip(self) -> None:
