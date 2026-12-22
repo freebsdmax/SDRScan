@@ -783,9 +783,15 @@ class HackrfTests(unittest.TestCase):
                      16_000_000, 20_000_000):
             dev = self.hackrf.HackrfDevice(sample_rate=rate)
             self.assertEqual(dev._chunk_bytes, dev._chunk_samples * 2)
-            frame = dev._chunk_samples / float(rate) * dev._spectrum_emit_every
-            self.assertGreater(frame, 0.055)
-            self.assertLess(frame, 0.072)
+            chunk_s = dev._chunk_samples / float(rate)
+            self.assertGreater(chunk_s, 0.014)
+            self.assertLess(chunk_s, 0.018)
+            # Wall-clock gate keeps ~64 ms between waterfall rows; the
+            # 16 ms chunk grid makes the actual emit cadence 56..72 ms.
+            self.assertEqual(dev._spectrum_emit_every, 1)
+            self.assertAlmostEqual(dev._spectrum_min_interval, 0.056)
+            self.assertGreater(dev._spectrum_min_interval + chunk_s, 0.068)
+            self.assertLess(dev._spectrum_min_interval + 2 * chunk_s, 0.090)
 
     def test_multi_rate_target_and_choices(self):
         dev = self.hackrf.HackrfDevice(sample_rate=8_000_000)

@@ -59,9 +59,9 @@ public partial class MainWindow
     private byte[]? _waterfallPixels;
     private byte[]? _spectrumBase;
     private readonly int[] _spectrumYs = new int[SpectrumWidth];
-    private SpectrumMsg? _latestSpectrum;
+    private readonly Queue<SpectrumMsg> _spectrumPending = new();
     private readonly object _spectrumLock = new();
-    private int _spectrumUiScheduled;
+    private DispatcherTimer? _spectrumTickTimer;
 
     private long _spectrumFreq;       // hardware centre (waterfall centre, LO)
     private long _tunedFreq;          // software VFO (what the demodulator listens to)
@@ -200,6 +200,11 @@ public partial class MainWindow
             if (_client.Connected)
                 _ = SendSafe(new { type = "gain", db = _pendingGainDb });
         };
+        // Pace waterfall rows from a UI timer with a small jitter buffer so
+        // USB/network bursts do not make the waterfall jump or freeze.
+        _spectrumTickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(55) };
+        _spectrumTickTimer.Tick += (_, _) => OnSpectrumTick();
+        _spectrumTickTimer.Start();
         BuildDisplayLut();
         UpdateDisplayLabels();
         ApplyServerGain(null);
@@ -256,33 +261,39 @@ public partial class MainWindow
 
     private void OnSpectrumReceived(SpectrumMsg msg)
     {
-        lock (_spectrumLock) _latestSpectrum = msg;
-        if (Interlocked.Exchange(ref _spectrumUiScheduled, 1) == 1) return;
-        Dispatcher.BeginInvoke(new Action(() =>
+        lock (_spectrumLock)
         {
-            SpectrumMsg? frame;
-            lock (_spectrumLock)
-            {
-                frame = _latestSpectrum;
-                _latestSpectrum = null;
-            }
-            Interlocked.Exchange(ref _spectrumUiScheduled, 0);
-            // Do not waste CPU drawing a hidden tab.
-            if (frame == null || MainTabs.SelectedIndex != 1) return;
-            if (_panVisualActive)
-            {
-                // While dragging we render a local shifted preview; keep it
-                // frozen after release until the server confirms the final
-                // centre/offset, otherwise the picture snaps back for a moment.
-                var matched = Math.Abs(frame.Freq - _panTargetLo) <= 600 &&
-                              Math.Abs(frame.Offset - _panTargetOffset) <= 400;
-                var timedOut = _panReleased &&
-                               Environment.TickCount64 - _panReleaseMs >= 2000;
-                if (!_panReleased || (!matched && !timedOut)) return;
-                EndPanVisual();
-            }
-            RenderSpectrum(frame);
-        }));
+            if (_spectrumPending.Count >= 4) _spectrumPending.Dequeue();
+            _spectrumPending.Enqueue(msg);
+        }
+    }
+
+    private void OnSpectrumTick()
+    {
+        if (!_spectrumReady) return;
+        var visible = MainTabs.SelectedIndex == 1;
+        SpectrumMsg? frame = null;
+        lock (_spectrumLock)
+        {
+            if (visible && _spectrumPending.Count > 0)
+                frame = _spectrumPending.Dequeue();
+            else if (!visible)
+                _spectrumPending.Clear();
+        }
+        if (frame == null || !visible) return;
+        if (_panVisualActive)
+        {
+            // While dragging we render a local shifted preview; keep it
+            // frozen after release until the server confirms the final
+            // centre/offset, otherwise the picture snaps back for a moment.
+            var matched = Math.Abs(frame.Freq - _panTargetLo) <= 600 &&
+                          Math.Abs(frame.Offset - _panTargetOffset) <= 400;
+            var timedOut = _panReleased &&
+                           Environment.TickCount64 - _panReleaseMs >= 2000;
+            if (!_panReleased || (!matched && !timedOut)) return;
+            EndPanVisual();
+        }
+        RenderSpectrum(frame);
     }
 
     private static byte[] DecodeSpectrum(string? data, out int count)

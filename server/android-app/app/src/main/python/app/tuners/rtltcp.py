@@ -923,6 +923,16 @@ class RtltcpDevice(SdrDevice):
             idx = int(getattr(self, "_spectrum_chunk_index", 0))
             spectrum_due = (idx % interval) == 0
             self._spectrum_chunk_index = (idx + 1) % interval
+        time_gate = float(getattr(self, "_spectrum_min_interval", 0.0) or 0.0)
+        if spectrum_due and time_gate > 0.0:
+            # USB transfers arrive in bursts; pace waterfall rows by wall time
+            # instead of chunk count so the waterfall cadence stays smooth.
+            now_ts = time.monotonic()
+            last_ts = float(getattr(self, "_last_spectrum_emit_ts", 0.0) or 0.0)
+            if last_ts > 0.0 and now_ts - last_ts < time_gate:
+                spectrum_due = False
+            else:
+                self._last_spectrum_emit_ts = now_ts
         if spectrum_due:
             try:
                 spectrum, noise_db, psd_db = self._spectrum(iq)

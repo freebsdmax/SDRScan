@@ -42,7 +42,8 @@ _MIN_FREQ = 1_000_000
 _MAX_FREQ = 6_000_000_000
 _ADC_SCALE = 128.0
 _CHUNK_SECONDS = 0.016           # ~16 ms DSP blocks
-_SPECTRUM_EVERY = 4              # ~64 ms waterfall rows (~15.6 fps)
+_SPECTRUM_EVERY = 1              # candidates each chunk; wall-time gate below
+_SPECTRUM_MIN_INTERVAL = 0.056   # ~64 ms waterfall rows (~15.6 fps)
 _CALLBACK_BYTES = 262_144        # libhackrf TRANSFER_BUFFER_SIZE
 _RX_QUEUE_LIMIT = 8 * 1024 * 1024  # protect against runaway backlog
 
@@ -315,6 +316,7 @@ class HackrfDevice(RtltcpDevice):
         self._spectrum_power_scale = 1.0
         self._spectrum_remove_segment_dc = True
         self._spectrum_emit_every = _SPECTRUM_EVERY
+        self._spectrum_min_interval = _SPECTRUM_MIN_INTERVAL
         self._spectrum_chunk_index = 0
         self.want_iq_cu8 = False
         self._apply_rate_metadata(rate)
@@ -726,7 +728,7 @@ class HackrfDevice(RtltcpDevice):
         # offset at the LO frequency.  Without this block the spectrum shows a
         # saturated ~60 kHz white stripe at the centre (and the waterfall
         # burns out), so remove the per-block complex mean before DSP.
-        iq = iq - np.complex64(iq.mean())
+        iq -= np.complex64(iq.mean())
         chunk = self._demod_iq(iq)
         if self.want_iq_cu8:
             chunk.iq_cu8 = self._signed_to_cu8(raw)
