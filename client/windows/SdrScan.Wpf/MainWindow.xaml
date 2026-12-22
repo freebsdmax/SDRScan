@@ -494,7 +494,7 @@
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
                             HorizontalAlignment="Center">
                     <TextBlock Text="Сервер" Style="{StaticResource Label}"
-                               FontSize="11" Margin="0,0,4,0"/>
+                               FontSize="11" Margin="0,0,6,0"/>
                     <TextBox x:Name="HostBox" Width="110" Text="127.0.0.1"
                              Style="{StaticResource CompactTextBox}" FontSize="12" Padding="0"
                              WindowChrome.IsHitTestVisibleInChrome="True"
@@ -511,7 +511,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center"
                                 Margin="7,0,0,0">
                         <Ellipse x:Name="ConnDot" Width="8" Height="8" Fill="#FF5D5D"
-                                 Margin="0,0,4,0" VerticalAlignment="Center"/>
+                                 Margin="0,0,6,0" VerticalAlignment="Center"/>
                         <TextBlock x:Name="ConnText" Text="offline" VerticalAlignment="Center"
                                    Foreground="{StaticResource Muted}" FontSize="11"/>
                     </StackPanel>
@@ -1061,7 +1061,7 @@
                     <ScrollViewer Grid.Row="0" Grid.Column="0" HorizontalScrollBarVisibility="Auto"
                                   VerticalScrollBarVisibility="Disabled" Margin="0,0,0,4">
                         <StackPanel Orientation="Horizontal" Margin="2,0,2,2" VerticalAlignment="Bottom">
-                        <StackPanel Orientation="Vertical" Width="140" Margin="0,0,4,0">
+                        <StackPanel Orientation="Vertical" Margin="0,0,6,0">
                             <TextBlock Text="Частота, MHz" Style="{StaticResource Label}" Margin="0,0,0,3"/>
                             <StackPanel Orientation="Horizontal">
                                 <TextBox x:Name="SpecFreqBox" Width="94" Height="28" Text="103.8856"
@@ -1074,55 +1074,55 @@
                                         Width="20" Height="28" Margin="2,0,0,0" Padding="0" ToolTip="На крок вниз (↓)"/>
                             </StackPanel>
                         </StackPanel>
-                        <StackPanel Orientation="Vertical" Width="140" Margin="0,0,4,0">
+                        <StackPanel Orientation="Vertical" Margin="0,0,6,0">
                             <TextBlock Text="Крок, кГц" Style="{StaticResource Label}" Margin="0,0,0,3"/>
-                            <TextBox x:Name="SpecStepBox" Width="140" Height="28" Text="5.0"
+                            <TextBox x:Name="SpecStepBox" Width="56" Height="28" Text="5.0"
                                      Style="{StaticResource NumberBox}"
                                      TextChanged="StepBox_TextChanged"
                                      ToolTip="Крок підстройки, кГц (спільний зі вкладкою «Сканер»)"/>
                         </StackPanel>
-                        <StackPanel Orientation="Vertical" Width="140" Margin="0,0,4,0">
+                        <StackPanel Orientation="Vertical" Margin="0,0,6,0">
                             <TextBlock Text="Режим" Style="{StaticResource Label}" Margin="0,0,0,3"/>
-                            <ComboBox x:Name="SpecModeBox" Width="140" Height="28"
+                            <ComboBox x:Name="SpecModeBox" Width="60" Height="28"
                                       ItemsSource="{StaticResource Modes}" SelectedIndex="1"
                                       SelectionChanged="SpecMode_Changed"/>
                         </StackPanel>
-                        <StackPanel Orientation="Vertical" Width="140" Margin="0,0,4,0">
+                        <StackPanel Orientation="Vertical" Margin="0,0,6,0">
                             <TextBlock Text="Смуга, кГц" Style="{StaticResource Label}" Margin="0,0,0,3"/>
-                            <ComboBox x:Name="SpecBwBox" Width="140" Height="28"
+                            <ComboBox x:Name="SpecBwBox" Width="60" Height="28"
                                       SelectionChanged="SpecBw_Changed"
                                       ToolTip="Ширина каналу демодулятора, кГц. Можна також тягнути помаранчеві лінії на графіку."/>
                         </StackPanel>
-                        <StackPanel Orientation="Vertical" Width="140" Margin="0,0,4,0">
+                        <StackPanel Orientation="Vertical" Margin="0,0,6,0">
                             <TextBlock Text="Фільтр" Style="{StaticResource Label}" Margin="0,0,0,3"/>
                             <ComboBox x:Name="SpecFilterBox" Width="140" Height="28"
                                       SelectionChanged="SpecFilter_Changed"
                                       ToolTip="Вікно цифрового фільтра каналу (як у SDR#). Blackman-Harris 4 дає найвище придушення сусідніх станцій і шумів."/>
                         </StackPanel>
-                        <StackPanel Orientation="Vertical" Width="140" Margin="0,0,4,0">
+                        <StackPanel Orientation="Vertical" Margin="0,0,6,0">
                             <TextBlock Text="Порядок" Style="{StaticResource Label}" Margin="0,0,0,3"/>
-                            <ComboBox x:Name="SpecOrderBox" Width="140" Height="28"
+                            <ComboBox x:Name="SpecOrderBox" Width="64" Height="28"
                                       SelectionChanged="SpecOrder_Changed"
                                       ToolTip="Порядок (кількість відліків) фільтра каналу. Авто = 250 для WFM і 1000 для інших режимів (як у SDR#)."/>
                         </StackPanel>
                         <Button Content="Налаштувати" Click="SpecTune_Click" Height="28" Padding="6,3"
-                                VerticalAlignment="Bottom" Margin="0,0,4,0"/>
+                                VerticalAlignment="Bottom" Margin="0,0,6,0"/>
                         <Button x:Name="SpecLiveBtn" Content="🔇  Live" Click="Live_Click" Height="28" Padding="6,3"
-                                VerticalAlignment="Bottom" Margin="0,0,4,0"
+                                VerticalAlignment="Bottom" Margin="0,0,6,0"
                                 ToolTip="Увімкнути / вимкнути прослуховування звуку"/>
                         <Button x:Name="IqRecordBtn" Content="⏺  IQ" Click="IqRecord_Click" Height="28" Padding="6,3"
-                                VerticalAlignment="Bottom" Margin="0,0,4,0"
+                                VerticalAlignment="Bottom" Margin="0,0,6,0"
                                 ToolTip="Записати сирий IQ-потік із донгла (cu8) для аналізу"/>
-                        <StackPanel Orientation="Vertical" Width="140" Margin="0,0,4,0">
+                        <StackPanel Orientation="Vertical" Margin="0,0,6,0">
                             <TextBlock Text="FFT" Style="{StaticResource Label}" Margin="0,0,0,3"/>
-                            <ComboBox x:Name="SpecFftBox" Width="140" Height="28"
+                            <ComboBox x:Name="SpecFftBox" Width="64" Height="28"
                                       ItemsSource="{StaticResource FftSizes}" SelectedIndex="2"
                                       SelectionChanged="SpecFft_Changed"
                                       ToolTip="Розмір FFT для спектра/водоспаду"/>
                         </StackPanel>
-                        <StackPanel Orientation="Vertical" Width="140">
+                        <StackPanel Orientation="Vertical">
                             <TextBlock Text="Огляд" Style="{StaticResource Label}" Margin="0,0,0,3"/>
-                            <ComboBox x:Name="SpecSpanBox" Width="140" Height="28"
+                            <ComboBox x:Name="SpecSpanBox" Width="118" Height="28"
                                       SelectionChanged="SpecSpan_Changed"
                                       ToolTip="Ширина панорами водоспаду (частота дискретизації донгла)"/>
                         </StackPanel>
@@ -1393,7 +1393,7 @@
                                     ToolTip="Тека, куди сервер зберігає IQ-записи спектру"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,4,0,0" VerticalAlignment="Center">
-                            <TextBlock Text="Формат" Style="{StaticResource Label}" Margin="0,0,4,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="Формат" Style="{StaticResource Label}" Margin="0,0,6,0" VerticalAlignment="Center"/>
                             <ComboBox x:Name="IqFormatBox" Width="62" Height="28" SelectedIndex="0"
                                       ItemsSource="{StaticResource IqFormats}"/>
                             <TextBlock Text="Fs, МГц" Style="{StaticResource Label}" Margin="8,0,4,0" VerticalAlignment="Center"/>
