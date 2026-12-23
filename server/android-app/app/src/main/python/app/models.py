@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
+from . import _pydantic_compat  # noqa: F401  (pydantic v1 shim on Android)
 from pydantic import BaseModel, Field, model_validator
 
 Mode = Literal["nfm", "am", "usb", "lsb", "wfm", "p25", "dmr", "nxdn", "nxdn96"]

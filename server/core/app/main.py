@@ -21,7 +21,13 @@ os.environ.setdefault("MKL_NUM_THREADS", "1")
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
-from starlette.websockets import WebSocketDisconnected
+
+# Starlette >= 0.33 (desktop); the Android APK bundles FastAPI 0.99 / Starlette 0.27.
+try:
+    from starlette.websockets import WebSocketDisconnected
+    _WS_CLOSED_ERRORS = (WebSocketDisconnect, WebSocketDisconnected)
+except ImportError:
+    _WS_CLOSED_ERRORS = (WebSocketDisconnect,)
 
 from . import __version__, config
 from . import iq as iq_engine
@@ -684,7 +690,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                 continue
             if isinstance(msg, dict):
                 await _handle_ws(msg)
-    except (WebSocketDisconnect, WebSocketDisconnected):
+    except _WS_CLOSED_ERRORS:
         pass
     except Exception:  # noqa: BLE001
         log.exception("websocket error")

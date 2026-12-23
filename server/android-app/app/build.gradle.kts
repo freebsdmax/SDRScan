@@ -109,6 +109,8 @@ chaquopy {
     defaultConfig {
         version = "3.11"
         pip {
+            // pydantic 2 needs pydantic-core (Rust), which has no Chaquopy
+            // Android wheels; _pydantic_compat.py bridges the v2 APIs we use.
             install("fastapi==0.99.1")
             install("uvicorn==0.30.6")
             install("pydantic<2")
