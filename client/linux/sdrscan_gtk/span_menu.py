@@ -4,8 +4,11 @@
 Kept free of GTK imports so the menu rules can be unit-tested on any OS.
 The same rules are used by the Windows and Android clients:
 
-* one connected receiver in automatic mode -> the classic sample-rate menu;
-* two or more receivers -> overlap choices (0/10/25/50 %) with total width;
+* one connected panorama receiver (role ``both``/``spectrum``) -> the classic
+  sample-rate menu for that receiver even when other connected receivers are
+  scanning or decoding UVD;
+* two or more panorama receivers -> overlap choices (0/10/25/50 %) with total
+  width;
 * odd receiver counts (3, 5, ...) -> one fixed-width item because the centre
   receiver means overlap does not change the total width;
 * no connected receivers -> a single waiting item.
@@ -67,6 +70,15 @@ def _rate_options(max_rate: int, driver: str) -> list[dict[str, Any]]:
     return [_opt(r, format_span_rate(r), "rate") for r in rates]
 
 
+def _is_panorama_device(dev: dict[str, Any]) -> bool:
+    role = str(dev.get("work_role") or "both").strip().lower()
+    return role in ("both", "spectrum")
+
+
+def _is_scan_device(dev: dict[str, Any]) -> bool:
+    return str(dev.get("work_role") or "both").strip().lower() == "scan"
+
+
 def _pick_rate(options: list[dict[str, Any]], wanted: int) -> int:
     for index, option in enumerate(options):
         if option["hz"] == wanted:
@@ -100,7 +112,12 @@ def build_span_options(
         wanted = 240_000
 
     if driver == "multi":
-        if len(connected) >= 2:
+        pano = [d for d in connected if _is_panorama_device(d)]
+        if not pano:
+            # Mirror MultiDevice._pano_slots(): scan-only receivers become
+            # the panorama fallback when no both/spectrum receiver is assigned.
+            pano = [d for d in connected if _is_scan_device(d)]
+        if len(pano) >= 2:
             valid = []
             for item in choices:
                 try:
@@ -113,16 +130,16 @@ def build_span_options(
             valid = sorted(set(valid))
             if valid and len({span for _, span in valid}) == 1:
                 span_hz = valid[0][1]
-                label = f"{span_hz / 1e6:.2f} МГц (мульти, {len(connected)} SDR)"
+                label = f"{span_hz / 1e6:.2f} МГц (мульти, {len(pano)} SDR)"
                 options = [_opt(span_hz, label, "fixed")]
                 return {"options": options, "selected": 0}
 
             options = [
-                _opt(span_hz, f"{span_hz / 1e6:.2f} МГц (мульти, {pct:g}%)", "overlap", pct)
+                _opt(span_hz, f"{span_hz / 1e6:.2f} МГц (мульти, {len(pano)} SDR, {pct:g}%)", "overlap", pct)
                 for pct, span_hz in valid
             ]
             if not options:
-                options = [_opt(wanted, f"{wanted / 1e6:.2f} МГц (мульти)", "overlap", overlap)]
+                options = [_opt(wanted, f"{wanted / 1e6:.2f} МГц (мульти, {len(pano)} SDR)", "overlap", overlap)]
             selected = next(
                 (
                     i
@@ -134,8 +151,10 @@ def build_span_options(
             )
             return {"options": options, "selected": selected}
 
-        if len(connected) == 1:
-            dev = connected[0]
+        if len(pano) == 1:
+            # Only one receiver feeds the panorama (other connected receivers
+            # may be scanning or decoding UVD): use its own sample-rate menu.
+            dev = pano[0]
             dev_driver = str(dev.get("driver") or driver).lower()
             max_rate = max(
                 int(dev.get("max_sample_rate") or 0),

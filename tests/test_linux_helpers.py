@@ -1192,5 +1192,68 @@ class SdrplayYieldTests(unittest.TestCase):
         self.assertFalse(connected)
 
 
+class SpanMenuRoleTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if str(ROOT / "client" / "linux" / "sdrscan_gtk") not in sys.path:
+            sys.path.insert(0, str(ROOT / "client" / "linux" / "sdrscan_gtk"))
+        import span_menu
+
+        cls.span_menu = span_menu
+
+    @staticmethod
+    def _devices():
+        return [
+            {"id": "fobos", "driver": "fobos", "connected": True, "work_role": "spectrum",
+             "sample_rate": 10_000_000, "max_sample_rate": 50_000_000},
+            {"id": "rtl", "driver": "rtltcp", "connected": True, "work_role": "scan",
+             "sample_rate": 3_200_000, "max_sample_rate": 3_200_000},
+            {"id": "hackrf", "driver": "hackrf", "connected": True, "work_role": "scan",
+             "sample_rate": 8_000_000, "max_sample_rate": 20_000_000},
+            {"id": "sdrplay", "driver": "sdrplay", "connected": True, "work_role": "scan",
+             "sample_rate": 3_200_000, "max_sample_rate": 3_200_000},
+        ]
+
+    def test_single_spectrum_receiver_gets_own_rate_menu(self):
+        menu = self.span_menu.build_span_options(
+            driver="multi", devices=self._devices(), sample_rate=10_000_000,
+            span_choices=[], current_span=10_000_000,
+        )
+        hz = [item["hz"] for item in menu["options"]]
+        self.assertEqual(hz[:3], [8_000_000, 10_000_000, 12_500_000])
+        self.assertIn(50_000_000, hz)
+        self.assertEqual(menu["selected"], 1)
+        self.assertTrue(all(item["kind"] == "rate" for item in menu["options"]))
+        self.assertFalse(any("мульти" in item["label"] for item in menu["options"]))
+
+    def test_two_spectrum_receivers_use_multi_overlap_menu(self):
+        devices = self._devices()
+        devices[1]["work_role"] = "spectrum"
+        choices = [
+            {"percent": 0.0, "span_hz": 13_200_000},
+            {"percent": 25.0, "span_hz": 12_775_000},
+            {"percent": 50.0, "span_hz": 12_350_000},
+        ]
+        menu = self.span_menu.build_span_options(
+            driver="multi", devices=devices, sample_rate=12_775_000,
+            span_choices=choices, overlap_percent=25.0, current_span=12_775_000,
+        )
+        self.assertEqual([item["kind"] for item in menu["options"]], ["overlap"] * 3)
+        self.assertEqual(menu["selected"], 1)
+        self.assertIn("мульти, 2 SDR", menu["options"][1]["label"])
+
+    def test_uvd_receiver_does_not_count_as_panorama(self):
+        devices = self._devices()
+        devices[0]["work_role"] = "uvd"
+        devices[1]["work_role"] = "spectrum"
+        devices[1]["sample_rate"] = 3_200_000
+        menu = self.span_menu.build_span_options(
+            driver="multi", devices=devices, sample_rate=3_200_000,
+            span_choices=[], current_span=3_200_000,
+        )
+        self.assertEqual(menu["options"][-1]["hz"], 3_200_000)
+        self.assertTrue(all("мульти" not in item["label"] for item in menu["options"]))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

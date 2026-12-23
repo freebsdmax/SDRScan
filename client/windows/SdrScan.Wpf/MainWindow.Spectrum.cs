@@ -905,6 +905,30 @@ public partial class MainWindow
         }
     }
 
+    private static bool IsPanoramaRole(string? role)
+    {
+        var value = (role ?? "both").Trim().ToLowerInvariant();
+        return value is "both" or "spectrum";
+    }
+
+    private static bool IsScanRole(string? role) =>
+        string.Equals((role ?? "both").Trim(), "scan", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Connected receivers that actually feed the panorama, mirroring
+    /// the server's _pano_slots() role selection (including its scan-only
+    /// fallback when no spectrum/both receiver is assigned).</summary>
+    private List<SdrDevice> ConnectedPanoramaDevices()
+    {
+        var source = _stateDevices.Count > 0
+            ? _stateDevices
+            : (_client.Hello?.State?.Devices ?? new List<SdrDevice>());
+        var connected = source.Where(d => d.Connected).ToList();
+        var pano = connected.Where(d => IsPanoramaRole(d.WorkRole)).ToList();
+        if (pano.Count == 0)
+            pano = connected.Where(d => IsScanRole(d.WorkRole)).ToList();
+        return pano;
+    }
+
     private void UpdateSpanChoices(int? currentHz = null)
     {
         if (!_spectrumReady || SpecSpanBox == null) return;
@@ -916,8 +940,8 @@ public partial class MainWindow
 
         if (driver == "multi")
         {
-            var connected = _stateDevices.Where(d => d.Connected).ToList();
-            if (connected.Count >= 2)
+            var pano = ConnectedPanoramaDevices();
+            if (pano.Count >= 2)
             {
                 var validChoices = _stateSpanChoices
                     .Where(c => c.Percent >= 0 && c.Percent <= 50 && c.SpanHz > 0)
@@ -931,24 +955,25 @@ public partial class MainWindow
                     // of four identical choices.
                     var fixedSpan = (int)validChoices[0].SpanHz;
                     var fixedLabel = string.Format(CultureInfo.InvariantCulture,
-                        "{0:0.##} МГц (мульти, {1} SDR)", fixedSpan / 1e6, connected.Count);
+                        "{0:0.##} МГц (мульти, {1} SDR)", fixedSpan / 1e6, pano.Count);
                     _spanChoices.Add(new SpanOption(fixedSpan, fixedLabel, _multiOverlapPercent));
                     ApplySpanSelection(0, fixedSpan);
                     return;
                 }
-                // Two or more receivers with variable overlap: the menu selects the centre overlap
+                // Two or more panorama receivers with variable overlap: the menu selects the centre overlap
                 // (0/10/25/50 %), labels show the resulting total width.
                 foreach (var choice in validChoices)
                 {
                     var label = string.Format(CultureInfo.InvariantCulture,
-                        "{0:0.##} МГц (мульти, {1:0.#}%)", choice.SpanHz / 1e6, choice.Percent);
+                        "{0:0.##} МГц (мульти, {1} SDR, {2:0.#}%)",
+                        choice.SpanHz / 1e6, pano.Count, choice.Percent);
                     _spanChoices.Add(new SpanOption((int)choice.SpanHz, label, choice.Percent));
                 }
                 if (_spanChoices.Count == 0)
                 {
                     var total = Math.Max(target, helloDevice?.SampleRate ?? target);
                     _spanChoices.Add(new SpanOption(total, string.Format(CultureInfo.InvariantCulture,
-                        "{0:0.##} МГц (мульти)", total / 1e6), _multiOverlapPercent));
+                        "{0:0.##} МГц (мульти, {1} SDR)", total / 1e6, pano.Count), _multiOverlapPercent));
                 }
                 var index = _spanChoices.FindIndex(c =>
                     c.OverlapPercent.HasValue &&
@@ -958,11 +983,12 @@ public partial class MainWindow
                 return;
             }
 
-            if (connected.Count == 1)
+            if (pano.Count == 1)
             {
-                // Only one receiver is currently connected: classic span
-                // choices (sample rate) for that receiver are available.
-                var dev = connected[0];
+                // Only one receiver feeds the panorama (even though other
+                // connected receivers may be scanning or decoding UVD):
+                // show that receiver's own sample-rate choices, not multi overlap.
+                var dev = pano[0];
                 var devDriver = (dev.Driver ?? "").ToLowerInvariant();
                 var maxRate = Math.Max(dev.MaxSampleRate, dev.SampleRate);
                 _spanChoices.AddRange(BuildRateOptions(maxRate, devDriver));
@@ -1202,7 +1228,8 @@ public partial class MainWindow
         await SendSpectrumConfigAsync();
         await SendBandwidthAsync();
         var isMulti = string.Equals(_client.Hello?.Device.Driver, "multi", StringComparison.OrdinalIgnoreCase);
-        if (_client.Connected && _spanHz >= 240_000 && !(isMulti && _connectedDevices >= 2))
+        if (_client.Connected && _spanHz >= 240_000 &&
+            !(isMulti && ConnectedPanoramaDevices().Count >= 2))
             await SendSafe(new { type = "sample_rate", hz = _spanHz });
     }
 

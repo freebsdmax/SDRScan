@@ -654,7 +654,7 @@ public partial class MainWindow : Window
         var connected = devices
             .Where(d => d.Connected)
             .OrderBy(d => d.Id, StringComparer.Ordinal)
-            .Select(d => $"{d.Id}:{d.Driver}:{d.SampleRate}:{d.MaxSampleRate}");
+            .Select(d => $"{d.Id}:{d.Driver}:{d.WorkRole}:{d.SampleRate}:{d.MaxSampleRate}");
         var choices = (state.SpanChoices ?? new List<SpanChoice>())
             .OrderBy(c => c.Percent)
             .Select(c => $"{c.Percent:0.##}:{c.SpanHz}");

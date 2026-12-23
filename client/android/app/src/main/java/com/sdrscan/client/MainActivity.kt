@@ -759,9 +759,11 @@ private fun buildSpanMenu(
 ): Pair<List<SpanMenuItem>, Int> {
     val devices = status.devices
     val connected = devices.filter { it.connected }
+    val pano = connected.filter { it.workRole.lowercase(Locale.US) in listOf("both", "spectrum") }
+        .ifEmpty { connected.filter { it.workRole.lowercase(Locale.US) == "scan" } }
     val sampleRate = status.sampleRate ?: currentSpan
 
-    if (connected.size >= 2) {
+    if (pano.size >= 2) {
         val valid = status.spanChoices
             .filter { it.percent >= 0.0 && it.percent <= 50.0 && it.spanHz > 0L }
             .map { it.percent to it.spanHz }
@@ -770,15 +772,15 @@ private fun buildSpanMenu(
         if (valid.isNotEmpty() && valid.map { it.second }.distinct().size == 1) {
             val spanHz = valid.first().second.toInt()
             val label = String.format(
-                Locale.US, "%.2f МГц (мульти, %d SDR)", spanHz / 1e6, connected.size
+                Locale.US, "%.2f МГц (мульти, %d SDR)", spanHz / 1e6, pano.size
             )
             return listOf(SpanMenuItem(spanHz, label, "fixed")) to 0
         }
         if (valid.isNotEmpty()) {
             val items = valid.map { (percent, spanHz) ->
                 val label = String.format(
-                    Locale.US, "%.2f МГц (мульти, %s%%)",
-                    spanHz / 1e6, formatOverlapPercent(percent)
+                    Locale.US, "%.2f МГц (мульти, %d SDR, %s%%)",
+                    spanHz / 1e6, pano.size, formatOverlapPercent(percent)
                 )
                 SpanMenuItem(spanHz.toInt(), label, "overlap", percent)
             }
@@ -788,15 +790,15 @@ private fun buildSpanMenu(
             return items to selected
         }
         val hz = if (sampleRate > 0) sampleRate else 2_400_000
-        val label = String.format(Locale.US, "%.2f МГц (мульти)", hz / 1e6)
+        val label = String.format(Locale.US, "%.2f МГц (мульти, %d SDR)", hz / 1e6, pano.size)
         return listOf(SpanMenuItem(hz, label, "fixed")) to 0
     }
 
-    if (connected.size == 1) {
-        val dev = connected[0]
+    if (pano.size == 1) {
+        val dev = pano[0]
         val maxRate = maxOf(dev.maxSampleRate, dev.sampleRate, 240_000)
         val items = buildSpanRateItems(maxRate, dev.driver)
-        val target = status.sampleRate ?: currentSpan
+        val target = sampleRate.takeIf { it > 0 } ?: currentSpan
         return items to pickSpanRateIndex(items, target)
     }
 

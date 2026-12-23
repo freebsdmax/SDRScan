@@ -3626,6 +3626,7 @@ class Window(Gtk.ApplicationWindow):
                     (
                         item.get("id"),
                         item.get("driver"),
+                        item.get("work_role", "both"),
                         item.get("connected", True),
                         item.get("sample_rate"),
                         item.get("max_sample_rate"),
