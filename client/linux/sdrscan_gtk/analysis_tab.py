@@ -8,8 +8,13 @@ threads and results are delivered back on the GTK main loop.
 from __future__ import annotations
 
 import base64
+import json
+import os
+import tempfile
 import threading
 import time
+import wave
+from array import array
 from pathlib import Path
 
 import cairo
@@ -19,6 +24,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 import analysis  # noqa: E402
+import audio_filter as af  # noqa: E402
 import iq_api  # noqa: E402
 
 try:
@@ -56,6 +62,70 @@ def _format_khz(hz: float) -> str:
     return f"{hz / 1000.0:+.1f} кГц"
 
 
+FILTER_SPEC_POINTS = 320
+
+
+def _client_config_path() -> Path:
+    base = Path(os.environ.get("SDRSCAN_CLIENT_CONFIG", str(Path.home() / ".config/sdrscan")))
+    return base / "client.json"
+
+
+def _load_audio_filter_settings() -> dict:
+    try:
+        data = json.loads(_client_config_path().read_text("utf-8"))
+        if isinstance(data, dict):
+            return af.normalize_settings(data.get("audio_filter"))
+    except Exception:  # noqa: BLE001
+        pass
+    return af.default_settings()
+
+
+def _save_audio_filter_settings(settings: dict) -> None:
+    path = _client_config_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            data = json.loads(path.read_text("utf-8")) if path.exists() else {}
+        except Exception:  # noqa: BLE001
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        data["audio_filter"] = af.normalize_settings(settings)
+        path.write_text(json.dumps(data, indent=2), "utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _write_wav_pcm16(path: str, sample_rate: int, samples) -> None:
+    with wave.open(str(path), "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(int(sample_rate))
+        writer.writeframes(samples.tobytes())
+
+
+def _parse_filter_number(text: str, fallback: float) -> float:
+    try:
+        value = float(str(text).strip().replace(",", "."))
+    except (TypeError, ValueError):
+        return fallback
+    return value if value == value and abs(value) != float("inf") else fallback
+
+
+def _format_filter_number(value: float) -> str:
+    return f"{float(value):.3f}".rstrip("0").rstrip(".") or "0"
+
+
+def _denoise_strength_label(value: float) -> str:
+    if value < 0.34:
+        level = "м’яко"
+    elif value < 0.67:
+        level = "середньо"
+    else:
+        level = "сильно"
+    return f"сила: {level} ({int(round(value * 100))}%)"
+
+
 class AnalysisPanel:
     def __init__(self, window) -> None:
         self.window = window
@@ -78,6 +148,23 @@ class AnalysisPanel:
         self._wav_surface = None
         self._wav_surface_key = None
         self._wav_surface_buf = None
+
+        # WAV playback filters (never modify the source file; preview is temp WAV)
+        self.filter_settings = _load_audio_filter_settings()
+        self.filter_noise_profile: list[float] | None = None
+        self.filter_noise_label = "авто (тихі кадри)"
+        self.wav_filtered = None
+        self.filter_metrics: dict | None = None
+        self.filter_spec_before: list[float] | None = None
+        self.filter_spec_after: list[float] | None = None
+        self.filter_generation = 0
+        self.filter_preview_path: str | None = None
+        self._filter_syncing = False
+        self._filter_rebuild_timer = 0
+        self._filter_save_timer = 0
+        self._wav_selection_anchor = 0.0
+        self._wav_selection_drag = False
+        self.wav_sel: tuple[float, float] | None = None
 
         # IQ state
         self.iq_info: dict | None = None
@@ -128,6 +215,7 @@ class AnalysisPanel:
         self._local_rows_ref = -1
         self._manage_dialog = None
 
+        self._sync_filter_controls_to_state()
         self._sync_controls_to_state()
         self._update_info()
         GLib.timeout_add(100, self._playback_tick)
@@ -267,12 +355,19 @@ class AnalysisPanel:
         drag = Gtk.GestureDrag()
         drag.connect("drag-begin", self._on_drag_begin)
         drag.connect("drag-update", self._on_drag_update)
+        drag.connect("drag-end", self._on_drag_end)
         self.area.add_controller(drag)
         motion = Gtk.EventControllerMotion()
         motion.connect("motion", self._on_motion)
         motion.connect("leave", self._on_leave)
         self.area.add_controller(motion)
         left.append(self.area)
+
+        self.filter_spec_area = Gtk.DrawingArea()
+        self.filter_spec_area.set_content_height(96)
+        self.filter_spec_area.set_hexpand(True)
+        self.filter_spec_area.set_draw_func(self._draw_filter_spectrum)
+        left.append(self.filter_spec_area)
 
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         panel.add_css_class("panel")
@@ -365,8 +460,226 @@ class AnalysisPanel:
         left.append(row3)
         box.append(left)
         box.append(panel)
+        box.append(self._build_filter_panel())
         self._set_iq_controls_enabled(False)
         return box
+
+    def _build_filter_panel(self) -> Gtk.Widget:
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_size_request(262, -1)
+        scrolled.set_vexpand(True)
+        scrolled.add_css_class("panel")
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        panel.set_margin_top(6)
+        panel.set_margin_bottom(8)
+        panel.set_margin_start(8)
+        panel.set_margin_end(8)
+
+        title = Gtk.Label(label="ФІЛЬТРИ ЗВУКУ")
+        title.add_css_class("section-title")
+        panel.append(title)
+
+        self.bypass_check = Gtk.CheckButton(label="Обхід (без фільтрів)")
+        self.bypass_check.set_tooltip_text(
+            "A/B: вимкнути всі фільтри й почути оригінал (файл не змінюється)")
+        self.bypass_check.connect("toggled", self._filter_control_changed)
+        panel.append(self.bypass_check)
+
+        preset_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        cap = Gtk.Label(label="Пресет")
+        cap.add_css_class("hint")
+        preset_row.append(cap)
+        self.preset_dd = Gtk.DropDown.new_from_strings([p[1] for p in af.PRESETS])
+        self.preset_dd.set_hexpand(True)
+        self.preset_dd.connect("notify::selected", self._preset_changed)
+        preset_row.append(self.preset_dd)
+        panel.append(preset_row)
+
+        band_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        cap = Gtk.Label(label="HP, Гц")
+        cap.add_css_class("hint")
+        band_row.append(cap)
+        self.hp_entry = Gtk.Entry()
+        self.hp_entry.set_width_chars(5)
+        self.hp_entry.set_max_width_chars(6)
+        self.hp_entry.set_tooltip_text("Зріз знизу (high-pass), Гц; 0 — вимкнути")
+        band_row.append(self.hp_entry)
+        cap = Gtk.Label(label="LP, Гц")
+        cap.add_css_class("hint")
+        band_row.append(cap)
+        self.lp_entry = Gtk.Entry()
+        self.lp_entry.set_width_chars(5)
+        self.lp_entry.set_max_width_chars(6)
+        self.lp_entry.set_tooltip_text("Зріз зверху (low-pass), Гц; 0 — вимкнути")
+        band_row.append(self.lp_entry)
+        panel.append(band_row)
+
+        self.notch50_check = Gtk.CheckButton(label="Notch 50 Гц + гармоніки")
+        self.notch50_check.set_tooltip_text("Придушити наведення 50/100/150/200 Гц")
+        self.notch50_check.connect("toggled", self._filter_control_changed)
+        panel.append(self.notch50_check)
+        self.notch60_check = Gtk.CheckButton(label="Notch 60 Гц + гармоніки")
+        self.notch60_check.set_tooltip_text("Придушити наведення 60/120/180/240 Гц")
+        self.notch60_check.connect("toggled", self._filter_control_changed)
+        panel.append(self.notch60_check)
+        self.declick_check = Gtk.CheckButton(label="Видалення тріскоту (de-click)")
+        self.declick_check.set_tooltip_text(
+            "Прибрати поодинокі імпульсні клацання лінійною інтерполяцією")
+        self.declick_check.connect("toggled", self._filter_control_changed)
+        panel.append(self.declick_check)
+
+        tone_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.tone_check = Gtk.CheckButton(label="Вузький notch")
+        self.tone_check.set_tooltip_text("Режекторний фільтр для постійного тону / писку")
+        self.tone_check.connect("toggled", self._filter_control_changed)
+        tone_row.append(self.tone_check)
+        self.tone_hz_entry = Gtk.Entry()
+        self.tone_hz_entry.set_width_chars(5)
+        self.tone_hz_entry.set_max_width_chars(6)
+        self.tone_hz_entry.set_tooltip_text("Частота тону, Гц")
+        tone_row.append(self.tone_hz_entry)
+        cap = Gtk.Label(label="Гц Q")
+        cap.add_css_class("hint")
+        tone_row.append(cap)
+        self.tone_q_entry = Gtk.Entry()
+        self.tone_q_entry.set_width_chars(3)
+        self.tone_q_entry.set_max_width_chars(4)
+        self.tone_q_entry.set_tooltip_text("Добротність notch (10…60; більше — вужче)")
+        tone_row.append(self.tone_q_entry)
+        panel.append(tone_row)
+
+        for entry, is_band in ((self.hp_entry, True), (self.lp_entry, True),
+                               (self.tone_hz_entry, False), (self.tone_q_entry, False)):
+            entry.connect("activate", lambda e, band=is_band: self._filter_entry_committed(e, band))
+            focus = Gtk.EventControllerFocus()
+            focus.connect("leave", lambda _c, e=entry, band=is_band: self._filter_entry_committed(e, band))
+            entry.add_controller(focus)
+
+        panel.append(Gtk.Separator())
+
+        self.denoise_check = Gtk.CheckButton(label="Шумозаглушення (STFT-гейт)")
+        self.denoise_check.set_tooltip_text("Спектральний гейт за профілем шуму")
+        self.denoise_check.connect("toggled", self._filter_control_changed)
+        panel.append(self.denoise_check)
+        self.denoise_value_label = Gtk.Label(label="сила: середньо (60%)", xalign=0)
+        self.denoise_value_label.add_css_class("accent")
+        panel.append(self.denoise_value_label)
+        self.denoise_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.0, 1.0, 0.05)
+        self.denoise_scale.set_draw_value(False)
+        self.denoise_scale.set_hexpand(True)
+        self.denoise_scale.set_tooltip_text("Сила шумозаглушення: м’яко → середньо → сильно")
+        self.denoise_scale.connect("value-changed", self._filter_slider_changed)
+        panel.append(self.denoise_scale)
+        scale_caps = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, homogeneous=True)
+        for text in ("м’яко", "середньо", "сильно"):
+            lab = Gtk.Label(label=text)
+            lab.add_css_class("hint")
+            scale_caps.append(lab)
+        panel.append(scale_caps)
+        noise_buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.noise_capture_btn = Gtk.Button(label="Запам’ятати шум")
+        self.noise_capture_btn.set_tooltip_text(
+            "Зняти профіль шуму з виділеного фрагмента (або поточного вікна; без виділення — з найтемніших кадрів)")
+        self.noise_capture_btn.connect("clicked", lambda *_: self._noise_capture_clicked())
+        noise_buttons.append(self.noise_capture_btn)
+        noise_auto_btn = Gtk.Button(label="Авто")
+        noise_auto_btn.set_tooltip_text("Автоматичний профіль шуму з найтемніших ділянок")
+        noise_auto_btn.connect("clicked", lambda *_: self._noise_auto_clicked())
+        noise_buttons.append(noise_auto_btn)
+        panel.append(noise_buttons)
+        self.noise_profile_label = Gtk.Label(label="профіль шуму: авто (тихі кадри)", xalign=0)
+        self.noise_profile_label.add_css_class("hint")
+        self.noise_profile_label.set_wrap(True)
+        panel.append(self.noise_profile_label)
+        self.selection_label = Gtk.Label(label="Виділіть мишею фрагмент шуму на графіку", xalign=0)
+        self.selection_label.add_css_class("hint")
+        self.selection_label.set_wrap(True)
+        panel.append(self.selection_label)
+
+        panel.append(Gtk.Separator())
+
+        self.agc_check = Gtk.CheckButton(label="AGC / нормалізатор гучності")
+        self.agc_check.set_tooltip_text(
+            "Вирівнює гучність тихих і гучних ділянок; піки обмежуються м’яким лімітером")
+        self.agc_check.connect("toggled", self._filter_control_changed)
+        panel.append(self.agc_check)
+        agc_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        cap = Gtk.Label(label="Ціль, dBFS")
+        cap.add_css_class("hint")
+        agc_row.append(cap)
+        self.agc_target_entry = Gtk.Entry()
+        self.agc_target_entry.set_width_chars(5)
+        self.agc_target_entry.set_max_width_chars(6)
+        self.agc_target_entry.set_tooltip_text("Цільовий RMS, −40…−3 dBFS")
+        agc_row.append(self.agc_target_entry)
+        panel.append(agc_row)
+        # connect focus handlers now that all entries exist
+        for entry, is_band in ((self.agc_target_entry, False),):
+            entry.connect("activate", lambda e, band=is_band: self._filter_entry_committed(e, band))
+            focus = Gtk.EventControllerFocus()
+            focus.connect("leave", lambda _c, e=entry, band=is_band: self._filter_entry_committed(e, band))
+            entry.add_controller(focus)
+        self.normalize_check = Gtk.CheckButton(label="Пік до −1 dBFS")
+        self.normalize_check.set_tooltip_text("Нормалізувати пік обробленого сигналу до −1 dBFS")
+        self.normalize_check.connect("toggled", self._filter_control_changed)
+        panel.append(self.normalize_check)
+
+        panel.append(Gtk.Separator())
+
+        eq_title = Gtk.Label(label="Еквалайзер, ±12 дБ", xalign=0)
+        eq_title.add_css_class("hint")
+        panel.append(eq_title)
+        self._eq_scales = []
+        self._eq_value_labels = []
+        for label_text in af.EQ_LABELS:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            lab = Gtk.Label(label=label_text)
+            lab.add_css_class("hint")
+            lab.set_size_request(28, -1)
+            row.append(lab)
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -12.0, 12.0, 1.0)
+            scale.set_draw_value(False)
+            scale.set_hexpand(True)
+            scale.connect("value-changed", self._eq_scale_changed)
+            row.append(scale)
+            val = Gtk.Label(label="0", xalign=1)
+            val.add_css_class("accent")
+            val.set_size_request(30, -1)
+            row.append(val)
+            self._eq_scales.append(scale)
+            self._eq_value_labels.append(val)
+            panel.append(row)
+        eq_reset = Gtk.Button(label="Рівний EQ")
+        eq_reset.set_halign(Gtk.Align.START)
+        eq_reset.connect("clicked", lambda *_: self._eq_reset_clicked())
+        panel.append(eq_reset)
+
+        panel.append(Gtk.Separator())
+
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.export_btn = Gtk.Button(label="💾 Експорт копії…")
+        self.export_btn.set_tooltip_text(
+            "Зберегти оброблену копію в новий WAV; оригінал не змінюється")
+        self.export_btn.connect("clicked", lambda *_: self._export_clicked())
+        self.export_btn.set_sensitive(False)
+        buttons.append(self.export_btn)
+        reset_btn = Gtk.Button(label="Скинути фільтри")
+        reset_btn.connect("clicked", lambda *_: self._reset_filters_clicked())
+        buttons.append(reset_btn)
+        panel.append(buttons)
+
+        self.clip_label = Gtk.Label(label="", xalign=0)
+        self.clip_label.add_css_class("hint")
+        self.clip_label.set_wrap(True)
+        panel.append(self.clip_label)
+        self.filter_info_label = Gtk.Label(label="Фільтри: відкрийте WAV-файл", xalign=0)
+        self.filter_info_label.add_css_class("hint")
+        self.filter_info_label.set_wrap(True)
+        panel.append(self.filter_info_label)
+
+        scrolled.set_child(panel)
+        return scrolled
 
     # -- generic background helpers --------------------------------------
     def _bg_ok(self, callback, result) -> bool:
@@ -408,7 +721,23 @@ class AnalysisPanel:
         pass
 
     def cleanup(self) -> None:
+        for timer_name in ("_filter_rebuild_timer", "_filter_save_timer"):
+            timer = getattr(self, timer_name, 0)
+            if timer:
+                try:
+                    GLib.source_remove(timer)
+                except Exception:  # noqa: BLE001
+                    pass
+                setattr(self, timer_name, 0)
+        if self._filter_save_timer == 0 and hasattr(self, "filter_settings"):
+            _save_audio_filter_settings(self.filter_settings)
         self._save_stop_wav()
+        if self.filter_preview_path:
+            try:
+                Path(self.filter_preview_path).unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                pass
+            self.filter_preview_path = None
         self._stop_iq_audio(keep_position=False)
         self._close_iq_session(delete_remote=True)
         self._close_manage_dialog()
@@ -471,6 +800,431 @@ class AnalysisPanel:
             return
         self.load_wav(path)
 
+    # -- WAV playback filters ---------------------------------------------
+    def _update_filter_labels(self) -> None:
+        if not hasattr(self, "filter_info_label"):
+            return
+        self.noise_profile_label.set_text("профіль шуму: " + self.filter_noise_label)
+        wav = self.wav_data
+        if wav is None or self.iq_info is not None:
+            self.filter_info_label.set_text("Фільтри: відкрийте WAV-файл")
+            self.clip_label.set_text("")
+            if self.export_btn is not None:
+                self.export_btn.set_sensitive(False)
+            return
+        if self.export_btn is not None:
+            self.export_btn.set_sensitive(True)
+        metrics = self.filter_metrics
+        if metrics is None:
+            self.filter_info_label.set_text("Фільтри: обробка…")
+            self.clip_label.set_text("")
+            return
+        if self.filter_settings.get("bypass") or not metrics.get("active"):
+            info = (
+                f"Обхід: звук без обробки · пік {metrics.get('peak_in_db', 0.0):.1f} dBFS · "
+                f"RMS {metrics.get('rms_in_db', 0.0):.1f} dBFS · кліп входу: {metrics.get('clip_in', 0)}"
+            )
+        else:
+            info = (
+                f"Фільтри увімкнено · пік {metrics.get('peak_out_db', 0.0):.1f} dBFS · "
+                f"RMS {metrics.get('rms_out_db', 0.0):.1f} dBFS · тріскоту: {metrics.get('clicks', 0)} · "
+                f"лімітер: {metrics.get('limited', 0)}"
+            )
+        self.filter_info_label.set_text(info)
+        warnings = []
+        if metrics.get("clip_in", 0) > 0:
+            warnings.append(f"⚠ Кліпінг входу: {metrics['clip_in']} семп.")
+        if metrics.get("limited", 0) > 0:
+            warnings.append(f"⚠ Лімітер: {metrics['limited']} семп.")
+        if metrics.get("clipped_out", 0) > 0:
+            warnings.append(f"⚠ Кліпінг виходу: {metrics['clipped_out']} семп.")
+        self.clip_label.set_text("\n".join(warnings) if warnings else "✓ Перевантаження немає")
+
+    def _update_selection_label(self) -> None:
+        if not hasattr(self, "selection_label"):
+            return
+        if self.wav_sel and self.wav_sel[1] - self.wav_sel[0] >= 0.01:
+            self.selection_label.set_text(
+                f"Виділено {self.wav_sel[0]:.2f}–{self.wav_sel[1]:.2f} с — можна «Запам’ятати шум»"
+            )
+        else:
+            self.selection_label.set_text("Виділіть мишею фрагмент шуму на графіку")
+
+    def _sync_filter_controls_to_state(self) -> None:
+        if not hasattr(self, "bypass_check"):
+            return
+        s = af.normalize_settings(self.filter_settings)
+        self.filter_settings = s
+        self._filter_syncing = True
+        try:
+            self.bypass_check.set_active(bool(s["bypass"]))
+            preset_index = af.PRESET_KEYS.index(s["preset"]) if s["preset"] in af.PRESET_KEYS else 0
+            self.preset_dd.set_selected(preset_index)
+            self.hp_entry.set_text(_format_filter_number(s["highpass_hz"]))
+            self.lp_entry.set_text(_format_filter_number(s["lowpass_hz"]))
+            self.notch50_check.set_active(bool(s["notch50"]))
+            self.notch60_check.set_active(bool(s["notch60"]))
+            self.declick_check.set_active(bool(s["declick"]))
+            self.tone_check.set_active(bool(s["tone_notch"]))
+            self.tone_hz_entry.set_text(_format_filter_number(s["tone_notch_hz"]))
+            self.tone_q_entry.set_text(_format_filter_number(s["tone_notch_q"]))
+            self.denoise_check.set_active(bool(s["denoise"]))
+            self.denoise_scale.set_value(float(s["denoise_strength"]))
+            self.agc_check.set_active(bool(s["agc"]))
+            self.agc_target_entry.set_text(_format_filter_number(s["agc_target_db"]))
+            self.normalize_check.set_active(bool(s["normalize"]))
+            for i, scale in enumerate(self._eq_scales):
+                value = float(s["eq"][i]) if i < len(s["eq"]) else 0.0
+                scale.set_value(value)
+                self._eq_value_labels[i].set_text(f"{int(round(value)):+d}")
+        finally:
+            self._filter_syncing = False
+        self.denoise_value_label.set_text(_denoise_strength_label(float(s["denoise_strength"])))
+        self._update_filter_labels()
+
+    def _read_filter_controls(self, preset_key: str | None = None,
+                              band_edited: bool = False) -> None:
+        cur = self.filter_settings
+        index = self.preset_dd.get_selected()
+        key = preset_key or (af.PRESET_KEYS[index] if 0 <= index < len(af.PRESET_KEYS) else "wide")
+        hp = _parse_filter_number(self.hp_entry.get_text(), float(cur["highpass_hz"]))
+        lp = _parse_filter_number(self.lp_entry.get_text(), float(cur["lowpass_hz"]))
+        if preset_key is None and band_edited and key != "custom":
+            band = af.preset_band(key)
+            if band is not None and (abs(hp - band[0]) > 0.01 or abs(lp - band[1]) > 0.01):
+                key = "custom"
+        eq_values = [float(scale.get_value()) for scale in self._eq_scales]
+        new_settings = af.normalize_settings({
+            "bypass": self.bypass_check.get_active(),
+            "preset": key,
+            "highpass_hz": hp,
+            "lowpass_hz": lp,
+            "notch50": self.notch50_check.get_active(),
+            "notch60": self.notch60_check.get_active(),
+            "declick": self.declick_check.get_active(),
+            "tone_notch": self.tone_check.get_active(),
+            "tone_notch_hz": _parse_filter_number(self.tone_hz_entry.get_text(), float(cur["tone_notch_hz"])),
+            "tone_notch_q": _parse_filter_number(self.tone_q_entry.get_text(), float(cur["tone_notch_q"])),
+            "denoise": self.denoise_check.get_active(),
+            "denoise_strength": float(self.denoise_scale.get_value()),
+            "agc": self.agc_check.get_active(),
+            "agc_target_db": _parse_filter_number(self.agc_target_entry.get_text(), float(cur["agc_target_db"])),
+            "normalize": self.normalize_check.get_active(),
+            "eq": eq_values,
+        })
+        self.filter_settings = new_settings
+        self._filter_syncing = True
+        try:
+            preset_index = af.PRESET_KEYS.index(new_settings["preset"])
+            self.preset_dd.set_selected(preset_index)
+            self.hp_entry.set_text(_format_filter_number(new_settings["highpass_hz"]))
+            self.lp_entry.set_text(_format_filter_number(new_settings["lowpass_hz"]))
+            self.tone_hz_entry.set_text(_format_filter_number(new_settings["tone_notch_hz"]))
+            self.tone_q_entry.set_text(_format_filter_number(new_settings["tone_notch_q"]))
+            self.agc_target_entry.set_text(_format_filter_number(new_settings["agc_target_db"]))
+        finally:
+            self._filter_syncing = False
+        self.denoise_value_label.set_text(_denoise_strength_label(new_settings["denoise_strength"]))
+        self._update_filter_labels()
+
+    def _filter_control_changed(self, *_args) -> None:
+        if self._filter_syncing:
+            return
+        self._read_filter_controls()
+        self._schedule_filter_rebuild()
+        self._schedule_filter_save()
+
+    def _preset_changed(self, dropdown, _pspec) -> None:
+        if self._filter_syncing:
+            return
+        index = dropdown.get_selected()
+        key = af.PRESET_KEYS[index] if 0 <= index < len(af.PRESET_KEYS) else "wide"
+        band = af.preset_band(key)
+        if band is not None:
+            self._filter_syncing = True
+            try:
+                self.hp_entry.set_text(_format_filter_number(band[0]))
+                self.lp_entry.set_text(_format_filter_number(band[1]))
+            finally:
+                self._filter_syncing = False
+        self._read_filter_controls(preset_key=key)
+        self._schedule_filter_rebuild()
+        self._schedule_filter_save()
+
+    def _filter_entry_committed(self, entry, band_edited: bool) -> None:
+        if self._filter_syncing:
+            return
+        self._read_filter_controls(band_edited=band_edited)
+        self._schedule_filter_rebuild()
+        self._schedule_filter_save()
+
+    def _filter_slider_changed(self, scale) -> None:
+        if self._filter_syncing:
+            return
+        value = max(0.0, min(1.0, float(scale.get_value())))
+        self.filter_settings["denoise_strength"] = value
+        self.denoise_value_label.set_text(_denoise_strength_label(value))
+        self._schedule_filter_rebuild()
+        self._schedule_filter_save()
+
+    def _eq_scale_changed(self, scale) -> None:
+        try:
+            idx = self._eq_scales.index(scale)
+        except ValueError:
+            return
+        value = float(scale.get_value())
+        self._eq_value_labels[idx].set_text(f"{int(round(value)):+d}")
+        if self._filter_syncing:
+            return
+        self.filter_settings["eq"][idx] = value
+        self._schedule_filter_rebuild()
+        self._schedule_filter_save()
+
+    def _schedule_filter_save(self) -> None:
+        if self._filter_save_timer:
+            try:
+                GLib.source_remove(self._filter_save_timer)
+            except Exception:  # noqa: BLE001
+                pass
+        self._filter_save_timer = GLib.timeout_add(500, self._save_filter_settings_cb)
+
+    def _save_filter_settings_cb(self) -> bool:
+        self._filter_save_timer = 0
+        _save_audio_filter_settings(self.filter_settings)
+        return False
+
+    def _schedule_filter_rebuild(self) -> None:
+        if self._filter_rebuild_timer:
+            try:
+                GLib.source_remove(self._filter_rebuild_timer)
+            except Exception:  # noqa: BLE001
+                pass
+        self._filter_rebuild_timer = GLib.timeout_add(140, self._filter_rebuild_cb)
+
+    def _filter_rebuild_cb(self) -> bool:
+        self._filter_rebuild_timer = 0
+        if self.wav_data is None or self.iq_info is not None:
+            return False
+        was_playing = self.wav_playing
+        pos = self.wav_pos
+        if was_playing:
+            current = self.wav_player.position()
+            if current is not None:
+                pos = current
+            self._save_stop_wav()
+        self._start_filter_rebuild(restart_playback=was_playing, restart_pos=pos)
+        return False
+
+    def _display_samples(self):
+        wav = self.wav_data
+        if wav is None:
+            return None
+        if (not self.filter_settings.get("bypass")
+                and self.wav_filtered is not None
+                and len(self.wav_filtered) == len(wav.samples)):
+            return self.wav_filtered
+        return wav.samples
+
+    def _start_filter_rebuild(self, restart_playback: bool = False,
+                              restart_pos: float = 0.0) -> None:
+        wav = self.wav_data
+        if wav is None or self.iq_info is not None:
+            return
+        self.filter_generation += 1
+        generation = self.filter_generation
+        load_generation = self.wav_generation
+        settings = dict(self.filter_settings)
+        profile = self.filter_noise_profile
+        sr = wav.sample_rate
+        samples = wav.samples
+        cached_before = self.filter_spec_before
+        preview_path = str(
+            Path(tempfile.gettempdir()) / f"sdrscan_analysis_preview_{os.getpid()}_{generation}.wav"
+        )
+        self._update_filter_labels()
+
+        def work():
+            pcm, metrics = af.process_pcm16(samples, sr, settings, profile)
+            before = cached_before
+            if before is None:
+                before = af.compute_average_spectrum_pcm16(samples, sr, FILTER_SPEC_POINTS)
+            after = before if settings.get("bypass") else af.compute_average_spectrum_pcm16(
+                pcm, sr, FILTER_SPEC_POINTS
+            )
+            _write_wav_pcm16(preview_path, sr, pcm)
+            return pcm, metrics, before, after, preview_path
+
+        def done(result) -> None:
+            if (generation != self.filter_generation or load_generation != self.wav_generation
+                    or self.wav_data is not wav):
+                try:
+                    Path(result[4]).unlink(missing_ok=True)
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+            pcm, metrics, before, after, path = result
+            old_path = self.filter_preview_path
+            self.wav_filtered = pcm
+            self.filter_metrics = metrics
+            self.filter_spec_before = before
+            self.filter_spec_after = after
+            self.filter_preview_path = path
+            if old_path and old_path != path:
+                try:
+                    Path(old_path).unlink(missing_ok=True)
+                except Exception:  # noqa: BLE001
+                    pass
+            self._update_filter_labels()
+            self._update_info()
+            if self.filter_spec_area is not None:
+                self.filter_spec_area.queue_draw()
+            self.schedule_wav_render()
+            if self.wav_data is wav:
+                want_play = self.wav_playing or restart_playback
+                pos = float(restart_pos)
+                if self.wav_playing:
+                    current = self.wav_player.position()
+                    pos = current if current is not None else self.wav_pos
+                    self._save_stop_wav()
+                if want_play and not self.wav_playing:
+                    self.wav_pos = max(0.0, min(wav.duration_s, pos))
+                    self._start_wav_playback()
+
+        def failed(exc: Exception) -> None:
+            try:
+                Path(preview_path).unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                pass
+            if generation == self.filter_generation and load_generation == self.wav_generation:
+                self._update_filter_labels()
+                self._status(f"Фільтри: {exc}")
+
+        self._run_bg(work, done, failed)
+
+    def _noise_capture_clicked(self) -> None:
+        wav = self.wav_data
+        if wav is None:
+            self._status("Спочатку відкрийте WAV-файл")
+            return
+        start = end = None
+        if self.wav_sel and self.wav_sel[1] - self.wav_sel[0] >= 0.01:
+            start, end = self.wav_sel
+        elif self.zoom > 1.001:
+            start = self.wav_view_start
+            end = min(wav.duration_s, self.wav_view_start + self._wav_view_duration())
+        generation = self.wav_generation
+        self.noise_capture_btn.set_sensitive(False)
+
+        def work():
+            return af.capture_noise_profile_pcm16(wav.samples, wav.sample_rate, start, end)
+
+        def done(profile) -> None:
+            self.noise_capture_btn.set_sensitive(True)
+            if generation != self.wav_generation or self.wav_data is not wav:
+                return
+            self.filter_noise_profile = list(profile)
+            self.filter_noise_label = (
+                f"знято {start:.2f}–{end:.2f} с" if start is not None else "тихі кадри (авто)"
+            )
+            self._update_filter_labels()
+            if self.filter_settings.get("denoise"):
+                self._schedule_filter_rebuild()
+            self._status(
+                "Профіль шуму знято з виділеного фрагмента" if start is not None
+                else "Профіль шуму знято з найтемніших кадрів (виділіть фрагмент для точнішого результату)"
+            )
+
+        def failed(exc: Exception) -> None:
+            self.noise_capture_btn.set_sensitive(True)
+            self._status(f"Профіль шуму: {exc}")
+
+        self._run_bg(work, done, failed)
+
+    def _noise_auto_clicked(self) -> None:
+        self.filter_noise_profile = None
+        self.filter_noise_label = "авто (тихі кадри)"
+        self._update_filter_labels()
+        if self.filter_settings.get("denoise"):
+            self._schedule_filter_rebuild()
+
+    def _reset_filters_clicked(self) -> None:
+        self.filter_settings = af.default_settings()
+        self.filter_noise_profile = None
+        self.filter_noise_label = "авто (тихі кадри)"
+        self._sync_filter_controls_to_state()
+        self._schedule_filter_rebuild()
+        self._schedule_filter_save()
+
+    def _eq_reset_clicked(self) -> None:
+        self._filter_syncing = True
+        try:
+            for i, scale in enumerate(self._eq_scales):
+                scale.set_value(0.0)
+                self._eq_value_labels[i].set_text("+0")
+        finally:
+            self._filter_syncing = False
+        self.filter_settings["eq"] = [0.0] * len(af.EQ_FREQS)
+        self._schedule_filter_rebuild()
+        self._schedule_filter_save()
+
+    def _export_clicked(self) -> None:
+        wav = self.wav_data
+        if wav is None or not self.wav_path:
+            self._status("Спочатку відкрийте WAV-файл")
+            return
+        dialog = Gtk.FileChooserDialog(
+            title="Експорт обробленої копії",
+            transient_for=self.window,
+            action=Gtk.FileChooserAction.SAVE,
+        )
+        dialog.add_button("Скасувати", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Зберегти", Gtk.ResponseType.ACCEPT)
+        dialog.set_do_overwrite_confirmation(True)
+        stem = Path(self.wav_path).stem
+        dialog.set_current_name(f"{stem}_filtered.wav")
+        try:
+            parent = Path(self.wav_path).parent
+            if parent.is_dir():
+                dialog.set_current_folder(Gio.File.new_for_path(str(parent)))
+        except Exception:  # noqa: BLE001
+            pass
+
+        def on_response(dialog_window, response):
+            target = None
+            if response == Gtk.ResponseType.ACCEPT:
+                selected = dialog_window.get_file()
+                target = selected.get_path() if selected is not None else None
+            dialog_window.destroy()
+            if not target:
+                return
+            try:
+                target_path = Path(target).resolve()
+                local = Path(self.wav_path or "").resolve()
+                if target_path == local:
+                    target_path = target_path.with_name(target_path.stem + "_filtered.wav")
+                    self._status(f"Оригінал не змінюємо — збережено як: {target_path}")
+            except Exception:  # noqa: BLE001
+                target_path = Path(target)
+            if not target_path.name.lower().endswith(".wav"):
+                target_path = target_path.with_name(target_path.name + ".wav")
+            samples = self._display_samples()
+            if samples is None:
+                return
+            pcm = array("h", samples)
+            sr = self.wav_data.sample_rate if self.wav_data is not None else 8000
+            export_path = str(target_path)
+
+            def done(_result) -> None:
+                self._status(f"Експортовано оброблену копію: {export_path}")
+
+            def failed(exc: Exception) -> None:
+                self._status(f"Експорт: {exc}")
+
+            self._run_bg(lambda: _write_wav_pcm16(export_path, sr, pcm), done, failed)
+
+        dialog.connect("response", on_response)
+        dialog.present()
+
     # -- WAV opening / analysis ------------------------------------------
     def _wav_open_clicked(self) -> None:
         dialog = Gtk.FileChooserDialog(
@@ -513,8 +1267,21 @@ class AnalysisPanel:
         self._close_iq_session(delete_remote=True)
         self.wav_generation += 1
         self.wav_render_gen += 1
+        self.filter_generation += 1
         generation = self.wav_generation
         self.wav_data = None
+        self.wav_filtered = None
+        self.filter_metrics = None
+        self.filter_spec_before = None
+        self.filter_spec_after = None
+        self.wav_sel = None
+        self._wav_selection_drag = False
+        if self.filter_preview_path:
+            try:
+                Path(self.filter_preview_path).unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                pass
+            self.filter_preview_path = None
         self.wav_wave = []
         self.wav_spec = b""
         self.wav_spec_version += 1
@@ -524,6 +1291,10 @@ class AnalysisPanel:
         self.wav_view_start = 0.0
         self._wav_render_pending = False
         self.seek_scale.set_sensitive(False)
+        self._update_selection_label()
+        self._update_filter_labels()
+        if self.filter_spec_area is not None:
+            self.filter_spec_area.queue_draw()
         self.area.queue_draw()
         self._status("Читання WAV: " + self.wav_name)
 
@@ -546,8 +1317,10 @@ class AnalysisPanel:
                 self.contrast = DEFAULT_ANALYSIS_CONTRAST
                 self.offset = DEFAULT_ANALYSIS_OFFSET
                 self._sync_controls_to_state()
+            self._update_selection_label()
+            self._update_filter_labels()
             self._status(f"Відкрито: {self.wav_name}")
-            self.schedule_wav_render()
+            self._start_filter_rebuild()
 
         def failed(exc: Exception) -> None:
             if generation != self.wav_generation:
@@ -574,6 +1347,7 @@ class AnalysisPanel:
         self.wav_render_gen += 1
         render_gen = self.wav_render_gen
         load_gen = self.wav_generation
+        filter_gen = self.filter_generation
         duration = wav.duration_s
         rate = wav.sample_rate
         zoom = max(1.0, self.zoom)
@@ -583,7 +1357,9 @@ class AnalysisPanel:
         a = int(start_s * rate)
         b = int(min(duration, start_s + view_dur) * rate)
         fft = self.analysis_fft
-        samples = wav.samples
+        samples = self._display_samples()
+        if samples is None:
+            samples = wav.samples
 
         def work():
             cols = analysis.waveform_columns(samples, SPEC_VIEW_W, a, b)
@@ -593,6 +1369,7 @@ class AnalysisPanel:
         def done(result) -> None:
             if (render_gen != self.wav_render_gen
                     or load_gen != self.wav_generation
+                    or filter_gen != self.filter_generation
                     or self.wav_data is not wav):
                 return
             cols, spec = result
@@ -652,11 +1429,20 @@ class AnalysisPanel:
             self._update_time_ui()
             self.area.queue_draw()
             return
+        self._start_wav_playback()
+
+    def _start_wav_playback(self) -> None:
+        if self.wav_data is None:
+            return
+        path = self.filter_preview_path or self.wav_path
+        if not path:
+            self._status("Виберіть WAV-файл")
+            return
         try:
             if self.wav_pos >= self.wav_data.duration_s - 0.05:
                 self.wav_pos = 0.0
             self.wav_player.set_volume(self.volume)
-            self.wav_player.play(self.wav_path, start=self.wav_pos)
+            self.wav_player.play(path, start=self.wav_pos)
             self.wav_playing = True
             self.play_btn.set_label("⏸ Зупинити")
             self._status(f"Відтворення: {self.wav_name}")
@@ -1782,6 +2568,7 @@ class AnalysisPanel:
                 f"{self.wav_name} · {wav.sample_rate} Гц · {wav.duration_s:.1f} с · {channels} · "
                 f"FFT {self.analysis_fft} · пік {wav.peak_db:.1f} dBFS · RMS {wav.rms_db:.1f} dBFS"
                 f"{zoom_text}"
+                + (" · фільтри: обхід" if self.filter_settings.get("bypass") else " · фільтри: увімкнено")
             )
             self.peak_label.set_text("")
             self._update_range_label()
@@ -1871,6 +2658,16 @@ class AnalysisPanel:
                 self._seek_wav_to(target)
 
     def _on_click(self, _gesture, _n_press, x: float, y: float) -> None:
+        if self.iq_info is None and self.wav_data is not None:
+            width = self.area.get_width()
+            if width > 0:
+                frac = max(0.0, min(1.0, float(x) / width))
+                self._wav_selection_anchor = self.wav_view_start + frac * self._wav_view_duration()
+                self._wav_selection_drag = True
+                if self.wav_sel is not None:
+                    self.wav_sel = None
+                    self._update_selection_label()
+                    self.area.queue_draw()
         self._pointer_at(x, y)
 
     def _on_drag_begin(self, _gesture, start_x: float, start_y: float) -> None:
@@ -1882,7 +2679,27 @@ class AnalysisPanel:
             return
         x = self._drag_start[0] + offset_x
         y = self._drag_start[1] + offset_y
+        if self.iq_info is None:
+            if (self.wav_data is None or not self._wav_selection_drag
+                    or self.area is None):
+                return
+            width = self.area.get_width()
+            if width <= 0:
+                return
+            frac = max(0.0, min(1.0, x / width))
+            t = self.wav_view_start + frac * self._wav_view_duration()
+            anchor = self._wav_selection_anchor
+            if abs(t - anchor) >= 0.04:
+                if self.wav_sel is None or abs(self.wav_sel[0] - min(anchor, t)) > 1e-6 \
+                        or abs(self.wav_sel[1] - max(anchor, t)) > 1e-6:
+                    self.wav_sel = (min(anchor, t), max(anchor, t))
+                    self._update_selection_label()
+                    self.area.queue_draw()
+            return
         self._pointer_at(x, y)
+
+    def _on_drag_end(self, _gesture, _offset_x: float, _offset_y: float) -> None:
+        self._wav_selection_drag = False
 
     # -- drawing ---------------------------------------------------------
     def _draw_text(self, cr, text: str, x: float, y: float, size: float = 10.0,
@@ -1962,7 +2779,12 @@ class AnalysisPanel:
                 cr.move_to(x + 0.5, y_top)
                 cr.line_to(x + 0.5, y_bot)
             cr.stroke()
-        self._draw_text(cr, "Осцилограма", 8, 14, 10, TEXT_MUTED)
+        filtered_view = (not self.filter_settings.get("bypass")
+                         and self.wav_filtered is not None)
+        self._draw_text(
+            cr, "Осцилограма" + (" · після фільтрів" if filtered_view else ""),
+            8, 14, 10, TEXT_MUTED,
+        )
 
         # spectrogram panel
         cr.set_source_rgb(*SPEC_BG)
@@ -1996,12 +2818,33 @@ class AnalysisPanel:
                     cr.restore()
                 except Exception:  # noqa: BLE001
                     pass
-        self._draw_text(cr, "Спектрограма", 8, spec_top + 14, 10, TEXT_MUTED)
+        self._draw_text(
+            cr, "Спектрограма" + (" · після фільтрів" if filtered_view else ""),
+            8, spec_top + 14, 10, TEXT_MUTED,
+        )
         self._draw_panel_frame(cr, 0, spec_top, width, spec_h)
         self._draw_panel_frame(cr, 0, 0, width, wave_h)
 
-        # cursor
         view = self._wav_view_duration()
+        if self.wav_sel and view > 0:
+            a = max(self.wav_sel[0], self.wav_view_start)
+            b = min(self.wav_sel[1], self.wav_view_start + view)
+            if b > a:
+                x0 = (a - self.wav_view_start) / view * width
+                x1 = (b - self.wav_view_start) / view * width
+                cr.set_source_rgba(*ACCENT, 0.18)
+                cr.rectangle(x0, 0, x1 - x0, wave_h)
+                cr.fill()
+                cr.rectangle(x0, spec_top, x1 - x0, spec_h)
+                cr.fill()
+                cr.set_source_rgba(*ACCENT, 0.85)
+                cr.set_line_width(1.0)
+                cr.rectangle(x0 + 0.5, 0.5, max(1.0, x1 - x0 - 1.0), max(1.0, wave_h - 1.0))
+                cr.stroke()
+                cr.rectangle(x0 + 0.5, spec_top + 0.5, max(1.0, x1 - x0 - 1.0), max(1.0, spec_h - 1.0))
+                cr.stroke()
+
+        # cursor
         if view > 0:
             frac = (self.wav_pos - self.wav_view_start) / view
             if 0.0 <= frac <= 1.0:
@@ -2022,6 +2865,64 @@ class AnalysisPanel:
                 cr, f"Час {analysis.format_time(when)}", width - 8, spec_top + 28, 10,
                 ACCENT, "right",
             )
+
+    def _draw_filter_spectrum(self, _area, cr, width: int, height: int) -> None:
+        cr.set_source_rgb(*BG_DARK)
+        cr.paint()
+        self._draw_panel_frame(cr, 0, 0, width, height)
+        before = self.filter_spec_before
+        after = self.filter_spec_after
+        if (before is None or after is None or len(before) < 2 or len(after) < 2
+                or self.wav_data is None or width <= 2 or height <= 2):
+            self._draw_text(cr, "Спектр до / після фільтрів (відкрийте WAV)", 8, height / 2.0,
+                            10, TEXT_MUTED)
+            return
+        top = 18.0
+        bottom = height - 5.0
+        nyquist = max(1.0, self.wav_data.sample_rate / 2.0)
+
+        def y_of(db: float) -> float:
+            v = max(0.0, min(1.0, (db + 100.0) / 100.0))
+            return bottom - v * (bottom - top)
+
+        cr.set_source_rgb(0.10, 0.14, 0.19)
+        cr.set_line_width(1.0)
+        for db in (-20.0, -40.0, -60.0, -80.0):
+            y = y_of(db)
+            cr.move_to(0, y)
+            cr.line_to(width, y)
+        f = 1000.0
+        while f < nyquist:
+            x = f / nyquist * (width - 1)
+            cr.move_to(x, top)
+            cr.line_to(x, bottom)
+            f += 1000.0
+        cr.stroke()
+
+        def draw_curve(values: list[float], color) -> None:
+            cr.set_source_rgb(*color)
+            cr.set_line_width(1.4)
+            cr.set_line_join(cairo.LINE_JOIN_ROUND)
+            n = len(values)
+            for x in range(width):
+                pos = (x / max(1, width - 1)) * (n - 1)
+                lo = max(0, min(n - 1, int(pos)))
+                hi = max(0, min(n - 1, lo + 1))
+                frac = pos - int(pos)
+                db = values[lo] + (values[hi] - values[lo]) * frac
+                y = y_of(db)
+                if x == 0:
+                    cr.move_to(x, y)
+                else:
+                    cr.line_to(x, y)
+            cr.stroke()
+
+        draw_curve(before, (0.545, 0.596, 0.647))
+        draw_curve(after, ACCENT)
+        self._draw_text(cr, "Спектр до / після фільтрів", 8, 12, 10, TEXT_MUTED)
+        self._draw_text(cr, f"0…{nyquist / 1000.0:.1f} кГц", 8, height - 2, 9, TEXT_MUTED)
+        self._draw_text(cr, "— до", width - 104, 12, 10, (0.545, 0.596, 0.647), "right")
+        self._draw_text(cr, "— після", width - 8, 12, 10, ACCENT, "right")
 
     def _iq_palette_surface(self, width: int, height: int, left: float, span: float,
                             sr: float, lut: list[int]) -> cairo.ImageSurface | None:

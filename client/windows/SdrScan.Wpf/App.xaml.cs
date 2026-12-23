@@ -32,6 +32,14 @@ public partial class App : Application
             return;
         }
 
+        if (e.Args.Length > 0 && e.Args[0] == "--audiocheck")
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            var wav = e.Args.Length > 1 ? e.Args[1] : "";
+            _ = SelfTest.RunAudioCheckAsync(wav);
+            return;
+        }
+
         var window = new MainWindow();
         MainWindow = window;
         window.Show();

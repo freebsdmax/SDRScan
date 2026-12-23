@@ -1448,9 +1448,11 @@
                         <RowDefinition Height="6"/>
                         <RowDefinition x:Name="AnalysisSpecRow" Height="*" MinHeight="100"/>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
@@ -1525,6 +1527,7 @@
                                    MouseLeftButtonUp="AnalysisImage_MouseUp"
                                    RenderOptions.BitmapScalingMode="NearestNeighbor"/>
                             <Canvas x:Name="WaveOverlay" IsHitTestVisible="False">
+                                <Rectangle x:Name="WaveSelection" Fill="#3339D98A" Visibility="Collapsed"/>
                                 <Line x:Name="WaveCursor" Stroke="#39D98A" StrokeThickness="1.5"
                                       Visibility="Collapsed"/>
                                 <Line x:Name="IqWaveVfo" Stroke="#FFD166" StrokeThickness="1.5"
@@ -1569,6 +1572,7 @@
                                    MouseLeftButtonUp="AnalysisImage_MouseUp"
                                    RenderOptions.BitmapScalingMode="NearestNeighbor"/>
                             <Canvas x:Name="SpecOverlay" IsHitTestVisible="False">
+                                <Rectangle x:Name="SpecSelection" Fill="#3339D98A" Visibility="Collapsed"/>
                                 <Line x:Name="SpecCursor" Stroke="#39D98A" StrokeThickness="1.5"
                                       Visibility="Collapsed"/>
                                 <Line x:Name="IqWfVfo" Stroke="#FFD166" StrokeThickness="1.5"
@@ -1592,7 +1596,7 @@
                         </Grid>
                     </Border>
 
-                    <StackPanel Grid.Row="5" Grid.Column="0" Orientation="Horizontal" Margin="2,8,2,2" VerticalAlignment="Center">
+                    <StackPanel Grid.Row="6" Grid.Column="0" Orientation="Horizontal" Margin="2,8,2,2" VerticalAlignment="Center">
                         <Button x:Name="AnalysisPlayBtn" Content="▶  Відтворити" Click="AnalysisPlay_Click"/>
                         <Button Content="■  Стоп" Click="AnalysisStop_Click" Margin="8,0,0,0"/>
                         <TextBlock x:Name="AnalysisTime" Style="{StaticResource Label}" Margin="14,0,0,0"
@@ -1607,7 +1611,7 @@
                                 ToolTip="Позиція відтворення IQ-запису"/>
                     </StackPanel>
 
-                    <Border Grid.Row="0" Grid.RowSpan="6" Grid.Column="1" Width="112" Margin="10,0,0,0"
+                    <Border Grid.Row="0" Grid.RowSpan="7" Grid.Column="1" Width="112" Margin="10,0,0,0"
                             Style="{StaticResource CardBorder}" VerticalAlignment="Stretch">
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <StackPanel>
@@ -1697,6 +1701,178 @@
                                 <TextBlock Margin="0,6,0,0" Foreground="{StaticResource Muted}" FontSize="10"
                                            TextWrapping="Wrap" TextAlignment="Center"
                                            Text="Зум — час; контраст, зсув, усередн. і шум — IQ-водоспад; гучність — звук."/>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Border>
+
+                    <Border Grid.Row="5" Grid.Column="0" Height="94" Margin="0,6,0,0"
+                            Background="#0E151D" CornerRadius="10" ClipToBounds="True">
+                        <Grid>
+                            <Image x:Name="AnalysisFilterSpecImage" Stretch="Fill"
+                                   RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+                            <TextBlock Text="Спектр до / після фільтрів" Foreground="#B8C7D6" FontSize="10"
+                                       Background="#CC0E151D" Padding="4,1" Margin="8,4,0,0"
+                                       HorizontalAlignment="Left" VerticalAlignment="Top"/>
+                            <TextBlock Foreground="#B8C7D6" FontSize="10" Background="#CC0E151D" Padding="4,1"
+                                       Margin="0,4,8,0" HorizontalAlignment="Right" VerticalAlignment="Top">
+                                <Run Foreground="#8B98A5" Text="— до   "/><Run Foreground="#39D98A" Text="— після"/>
+                            </TextBlock>
+                            <TextBlock x:Name="AnalysisFilterSpecInfo" Text="0 … 4 кГц" Foreground="#5B6B7C"
+                                       FontSize="10" Background="#CC0E151D" Padding="4,1" Margin="8,0,0,4"
+                                       HorizontalAlignment="Left" VerticalAlignment="Bottom"/>
+                        </Grid>
+                    </Border>
+
+                    <Border Grid.Row="0" Grid.RowSpan="7" Grid.Column="2" Width="256" Margin="8,0,0,0"
+                            Style="{StaticResource CardBorder}" VerticalAlignment="Stretch">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel Margin="2,2,4,4">
+                                <TextBlock Style="{StaticResource Section}" Text="ФІЛЬТРИ ЗВУКУ" HorizontalAlignment="Center"/>
+
+                                <CheckBox x:Name="AnalysisBypassCheck" Content="Обхід (без фільтрів)"
+                                          Foreground="{StaticResource Text}" FontSize="11" Margin="0,4,0,0"
+                                          Checked="AnalysisFilter_Changed" Unchecked="AnalysisFilter_Changed"
+                                          ToolTip="A/B: вимкнути всі фільтри й почути оригінал (файл не змінюється)"/>
+
+                                <StackPanel Orientation="Horizontal" Margin="0,6,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="Пресет" Foreground="{StaticResource Muted}" FontSize="10"
+                                               Width="44" VerticalAlignment="Center"/>
+                                    <ComboBox x:Name="AnalysisPresetBox" Width="184" Height="24" FontSize="11"
+                                              SelectionChanged="AnalysisPreset_Changed"
+                                              ToolTip="Готові смуги для мови, авіації та FM-мовлення"/>
+                                </StackPanel>
+
+                                <StackPanel Orientation="Horizontal" Margin="0,5,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="HP, Гц" Foreground="{StaticResource Muted}" FontSize="10"
+                                               Width="44" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="AnalysisHpBox" Width="46" Height="23" FontSize="11" Text="20"
+                                             Style="{StaticResource CompactTextBox}" Padding="3,0"
+                                             LostFocus="AnalysisFilterField_LostFocus"
+                                             KeyDown="AnalysisFilterField_KeyDown"
+                                             ToolTip="Зріз знизу (high-pass), Гц; 0 — вимкнути"/>
+                                    <TextBlock Text="LP, Гц" Foreground="{StaticResource Muted}" FontSize="10"
+                                               Width="40" TextAlignment="Right" Margin="8,0,3,0"
+                                               VerticalAlignment="Center"/>
+                                    <TextBox x:Name="AnalysisLpBox" Width="46" Height="23" FontSize="11" Text="0"
+                                             Style="{StaticResource CompactTextBox}" Padding="3,0"
+                                             LostFocus="AnalysisFilterField_LostFocus"
+                                             KeyDown="AnalysisFilterField_KeyDown"
+                                             ToolTip="Зріз зверху (low-pass), Гц; 0 — вимкнути"/>
+                                </StackPanel>
+
+                                <CheckBox x:Name="AnalysisNotch50Check" Content="Notch 50 Гц + гармоніки"
+                                          Foreground="{StaticResource Text}" FontSize="11" Margin="0,7,0,0"
+                                          Checked="AnalysisFilter_Changed" Unchecked="AnalysisFilter_Changed"
+                                          ToolTip="Придушити наведення 50/100/150/200 Гц"/>
+                                <CheckBox x:Name="AnalysisNotch60Check" Content="Notch 60 Гц + гармоніки"
+                                          Foreground="{StaticResource Text}" FontSize="11" Margin="0,4,0,0"
+                                          Checked="AnalysisFilter_Changed" Unchecked="AnalysisFilter_Changed"
+                                          ToolTip="Придушити наведення 60/120/180/240 Гц"/>
+                                <CheckBox x:Name="AnalysisDeclickCheck" Content="Видалення тріскоту (de-click)"
+                                          Foreground="{StaticResource Text}" FontSize="11" Margin="0,4,0,0"
+                                          Checked="AnalysisFilter_Changed" Unchecked="AnalysisFilter_Changed"
+                                          ToolTip="Прибрати поодинокі імпульсні клацання лінійною інтерполяцією"/>
+
+                                <StackPanel Orientation="Horizontal" Margin="0,6,0,0" VerticalAlignment="Center">
+                                    <CheckBox x:Name="AnalysisToneNotchCheck" Content="Вузький notch"
+                                              Foreground="{StaticResource Text}" FontSize="11" Width="96"
+                                              Checked="AnalysisFilter_Changed" Unchecked="AnalysisFilter_Changed"
+                                              ToolTip="Вузькосмуговий режекторний фільтр для постійного тону / писку"/>
+                                    <TextBox x:Name="AnalysisToneHzBox" Width="48" Height="23" FontSize="11" Text="3200"
+                                             Style="{StaticResource CompactTextBox}" Padding="3,0"
+                                             LostFocus="AnalysisFilterField_LostFocus"
+                                             KeyDown="AnalysisFilterField_KeyDown" ToolTip="Частота тону, Гц"/>
+                                    <TextBlock Text="Гц  Q" Foreground="{StaticResource Muted}" FontSize="10"
+                                               Margin="5,0,3,0" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="AnalysisToneQBox" Width="34" Height="23" FontSize="11" Text="30"
+                                             Style="{StaticResource CompactTextBox}" Padding="2,0"
+                                             LostFocus="AnalysisFilterField_LostFocus"
+                                             KeyDown="AnalysisFilterField_KeyDown"
+                                             ToolTip="Добротність notch (10…60; більше — вужче)"/>
+                                </StackPanel>
+
+                                <Border Height="1" Background="{StaticResource Line}" Margin="0,8,0,6"/>
+
+                                <CheckBox x:Name="AnalysisDenoiseCheck" Content="Шумозаглушення (STFT-гейт)"
+                                          Foreground="{StaticResource Text}" FontSize="11"
+                                          Checked="AnalysisFilter_Changed" Unchecked="AnalysisFilter_Changed"
+                                          ToolTip="Спектральний гейт за профілем шуму"/>
+                                <TextBlock x:Name="AnalysisDenoiseStrengthText" Text="сила: середньо (60%)"
+                                           Foreground="{StaticResource Accent}" FontSize="10" Margin="0,4,0,0"/>
+                                <Slider x:Name="AnalysisDenoiseStrengthSlider" Minimum="0" Maximum="1"
+                                        SmallChange="0.05" LargeChange="0.2" Value="0.6" Margin="0,2,0,0"
+                                        ValueChanged="AnalysisFilterSlider_Changed"
+                                        PreviewMouseLeftButtonUp="AnalysisFilterSlider_MouseUp"
+                                        ToolTip="Сила шумозаглушення: м’яко → середньо → сильно"/>
+                                <Grid Margin="0,-2,0,0">
+                                    <TextBlock Text="м’яко" Foreground="{StaticResource Muted}" FontSize="9"
+                                               HorizontalAlignment="Left"/>
+                                    <TextBlock Text="середньо" Foreground="{StaticResource Muted}" FontSize="9"
+                                               HorizontalAlignment="Center"/>
+                                    <TextBlock Text="сильно" Foreground="{StaticResource Muted}" FontSize="9"
+                                               HorizontalAlignment="Right"/>
+                                </Grid>
+                                <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                                    <Button x:Name="AnalysisNoiseCaptureBtn" Content="Запам’ятати шум"
+                                            Click="AnalysisNoiseCapture_Click" FontSize="10" Padding="6,2"
+                                            ToolTip="Зняти профіль шуму з виділеного фрагмента (або з поточного вікна; без виділення — з найтемніших кадрів)"/>
+                                    <Button Content="Авто" Click="AnalysisNoiseAuto_Click" Margin="4,0,0,0"
+                                            FontSize="10" Padding="6,2"
+                                            ToolTip="Автоматичний профіль шуму з найтемніших ділянок"/>
+                                </StackPanel>
+                                <TextBlock x:Name="AnalysisNoiseProfileText" Text="профіль шуму: авто (тихі кадри)"
+                                           Foreground="{StaticResource Muted}" FontSize="10" TextWrapping="Wrap"
+                                           Margin="0,3,0,0"/>
+                                <TextBlock x:Name="AnalysisSelectionText"
+                                           Text="Виділіть мишею фрагмент шуму на графіку"
+                                           Foreground="{StaticResource Muted}" FontSize="9" TextWrapping="Wrap"
+                                           Margin="0,2,0,0"/>
+
+                                <Border Height="1" Background="{StaticResource Line}" Margin="0,8,0,6"/>
+
+                                <CheckBox x:Name="AnalysisAgcCheck" Content="AGC / нормалізатор гучності"
+                                          Foreground="{StaticResource Text}" FontSize="11"
+                                          Checked="AnalysisFilter_Changed" Unchecked="AnalysisFilter_Changed"
+                                          ToolTip="Вирівнює гучність тихих і гучних ділянок; піки обмежуються м’яким лімітером"/>
+                                <StackPanel Orientation="Horizontal" Margin="0,5,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="Ціль, dBFS" Foreground="{StaticResource Muted}" FontSize="10"
+                                               Width="78" VerticalAlignment="Center"/>
+                                    <TextBox x:Name="AnalysisAgcTargetBox" Width="44" Height="23" FontSize="11"
+                                             Text="-16" Style="{StaticResource CompactTextBox}" Padding="3,0"
+                                             LostFocus="AnalysisFilterField_LostFocus"
+                                             KeyDown="AnalysisFilterField_KeyDown"
+                                             ToolTip="Цільовий середньоквадратичний рівень, −40…−3 dBFS"/>
+                                </StackPanel>
+                                <CheckBox x:Name="AnalysisNormalizeCheck" Content="Пік до −1 dBFS"
+                                          Foreground="{StaticResource Text}" FontSize="11" Margin="0,5,0,0"
+                                          Checked="AnalysisFilter_Changed" Unchecked="AnalysisFilter_Changed"
+                                          ToolTip="Нормалізувати пік обробленого сигналу до −1 dBFS"/>
+
+                                <Border Height="1" Background="{StaticResource Line}" Margin="0,8,0,6"/>
+
+                                <TextBlock Text="Еквалайзер, ±12 дБ" Foreground="{StaticResource Muted}"
+                                           FontSize="10" Margin="0,0,0,3"/>
+                                <StackPanel x:Name="AnalysisEqPanel"/>
+                                <Button Content="Рівний EQ" Click="AnalysisEqReset_Click" FontSize="10"
+                                        Padding="6,2" HorizontalAlignment="Left" Margin="0,4,0,0"/>
+
+                                <Border Height="1" Background="{StaticResource Line}" Margin="0,8,0,6"/>
+
+                                <StackPanel Orientation="Horizontal">
+                                    <Button x:Name="AnalysisExportBtn" Content="💾 Експорт копії…"
+                                            Click="AnalysisExport_Click" FontSize="10" Padding="6,3"
+                                            IsEnabled="False"
+                                            ToolTip="Зберегти оброблену копію в новий WAV; оригінал не змінюється"/>
+                                    <Button Content="Скинути фільтри" Click="AnalysisFilterReset_Click"
+                                            FontSize="10" Padding="6,3" Margin="4,0,0,0"/>
+                                </StackPanel>
+
+                                <TextBlock x:Name="AnalysisClipIndicator" Text="" TextWrapping="Wrap"
+                                           FontSize="10" FontWeight="SemiBold" Margin="0,6,0,0"
+                                           Foreground="{StaticResource Muted}"/>
+                                <TextBlock x:Name="AnalysisFilterInfo" Text="Фільтри: відкрийте WAV-файл"
+                                           TextWrapping="Wrap" FontSize="10" Margin="0,4,0,0"
+                                           Foreground="{StaticResource Muted}"/>
                             </StackPanel>
                         </ScrollViewer>
                     </Border>

@@ -14,6 +14,7 @@ import tempfile
 import threading
 import unittest
 import wave
+from array import array
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,6 +27,7 @@ sys.path.insert(0, str(ROOT / "client" / "linux" / "sdrscan_gtk"))
 sys.path.insert(0, str(ROOT / "server" / "linux" / "sdrscan_server_gtk"))
 
 import analysis  # noqa: E402
+import audio_filter  # noqa: E402
 import iq_api  # noqa: E402
 import local_iq  # noqa: E402
 import logic as server_logic  # noqa: E402
@@ -1253,6 +1255,199 @@ class SpanMenuRoleTests(unittest.TestCase):
         )
         self.assertEqual(menu["options"][-1]["hz"], 3_200_000)
         self.assertTrue(all("мульти" not in item["label"] for item in menu["options"]))
+
+
+class AudioFilterTests(unittest.TestCase):
+    SR = 8000
+
+    def _tone(self, freq: float, seconds: float = 1.0, amp: float = 0.3, phase: float = 0.0):
+        w = 2.0 * math.pi * freq / self.SR
+        return [amp * math.sin(w * i + phase) for i in range(int(self.SR * seconds))]
+
+    @staticmethod
+    def _tone_amp(samples, sr: int, freq: float) -> float:
+        n = len(samples)
+        acc_re = acc_im = 0.0
+        step = 2.0 * math.pi * freq / sr
+        for i, v in enumerate(samples):
+            acc_re += v * math.cos(step * i)
+            acc_im += v * math.sin(step * i)
+        return 2.0 * math.hypot(acc_re, acc_im) / max(1, n)
+
+    def test_defaults_and_normalization(self):
+        cfg = audio_filter.default_settings()
+        self.assertEqual(cfg["preset"], "wide")
+        self.assertAlmostEqual(cfg["highpass_hz"], 20.0)
+        self.assertEqual(len(cfg["eq"]), 10)
+        self.assertFalse(cfg["bypass"])
+        dirty = audio_filter.normalize_settings({
+            "preset": "bogus", "denoise_strength": 9, "agc_target_db": 5,
+            "eq": [99, -99], "highpass_hz": "nan",
+        })
+        self.assertEqual(dirty["preset"], "wide")
+        self.assertEqual(dirty["denoise_strength"], 1.0)
+        self.assertEqual(dirty["agc_target_db"], -3.0)
+        self.assertEqual(dirty["eq"][0], 12.0)
+        self.assertEqual(dirty["eq"][1], -12.0)
+        self.assertEqual(dirty["eq"][2], 0.0)
+        self.assertAlmostEqual(dirty["highpass_hz"], 20.0)
+
+    def test_bypass_is_bit_exact(self):
+        x = self._tone(1000, 0.2)
+        cfg = audio_filter.default_settings()
+        cfg["bypass"] = True
+        cfg["agc"] = True
+        cfg["normalize"] = True
+        y, metrics = audio_filter.process(x, self.SR, cfg)
+        self.assertFalse(metrics["active"])
+        self.assertEqual(list(y), x)
+
+    def test_bandpass_removes_out_of_band_and_dc(self):
+        x = [a + b + c + 0.1 for a, b, c in zip(
+            self._tone(50, 1.0, 0.1), self._tone(1000, 1.0, 0.3), self._tone(3800, 1.0, 0.2)
+        )]
+        cfg = audio_filter.default_settings()
+        cfg["highpass_hz"] = 300.0
+        cfg["lowpass_hz"] = 3400.0
+        y, _ = audio_filter.process(x, self.SR, cfg)
+        self.assertAlmostEqual(sum(y) / len(y), 0.0, places=2)
+        self.assertLess(self._tone_amp(y, self.SR, 50), 0.01)
+        self.assertLess(self._tone_amp(y, self.SR, 3800), 0.05)
+        self.assertAlmostEqual(self._tone_amp(y, self.SR, 1000), 0.3, delta=0.03)
+
+    def test_notches_suppress_mains_and_tone(self):
+        x = [a + b + c for a, b, c in zip(
+            self._tone(50, 1.0, 0.2), self._tone(100, 1.0, 0.15), self._tone(3200, 1.0, 0.2)
+        )]
+        x = [v + s for v, s in zip(x, self._tone(1000, 1.0, 0.3))]
+        cfg = audio_filter.default_settings()
+        cfg["highpass_hz"] = 0.0
+        cfg["notch50"] = True
+        cfg["tone_notch"] = True
+        cfg["tone_notch_hz"] = 3200.0
+        y, _ = audio_filter.process(x, self.SR, cfg)
+        self.assertLess(self._tone_amp(y, self.SR, 50), 0.02)
+        self.assertLess(self._tone_amp(y, self.SR, 100), 0.03)
+        self.assertLess(self._tone_amp(y, self.SR, 3200), 0.02)
+        self.assertAlmostEqual(self._tone_amp(y, self.SR, 1000), 0.3, delta=0.03)
+
+    def test_eq_boosts_and_cuts(self):
+        x = [a + b for a, b in zip(self._tone(1000, 1.0, 0.2), self._tone(125, 1.0, 0.2))]
+        cfg = audio_filter.default_settings()
+        cfg["highpass_hz"] = 0.0
+        cfg["eq"][2] = -9.0   # 125 Hz
+        cfg["eq"][5] = 9.0    # 1 kHz
+        y, _ = audio_filter.process(x, self.SR, cfg)
+        self.assertGreater(self._tone_amp(y, self.SR, 1000), 0.45)
+        self.assertLess(self._tone_amp(y, self.SR, 125), 0.12)
+
+    def test_declick_removes_impulses(self):
+        x = self._tone(300, 1.0, 0.3)
+        x[1000] += 0.8
+        x[2000:2003] = [0.9, -0.9, 0.9]
+        cfg = audio_filter.default_settings()
+        cfg["highpass_hz"] = 0.0
+        cfg["declick"] = True
+        y, metrics = audio_filter.process(x, self.SR, cfg)
+        self.assertEqual(metrics["clicks"], 2)
+        self.assertLess(max(abs(v) for v in y), 0.35)
+
+    def test_denoise_auto_and_captured_profile(self):
+        rng = __import__("random").Random(7)
+        noise = [0.08 * rng.gauss(0.0, 1.0) for _ in range(self.SR)]
+        clean = self._tone(1000, 1.0, 0.2)
+        # first half is noise only, second half has the same noise + a tone
+        x = noise[:self.SR // 2] + [
+            n + c for n, c in zip(noise[self.SR // 2:], clean[self.SR // 2:])
+        ]
+        cfg = audio_filter.default_settings()
+        cfg["highpass_hz"] = 0.0
+        cfg["denoise"] = True
+        cfg["denoise_strength"] = 0.6
+        y, _ = audio_filter.process(x, self.SR, cfg)
+        second_half = y[len(y) // 2:]
+        self.assertAlmostEqual(self._tone_amp(second_half, self.SR, 1000), 0.2, delta=0.06)
+        head = y[:len(y) // 4]
+        self.assertLess(
+            20.0 * math.log10(math.sqrt(sum(v * v for v in head) / len(head)) + 1e-9),
+            -35.0,
+        )
+        profile = audio_filter.capture_noise_profile(x, self.SR, 0.0, 0.5)
+        self.assertEqual(len(profile), audio_filter.stft_params(self.SR)[0] // 2 + 1)
+        captured = audio_filter.process(x, self.SR, cfg, profile)[0]
+        auto = audio_filter.process(x, self.SR, cfg, None)[0]
+        self.assertGreater(max(abs(a - b) for a, b in zip(captured, auto)), 1e-4)
+
+    def test_agc_and_limiter_and_normalize(self):
+        x = self._tone(1000, 1.0, 0.01)
+        cfg = audio_filter.default_settings()
+        cfg["highpass_hz"] = 0.0
+        cfg["agc"] = True
+        cfg["agc_target_db"] = -16.0
+        y, metrics = audio_filter.process(x, self.SR, cfg)
+        rms_db = 20.0 * math.log10(math.sqrt(sum(v * v for v in y) / len(y)))
+        self.assertAlmostEqual(rms_db, -16.0, delta=1.5)
+
+        loud = self._tone(1000, 1.0, 0.78)
+        cfg["agc_target_db"] = -3.0
+        cfg["normalize"] = False
+        y, metrics = audio_filter.process(loud, self.SR, cfg)
+        self.assertLessEqual(max(abs(v) for v in y), 0.951)
+        self.assertGreater(metrics["limited"], 0)
+
+        quiet = self._tone(440, 1.0, 0.02)
+        cfg = audio_filter.default_settings()
+        cfg["highpass_hz"] = 0.0
+        cfg["normalize"] = True
+        y, _ = audio_filter.process(quiet, self.SR, cfg)
+        self.assertAlmostEqual(max(abs(v) for v in y), audio_filter.NORMALIZE_PEAK, places=4)
+
+    def test_pcm16_roundtrip_and_clip_metric(self):
+        sr = self.SR
+        pcm = array("h", [int(12000 * math.sin(2.0 * math.pi * 500 * i / sr)) for i in range(sr // 2)])
+        pcm[10] = 32767
+        pcm[11] = -32768
+        cfg = audio_filter.default_settings()
+        cfg["highpass_hz"] = 0.0
+        out, metrics = audio_filter.process_pcm16(pcm, sr, cfg)
+        self.assertEqual(len(out), len(pcm))
+        self.assertEqual(metrics["clip_in"], 2)
+        self.assertGreater(max(out), 11000)
+        self.assertTrue(all(-32768 <= v <= 32767 for v in out))
+
+    def test_average_spectrum_peaks_at_tone(self):
+        x = self._tone(1000, 1.0, 0.5)
+        spec = audio_filter.compute_average_spectrum(x, self.SR, 64)
+        self.assertEqual(len(spec), 64)
+        peak_idx = max(range(len(spec)), key=lambda i: spec[i])
+        bin_center_hz = (peak_idx + 0.5) * (self.SR / 2.0) / 64.0
+        self.assertAlmostEqual(bin_center_hz, 1000.0, delta=80.0)
+        self.assertGreater(spec[peak_idx], -12.0)
+
+    def test_pure_python_matches_numpy(self):
+        if audio_filter._np is None:
+            self.skipTest("numpy not installed")
+        x = [a + b + (0.02 if i % 7 == 0 else 0.0) for i, (a, b) in enumerate(zip(
+            self._tone(700, 0.5, 0.2), self._tone(50, 0.5, 0.05)
+        ))]
+        cfg = audio_filter.default_settings()
+        cfg["highpass_hz"] = 120.0
+        cfg["lowpass_hz"] = 3400.0
+        cfg["denoise"] = True
+        cfg["denoise_strength"] = 0.5
+        cfg["declick"] = True
+        fast, m_fast = audio_filter.process(x, self.SR, cfg)
+        np_backup = audio_filter._np
+        try:
+            audio_filter._np = None
+            slow, m_slow = audio_filter.process(x, self.SR, cfg)
+            prof_fast = audio_filter.capture_noise_profile(x, self.SR, 0.0, 0.2)
+        finally:
+            audio_filter._np = np_backup
+        prof_slow = audio_filter.capture_noise_profile(x, self.SR, 0.0, 0.2)
+        self.assertEqual(m_fast["clicks"], m_slow["clicks"])
+        self.assertLess(max(abs(a - b) for a, b in zip(fast, slow)), 1e-6)
+        self.assertLess(max(abs(a - b) for a, b in zip(prof_fast, prof_slow)), 1e-6)
 
 
 if __name__ == "__main__":

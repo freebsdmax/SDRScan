@@ -10,6 +10,26 @@
 диалога не переносится, но исходники и этот файл — переносятся. Если пользователь указал
 папку с исходниками, сначала прочитать `HANDOFF.md`, затем `git status`, `git log -5`.
 
+> **Фильтры звука на вкладке «Аналіз записів» / «Аналіз» (2026-12-23).**
+> Добавлены фильтры воспроизведения WAV на копии в памяти (оригиналы не изменяются):
+> bypass A/B, DC removal, HP/LP 4-го порядка + пресеты (Широкий/Голос/Авиа/FM/Власний),
+> notch 50/60 Гц с гармониками, узкий tone-notch (частота/Q), de-click, STFT-шумогейт
+> с силой (мягко/средне/сильно) и профилем шума (авто из тихих кадров или «Запам’ятати шум»
+> по выделенному фрагменту), AGC/нормализатор с мягким лимитером, нормализация пика −1 dBFS,
+> 10-полосный эквалайзер ±12 дБ, индикатор клиппинга/лимитера, спектр «до/после», экспорт
+> `*_filtered.wav` (оригинал защищён от перезаписи). Реализация: `client/linux/sdrscan_gtk/audio_filter.py`
+> (NumPy + чистый Python fallback), `client/windows/SdrScan.Wpf/AudioFilter.cs`,
+> `client/android/.../AudioFilter.kt`; UI: Windows/Linux Analysis tab (выделение мышью
+> на графике + панель «Фільтри звуку»), Android новая вкладка «Аналіз» (`AnalysisTab.kt`).
+> Настройки пишутся в `settings.json` / `client.json` / SharedPreferences (`audio_filter`).
+> Проверено: `tests/test_linux_helpers.py` (AudioFilterTests 11 + все 62 OK),
+> C# DSP сверен с Python (max diff <1e-14), `dotnet build` WPF + `--uicheck` и
+> `--audiocheck records_cleaned/rec4_clean.wav` (AUDIOCHECK OK), GTK harness с реальным
+> `rec4_clean.wav` (загрузка/фильтры/AGC/EQ/play/профиль шума/сброс), Android
+> `assembleDebug` + `testDebugUnitTest` (AudioFilterTest 5 OK, точное совпадение с Python).
+> Не проверялось: Android UI на реальном устройстве/эмуляторе, воспроизведение GTK
+> через живой аудиовыход (playbin стартует), живой GUI Windows вручную (только аудиочек-харнесс).
+>
 > **HackRF One: поддержка на Windows, Linux и Android (2026-12-22).**
 > Добавлен общий Python-backend `server/core/app/tuners/hackrf.py` (ctypes + libhackrf:
 > `hackrf_device_list`, `hackrf_start_rx` callback в очередь, int8→complex64 /128,

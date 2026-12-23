@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.IO;
+using System.Reflection;
 using System.Windows;
+using System.Windows.Controls;
 
 namespace SdrScan.Wpf;
 
@@ -69,6 +71,91 @@ public static class SelfTest
         }
 
         await File.WriteAllLinesAsync("uicheck.log", log);
+        Application.Current.Shutdown(exitCode);
+    }
+
+    /// <summary>Developer check for the analysis playback filters: --audiocheck file.wav</summary>
+    public static async Task RunAudioCheckAsync(string wavPath)
+    {
+        var log = new List<string>();
+        var exitCode = 1;
+        var flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        var type = typeof(MainWindow);
+        try
+        {
+            if (string.IsNullOrWhiteSpace(wavPath) || !File.Exists(wavPath))
+                throw new FileNotFoundException("wav not found", wavPath);
+            var window = new MainWindow();
+            window.Show();
+            await Task.Delay(300);
+            await (Task)type.GetMethod("LoadAnalysisFileAsync", flags)!.Invoke(window, new object[] { wavPath })!;
+            await Task.Delay(300);
+
+            short[]? Filtered() => type.GetField("_analysisFilteredPcm", flags)!.GetValue(window) as short[];
+            FilterMetrics? Metrics() => type.GetField("_analysisFilterMetrics", flags)!.GetValue(window) as FilterMetrics;
+
+            var first = Filtered();
+            var firstMetrics = Metrics();
+            log.Add($"loaded samples={first?.Length ?? 0} active={firstMetrics?.Active} clicks={firstMetrics?.Clicks} rmsOut={firstMetrics?.RmsOutDb:F2}");
+            if (first == null || first.Length == 0 || firstMetrics == null) throw new InvalidOperationException("filter buffer missing");
+
+            ((CheckBox)window.FindName("AnalysisNotch50Check")).IsChecked = true;
+            ((CheckBox)window.FindName("AnalysisDeclickCheck")).IsChecked = true;
+            ((CheckBox)window.FindName("AnalysisToneNotchCheck")).IsChecked = true;
+            ((CheckBox)window.FindName("AnalysisDenoiseCheck")).IsChecked = true;
+            ((CheckBox)window.FindName("AnalysisAgcCheck")).IsChecked = true;
+            ((CheckBox)window.FindName("AnalysisNormalizeCheck")).IsChecked = true;
+            var eqPanel = (StackPanel)window.FindName("AnalysisEqPanel");
+            var firstRow = (StackPanel)eqPanel.Children[0];
+            ((Slider)firstRow.Children[1]).Value = 6.0;
+            await Task.Delay(900);
+            var processed = Metrics();
+            log.Add($"filtered active={processed?.Active} clicks={processed?.Clicks} limited={processed?.Limited} rmsOut={processed?.RmsOutDb:F2} peakOut={processed?.PeakOutDb:F2}");
+
+            var bypass = (CheckBox)window.FindName("AnalysisBypassCheck");
+            bypass.IsChecked = true;
+            await Task.Delay(500);
+            var bypassed = Metrics();
+            log.Add($"bypass active={bypassed?.Active} rmsOut={bypassed?.RmsOutDb:F2}");
+            bypass.IsChecked = false;
+            await Task.Delay(500);
+
+            var playBtn = (Button)window.FindName("AnalysisPlayBtn");
+            type.GetMethod("AnalysisPlay_Click", flags)!.Invoke(window, new object?[] { playBtn, new RoutedEventArgs() });
+            await Task.Delay(450);
+            var audioOut = type.GetField("_analysisOut", flags)!.GetValue(window);
+            log.Add($"playing={audioOut != null}");
+            type.GetMethod("AnalysisStop_Click", flags)!.Invoke(window, new object?[] { playBtn, new RoutedEventArgs() });
+
+            type.GetMethod("AnalysisNoiseCapture_Click", flags)!.Invoke(window,
+                new object?[] { window.FindName("AnalysisNoiseCaptureBtn"), new RoutedEventArgs() });
+            await Task.Delay(700);
+            var profile = type.GetField("_capturedNoiseProfile", flags)!.GetValue(window) as double[];
+            log.Add($"noise profile bins={profile?.Length ?? 0}");
+
+            var exportPath = Path.Combine(Path.GetTempPath(), "sdrscan_audio_check.wav");
+            type.GetMethod("WritePcm16Wav", BindingFlags.NonPublic | BindingFlags.Static)!
+                .Invoke(null, new object[] { exportPath, 8000, Filtered()! });
+            log.Add($"export exists={File.Exists(exportPath)} bytes={new FileInfo(exportPath).Length}");
+            File.Delete(exportPath);
+
+            type.GetMethod("AnalysisFilterReset_Click", flags)!.Invoke(window, new object?[] { null, new RoutedEventArgs() });
+            await Task.Delay(600);
+            var resetMetrics = Metrics();
+            log.Add($"reset active={resetMetrics?.Active} clicks={resetMetrics?.Clicks}");
+
+            exitCode = processed is { Active: true } && bypassed is { Active: false }
+                       && profile is { Length: > 0 } && audioOut != null
+                       ? 0 : 2;
+            window.Close();
+        }
+        catch (Exception ex)
+        {
+            log.Add("fatal: " + ex);
+        }
+
+        log.Add(exitCode == 0 ? "AUDIOCHECK OK" : "AUDIOCHECK FAILED");
+        await File.WriteAllLinesAsync("audiocheck.log", log);
         Application.Current.Shutdown(exitCode);
     }
 }

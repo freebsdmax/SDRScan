@@ -1048,7 +1048,22 @@ public partial class MainWindow
 
     private void AnalysisImage_MouseMove(object sender, MouseEventArgs e)
     {
-        if (_iqInfo == null) return;
+        if (_iqInfo == null)
+        {
+            if (!_analysisSelectionDragging || _analysisSamples == null
+                || e.LeftButton != MouseButtonState.Pressed
+                || sender is not FrameworkElement host || host.ActualWidth <= 0
+                || double.IsNaN(_analysisSelectionAnchor))
+                return;
+            var frac = Math.Clamp(e.GetPosition(host).X / host.ActualWidth, 0.0, 1.0);
+            var time = Math.Clamp(_analysisViewStart + frac * AnalysisViewDuration, 0.0, _analysisDuration);
+            if (Math.Abs(time - _analysisSelectionAnchor) < 0.05) return;
+            _analysisSelectionStart = Math.Min(_analysisSelectionAnchor, time);
+            _analysisSelectionEnd = Math.Max(_analysisSelectionAnchor, time);
+            UpdateAnalysisSelectionText();
+            UpdateAnalysisSelectionOverlay();
+            return;
+        }
         if (e.LeftButton != MouseButtonState.Pressed) return;
         if (sender is FrameworkElement element)
             IqPointerAt(element, e.GetPosition(element).X);
@@ -1056,6 +1071,11 @@ public partial class MainWindow
 
     private void AnalysisImage_MouseUp(object sender, MouseButtonEventArgs e)
     {
+        if (_iqInfo == null)
+        {
+            _analysisSelectionDragging = false;
+            return;
+        }
         /* IQ pointer drag is stateless: each move applies the VFO directly. */
     }
 

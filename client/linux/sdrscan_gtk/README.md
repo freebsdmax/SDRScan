@@ -74,7 +74,17 @@ connect button, online/offline indicator and the update button.
 - `~/.local/share/sdrscan/recordings/` - local WAV recordings (default).
 - `~/.local/share/sdrscan/index.json` - local recordings index.
 - `~/.config/sdrscan/client.json` - client settings: `host`, `port`,
-  `recordings_dir`, `delete_after_sync`, `step_khz`.
+  `recordings_dir`, `delete_after_sync`, `step_khz`, `audio_filter` (analysis
+  playback filters: preset/HP/LP, notches, de-click, STFT noise gate + strength,
+  AGC target, normalization, 10-band EQ, bypass).
+- WAV playback filters run locally on copies in memory/temp WAV; the source
+  file is never modified. The **ФІЛЬТРИ ЗВУКУ** panel offers bypass A/B, band
+  presets, HP/LP, 50/60 Hz + harmonics and narrow tone notch, de-click,
+  noise gate with captured noise profile from a selection, AGC/limiter,
+  peak normalization, 10-band EQ, clip indicator, before/after spectrum and
+  **Експорт копії…** (`*_filtered.wav`). Filter logic lives in
+  `audio_filter.py` (NumPy with pure-Python fallback) and mirrors
+  `AudioFilter.cs` (Windows) and `AudioFilter.kt` (Android).
 - Desktop entry: `cp sdrscan.desktop ~/.local/share/applications/` and adjust
   `Exec=` to your install path.
 

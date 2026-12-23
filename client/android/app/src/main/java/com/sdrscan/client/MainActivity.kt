@@ -246,7 +246,7 @@ fun App(initialHost: String, initialPort: Int) {
         Spacer(Modifier.height(8.dp))
 
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
-            listOf("Сканер", "Спектр", "Профіль", "Пристрої", "UVD-декодер", "Записи").forEachIndexed { index, title ->
+            listOf("Сканер", "Спектр", "Профіль", "Пристрої", "UVD-декодер", "Аналіз", "Записи").forEachIndexed { index, title ->
                 Tab(
                     selected = tab == index,
                     onClick = { tab = index },
@@ -261,6 +261,7 @@ fun App(initialHost: String, initialPort: Int) {
             2 -> ProfileTab(profile, status)
             3 -> DevicesTab(status)
             4 -> UvdTab(status)
+            5 -> AnalysisTab(signals, local)
             else -> RecordingsTab(signals, local)
         }
     }
