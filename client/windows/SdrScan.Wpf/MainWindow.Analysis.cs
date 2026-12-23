@@ -59,6 +59,7 @@ public partial class MainWindow
     private double _analysisSelectionStart = double.NaN;
     private double _analysisSelectionEnd = double.NaN;
     private bool _analysisSelectionDragging;
+    private bool _analysisLoop;
 
     // display controls for the recording analysis tab
     private double _analysisZoom = 1.0;
@@ -103,8 +104,23 @@ public partial class MainWindow
         _analysisReady = true;
         ApplyFilterSettingsToControls();
         UpdateFilterLabels();
+        UpdateAnalysisLoopButton();
         ApplyAnalysisSettings(_analysisZoom, _analysisContrast, _analysisOffset, _analysisVolume, 512);
         Loaded += (_, _) => UpdateAnalysisCursors();
+    }
+
+    private void UpdateAnalysisLoopButton()
+    {
+        if (AnalysisLoopBtn == null) return;
+        AnalysisLoopBtn.Content = _analysisLoop ? "🔁  По колу ✓" : "🔁  По колу";
+    }
+
+    private void AnalysisLoop_Click(object sender, RoutedEventArgs e)
+    {
+        _analysisLoop = !_analysisLoop;
+        UpdateAnalysisLoopButton();
+        SaveSettings();
+        SetStatus(_analysisLoop ? "Повторення по колу: увімкнено" : "Повторення по колу: вимкнено");
     }
 
     private void InitFilterControls()
@@ -765,6 +781,12 @@ public partial class MainWindow
         Dispatcher.BeginInvoke(new Action(() =>
         {
             if (!ReferenceEquals(sender, _analysisOut)) return;
+            if (_analysisLoop && _analysisSamples != null)
+            {
+                _analysisPosSeconds = 0;
+                StartAnalysisPlaybackAtCurrent();
+                return;
+            }
             _analysisPosSeconds = _analysisDuration;
             StopAnalysisPlayback(resetCursor: false);
         }));

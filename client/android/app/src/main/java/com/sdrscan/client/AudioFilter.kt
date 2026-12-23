@@ -28,29 +28,29 @@ private fun clampFilter(value: Double, lo: Double, hi: Double, fallback: Double)
 /** JSON-persisted playback filter settings (shared key names with desktop clients). */
 data class AudioFilterSettings(
     val bypass: Boolean = false,
-    val preset: String = "wide",
-    val highpassHz: Double = 20.0,
-    val lowpassHz: Double = 0.0,
+    val preset: String = "custom",
+    val highpassHz: Double = 120.0,
+    val lowpassHz: Double = 3700.0,
     val notch50: Boolean = false,
     val notch60: Boolean = false,
     val toneNotch: Boolean = false,
     val toneNotchHz: Double = 3200.0,
     val toneNotchQ: Double = 30.0,
-    val denoise: Boolean = false,
+    val denoise: Boolean = true,
     val denoiseStrength: Double = 0.6,
     val agc: Boolean = false,
     val agcTargetDb: Double = -16.0,
-    val normalize: Boolean = false,
+    val normalize: Boolean = true,
     val declick: Boolean = false,
     val eq: List<Double> = List(EQ_BANDS) { 0.0 },
 ) {
     fun normalized(): AudioFilterSettings {
-        val safePreset = if (preset in PRESET_KEYS) preset else "wide"
+        val safePreset = if (preset in PRESET_KEYS) preset else "custom"
         val safeEq = List(EQ_BANDS) { i -> clampFilter(eq.getOrElse(i) { 0.0 }, -12.0, 12.0, 0.0) }
         return copy(
             preset = safePreset,
-            highpassHz = clampFilter(highpassHz, 0.0, 20000.0, 20.0),
-            lowpassHz = clampFilter(lowpassHz, 0.0, 22000.0, 0.0),
+            highpassHz = clampFilter(highpassHz, 0.0, 20000.0, 120.0),
+            lowpassHz = clampFilter(lowpassHz, 0.0, 22000.0, 3700.0),
             toneNotchHz = clampFilter(toneNotchHz, 10.0, 22000.0, 3200.0),
             toneNotchQ = clampFilter(toneNotchQ, 1.0, 200.0, 30.0),
             denoiseStrength = clampFilter(denoiseStrength, 0.0, 1.0, 0.6),
@@ -87,19 +87,19 @@ data class AudioFilterSettings(
             val eq = List(EQ_BANDS) { i -> if (eqArray != null && i < eqArray.length()) eqArray.optDouble(i, 0.0) else 0.0 }
             return AudioFilterSettings(
                 bypass = json.optBoolean("bypass", false),
-                preset = json.optString("preset", "wide"),
-                highpassHz = json.optDouble("highpass_hz", 20.0),
-                lowpassHz = json.optDouble("lowpass_hz", 0.0),
+                preset = json.optString("preset", "custom"),
+                highpassHz = json.optDouble("highpass_hz", 120.0),
+                lowpassHz = json.optDouble("lowpass_hz", 3700.0),
                 notch50 = json.optBoolean("notch50", false),
                 notch60 = json.optBoolean("notch60", false),
                 toneNotch = json.optBoolean("tone_notch", false),
                 toneNotchHz = json.optDouble("tone_notch_hz", 3200.0),
                 toneNotchQ = json.optDouble("tone_notch_q", 30.0),
-                denoise = json.optBoolean("denoise", false),
+                denoise = json.optBoolean("denoise", true),
                 denoiseStrength = json.optDouble("denoise_strength", 0.6),
                 agc = json.optBoolean("agc", false),
                 agcTargetDb = json.optDouble("agc_target_db", -16.0),
-                normalize = json.optBoolean("normalize", false),
+                normalize = json.optBoolean("normalize", true),
                 declick = json.optBoolean("declick", false),
                 eq = eq,
             ).normalized()

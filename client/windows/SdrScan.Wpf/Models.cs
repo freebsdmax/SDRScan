@@ -291,6 +291,7 @@ public sealed class Settings
     public string ChannelFilterWindow { get; set; } = "blackman-harris-4";
     public int ChannelFilterOrder { get; set; }
     public bool FilterAudio { get; set; } = true;
+    public bool AnalysisLoop { get; set; }
     public AudioFilterSettings AudioFilter { get; set; } = new();
 }
 

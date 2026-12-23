@@ -1599,6 +1599,8 @@
                     <StackPanel Grid.Row="6" Grid.Column="0" Orientation="Horizontal" Margin="2,8,2,2" VerticalAlignment="Center">
                         <Button x:Name="AnalysisPlayBtn" Content="▶  Відтворити" Click="AnalysisPlay_Click"/>
                         <Button Content="■  Стоп" Click="AnalysisStop_Click" Margin="8,0,0,0"/>
+                        <Button x:Name="AnalysisLoopBtn" Content="🔁  По колу" Click="AnalysisLoop_Click" Margin="8,0,0,0"
+                                ToolTip="Повторювати запис по колу"/>
                         <TextBlock x:Name="AnalysisTime" Style="{StaticResource Label}" Margin="14,0,0,0"
                                    Text="0:00.0 / 0:00.0"/>
                         <TextBlock Text="FFT" Style="{StaticResource Label}" Margin="14,0,6,0"/>
@@ -1745,7 +1747,7 @@
                                 <StackPanel Orientation="Horizontal" Margin="0,5,0,0" VerticalAlignment="Center">
                                     <TextBlock Text="HP, Гц" Foreground="{StaticResource Muted}" FontSize="10"
                                                Width="44" VerticalAlignment="Center"/>
-                                    <TextBox x:Name="AnalysisHpBox" Width="46" Height="23" FontSize="11" Text="20"
+                                    <TextBox x:Name="AnalysisHpBox" Width="46" Height="23" FontSize="11" Text="120"
                                              Style="{StaticResource CompactTextBox}" Padding="3,0"
                                              LostFocus="AnalysisFilterField_LostFocus"
                                              KeyDown="AnalysisFilterField_KeyDown"
@@ -1753,7 +1755,7 @@
                                     <TextBlock Text="LP, Гц" Foreground="{StaticResource Muted}" FontSize="10"
                                                Width="40" TextAlignment="Right" Margin="8,0,3,0"
                                                VerticalAlignment="Center"/>
-                                    <TextBox x:Name="AnalysisLpBox" Width="46" Height="23" FontSize="11" Text="0"
+                                    <TextBox x:Name="AnalysisLpBox" Width="46" Height="23" FontSize="11" Text="3700"
                                              Style="{StaticResource CompactTextBox}" Padding="3,0"
                                              LostFocus="AnalysisFilterField_LostFocus"
                                              KeyDown="AnalysisFilterField_KeyDown"

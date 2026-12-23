@@ -8,19 +8,19 @@ namespace SdrScan.Wpf;
 public sealed class AudioFilterSettings
 {
     public bool Bypass { get; set; }
-    public string Preset { get; set; } = "wide";
-    public double HighpassHz { get; set; } = 20.0;
-    public double LowpassHz { get; set; }
+    public string Preset { get; set; } = "custom";
+    public double HighpassHz { get; set; } = 120.0;
+    public double LowpassHz { get; set; } = 3700.0;
     public bool Notch50 { get; set; }
     public bool Notch60 { get; set; }
     public bool ToneNotch { get; set; }
     public double ToneNotchHz { get; set; } = 3200.0;
     public double ToneNotchQ { get; set; } = 30.0;
-    public bool Denoise { get; set; }
+    public bool Denoise { get; set; } = true;
     public double DenoiseStrength { get; set; } = 0.6;
     public bool Agc { get; set; }
     public double AgcTargetDb { get; set; } = -16.0;
-    public bool Normalize { get; set; }
+    public bool Normalize { get; set; } = true;
     public bool Declick { get; set; }
 
     public const int EqBands = 10;
@@ -34,14 +34,26 @@ public sealed class AudioFilterSettings
         return copy;
     }
 
+    /// <summary>True for the first defaults (wide 20 Hz, no gate/normalize) saved by older builds.</summary>
+    public bool IsLegacyDefaultFilter()
+    {
+        if (Bypass || Preset != "wide") return false;
+        if (Math.Abs(HighpassHz - 20.0) > 0.01 || Math.Abs(LowpassHz) > 0.01) return false;
+        if (Notch50 || Notch60 || ToneNotch || Denoise || Agc || Normalize || Declick) return false;
+        if (Math.Abs(DenoiseStrength - 0.6) > 0.01) return false;
+        if (Eq == null || Eq.Length != EqBands) return false;
+        foreach (var gain in Eq) if (Math.Abs(gain) > 0.01) return false;
+        return true;
+    }
+
     /// <summary>Clamp every value to a sane range and fill a 10-band EQ array.</summary>
     public AudioFilterSettings Sanitized()
     {
         var s = Clone();
-        if (!AudioFilter.PresetKeys.Contains(s.Preset ?? "")) s.Preset = "wide";
-        s.Preset ??= "wide";
-        s.HighpassHz = AudioFilter.ClampFinite(s.HighpassHz, 0.0, 20000.0, 20.0);
-        s.LowpassHz = AudioFilter.ClampFinite(s.LowpassHz, 0.0, 22000.0, 0.0);
+        if (!AudioFilter.PresetKeys.Contains(s.Preset ?? "")) s.Preset = "custom";
+        s.Preset ??= "custom";
+        s.HighpassHz = AudioFilter.ClampFinite(s.HighpassHz, 0.0, 20000.0, 120.0);
+        s.LowpassHz = AudioFilter.ClampFinite(s.LowpassHz, 0.0, 22000.0, 3700.0);
         s.ToneNotchHz = AudioFilter.ClampFinite(s.ToneNotchHz, 10.0, 22000.0, 3200.0);
         s.ToneNotchQ = AudioFilter.ClampFinite(s.ToneNotchQ, 1.0, 200.0, 30.0);
         s.DenoiseStrength = AudioFilter.ClampFinite(s.DenoiseStrength, 0.0, 1.0, 0.6);
@@ -118,8 +130,8 @@ public static class AudioFilter
             lp = p.Lp;
             return !double.IsNaN(p.Hp);
         }
-        hp = 20.0;
-        lp = 0.0;
+        hp = 120.0;
+        lp = 3700.0;
         return false;
     }
 

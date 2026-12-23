@@ -70,14 +70,68 @@ def _client_config_path() -> Path:
     return base / "client.json"
 
 
+def _is_legacy_default_filter(raw: dict) -> bool:
+    """Matches the first defaults (wide 20 Hz, no gate, no normalize)."""
+    try:
+        eq = raw.get("eq")
+        if not isinstance(eq, list) or len(eq) != 10 or any(abs(float(v)) > 0.01 for v in eq):
+            return False
+        return (
+            not raw.get("bypass", False)
+            and str(raw.get("preset", "")) == "wide"
+            and abs(float(raw.get("highpass_hz", 20.0)) - 20.0) <= 0.01
+            and abs(float(raw.get("lowpass_hz", 0.0))) <= 0.01
+            and not raw.get("notch50", False)
+            and not raw.get("notch60", False)
+            and not raw.get("tone_notch", False)
+            and not raw.get("denoise", False)
+            and abs(float(raw.get("denoise_strength", 0.6)) - 0.6) <= 0.01
+            and not raw.get("agc", False)
+            and not raw.get("normalize", False)
+            and not raw.get("declick", False)
+        )
+    except (TypeError, ValueError):
+        return False
+
+
 def _load_audio_filter_settings() -> dict:
     try:
         data = json.loads(_client_config_path().read_text("utf-8"))
         if isinstance(data, dict):
-            return af.normalize_settings(data.get("audio_filter"))
+            raw = data.get("audio_filter")
+            if isinstance(raw, dict) and _is_legacy_default_filter(raw):
+                # one-time migration from the first defaults to the speech-cleanup preset
+                return af.default_settings()
+            return af.normalize_settings(raw)
     except Exception:  # noqa: BLE001
         pass
     return af.default_settings()
+
+
+def _set_client_setting(key: str, value) -> None:
+    path = _client_config_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            data = json.loads(path.read_text("utf-8")) if path.exists() else {}
+        except Exception:  # noqa: BLE001
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        data[key] = value
+        path.write_text(json.dumps(data, indent=2), "utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _load_client_setting(key: str, default=None):
+    try:
+        data = json.loads(_client_config_path().read_text("utf-8"))
+        if isinstance(data, dict):
+            return data.get(key, default)
+    except Exception:  # noqa: BLE001
+        pass
+    return default
 
 
 def _save_audio_filter_settings(settings: dict) -> None:
@@ -129,6 +183,7 @@ def _denoise_strength_label(value: float) -> str:
 class AnalysisPanel:
     def __init__(self, window) -> None:
         self.window = window
+        self.wav_loop = bool(_load_client_setting("analysis_loop", False))
         self.widget = self._build()
 
         # WAV state
@@ -439,10 +494,16 @@ class AnalysisPanel:
         self.play_btn.connect("clicked", lambda *_: self._play_toggle())
         self.stop_btn = Gtk.Button(label="■ Стоп")
         self.stop_btn.connect("clicked", lambda *_: self._stop_clicked())
+        self.loop_btn = Gtk.Button(label="🔁 По колу")
+        self.loop_btn.set_tooltip_text("Повторювати запис по колу")
+        self.loop_btn.connect("clicked", lambda *_: self._loop_toggled())
+        if self.wav_loop:
+            self.loop_btn.set_label("🔁 По колу ✓")
         self.time_label = Gtk.Label(label="0:00.0 / 0:00.0")
         self.time_label.add_css_class("muted")
         row3.append(self.play_btn)
         row3.append(self.stop_btn)
+        row3.append(self.loop_btn)
         row3.append(self.time_label)
         fft_label = Gtk.Label(label="FFT")
         fft_label.add_css_class("muted")
@@ -1491,11 +1552,23 @@ class AnalysisPanel:
             pass
         return True
 
+    def _loop_toggled(self) -> None:
+        self.wav_loop = not self.wav_loop
+        self.loop_btn.set_label("🔁 По колу ✓" if self.wav_loop else "🔁 По колу")
+        _set_client_setting("analysis_loop", self.wav_loop)
+        self._status("Повторення по колу: увімкнено" if self.wav_loop else "Повторення по колу: вимкнено")
+
     def _tick_wav(self) -> None:
         wav = self.wav_data
         if wav is None:
             return
         if self.wav_player.poll_eos():
+            if self.wav_loop:
+                self.wav_player.stop()
+                self.wav_playing = False
+                self.wav_pos = 0.0
+                self._start_wav_playback()
+                return
             self.wav_player.stop()
             self.wav_playing = False
             self.wav_pos = wav.duration_s

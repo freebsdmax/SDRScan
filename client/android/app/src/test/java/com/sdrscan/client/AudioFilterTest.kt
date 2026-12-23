@@ -100,7 +100,14 @@ class AudioFilterTest {
     @Test
     fun declickRemovesImpulses() {
         val pcm = signalPcm()
-        val processed = AudioFilter.processPcm16(pcm, sr, AudioFilterSettings(declick = true), null)
+        val processed = AudioFilter.processPcm16(
+            pcm, sr,
+            AudioFilterSettings(
+                declick = true, highpassHz = 0.0, lowpassHz = 0.0,
+                denoise = false, normalize = false,
+            ),
+            null,
+        )
         assertEquals(2, processed.metrics.clicks)
         var peak = 0
         for (v in processed.pcm) peak = maxOf(peak, abs(v.toInt()))
@@ -124,8 +131,12 @@ class AudioFilterTest {
         val back = AudioFilterSettings.fromJson(cfg.toJson())
         assertEquals(cfg, back)
         val defaulted = AudioFilterSettings.fromJson(null).normalized()
-        assertEquals(20.0, defaulted.highpassHz, 1e-9)
+        assertEquals(120.0, defaulted.highpassHz, 1e-9)
+        assertEquals(3700.0, defaulted.lowpassHz, 1e-9)
+        assertTrue(defaulted.denoise)
+        assertEquals(0.6, defaulted.denoiseStrength, 1e-9)
+        assertTrue(defaulted.normalize)
         assertEquals(10, defaulted.eq.size)
-        assertEquals("wide", defaulted.preset)
+        assertEquals("custom", defaulted.preset)
     }
 }

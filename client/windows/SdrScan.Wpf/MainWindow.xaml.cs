@@ -278,9 +278,14 @@ public partial class MainWindow : Window
             }
             ApplyAnalysisSettings(settings.AnalysisZoom, settings.AnalysisContrast,
                 settings.AnalysisOffset, settings.AnalysisVolume, settings.AnalysisFft);
-            _audioFilter = (settings.AudioFilter ?? new AudioFilterSettings()).Sanitized();
+            var savedFilter = settings.AudioFilter;
+            _audioFilter = savedFilter != null && !savedFilter.IsLegacyDefaultFilter()
+                ? savedFilter.Sanitized()
+                : new AudioFilterSettings();
+            _analysisLoop = settings.AnalysisLoop;
             ApplyFilterSettingsToControls();
             UpdateFilterLabels();
+            UpdateAnalysisLoopButton();
             var lastFreq = settings.LastFreqMhz > 0 ? settings.LastFreqMhz : 103.8856;
             var lastFreqText = lastFreq.ToString("0.0000", CultureInfo.InvariantCulture);
             TuneFreq.Text = lastFreqText;
@@ -357,6 +362,7 @@ public partial class MainWindow : Window
                     ChannelFilterWindow = _channelFilterWindow,
                     ChannelFilterOrder = _channelFilterOrder,
                     FilterAudio = _filterAudio,
+                    AnalysisLoop = _analysisLoop,
                     AudioFilter = _audioFilter.Sanitized(),
                 }, Json.Options));
         }

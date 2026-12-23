@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.media.MediaPlayer
 import android.os.Environment
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -71,6 +72,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 import java.net.URL
 import java.util.Locale
@@ -104,10 +106,33 @@ private data class AnalysisSource(
     val path: String?,
 )
 
+private fun isLegacyDefaultFilter(json: JSONObject): Boolean {
+    return try {
+        if (json.optBoolean("bypass", false)) return false
+        if (json.optString("preset", "") != "wide") return false
+        if (abs(json.optDouble("highpass_hz", 20.0) - 20.0) > 0.01) return false
+        if (abs(json.optDouble("lowpass_hz", 0.0)) > 0.01) return false
+        if (json.optBoolean("notch50", false) || json.optBoolean("notch60", false) ||
+            json.optBoolean("tone_notch", false) || json.optBoolean("denoise", false) ||
+            json.optBoolean("agc", false) || json.optBoolean("normalize", false) ||
+            json.optBoolean("declick", false)
+        ) return false
+        if (abs(json.optDouble("denoise_strength", 0.6) - 0.6) > 0.01) return false
+        val eq = json.optJSONArray("eq") ?: return false
+        if (eq.length() != EQ_BANDS) return false
+        for (i in 0 until eq.length()) if (abs(eq.optDouble(i, 0.0)) > 0.01) return false
+        true
+    } catch (_: Exception) {
+        false
+    }
+}
+
 private fun loadFilterSettings(prefs: SharedPreferences): AudioFilterSettings {
     val raw = prefs.getString(ANALYSIS_PREFS_KEY, null) ?: return AudioFilterSettings().normalized()
     return try {
-        AudioFilterSettings.fromJson(org.json.JSONObject(raw)).normalized()
+        val json = JSONObject(raw)
+        if (isLegacyDefaultFilter(json)) AudioFilterSettings().normalized()
+        else AudioFilterSettings.fromJson(json).normalized()
     } catch (_: Exception) {
         AudioFilterSettings().normalized()
     }
@@ -115,12 +140,25 @@ private fun loadFilterSettings(prefs: SharedPreferences): AudioFilterSettings {
 
 private class AnalysisPlayer {
     private var mp: MediaPlayer? = null
+    private var loopEnabled: Boolean = false
+
+    fun setLooping(enabled: Boolean) {
+        loopEnabled = enabled
+        try {
+            mp?.isLooping = enabled
+        } catch (_: Exception) {
+        }
+    }
 
     fun load(path: String, positionMs: Int, play: Boolean) {
         release()
         val player = MediaPlayer()
         player.setDataSource(path)
         player.prepare()
+        try {
+            player.isLooping = loopEnabled
+        } catch (_: Exception) {
+        }
         val duration = player.duration
         if (positionMs in 1 until duration) player.seekTo(positionMs)
         if (play) player.start()
@@ -197,9 +235,16 @@ fun AnalysisTab(signals: List<Recording>, local: List<LocalRecording>) {
     val prefs = remember { context.getSharedPreferences("sdrscan", Context.MODE_PRIVATE) }
     val baseUrl by SdrState.baseUrl.collectAsState()
     val scope = rememberCoroutineScope()
-    val player = remember { AnalysisPlayer() }
+    val player = remember {
+        AnalysisPlayer().also { it.setLooping(prefs.getBoolean("analysis_loop", false)) }
+    }
     DisposableEffect(Unit) {
         onDispose { player.release() }
+    }
+    var loop by remember { mutableStateOf(prefs.getBoolean("analysis_loop", false)) }
+    LaunchedEffect(loop) {
+        player.setLooping(loop)
+        prefs.edit().putBoolean("analysis_loop", loop).apply()
     }
 
     val sources = remember(signals, local, baseUrl) {
@@ -578,7 +623,7 @@ fun AnalysisTab(signals: List<Recording>, local: List<LocalRecording>) {
             Text("Спектрограма", color = AnMuted, fontSize = 9.sp, modifier = Modifier.padding(5.dp))
         }
 
-        // transport row
+        // transport rows
         Row(
             Modifier.fillMaxWidth().padding(top = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -604,7 +649,16 @@ fun AnalysisTab(signals: List<Recording>, local: List<LocalRecording>) {
                 positionSec = 0f
                 isPlaying = false
             }) { Text("■ Стоп", fontSize = 12.sp) }
+            OutlinedButton(
+                onClick = { loop = !loop },
+                border = BorderStroke(1.dp, if (loop) AnAccent else AnBorder),
+            ) { Text(if (loop) "🔁 По колу ✓" else "🔁 По колу", fontSize = 11.sp, color = if (loop) AnAccent else AnMuted) }
             Text("${fmtTime(positionSec)} / ${fmtTime(durationSec)}", color = AnMuted, fontSize = 11.sp)
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text("FFT", color = AnMuted, fontSize = 10.sp)
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 ANALYSIS_FFTS.forEach { size ->

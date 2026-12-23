@@ -14,11 +14,11 @@ Signal chain (all stages optional, ``bypass`` skips everything):
 The settings dictionary is JSON-serialisable and shared by every client::
 
     {
-      "bypass": false, "preset": "wide", "highpass_hz": 20.0, "lowpass_hz": 0.0,
+      "bypass": false, "preset": "custom", "highpass_hz": 120.0, "lowpass_hz": 3700.0,
       "notch50": false, "notch60": false,
       "tone_notch": false, "tone_notch_hz": 3200.0, "tone_notch_q": 30.0,
-      "denoise": false, "denoise_strength": 0.6,
-      "agc": false, "agc_target_db": -16.0, "normalize": false,
+      "denoise": true, "denoise_strength": 0.6,
+      "agc": false, "agc_target_db": -16.0, "normalize": true,
       "declick": false, "eq": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     }
 """
@@ -86,24 +86,24 @@ def normalize_settings(data: dict | None) -> dict:
             value = default
         return max(lo, min(hi, value))
 
-    preset = str(raw.get("preset") or "wide").lower()
+    preset = str(raw.get("preset") or "custom").lower()
     if preset not in PRESET_KEYS:
-        preset = "wide"
+        preset = "custom"
     return {
         "bypass": bool(raw.get("bypass", False)),
         "preset": preset,
-        "highpass_hz": num("highpass_hz", 20.0, 0.0, 20000.0),
-        "lowpass_hz": num("lowpass_hz", 0.0, 0.0, 22000.0),
+        "highpass_hz": num("highpass_hz", 120.0, 0.0, 20000.0),
+        "lowpass_hz": num("lowpass_hz", 3700.0, 0.0, 22000.0),
         "notch50": bool(raw.get("notch50", False)),
         "notch60": bool(raw.get("notch60", False)),
         "tone_notch": bool(raw.get("tone_notch", False)),
         "tone_notch_hz": num("tone_notch_hz", 3200.0, 10.0, 22000.0),
         "tone_notch_q": num("tone_notch_q", 30.0, 1.0, 200.0),
-        "denoise": bool(raw.get("denoise", False)),
+        "denoise": bool(raw.get("denoise", True)),
         "denoise_strength": num("denoise_strength", 0.6, 0.0, 1.0),
         "agc": bool(raw.get("agc", False)),
         "agc_target_db": num("agc_target_db", -16.0, -40.0, -3.0),
-        "normalize": bool(raw.get("normalize", False)),
+        "normalize": bool(raw.get("normalize", True)),
         "declick": bool(raw.get("declick", False)),
         "eq": eq,
     }
