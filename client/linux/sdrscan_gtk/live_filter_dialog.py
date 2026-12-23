@@ -29,9 +29,8 @@ def _strength_label(value: float) -> str:
     return f"сила: {level} ({int(round(value * 100))}%)"
 
 
-def open_live_filter_dialog(parent, current_settings: dict, on_apply, on_cancel) -> Gtk.Window:
+def open_live_filter_dialog(parent, current_settings: dict, on_change, on_close) -> Gtk.Window:
     base = af.normalize_settings(current_settings)
-    applied = {"done": False}
     win = Gtk.Window(title="Користувацький фільтр звуку (Live)")
     win.set_transient_for(parent)
     win.set_modal(True)
@@ -48,7 +47,7 @@ def open_live_filter_dialog(parent, current_settings: dict, on_apply, on_cancel)
     title.add_css_class("section-title")
     root.append(title)
     note = Gtk.Label(
-        label="Обробляється лише живий потік Live у вкладці «Спектр». "
+        label="Зміни застосовуються одразу до живого звуку Live у вкладці «Спектр». "
               "Записи на сервері та сканер не змінюються.",
         xalign=0,
     )
@@ -168,6 +167,7 @@ def open_live_filter_dialog(parent, current_settings: dict, on_apply, on_cancel)
 
     def update_strength_label(*_args) -> None:
         strength_label.set_text(_strength_label(float(strength_scale.get_value())))
+        emit_change()
 
     def set_controls(settings: dict) -> None:
         s = af.normalize_settings(settings)
@@ -207,6 +207,7 @@ def open_live_filter_dialog(parent, current_settings: dict, on_apply, on_cancel)
                     lp_entry.set_text(_fmt(band[1]))
                 finally:
                     syncing["v"] = False
+                emit_change()
 
     def eq_changed(scale) -> None:
         try:
@@ -214,6 +215,7 @@ def open_live_filter_dialog(parent, current_settings: dict, on_apply, on_cancel)
         except ValueError:
             return
         eq_labels[idx].set_text(f"{int(round(scale.get_value())):+d}")
+        emit_change()
 
     def read_controls() -> dict:
         idx = preset_dd.get_selected()
@@ -243,10 +245,22 @@ def open_live_filter_dialog(parent, current_settings: dict, on_apply, on_cancel)
             "eq": [float(scale.get_value()) for scale in eq_scales],
         })
 
+    def emit_change(*_args) -> None:
+        if syncing["v"]:
+            return
+        try:
+            on_change(read_controls())
+        except Exception:  # noqa: BLE001
+            pass
+
     preset_dd.connect("notify::selected", preset_changed)
     strength_scale.connect("value-changed", update_strength_label)
     for scale in eq_scales:
         scale.connect("value-changed", eq_changed)
+    for entry in (hp_entry, lp_entry, tone_hz, tone_q, agc_target):
+        entry.connect("changed", emit_change)
+    for check in (notch50, notch60, declick, tone_check, denoise, agc):
+        check.connect("toggled", emit_change)
 
     buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
     buttons.set_halign(Gtk.Align.END)
@@ -254,37 +268,28 @@ def open_live_filter_dialog(parent, current_settings: dict, on_apply, on_cancel)
 
     def reset_clicked(*_args) -> None:
         set_controls(af.default_settings())
+        emit_change()
 
-    reset_btn.connect("clicked", reset_clicked)
-    cancel_btn = Gtk.Button(label="Скасувати")
-    apply_btn = Gtk.Button(label="Застосувати")
-    apply_btn.add_css_class("accent")
-    buttons.append(reset_btn)
-    buttons.append(cancel_btn)
-    buttons.append(apply_btn)
-    root.append(buttons)
+    closed = {"v": False}
 
-    def finish_cancel(*_args) -> bool:
-        if not applied["done"]:
-            applied["done"] = True
+    def finish_close(*_args) -> bool:
+        if not closed["v"]:
+            closed["v"] = True
             try:
-                on_cancel()
+                on_close()
             except Exception:  # noqa: BLE001
                 pass
         win.destroy()
         return True
 
-    def apply_clicked(*_args) -> None:
-        settings = read_controls()
-        applied["done"] = True
-        try:
-            on_apply(settings)
-        finally:
-            win.destroy()
-
-    cancel_btn.connect("clicked", finish_cancel)
-    apply_btn.connect("clicked", apply_clicked)
-    win.connect("close-request", finish_cancel)
+    reset_btn.connect("clicked", reset_clicked)
+    done_btn = Gtk.Button(label="Готово")
+    done_btn.add_css_class("accent")
+    done_btn.connect("clicked", finish_close)
+    buttons.append(reset_btn)
+    buttons.append(done_btn)
+    root.append(buttons)
+    win.connect("close-request", finish_close)
 
     set_controls(base)
     win.set_child(root)

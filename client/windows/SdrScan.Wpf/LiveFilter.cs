@@ -27,11 +27,10 @@ public sealed class LiveAudioFilter
     {
         ("off", "Вимкнено"),
         ("speech", "Очищення мовлення (як в аналізі)"),
-        ("custom", "Користувацький…"),
         ("voice", "Голос / рація (300–3400 Гц)"),
         ("air", "Авіа / AM (150–3500 Гц)"),
         ("fm", "FM-мовлення (30–15000 Гц)"),
-        ("wide", "Широкий (20 Гц…)"),
+        ("custom", "Користувацький…"),
     };
 
     public static readonly string[] ModeKeys = Array.ConvertAll(Modes, m => m.Key);
@@ -43,7 +42,6 @@ public sealed class LiveAudioFilter
         ["voice"] = (300.0, 3400.0),
         ["air"] = (150.0, 3500.0),
         ["fm"] = (30.0, 15000.0),
-        ["wide"] = (20.0, 0.0),
     };
 
     private sealed class BiquadState

@@ -22,11 +22,10 @@ except Exception:  # noqa: BLE001
 LIVE_MODES = [
     ("off", "Вимкнено"),
     ("speech", "Очищення мовлення (як в аналізі)"),
-    ("custom", "Користувацький…"),
     ("voice", "Голос / рація (300–3400 Гц)"),
     ("air", "Авіа / AM (150–3500 Гц)"),
     ("fm", "FM-мовлення (30–15000 Гц)"),
-    ("wide", "Широкий (20 Гц…)"),
+    ("custom", "Користувацький…"),
 ]
 LIVE_MODE_KEYS = [m[0] for m in LIVE_MODES]
 LIVE_MODE_LABELS = [m[1] for m in LIVE_MODES]

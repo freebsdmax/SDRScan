@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 
 namespace SdrScan.Wpf;
@@ -11,6 +12,7 @@ namespace SdrScan.Wpf;
 /// <summary>User-defined live Spectrum filter settings (same chain as the analysis filters).</summary>
 public sealed class LiveFilterDialog : Window
 {
+    private readonly Action<AudioFilterSettings>? _onChanged;
     private static readonly Brush Bg = new SolidColorBrush(Color.FromRgb(11, 16, 22));
     private static readonly Brush Card = new SolidColorBrush(Color.FromRgb(20, 28, 38));
     private static readonly Brush Line = new SolidColorBrush(Color.FromRgb(27, 37, 50));
@@ -39,24 +41,65 @@ public sealed class LiveFilterDialog : Window
 
     public AudioFilterSettings Result { get; private set; }
 
-    public LiveFilterDialog(AudioFilterSettings current)
+    public LiveFilterDialog(AudioFilterSettings current, Action<AudioFilterSettings>? onChanged = null)
     {
+        _onChanged = onChanged;
         _base = (current ?? new AudioFilterSettings()).Sanitized();
         Result = _base.Clone();
         Title = "Користувацький фільтр звуку (Live)";
         Width = 470;
         Height = 720;
-        MinWidth = 420;
-        MinHeight = 480;
+        ResizeMode = ResizeMode.NoResize;
+        WindowStyle = WindowStyle.None;
         Background = Bg;
         Foreground = TextBrush;
+        BorderBrush = Line;
+        BorderThickness = new Thickness(1);
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ShowInTaskbar = false;
 
         var root = new Grid { Margin = new Thickness(12) };
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(34) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        // custom dark title bar (matches the main window instead of the white Windows caption)
+        var titleBar = new Grid
+        {
+            Background = Bg,
+            Margin = new Thickness(0, 0, 0, 4),
+        };
+        titleBar.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ButtonState == MouseButtonState.Pressed)
+            {
+                try { DragMove(); } catch { /* ignore */ }
+            }
+        };
+        var titleText = new TextBlock
+        {
+            Text = "Користувацький фільтр звуку (Live)",
+            Foreground = TextBrush,
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 12,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        titleBar.Children.Add(titleText);
+        var closeBtn = new Button
+        {
+            Content = "✕",
+            Width = 28,
+            Height = 24,
+            Padding = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            ToolTip = "Закрити",
+        };
+        closeBtn.Click += (_, _) => Close();
+        titleBar.Children.Add(closeBtn);
+        Grid.SetRow(titleBar, 0);
+        root.Children.Add(titleBar);
 
         var header = new StackPanel();
         header.Children.Add(new TextBlock
@@ -64,17 +107,17 @@ public sealed class LiveFilterDialog : Window
             Text = "ФІЛЬТР ЗВУКУ ДЛЯ ЖИВОГО ПРОСЛУХОВУВАННЯ",
             Foreground = Accent,
             FontWeight = FontWeights.Bold,
-            FontSize = 12,
+            FontSize = 11,
         });
         header.Children.Add(new TextBlock
         {
-            Text = "Обробляється лише живий потік Live у вкладці «Спектр». Записи на сервері та сканер не змінюються.",
+            Text = "Зміни застосовуються одразу до живого звуку Live у вкладці «Спектр». Записи на сервері та сканер не змінюються.",
             Foreground = Muted,
             FontSize = 10,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 3, 0, 8),
         });
-        Grid.SetRow(header, 0);
+        Grid.SetRow(header, 1);
         root.Children.Add(header);
 
         var panel = new StackPanel { Margin = new Thickness(0, 0, 6, 0) };
@@ -148,7 +191,7 @@ public sealed class LiveFilterDialog : Window
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Margin = new Thickness(0, 0, 0, 8),
         };
-        Grid.SetRow(scroll, 1);
+        Grid.SetRow(scroll, 2);
         root.Children.Add(scroll);
 
         var buttons = new StackPanel
@@ -157,23 +200,43 @@ public sealed class LiveFilterDialog : Window
             HorizontalAlignment = HorizontalAlignment.Right,
         };
         var resetBtn = new Button { Content = "Скинути", MinWidth = 86, Margin = new Thickness(0, 0, 6, 0) };
-        resetBtn.Click += (_, _) => SetControls(new AudioFilterSettings());
-        var cancelBtn = new Button { Content = "Скасувати", MinWidth = 86, Margin = new Thickness(0, 0, 6, 0) };
-        cancelBtn.Click += (_, _) => { DialogResult = false; };
-        var okBtn = new Button { Content = "Застосувати", MinWidth = 100 };
-        okBtn.Click += (_, _) =>
+        resetBtn.Click += (_, _) =>
         {
-            ReadControls();
-            DialogResult = true;
+            SetControls(new AudioFilterSettings());
+            EmitChanged();
         };
+        var doneBtn = new Button { Content = "Готово", MinWidth = 100 };
+        doneBtn.Click += (_, _) => Close();
         buttons.Children.Add(resetBtn);
-        buttons.Children.Add(cancelBtn);
-        buttons.Children.Add(okBtn);
-        Grid.SetRow(buttons, 2);
+        buttons.Children.Add(doneBtn);
+        Grid.SetRow(buttons, 3);
         root.Children.Add(buttons);
         Content = root;
 
+        _presetBox.SelectionChanged += (_, _) => EmitChanged();
+        _hpBox.TextChanged += (_, _) => EmitChanged();
+        _lpBox.TextChanged += (_, _) => EmitChanged();
+        _toneHzBox.TextChanged += (_, _) => EmitChanged();
+        _toneQBox.TextChanged += (_, _) => EmitChanged();
+        _agcTargetBox.TextChanged += (_, _) => EmitChanged();
+        foreach (var check in new[] { _notch50, _notch60, _declick, _toneNotch, _denoise, _agc })
+        {
+            check.Checked += (_, _) => EmitChanged();
+            check.Unchecked += (_, _) => EmitChanged();
+        }
+        _denoiseSlider.ValueChanged += (_, _) => EmitChanged();
+        for (var i = 0; i < _eqSliders.Length; i++)
+        {
+            _eqSliders[i].ValueChanged += (_, _) => EmitChanged();
+        }
         SetControls(_base);
+    }
+
+    private void EmitChanged()
+    {
+        if (_syncing) return;
+        ReadControls();
+        _onChanged?.Invoke(Result);
     }
 
     private static StackPanel Row(params object[] items)

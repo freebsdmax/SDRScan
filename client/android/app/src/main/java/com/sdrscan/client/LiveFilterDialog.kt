@@ -26,6 +26,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,12 +108,13 @@ private fun LiveCheckRow(
 @Composable
 fun LiveFilterCustomDialog(
     initial: AudioFilterSettings,
-    onApply: (AudioFilterSettings) -> Unit,
+    onSettingsChange: (AudioFilterSettings) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var s by remember { mutableStateOf(initial.normalized()) }
     var presetMenu by remember { mutableStateOf(false) }
     val presetLabel = FILTER_PRESETS.firstOrNull { it.key == s.preset }?.label ?: FILTER_PRESETS[0].label
+    LaunchedEffect(s) { onSettingsChange(s.normalized()) }
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -128,7 +130,7 @@ fun LiveFilterCustomDialog(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                "Обробляється лише живий потік Live у вкладці «Спектр». Записи на сервері та сканер не змінюються.",
+                "Зміни застосовуються одразу до живого звуку Live у вкладці «Спектр». Записи на сервері та сканер не змінюються.",
                 color = LiveMuted,
                 fontSize = 10.sp,
                 modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
@@ -265,8 +267,7 @@ fun LiveFilterCustomDialog(
                     Text("Скинути", fontSize = 11.sp)
                 }
                 Spacer(Modifier.weight(1f))
-                OutlinedButton(onClick = onDismiss) { Text("Скасувати", fontSize = 11.sp) }
-                Button(onClick = { onApply(s.normalized()) }) { Text("Застосувати", fontSize = 11.sp) }
+                Button(onClick = onDismiss) { Text("Готово", fontSize = 11.sp) }
             }
         }
     }

@@ -78,9 +78,10 @@ connect button, online/offline indicator and the update button.
   `live_filter` and `audio_filter` (analysis playback filters).
 - The Spectrum tab has a **Фільтр звуку** dropdown for live playback (default
   **Вимкнено**): **Очищення мовлення (як в аналізі)** (HP 120 Hz, LP 3700 Hz,
-  adaptive STFT gate 60 %, soft limiter), **Користувацький…** (opens a dialog
-  with HP/LP, notch 50/60 Hz, tone notch, de-click, STFT gate strength, AGC and
-  10-band EQ; saved in `live_filter_custom`) plus voice/air/FM/wide presets.
+  adaptive STFT gate 60 %, soft limiter), **Користувацький…** (opens a dark
+  dialog with HP/LP, notch 50/60 Hz, tone notch, de-click, STFT gate strength,
+  AGC and 10-band EQ; every change is applied live without an Apply button and
+  saved in `live_filter_custom`) plus voice/air/FM presets.
   Filtering runs in `live_filter.py` only on live client playback; server
   recordings and scanning are unaffected. Defaults match the offline
   cleaning of test recordings: HP 120 Hz, LP 3700 Hz, STFT noise gate 60 %

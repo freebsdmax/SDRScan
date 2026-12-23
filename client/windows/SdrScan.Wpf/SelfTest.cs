@@ -118,8 +118,19 @@ public static class SelfTest
                 DenoiseStrength = 0.7, Agc = true, AgcTargetDb = -18,
                 Eq = new double[] { 4, -3, 0, 2, 0, 1, 0, -2, 0, 0 },
             };
-            var customDialog = new LiveFilterDialog(customCfg);
-            log.Add($"custom dialog title={customDialog.Title}");
+            var liveChanges = 0;
+            var customDialog = new LiveFilterDialog(customCfg, _ => liveChanges++) { Owner = window };
+            customDialog.Resources.MergedDictionaries.Add(window.Resources);
+            customDialog.Show();
+            await Task.Delay(180);
+            var dialogSliders = (Slider[])typeof(LiveFilterDialog)
+                .GetField("_eqSliders", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .GetValue(customDialog)!;
+            dialogSliders[3].Value = 5.0;
+            await Task.Delay(90);
+            log.Add($"custom dialog title={customDialog.Title} shown={customDialog.IsVisible} liveChanges={liveChanges}");
+            customDialog.Close();
+            await Task.Delay(80);
             type.GetMethod("ApplyLiveCustomSettings", flags)!.Invoke(window, new object[] { customCfg });
             type.GetMethod("ApplyLiveFilterMode", flags)!.Invoke(window, new object?[] { "custom" });
             var customMode = (string)liveModeField.GetValue(window)!;
@@ -201,7 +212,7 @@ public static class SelfTest
             exitCode = processed is { Active: true } && bypassed is { Active: false }
                        && profile is { Length: > 0 } && audioOut != null && loopStillPlaying
                        && liveInitial == "off" && liveSelected == "speech" && filteredLive.Length > 0
-                       && customMode == "custom" && filteredCustomLive.Length > 0
+                       && customMode == "custom" && filteredCustomLive.Length > 0 && liveChanges > 0
                        ? 0 : 2;
             window.Close();
         }

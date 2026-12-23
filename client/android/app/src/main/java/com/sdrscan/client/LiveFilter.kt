@@ -20,11 +20,10 @@ data class LiveFilterMode(val key: String, val label: String)
 val LIVE_MODES = listOf(
     LiveFilterMode("off", "Вимкнено"),
     LiveFilterMode("speech", "Очищення мовлення (як в аналізі)"),
-    LiveFilterMode("custom", "Користувацький…"),
     LiveFilterMode("voice", "Голос / рація (300–3400 Гц)"),
     LiveFilterMode("air", "Авіа / AM (150–3500 Гц)"),
     LiveFilterMode("fm", "FM-мовлення (30–15000 Гц)"),
-    LiveFilterMode("wide", "Широкий (20 Гц…)"),
+    LiveFilterMode("custom", "Користувацький…"),
 )
 val LIVE_MODE_KEYS = LIVE_MODES.map { it.key }
 val LIVE_MODE_LABELS = LIVE_MODES.map { it.label }
@@ -57,7 +56,6 @@ class LiveAudioFilter(mode: String? = "off", custom: AudioFilterSettings? = null
             "voice" to (300.0 to 3400.0),
             "air" to (150.0 to 3500.0),
             "fm" to (30.0 to 15000.0),
-            "wide" to (20.0 to 0.0),
         )
     }
 

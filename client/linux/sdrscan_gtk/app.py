@@ -929,6 +929,7 @@ class Window(Gtk.ApplicationWindow):
             self.live_filter_mode, self.live_custom_settings
         )
         self._live_filter_lock = threading.Lock()
+        self._live_custom_save_timer = 0
         self._spec_filter_syncing = False
         self._syncing_records = False
         self._iq_recording_active = False
@@ -3870,6 +3871,19 @@ class Window(Gtk.ApplicationWindow):
         if save:
             self._save_live_filter_settings()
 
+    def _schedule_live_filter_save(self) -> None:
+        if self._live_custom_save_timer:
+            try:
+                GLib.source_remove(self._live_custom_save_timer)
+            except Exception:  # noqa: BLE001
+                pass
+        self._live_custom_save_timer = GLib.timeout_add(300, self._flush_live_filter_save_cb)
+
+    def _flush_live_filter_save_cb(self) -> bool:
+        self._live_custom_save_timer = 0
+        self._save_live_filter_settings()
+        return False
+
     def _on_live_filter_changed(self, dropdown, _pspec) -> None:
         if getattr(self, "_spec_filter_syncing", False):
             return
@@ -3879,15 +3893,26 @@ class Window(Gtk.ApplicationWindow):
         if mode == self.live_filter_mode:
             return
         if mode == "custom":
-            def on_apply(settings: dict) -> None:
+            self._set_live_filter_mode("custom", save=False)
+            self._save_live_filter_settings()
+
+            def on_change(settings: dict) -> None:
                 self.live_custom_settings = audio_filters.normalize_settings(settings)
-                self._set_live_filter_mode("custom", save=True)
+                with self._live_filter_lock:
+                    self.live_filter.set_mode("custom", self.live_custom_settings)
+                self._schedule_live_filter_save()
+
+            def on_close() -> None:
+                if self._live_custom_save_timer:
+                    try:
+                        GLib.source_remove(self._live_custom_save_timer)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self._live_custom_save_timer = 0
+                self._save_live_filter_settings()
                 self._status("Фільтр звуку (Спектр): Користувацький")
 
-            def on_cancel() -> None:
-                self._set_live_filter_mode(self.live_filter_mode, save=False)
-
-            open_live_filter_dialog(self, self.live_custom_settings, on_apply, on_cancel)
+            open_live_filter_dialog(self, self.live_custom_settings, on_change, on_close)
             return
         self._set_live_filter_mode(mode, save=True)
         labels = live_audio_filter.LIVE_MODE_LABELS

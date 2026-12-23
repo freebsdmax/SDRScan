@@ -89,6 +89,7 @@ public partial class MainWindow
     private readonly LiveAudioFilter _liveFilter = new("off");
     private readonly object _liveFilterLock = new();
     private bool _syncingLiveFilter;
+    private DispatcherTimer? _liveCustomSaveTimer;
     private int _bandwidthHz = 12_500;
     private int _spanHz = 240_000;
     private readonly List<SpanOption> _spanChoices = new();
@@ -274,6 +275,12 @@ public partial class MainWindow
                 _syncingLiveFilter = false;
             }
         }
+        _liveCustomSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+        _liveCustomSaveTimer.Tick += (_, _) =>
+        {
+            _liveCustomSaveTimer?.Stop();
+            SaveSettings();
+        };
         _client.SpectrumReceived += OnSpectrumReceived;
     }
 
@@ -320,23 +327,20 @@ public partial class MainWindow
         if (mode == _liveFilterMode) return;
         if (mode == "custom")
         {
-            var dialog = new LiveFilterDialog(_liveCustomSettings) { Owner = this };
-            if (dialog.ShowDialog() != true)
+            ApplyLiveFilterMode("custom");
+            var dialog = new LiveFilterDialog(_liveCustomSettings, settings =>
             {
-                var previous = Array.IndexOf(LiveAudioFilter.ModeKeys, _liveFilterMode);
-                _syncingLiveFilter = true;
-                try
-                {
-                    if (previous >= 0 && SpecAudioFilterBox != null)
-                        SpecAudioFilterBox.SelectedIndex = previous;
-                }
-                finally
-                {
-                    _syncingLiveFilter = false;
-                }
-                return;
-            }
-            ApplyLiveCustomSettings(dialog.Result);
+                ApplyLiveCustomSettings(settings);
+                _liveCustomSaveTimer?.Stop();
+                _liveCustomSaveTimer?.Start();
+            }) { Owner = this };
+            dialog.Resources.MergedDictionaries.Add(Resources);
+            dialog.ShowDialog();
+            _liveCustomSaveTimer?.Stop();
+            ApplyLiveFilterMode("custom");
+            SaveSettings();
+            SetStatus("Фільтр звуку (Спектр): Користувацький");
+            return;
         }
         ApplyLiveFilterMode(mode);
         SaveSettings();
