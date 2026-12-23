@@ -14,16 +14,21 @@
 > В верхнюю панель вкладки «Спектр» добавлен список «Фільтр звуку» (типово
 > **Вимкнено**, выбор сохраняется в `settings.json`/`client.json`/SharedPreferences,
 > ключ `live_filter`): Очищення мовлення (HP 120 Гц, LP 3700 Гц, адаптивный
-> STFT-шумогейт 60 % + мягкий лимитер) и полосы Голос/Авиа/FM/Широкий. Поток
-> 16 кГц PCM16 обрабатывается на клиенте только для Live (биквады + потоковый
-> WOLA-гейт с адаптивным профилем шума, задержка ~24–32 мс); записи сервера и
-> сканер не меняются. Файлы: `live_filter.py` (Linux), `LiveFilter.cs` (Windows),
-> `LiveFilter.kt` (Android + SdrService `ACTION_LIVE_FILTER`).
-> Проверено: `LiveFilterTests` 3 OK (всего 66), C# LiveFilter побитово совпал с
-> Python на всех 6 режимах (maxdiff 0), WPF `--audiocheck` (6 режимов, off→speech,
-> `FilterLivePcm` 1280 байт) — OK, GTK harness (список, переключение, сохранение,
-> `_on_audio` → 1280 байт) — OK, Android unit tests (AudioFilter 6 + LiveFilter 3)
-> и assembleDebug — OK. На реальном Android-устройстве живой звук не проверялся.
+> STFT-шумогейт 60 % + мягкий лимитер), полосы Голос/Авиа/FM/Широкий и
+> **Користувацький…** — открывает окно настройки (пресет, HP/LP, notch 50/60,
+> узкий notch, de-click, STFT-гейт с силой, AGC, 10-полосный эквалайзер;
+> сохраняется в `live_filter_custom`; нормализация пика для Live не применяется).
+> Поток 16 кГц PCM16 обрабатывается на клиенте только для Live (биквады + потоковый
+> WOLA-гейт с адаптивным профилем шума + потоковые de-click/AGC + лимитер;
+> задержка ~24–32 мс); записи сервера и сканер не меняются. Файлы:
+> `live_filter.py` + `live_filter_dialog.py` (Linux), `LiveFilter.cs` +
+> `LiveFilterDialog.cs` (Windows), `LiveFilter.kt` + `LiveFilterDialog.kt` (Android
+> + SdrService `ACTION_LIVE_FILTER`). Проверено: Python LiveFilterTests 4 OK
+> (всего 67), C# LiveFilter (вкл. custom) побитово совпал с Python (maxdiff 0),
+> WPF `--audiocheck` (7 режимов, off→speech, custom-диалог и custom-фильтр) — OK,
+> GTK harness (custom: диалог, «Застосувати»/«Скасувати», сохранение, `_on_audio`)
+> — OK, Android unit tests (AudioFilter 6 + LiveFilter 4) и assembleDebug — OK.
+> На реальном Android-устройстве живой звук не проверялся.
 >
 > **Фильтры звука на вкладке «Аналіз записів» / «Аналіз» (2026-12-23).**
 > Добавлены фильтры воспроизведения WAV на копии в памяти (оригиналы не изменяются):

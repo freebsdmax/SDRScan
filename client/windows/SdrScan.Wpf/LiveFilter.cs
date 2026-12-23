@@ -16,12 +16,18 @@ public sealed class LiveAudioFilter
     private const double LimiterCeil = 0.95;
     private const int RingFrames = 125;
     private const int ProfileUpdateFrames = 16;
+    private const int AgcBlock = 320;
+    private static readonly double AgcAttack = Math.Exp(-0.02 / 0.02);
+    private static readonly double AgcRelease = Math.Exp(-0.02 / 0.25);
     private static readonly double[] ButterQ = { 0.541196100146197, 1.306562964876377 };
+    private const double NotchQMains = 20.0;
+    private const double EqQ = 1.41;
 
     public static readonly (string Key, string Label)[] Modes =
     {
         ("off", "Вимкнено"),
         ("speech", "Очищення мовлення (як в аналізі)"),
+        ("custom", "Користувацький…"),
         ("voice", "Голос / рація (300–3400 Гц)"),
         ("air", "Авіа / AM (150–3500 Гц)"),
         ("fm", "FM-мовлення (30–15000 Гц)"),
@@ -51,6 +57,7 @@ public sealed class LiveAudioFilter
     }
 
     private string _mode = "off";
+    private AudioFilterSettings _custom = new AudioFilterSettings().Sanitized();
     private readonly List<BiquadState> _stages = new();
 
     // streaming STFT gate state (16 kHz => 512 samples, hop 128, 257 bins)
@@ -65,18 +72,29 @@ public sealed class LiveAudioFilter
     private readonly double[][] _ringMags;
     private readonly double[] _ringEnergies;
     private readonly List<double> _pending = new();
-    private readonly double _alpha;
-    private readonly double _floor;
+    private double _gateStrength = GateStrength;
+    private double _alpha;
+    private double _floor;
     private int _ringCount;
     private int _ringPos;
     private int _profileAge;
     private double[]? _noiseProfile;
     private bool _gate;
+    private bool _declickOn;
+    private bool _agcOn;
+    private bool _customBypass;
+    private double _agcTarget;
+    private double _dcPrev2, _dcPrev1, _dcEma;
+    private int _agcPos;
+    private double _agcSum, _agcFrom, _agcTo;
 
     public string Mode => _mode;
 
-    public LiveAudioFilter(string? mode = "off")
+    public AudioFilterSettings CustomSettings => _custom.Clone();
+
+    public LiveAudioFilter(string? mode = "off", AudioFilterSettings? customSettings = null)
     {
+        if (customSettings != null) _custom = customSettings.Sanitized();
         (_nperseg, _hop) = AudioFilter.StftParams(SampleRate);
         _bins = _nperseg / 2 + 1;
         _window = AudioFilter.Hann(_nperseg);
@@ -94,8 +112,9 @@ public sealed class LiveAudioFilter
         _ringMags = new double[RingFrames][];
         for (var i = 0; i < RingFrames; i++) _ringMags[i] = new double[_bins];
         _ringEnergies = new double[RingFrames];
-        _alpha = 1.0 + 2.0 * GateStrength;
-        _floor = Math.Max(0.02, 0.12 - 0.10 * GateStrength);
+        _dcEma = 0.001;
+        _agcFrom = 1.0;
+        _agcTo = 1.0;
         SetMode(mode);
     }
 
@@ -105,27 +124,65 @@ public sealed class LiveAudioFilter
         return Array.IndexOf(ModeKeys, value) >= 0 ? value : "off";
     }
 
-    public void SetMode(string? mode)
+    public void SetCustomSettings(AudioFilterSettings? settings)
     {
-        mode = NormalizeMode(mode);
-        _mode = mode;
-        _stages.Clear();
-        _pending.Clear();
-        if (mode == "off")
-        {
-            _gate = false;
-            return;
-        }
-        var (hp, lp) = Bands.TryGetValue(mode, out var band) ? band : (20.0, 0.0);
-        const double sr = SampleRate;
-        var limit = sr * 0.49;
-        if (hp > 0.0 && hp < limit)
-            foreach (var q in ButterQ)
-                _stages.Add(new BiquadState(AudioFilter.Coeffs('h', hp, sr, q, 0.0)));
-        if (lp > 0.0 && lp < limit)
-            foreach (var q in ButterQ)
-                _stages.Add(new BiquadState(AudioFilter.Coeffs('l', lp, sr, q, 0.0)));
+        _custom = (settings ?? new AudioFilterSettings()).Sanitized();
+        if (_mode == "custom") SetMode("custom");
+    }
 
+    private void AddBiquad(char kind, double f0, double q, double gainDb = 0.0)
+    {
+        _stages.Add(new BiquadState(AudioFilter.Coeffs(kind, f0, SampleRate, q, gainDb)));
+    }
+
+    private void BuildCustomStages(AudioFilterSettings s)
+    {
+        const double sr = SampleRate;
+        const double limit = sr * 0.49;
+        if (s.HighpassHz > 0.0 && s.HighpassHz < limit)
+            foreach (var q in ButterQ) AddBiquad('h', s.HighpassHz, q);
+        if (s.LowpassHz > 0.0 && s.LowpassHz < limit)
+            foreach (var q in ButterQ) AddBiquad('l', s.LowpassHz, q);
+        if (s.Notch50)
+            for (var h = 1; h <= 4; h++)
+            {
+                var f = 50.0 * h;
+                if (f < limit) { AddBiquad('n', f, NotchQMains); AddBiquad('n', f, NotchQMains); }
+            }
+        if (s.Notch60)
+            for (var h = 1; h <= 4; h++)
+            {
+                var f = 60.0 * h;
+                if (f < limit) { AddBiquad('n', f, NotchQMains); AddBiquad('n', f, NotchQMains); }
+            }
+        if (s.ToneNotch && s.ToneNotchHz >= 10.0 && s.ToneNotchHz < limit)
+        {
+            var q = Math.Max(1.0, Math.Min(200.0, s.ToneNotchQ));
+            AddBiquad('n', s.ToneNotchHz, q);
+            AddBiquad('n', s.ToneNotchHz, q);
+        }
+        for (var i = 0; i < AudioFilter.EqFreqs.Length && i < s.Eq.Length; i++)
+        {
+            var g = s.Eq[i];
+            if (Math.Abs(g) >= 0.05 && AudioFilter.EqFreqs[i] < limit)
+                AddBiquad('p', AudioFilter.EqFreqs[i], EqQ, g);
+        }
+    }
+
+    private void ResetStreamState()
+    {
+        _pending.Clear();
+        _dcPrev2 = 0.0;
+        _dcPrev1 = 0.0;
+        _dcEma = 0.001;
+        _agcPos = 0;
+        _agcSum = 0.0;
+        _agcFrom = 1.0;
+        _agcTo = 1.0;
+    }
+
+    private void ResetGateBuffers()
+    {
         Array.Clear(_inHist);
         Array.Clear(_ola);
         Array.Clear(_prevRaw);
@@ -138,6 +195,45 @@ public sealed class LiveAudioFilter
         _ringPos = 0;
         _profileAge = ProfileUpdateFrames;
         _noiseProfile = null;
+        var strength = Math.Max(0.0, Math.Min(1.0, _gateStrength));
+        _alpha = 1.0 + 2.0 * strength;
+        _floor = Math.Max(0.02, 0.12 - 0.10 * strength);
+    }
+
+    public void SetMode(string? mode, AudioFilterSettings? customSettings = null)
+    {
+        if (customSettings != null) _custom = customSettings.Sanitized();
+        mode = NormalizeMode(mode);
+        _mode = mode;
+        _stages.Clear();
+        _declickOn = false;
+        _agcOn = false;
+        _customBypass = false;
+        _gate = false;
+        ResetStreamState();
+        if (mode == "off") return;
+
+        if (mode == "custom")
+        {
+            var s = _custom;
+            _customBypass = s.Bypass;
+            BuildCustomStages(s);
+            _declickOn = s.Declick;
+            _gateStrength = s.DenoiseStrength;
+            _gate = s.Denoise;
+            _agcOn = s.Agc;
+            _agcTarget = Math.Pow(10.0, s.AgcTargetDb / 20.0);
+            ResetGateBuffers();
+            return;
+        }
+
+        var (hp, lp) = Bands.TryGetValue(mode, out var band) ? band : (20.0, 0.0);
+        const double sr = SampleRate;
+        var limit = sr * 0.49;
+        if (hp > 0.0 && hp < limit) foreach (var q in ButterQ) AddBiquad('h', hp, q);
+        if (lp > 0.0 && lp < limit) foreach (var q in ButterQ) AddBiquad('l', lp, q);
+        _gateStrength = GateStrength;
+        ResetGateBuffers();
         _gate = mode == "speech";
     }
 
@@ -160,6 +256,57 @@ public sealed class LiveAudioFilter
             x = y;
         }
         return x;
+    }
+
+    private double[] DeclickChunk(double[] x)
+    {
+        var y = new double[x.Length];
+        for (var i = 0; i < x.Length; i++)
+        {
+            var v = x[i];
+            var center = _dcPrev1;
+            var d2 = center - 0.5 * (_dcPrev2 + v);
+            var threshold = Math.Max(0.03, 6.0 * 1.4826 * _dcEma);
+            if (Math.Abs(d2) > threshold)
+            {
+                y[i] = 0.5 * (_dcPrev2 + v);
+            }
+            else
+            {
+                y[i] = center;
+                _dcEma = _dcEma * 0.98 + Math.Abs(d2) * 0.02;
+            }
+            _dcPrev2 = center;
+            _dcPrev1 = v;
+        }
+        return y;
+    }
+
+    private double[] AgcChunk(double[] x)
+    {
+        var y = new double[x.Length];
+        for (var i = 0; i < x.Length; i++)
+        {
+            var v = x[i];
+            var frac = (_agcPos + 0.5) / AgcBlock;
+            var gain = _agcFrom + (_agcTo - _agcFrom) * frac;
+            y[i] = v * gain;
+            _agcSum += v * v;
+            _agcPos++;
+            if (_agcPos >= AgcBlock)
+            {
+                var rms = Math.Sqrt(_agcSum / AgcBlock);
+                var desired = _agcTarget / Math.Max(rms, 1e-9);
+                desired = Math.Max(0.05, Math.Min(50.0, desired));
+                var coef = desired < _agcTo ? AgcAttack : AgcRelease;
+                var newGain = coef * _agcTo + (1.0 - coef) * desired;
+                _agcFrom = _agcTo;
+                _agcTo = newGain;
+                _agcPos = 0;
+                _agcSum = 0.0;
+            }
+        }
+        return y;
     }
 
     private static void FftInverse(double[] re, double[] im)
@@ -297,7 +444,7 @@ public sealed class LiveAudioFilter
 
     public byte[] ProcessPcm16(byte[] pcm)
     {
-        if (_mode == "off" || pcm.Length < 2) return pcm;
+        if (_mode == "off" || (_mode == "custom" && _customBypass) || pcm.Length < 2) return pcm;
         var usable = pcm.Length - (pcm.Length % 2);
         var n = usable / 2;
         var x = new double[n];
@@ -306,12 +453,14 @@ public sealed class LiveAudioFilter
             var s = (short)(pcm[2 * i] | (pcm[2 * i + 1] << 8));
             x[i] = s / 32768.0;
         }
+        if (_mode == "custom" && _declickOn) x = DeclickChunk(x);
         x = RunBiquads(x);
         if (_gate)
         {
             x = GateChunk(x);
             if (x.Length == 0) return Array.Empty<byte>();
         }
+        if (_mode == "custom" && _agcOn) x = AgcChunk(x);
         var span = LimiterCeil - LimiterKnee;
         var outBytes = new byte[x.Length * 2];
         for (var i = 0; i < x.Length; i++)

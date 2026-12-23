@@ -51,10 +51,12 @@ for _helper_dir in (
             sys.path.insert(0, str(_helper_dir))
 
 import analysis  # noqa: E402
+import audio_filter as audio_filters  # noqa: E402
 import iq_api  # noqa: E402
 import live_filter as live_audio_filter  # noqa: E402
 import proscan  # noqa: E402
 from analysis_tab import AnalysisPanel  # noqa: E402
+from live_filter_dialog import open_live_filter_dialog  # noqa: E402
 from players import FilePlayer  # noqa: E402
 
 APP_ID = "org.sdrscan.Client"
@@ -922,7 +924,10 @@ class Window(Gtk.ApplicationWindow):
         self._spec_mode = "wfm"
         self._syncing = False
         self.live_filter_mode = live_audio_filter.normalize_live_mode(settings.get("live_filter", "off"))
-        self.live_filter = live_audio_filter.create_live_filter(self.live_filter_mode)
+        self.live_custom_settings = audio_filters.normalize_settings(settings.get("live_filter_custom"))
+        self.live_filter = live_audio_filter.create_live_filter(
+            self.live_filter_mode, self.live_custom_settings
+        )
         self._live_filter_lock = threading.Lock()
         self._spec_filter_syncing = False
         self._syncing_records = False
@@ -3839,6 +3844,32 @@ class Window(Gtk.ApplicationWindow):
                 self.writer_path = None
                 self._status(f"запис: {exc}")
 
+    def _save_live_filter_settings(self) -> None:
+        client_settings = load_client_settings()
+        client_settings["live_filter"] = self.live_filter_mode
+        client_settings["live_filter_custom"] = audio_filters.normalize_settings(self.live_custom_settings)
+        save_client_settings(client_settings)
+
+    def _set_live_filter_mode(self, mode: str, save: bool = True) -> None:
+        mode = live_audio_filter.normalize_live_mode(mode)
+        self.live_filter_mode = mode
+        with self._live_filter_lock:
+            if mode == "custom":
+                self.live_filter.set_mode("custom", self.live_custom_settings)
+            else:
+                self.live_filter.set_mode(mode)
+        keys = live_audio_filter.LIVE_MODE_KEYS
+        self._spec_filter_syncing = True
+        try:
+            if hasattr(self, "spec_filter_dd") and mode in keys:
+                idx = keys.index(mode)
+                if self.spec_filter_dd.get_selected() != idx:
+                    self.spec_filter_dd.set_selected(idx)
+        finally:
+            self._spec_filter_syncing = False
+        if save:
+            self._save_live_filter_settings()
+
     def _on_live_filter_changed(self, dropdown, _pspec) -> None:
         if getattr(self, "_spec_filter_syncing", False):
             return
@@ -3847,12 +3878,18 @@ class Window(Gtk.ApplicationWindow):
         mode = keys[index] if 0 <= index < len(keys) else "off"
         if mode == self.live_filter_mode:
             return
-        self.live_filter_mode = mode
-        with self._live_filter_lock:
-            self.live_filter.set_mode(mode)
-        client_settings = load_client_settings()
-        client_settings["live_filter"] = mode
-        save_client_settings(client_settings)
+        if mode == "custom":
+            def on_apply(settings: dict) -> None:
+                self.live_custom_settings = audio_filters.normalize_settings(settings)
+                self._set_live_filter_mode("custom", save=True)
+                self._status("Фільтр звуку (Спектр): Користувацький")
+
+            def on_cancel() -> None:
+                self._set_live_filter_mode(self.live_filter_mode, save=False)
+
+            open_live_filter_dialog(self, self.live_custom_settings, on_apply, on_cancel)
+            return
+        self._set_live_filter_mode(mode, save=True)
         labels = live_audio_filter.LIVE_MODE_LABELS
         label = labels[index] if 0 <= index < len(labels) else mode
         self._status(f"Фільтр звуку (Спектр): {label}")

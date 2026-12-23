@@ -293,6 +293,7 @@ public sealed class Settings
     public bool FilterAudio { get; set; } = true;
     public bool AnalysisLoop { get; set; }
     public string LiveFilter { get; set; } = "off";
+    public AudioFilterSettings LiveFilterCustom { get; set; } = new();
     public AudioFilterSettings AudioFilter { get; set; } = new();
 }
 

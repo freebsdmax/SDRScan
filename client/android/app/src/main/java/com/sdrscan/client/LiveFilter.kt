@@ -5,8 +5,11 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.round
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -17,6 +20,7 @@ data class LiveFilterMode(val key: String, val label: String)
 val LIVE_MODES = listOf(
     LiveFilterMode("off", "Вимкнено"),
     LiveFilterMode("speech", "Очищення мовлення (як в аналізі)"),
+    LiveFilterMode("custom", "Користувацький…"),
     LiveFilterMode("voice", "Голос / рація (300–3400 Гц)"),
     LiveFilterMode("air", "Авіа / AM (150–3500 Гц)"),
     LiveFilterMode("fm", "FM-мовлення (30–15000 Гц)"),
@@ -34,7 +38,7 @@ fun normalizeLiveMode(mode: String?): String {
  * Streaming cleanup for live Spectrum audio (16 kHz mono PCM16).
  * Mirrors client/linux/sdrscan_gtk/live_filter.py and Windows LiveFilter.cs.
  */
-class LiveAudioFilter(mode: String? = "off") {
+class LiveAudioFilter(mode: String? = "off", custom: AudioFilterSettings? = null) {
     companion object {
         const val SAMPLE_RATE = 16000
         private const val GATE_STRENGTH = 0.6
@@ -42,7 +46,12 @@ class LiveAudioFilter(mode: String? = "off") {
         private const val LIMITER_CEIL = 0.95
         private const val RING_FRAMES = 125
         private const val PROFILE_UPDATE_FRAMES = 16
+        private const val AGC_BLOCK = 320
+        private val AGC_ATTACK = exp(-0.02 / 0.02)
+        private val AGC_RELEASE = exp(-0.02 / 0.25)
         private val BUTTER_Q = doubleArrayOf(0.541196100146197, 1.306562964876377)
+        private const val NOTCH_Q_MAINS = 20.0
+        private const val EQ_Q = 1.41
         private val BANDS = mapOf(
             "speech" to (120.0 to 3700.0),
             "voice" to (300.0 to 3400.0),
@@ -62,6 +71,8 @@ class LiveAudioFilter(mode: String? = "off") {
 
     var mode: String = "off"
         private set
+    var customSettings: AudioFilterSettings = AudioFilterSettings().normalized()
+        private set
 
     private val stages = ArrayList<Stage>()
     private val nperseg: Int
@@ -75,15 +86,28 @@ class LiveAudioFilter(mode: String? = "off") {
     private val ringMags: Array<DoubleArray>
     private val ringEnergies: DoubleArray
     private val pending = ArrayList<Double>()
-    private val alpha: Double
-    private val floorGain: Double
+    private var gateStrength = GATE_STRENGTH
+    private var alpha = 0.0
+    private var floorGain = 0.0
     private var ringCount = 0
     private var ringPos = 0
     private var profileAge = 0
     private var noiseProfile: DoubleArray? = null
     private var gate = false
+    private var declickOn = false
+    private var agcOn = false
+    private var customBypass = false
+    private var agcTarget = 1.0
+    private var dcPrev2 = 0.0
+    private var dcPrev1 = 0.0
+    private var dcEma = 0.001
+    private var agcPos = 0
+    private var agcSum = 0.0
+    private var agcFrom = 1.0
+    private var agcTo = 1.0
 
     init {
+        if (custom != null) customSettings = custom.normalized()
         val (n, h) = AudioFilter.stftParams(SAMPLE_RATE)
         nperseg = n
         hop = h
@@ -104,25 +128,98 @@ class LiveAudioFilter(mode: String? = "off") {
         prevRaw = DoubleArray(bins)
         ringMags = Array(RING_FRAMES) { DoubleArray(bins) }
         ringEnergies = DoubleArray(RING_FRAMES)
-        alpha = 1.0 + 2.0 * GATE_STRENGTH
-        floorGain = max(0.02, 0.12 - 0.10 * GATE_STRENGTH)
         setMode(mode)
     }
 
-    fun setMode(modeIn: String?) {
+    fun setCustomSettings(settings: AudioFilterSettings) {
+        customSettings = settings.normalized()
+        if (mode == "custom") setMode("custom")
+    }
+
+    fun setMode(modeIn: String?, custom: AudioFilterSettings? = null) {
+        if (custom != null) customSettings = custom.normalized()
         val m = normalizeLiveMode(modeIn)
         mode = m
         stages.clear()
-        pending.clear()
-        if (m == "off") {
-            gate = false
+        declickOn = false
+        agcOn = false
+        customBypass = false
+        gate = false
+        resetStreamState()
+        if (m == "off") return
+
+        val sr = SAMPLE_RATE.toDouble()
+        val limit = sr * 0.49
+        if (m == "custom") {
+            val s = customSettings
+            customBypass = s.bypass
+            buildCustomStages(s, sr, limit)
+            declickOn = s.declick
+            gateStrength = s.denoiseStrength
+            gate = s.denoise
+            agcOn = s.agc
+            agcTarget = 10.0.pow(s.agcTargetDb / 20.0)
+            resetGateBuffers()
             return
         }
         val (hp, lp) = BANDS[m] ?: (20.0 to 0.0)
-        val sr = SAMPLE_RATE.toDouble()
-        val limit = sr * 0.49
         if (hp > 0.0 && hp < limit) for (q in BUTTER_Q) stages.add(makeStage('h', hp, sr, q))
         if (lp > 0.0 && lp < limit) for (q in BUTTER_Q) stages.add(makeStage('l', lp, sr, q))
+        gateStrength = GATE_STRENGTH
+        resetGateBuffers()
+        gate = m == "speech"
+    }
+
+    private fun buildCustomStages(s: AudioFilterSettings, sr: Double, limit: Double) {
+        if (s.highpassHz > 0.0 && s.highpassHz < limit) {
+            for (q in BUTTER_Q) stages.add(makeStage('h', s.highpassHz, sr, q))
+        }
+        if (s.lowpassHz > 0.0 && s.lowpassHz < limit) {
+            for (q in BUTTER_Q) stages.add(makeStage('l', s.lowpassHz, sr, q))
+        }
+        if (s.notch50) {
+            for (h in 1..4) {
+                val f = 50.0 * h
+                if (f < limit) {
+                    stages.add(makeStage('n', f, sr, NOTCH_Q_MAINS))
+                    stages.add(makeStage('n', f, sr, NOTCH_Q_MAINS))
+                }
+            }
+        }
+        if (s.notch60) {
+            for (h in 1..4) {
+                val f = 60.0 * h
+                if (f < limit) {
+                    stages.add(makeStage('n', f, sr, NOTCH_Q_MAINS))
+                    stages.add(makeStage('n', f, sr, NOTCH_Q_MAINS))
+                }
+            }
+        }
+        if (s.toneNotch && s.toneNotchHz >= 10.0 && s.toneNotchHz < limit) {
+            val q = max(1.0, min(200.0, s.toneNotchQ))
+            stages.add(makeStage('n', s.toneNotchHz, sr, q))
+            stages.add(makeStage('n', s.toneNotchHz, sr, q))
+        }
+        for (i in EQ_FREQS.indices) {
+            val gain = s.eq.getOrElse(i) { 0.0 }
+            if (abs(gain) >= 0.05 && EQ_FREQS[i] < limit) {
+                stages.add(makeStage('p', EQ_FREQS[i], sr, EQ_Q, gain))
+            }
+        }
+    }
+
+    private fun resetStreamState() {
+        pending.clear()
+        dcPrev2 = 0.0
+        dcPrev1 = 0.0
+        dcEma = 0.001
+        agcPos = 0
+        agcSum = 0.0
+        agcFrom = 1.0
+        agcTo = 1.0
+    }
+
+    private fun resetGateBuffers() {
         inHist.fill(0.0)
         ola.fill(0.0)
         prevRaw.fill(0.0)
@@ -132,30 +229,43 @@ class LiveAudioFilter(mode: String? = "off") {
         ringPos = 0
         profileAge = PROFILE_UPDATE_FRAMES
         noiseProfile = null
-        gate = m == "speech"
+        val strength = max(0.0, min(1.0, gateStrength))
+        alpha = 1.0 + 2.0 * strength
+        floorGain = max(0.02, 0.12 - 0.10 * strength)
     }
 
-    private fun makeStage(kind: Char, f0: Double, sr: Double, q: Double): Stage {
+    private fun makeStage(kind: Char, f0: Double, sr: Double, q: Double, gainDb: Double = 0.0): Stage {
         val w0 = 2.0 * PI * f0 / sr
         val cosw = cos(w0)
         val sinw = sin(w0)
-        val alphaQ = sinw / (2.0 * q)
-        val a0: Double
-        val a1: Double
-        val a2: Double
         val b0: Double
         val b1: Double
         val b2: Double
-        if (kind == 'h') {
-            b0 = (1.0 + cosw) * 0.5
-            b1 = -(1.0 + cosw)
-            b2 = (1.0 + cosw) * 0.5
-            a0 = 1.0 + alphaQ; a1 = -2.0 * cosw; a2 = 1.0 - alphaQ
-        } else {
-            b0 = (1.0 - cosw) * 0.5
-            b1 = 1.0 - cosw
-            b2 = (1.0 - cosw) * 0.5
-            a0 = 1.0 + alphaQ; a1 = -2.0 * cosw; a2 = 1.0 - alphaQ
+        val a0: Double
+        val a1: Double
+        val a2: Double
+        when (kind) {
+            'h' -> {
+                val a = sinw / (2.0 * q)
+                b0 = (1.0 + cosw) * 0.5; b1 = -(1.0 + cosw); b2 = (1.0 + cosw) * 0.5
+                a0 = 1.0 + a; a1 = -2.0 * cosw; a2 = 1.0 - a
+            }
+            'l' -> {
+                val a = sinw / (2.0 * q)
+                b0 = (1.0 - cosw) * 0.5; b1 = 1.0 - cosw; b2 = (1.0 - cosw) * 0.5
+                a0 = 1.0 + a; a1 = -2.0 * cosw; a2 = 1.0 - a
+            }
+            'n' -> {
+                val a = sinw / (2.0 * q)
+                b0 = 1.0; b1 = -2.0 * cosw; b2 = 1.0
+                a0 = 1.0 + a; a1 = -2.0 * cosw; a2 = 1.0 - a
+            }
+            else -> {
+                val lin = 10.0.pow(gainDb / 40.0)
+                val a = sinw / (2.0 * EQ_Q)
+                b0 = 1.0 + a * lin; b1 = -2.0 * cosw; b2 = 1.0 - a * lin
+                a0 = 1.0 + a / lin; a1 = -2.0 * cosw; a2 = 1.0 - a / lin
+            }
         }
         return Stage(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
     }
@@ -178,6 +288,49 @@ class LiveAudioFilter(mode: String? = "off") {
             x = y
         }
         return x
+    }
+
+    private fun declickChunk(x: DoubleArray): DoubleArray {
+        val y = DoubleArray(x.size)
+        for (i in x.indices) {
+            val v = x[i]
+            val center = dcPrev1
+            val d2 = center - 0.5 * (dcPrev2 + v)
+            val threshold = max(0.03, 6.0 * 1.4826 * dcEma)
+            if (abs(d2) > threshold) {
+                y[i] = 0.5 * (dcPrev2 + v)
+            } else {
+                y[i] = center
+                dcEma = dcEma * 0.98 + abs(d2) * 0.02
+            }
+            dcPrev2 = center
+            dcPrev1 = v
+        }
+        return y
+    }
+
+    private fun agcChunk(x: DoubleArray): DoubleArray {
+        val y = DoubleArray(x.size)
+        for (i in x.indices) {
+            val v = x[i]
+            val frac = (agcPos + 0.5) / AGC_BLOCK
+            val gain = agcFrom + (agcTo - agcFrom) * frac
+            y[i] = v * gain
+            agcSum += v * v
+            agcPos++
+            if (agcPos >= AGC_BLOCK) {
+                val rms = sqrt(agcSum / AGC_BLOCK)
+                var desired = agcTarget / max(rms, 1e-9)
+                desired = max(0.05, min(50.0, desired))
+                val coef = if (desired < agcTo) AGC_ATTACK else AGC_RELEASE
+                val newGain = coef * agcTo + (1.0 - coef) * desired
+                agcFrom = agcTo
+                agcTo = newGain
+                agcPos = 0
+                agcSum = 0.0
+            }
+        }
+        return y
     }
 
     private fun fftInverse(re: DoubleArray, im: DoubleArray) {
@@ -294,7 +447,7 @@ class LiveAudioFilter(mode: String? = "off") {
 
     /** Filters 16 kHz mono PCM16 bytes; non-aligned lengths are preserved by hopping. */
     fun processPcm16(pcm: ByteArray): ByteArray {
-        if (mode == "off" || pcm.size < 2) return pcm
+        if (mode == "off" || (mode == "custom" && customBypass) || pcm.size < 2) return pcm
         val usable = pcm.size - (pcm.size % 2)
         val n = usable / 2
         var x = DoubleArray(n) { i ->
@@ -302,11 +455,13 @@ class LiveAudioFilter(mode: String? = "off") {
             val hi = pcm[2 * i + 1].toInt()
             ((hi shl 8) or lo).toShort() / 32768.0
         }
+        if (mode == "custom" && declickOn) x = declickChunk(x)
         x = runBiquads(x)
         if (gate) {
             x = gateChunk(x)
             if (x.isEmpty()) return ByteArray(0)
         }
+        if (mode == "custom" && agcOn) x = agcChunk(x)
         val span = LIMITER_CEIL - LIMITER_KNEE
         val out = ByteArray(x.size * 2)
         for (i in x.indices) {

@@ -1498,10 +1498,44 @@ class LiveFilterTests(unittest.TestCase):
         self.assertEqual(live_filter.normalize_live_mode("bogus"), "off")
         self.assertEqual(live_filter.LIVE_MODES[0][0], "off")
         self.assertEqual(live_filter.LIVE_MODES[0][1], "Вимкнено")
+        self.assertIn(("custom", "Користувацький…"), live_filter.LIVE_MODES)
         pcm = array("h", [100, -200, 300, -400]).tobytes()
         f = live_filter.LiveAudioFilter()
         self.assertEqual(f.mode, "off")
         self.assertEqual(f.process_pcm16(pcm), pcm)
+
+    def test_custom_settings_stream_and_update(self):
+        import random
+        rng = random.Random(3)
+        n = self.SR * 2
+        pcm = [max(-32768, min(32767, int(round(0.05 * rng.gauss(0, 1) * 32768)))) for _ in range(n)]
+        for i in range(n // 2, n):
+            v = pcm[i] / 32768.0 + 0.2 * math.sin(2.0 * math.pi * 1000.0 * i / self.SR)
+            pcm[i] = max(-32768, min(32767, int(round(v * 32767))))
+        cfg = audio_filter.default_settings()
+        cfg.update({
+            "preset": "custom", "highpass_hz": 180.0, "lowpass_hz": 3200.0,
+            "notch50": True, "tone_notch": True, "tone_notch_hz": 2500.0,
+            "declick": True, "denoise": True, "denoise_strength": 0.7,
+            "agc": True, "agc_target_db": -18.0,
+            "eq": [4.0, -3.0, 0.0, 2.0, 0.0, 1.0, 0.0, -2.0, 0.0, 0.0],
+        })
+        f = live_filter.LiveAudioFilter("custom", cfg)
+        out = bytearray()
+        raw = array("h", pcm).tobytes()
+        for i in range(0, len(raw), 1280):
+            out.extend(f.process_pcm16(raw[i:i + 1280]))
+        self.assertEqual(len(out), len(raw))
+        samples = array("h")
+        samples.frombytes(bytes(out))
+        self.assertEqual(len(samples), n)
+        self.assertNotEqual(list(samples), pcm)
+        # set_custom_settings updates the running custom filter
+        cfg2 = dict(cfg)
+        cfg2["denoise"] = False
+        f.set_custom_settings(cfg2)
+        self.assertEqual(f.mode, "custom")
+        self.assertFalse(f.custom_settings()["denoise"])
 
     def test_speech_gate_suppresses_stationary_noise(self):
         import random

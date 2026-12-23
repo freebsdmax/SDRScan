@@ -89,16 +89,20 @@ class SdrService : Service(), SdrClient.Listener {
     @Volatile private var serverError = false
     private val liveFilterLock = Any()
     @Volatile private var liveFilterMode = "off"
+    private var liveCustomSettings = AudioFilterSettings().normalized()
     private val liveFilter = LiveAudioFilter("off")
 
     override fun onCreate() {
         super.onCreate()
         createChannel()
-        val savedMode = normalizeLiveMode(
-            getSharedPreferences("sdrscan", MODE_PRIVATE).getString("live_filter", "off")
-        )
+        val prefs = getSharedPreferences("sdrscan", MODE_PRIVATE)
+        val savedMode = normalizeLiveMode(prefs.getString("live_filter", "off"))
+        liveCustomSettings = loadLiveCustomSettings(prefs)
         liveFilterMode = savedMode
-        synchronized(liveFilterLock) { liveFilter.setMode(savedMode) }
+        synchronized(liveFilterLock) {
+            liveFilter.setCustomSettings(liveCustomSettings)
+            liveFilter.setMode(savedMode)
+        }
         client = SdrClient(this)
         store = buildStore()
         SdrState.local.value = store.all()
@@ -166,8 +170,15 @@ class SdrService : Service(), SdrClient.Listener {
             }
             ACTION_LIVE_FILTER -> {
                 val mode = normalizeLiveMode(intent.getStringExtra(EXTRA_MODE))
+                val custom = if (mode == "custom") {
+                    loadLiveCustomSettings(getSharedPreferences("sdrscan", MODE_PRIVATE))
+                } else null
+                if (custom != null) liveCustomSettings = custom
                 liveFilterMode = mode
-                synchronized(liveFilterLock) { liveFilter.setMode(mode) }
+                synchronized(liveFilterLock) {
+                    if (custom != null) liveFilter.setCustomSettings(custom)
+                    liveFilter.setMode(mode)
+                }
             }
             ACTION_RECORD -> {
                 val on = intent.getBooleanExtra(EXTRA_RECORD_ON, true)

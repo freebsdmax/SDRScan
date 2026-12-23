@@ -74,6 +74,48 @@ class LiveFilterTest {
     }
 
     @Test
+    fun customModeStreamsWithSettings() {
+        val rng = Random(3)
+        val n = sr * 2
+        val pcm = ShortArray(n) {
+            round(0.05 * rng.nextGaussian() * 32768.0).toInt().coerceIn(-32768, 32767).toShort()
+        }
+        val cfg = AudioFilterSettings(
+            preset = "custom",
+            highpassHz = 180.0,
+            lowpassHz = 3200.0,
+            notch50 = true,
+            toneNotch = true,
+            toneNotchHz = 2500.0,
+            declick = true,
+            denoise = true,
+            denoiseStrength = 0.7,
+            agc = true,
+            agcTargetDb = -18.0,
+            eq = listOf(4.0, -3.0, 0.0, 2.0, 0.0, 1.0, 0.0, -2.0, 0.0, 0.0),
+        )
+        val f = LiveAudioFilter("custom", cfg)
+        assertEquals("custom", f.mode)
+        val bytes = ByteArray(n * 2)
+        for (i in 0 until n) {
+            val v = pcm[i].toInt()
+            bytes[2 * i] = (v and 0xff).toByte()
+            bytes[2 * i + 1] = ((v shr 8) and 0xff).toByte()
+        }
+        val out = java.io.ByteArrayOutputStream()
+        var pos = 0
+        while (pos < bytes.size) {
+            val len = minOf(1280, bytes.size - pos)
+            out.write(f.processPcm16(bytes.copyOfRange(pos, pos + len)))
+            pos += len
+        }
+        assertEquals(bytes.size, out.size())
+        f.setCustomSettings(cfg.copy(denoise = false))
+        assertEquals("custom", f.mode)
+        assertEquals(false, f.customSettings.denoise)
+    }
+
+    @Test
     fun voiceBandFiltersLiveStream() {
         val n = sr
         val low = ShortArray(n) {

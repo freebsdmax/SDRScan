@@ -110,6 +110,24 @@ public static class SelfTest
             var filteredLive = (byte[])type.GetMethod("FilterLivePcm", flags)!
                 .Invoke(window, new object[] { liveTone })!;
             log.Add($"live filter default={liveInitial} selected={liveSelected} modes={liveBox.Items.Count} out={filteredLive.Length}");
+            var oldCustom = (AudioFilterSettings)type.GetField("_liveCustomSettings", flags)!.GetValue(window)!;
+            var customCfg = new AudioFilterSettings
+            {
+                Preset = "custom", HighpassHz = 180, LowpassHz = 3200, Notch50 = true,
+                ToneNotch = true, ToneNotchHz = 2500, Declick = true, Denoise = true,
+                DenoiseStrength = 0.7, Agc = true, AgcTargetDb = -18,
+                Eq = new double[] { 4, -3, 0, 2, 0, 1, 0, -2, 0, 0 },
+            };
+            var customDialog = new LiveFilterDialog(customCfg);
+            log.Add($"custom dialog title={customDialog.Title}");
+            type.GetMethod("ApplyLiveCustomSettings", flags)!.Invoke(window, new object[] { customCfg });
+            type.GetMethod("ApplyLiveFilterMode", flags)!.Invoke(window, new object?[] { "custom" });
+            var customMode = (string)liveModeField.GetValue(window)!;
+            var filteredCustomLive = (byte[])type.GetMethod("FilterLivePcm", flags)!
+                .Invoke(window, new object[] { liveTone })!;
+            log.Add($"live custom mode={customMode} out={filteredCustomLive.Length}");
+            type.GetMethod("ApplyLiveCustomSettings", flags)!.Invoke(window, new object[] { oldCustom });
+            type.GetMethod("ApplyLiveFilterMode", flags)!.Invoke(window, new object?[] { liveInitial });
             liveBox.SelectedIndex = liveOriginalIndex;
             await Task.Delay(80);
 
@@ -183,6 +201,7 @@ public static class SelfTest
             exitCode = processed is { Active: true } && bypassed is { Active: false }
                        && profile is { Length: > 0 } && audioOut != null && loopStillPlaying
                        && liveInitial == "off" && liveSelected == "speech" && filteredLive.Length > 0
+                       && customMode == "custom" && filteredCustomLive.Length > 0
                        ? 0 : 2;
             window.Close();
         }

@@ -897,6 +897,8 @@ fun SpectrumTab(status: Status, profile: Profile) {
         mutableStateOf(normalizeLiveMode(specPrefs.getString("live_filter", "off")))
     }
     var liveFilterMenu by remember { mutableStateOf(false) }
+    var showLiveCustomDialog by remember { mutableStateOf(false) }
+    var liveCustomSettings by remember { mutableStateOf(loadLiveCustomSettings(specPrefs)) }
 
     var fft by remember { mutableStateOf(status.fft ?: 1024) }
     var span by remember { mutableStateOf(status.sampleRate ?: 2400000) }
@@ -996,10 +998,14 @@ fun SpectrumTab(status: Status, profile: Profile) {
                             text = { Text(mode.label, fontSize = 12.sp) },
                             onClick = {
                                 liveFilterMenu = false
-                                liveAudioFilter = mode.key
-                                specPrefs.edit().putString("live_filter", mode.key).apply()
-                                SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
-                                    putExtra(SdrService.EXTRA_MODE, mode.key)
+                                if (mode.key == "custom") {
+                                    showLiveCustomDialog = true
+                                } else {
+                                    liveAudioFilter = mode.key
+                                    specPrefs.edit().putString("live_filter", mode.key).apply()
+                                    SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
+                                        putExtra(SdrService.EXTRA_MODE, mode.key)
+                                    }
                                 }
                             },
                         )
@@ -1305,6 +1311,24 @@ fun SpectrumTab(status: Status, profile: Profile) {
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))
+    }
+    if (showLiveCustomDialog) {
+        LiveFilterCustomDialog(
+            initial = liveCustomSettings,
+            onDismiss = { showLiveCustomDialog = false },
+            onApply = { settings ->
+                liveCustomSettings = settings.normalized()
+                liveAudioFilter = "custom"
+                specPrefs.edit()
+                    .putString("live_filter_custom", liveCustomSettings.toJson().toString())
+                    .putString("live_filter", "custom")
+                    .apply()
+                SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
+                    putExtra(SdrService.EXTRA_MODE, "custom")
+                }
+                showLiveCustomDialog = false
+            },
+        )
     }
 }
 

@@ -85,6 +85,7 @@ public partial class MainWindow
     private bool _syncingMode;
     private bool _syncingSpan;
     private string _liveFilterMode = "off";
+    private AudioFilterSettings _liveCustomSettings = new();
     private readonly LiveAudioFilter _liveFilter = new("off");
     private readonly object _liveFilterLock = new();
     private bool _syncingLiveFilter;
@@ -276,13 +277,22 @@ public partial class MainWindow
         _client.SpectrumReceived += OnSpectrumReceived;
     }
 
+    private void ApplyLiveCustomSettings(AudioFilterSettings settings)
+    {
+        _liveCustomSettings = (settings ?? new AudioFilterSettings()).Sanitized();
+        lock (_liveFilterLock)
+        {
+            _liveFilter.SetCustomSettings(_liveCustomSettings);
+        }
+    }
+
     private void ApplyLiveFilterMode(string? mode)
     {
         var normalized = LiveAudioFilter.NormalizeMode(mode);
         _liveFilterMode = normalized;
         lock (_liveFilterLock)
         {
-            _liveFilter.SetMode(normalized);
+            _liveFilter.SetMode(normalized, _liveCustomSettings);
         }
         if (SpecAudioFilterBox != null)
         {
@@ -308,6 +318,26 @@ public partial class MainWindow
             ? LiveAudioFilter.ModeKeys[index]
             : "off";
         if (mode == _liveFilterMode) return;
+        if (mode == "custom")
+        {
+            var dialog = new LiveFilterDialog(_liveCustomSettings) { Owner = this };
+            if (dialog.ShowDialog() != true)
+            {
+                var previous = Array.IndexOf(LiveAudioFilter.ModeKeys, _liveFilterMode);
+                _syncingLiveFilter = true;
+                try
+                {
+                    if (previous >= 0 && SpecAudioFilterBox != null)
+                        SpecAudioFilterBox.SelectedIndex = previous;
+                }
+                finally
+                {
+                    _syncingLiveFilter = false;
+                }
+                return;
+            }
+            ApplyLiveCustomSettings(dialog.Result);
+        }
         ApplyLiveFilterMode(mode);
         SaveSettings();
         var labelIndex = Array.IndexOf(LiveAudioFilter.ModeKeys, mode);

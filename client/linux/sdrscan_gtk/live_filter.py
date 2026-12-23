@@ -22,6 +22,7 @@ except Exception:  # noqa: BLE001
 LIVE_MODES = [
     ("off", "Вимкнено"),
     ("speech", "Очищення мовлення (як в аналізі)"),
+    ("custom", "Користувацький…"),
     ("voice", "Голос / рація (300–3400 Гц)"),
     ("air", "Авіа / AM (150–3500 Гц)"),
     ("fm", "FM-мовлення (30–15000 Гц)"),
@@ -42,6 +43,9 @@ LIMITER_KNEE = 0.75
 LIMITER_CEIL = 0.95
 _STFT_FRAMES_IN_PROFILE = 125  # ~1 s at hop 128
 _PROFILE_UPDATE_FRAMES = 16    # ~128 ms
+_AGC_BLOCK = 320               # 20 ms
+_AGC_ATTACK = math.exp(-0.02 / 0.02)
+_AGC_RELEASE = math.exp(-0.02 / 0.25)
 
 
 def normalize_live_mode(mode: str | None) -> str:
@@ -52,19 +56,39 @@ def normalize_live_mode(mode: str | None) -> str:
 class LiveAudioFilter:
     """Stateful streaming filter; call :meth:`set_mode` under the caller's lock."""
 
-    def __init__(self, mode: str = "off") -> None:
+    def __init__(self, mode: str = "off", custom_settings: dict | None = None) -> None:
         self.mode = "off"
+        self._custom = af.normalize_settings(custom_settings)
         self._stages: list[list] = []
         self._gate = False
+        self._gate_strength = LIVE_GATE_STRENGTH
+        self._declick_on = False
+        self._agc_on = False
+        self._agc_target = 10.0 ** (-16.0 / 20.0)
+        self._custom_bypass = False
+        self._dc_prev2 = 0.0
+        self._dc_prev1 = 0.0
+        self._dc_ema = 0.001
+        self._agc_pos = 0
+        self._agc_sum = 0.0
+        self._agc_from = 1.0
+        self._agc_to = 1.0
         self._init_gate_state()
         self.set_mode(mode)
+
+    def set_custom_settings(self, settings: dict | None) -> None:
+        self._custom = af.normalize_settings(settings)
+        if self.mode == "custom":
+            self.set_mode("custom")
+
+    def custom_settings(self) -> dict:
+        return af.normalize_settings(self._custom)
 
     def _init_gate_state(self) -> None:
         self._pending: list[float] = []
         if _np is None:
             self._nperseg = 512
             self._hop = 128
-            self._np = None
             return
         self._nperseg, self._hop = af.stft_params(LIVE_SAMPLE_RATE)
         self._bins = self._nperseg // 2 + 1
@@ -78,35 +102,63 @@ class LiveAudioFilter:
         self._ring_pos = 0
         self._profile_age = _PROFILE_UPDATE_FRAMES
         self._noise_profile = None
-        # normalisation for Hann analysis + Hann synthesis with 75 % overlap
         norm = _np.zeros(self._hop)
         for j in range(4):
             norm += self._window[j * self._hop:(j + 1) * self._hop] ** 2
         self._norm = _np.maximum(norm, 1e-9)
-        self._strength = LIVE_GATE_STRENGTH
-        self._alpha = 1.0 + 2.0 * self._strength
-        self._floor = max(0.02, 0.12 - 0.10 * self._strength)
+        strength = max(0.0, min(1.0, float(self._gate_strength)))
+        self._alpha = 1.0 + 2.0 * strength
+        self._floor = max(0.02, 0.12 - 0.10 * strength)
 
-    def set_mode(self, mode: str | None) -> None:
+    def _reset_stream_state(self) -> None:
+        self._pending = []
+        self._dc_prev2 = 0.0
+        self._dc_prev1 = 0.0
+        self._dc_ema = 0.001
+        self._agc_pos = 0
+        self._agc_sum = 0.0
+        self._agc_from = 1.0
+        self._agc_to = 1.0
+
+    def set_mode(self, mode: str | None, custom_settings: dict | None = None) -> None:
+        if custom_settings is not None:
+            self._custom = af.normalize_settings(custom_settings)
         mode = normalize_live_mode(mode)
         self.mode = mode
         self._stages = []
-        self._pending = []
+        self._declick_on = False
+        self._agc_on = False
+        self._custom_bypass = False
         if mode == "off":
             self._gate = False
+            self._reset_stream_state()
             return
-        hp, lp = LIVE_MODE_BANDS.get(mode, (20.0, 0.0))
         sr = float(LIVE_SAMPLE_RATE)
         limit = sr * 0.49
+        if mode == "custom":
+            s = self._custom
+            self._custom_bypass = bool(s.get("bypass"))
+            stages = af._filter_stages(s, sr)
+            for kind, f0, q, gain_db in stages:
+                coeffs = af._biquad_coeffs(kind, f0, sr, q, gain_db)
+                self._stages.append([coeffs, 0.0, 0.0])
+            self._declick_on = bool(s.get("declick"))
+            self._gate = bool(s.get("denoise")) and _np is not None
+            self._gate_strength = float(s.get("denoise_strength", 0.6))
+            self._agc_on = bool(s.get("agc"))
+            self._agc_target = 10.0 ** (float(s.get("agc_target_db", -16.0)) / 20.0)
+            self._reset_stream_state()
+            self._init_gate_state()
+            return
+        hp, lp = LIVE_MODE_BANDS.get(mode, (20.0, 0.0))
         if hp > 0.0 and hp < limit:
             for q in af._BUTTER_Q:
-                coeffs = af._biquad_coeffs("hp", hp, sr, q)
-                self._stages.append([coeffs, 0.0, 0.0])
+                self._stages.append([af._biquad_coeffs("hp", hp, sr, q), 0.0, 0.0])
         if lp > 0.0 and lp < limit:
             for q in af._BUTTER_Q:
-                coeffs = af._biquad_coeffs("lp", lp, sr, q)
-                self._stages.append([coeffs, 0.0, 0.0])
-        # restart the noise profile every time the mode is (re)selected
+                self._stages.append([af._biquad_coeffs("lp", lp, sr, q), 0.0, 0.0])
+        self._gate_strength = LIVE_GATE_STRENGTH
+        self._reset_stream_state()
         self._init_gate_state()
         self._gate = mode == "speech" and _np is not None
 
@@ -139,6 +191,43 @@ class LiveAudioFilter:
             stage[1], stage[2] = s1, s2
             samples = out
         return samples
+
+    def _declick_chunk_np(self, x):
+        outs = [0.0] * len(x)
+        vals = x.tolist()
+        for i, v in enumerate(vals):
+            center = self._dc_prev1
+            d2 = center - 0.5 * (self._dc_prev2 + v)
+            threshold = max(0.03, 6.0 * 1.4826 * self._dc_ema)
+            if abs(d2) > threshold:
+                outs[i] = 0.5 * (self._dc_prev2 + v)
+            else:
+                outs[i] = center
+                self._dc_ema = self._dc_ema * 0.98 + abs(d2) * 0.02
+            self._dc_prev2 = center
+            self._dc_prev1 = v
+        return _np.asarray(outs, dtype=_np.float64)
+
+    def _agc_chunk_np(self, x):
+        outs = [0.0] * len(x)
+        vals = x.tolist()
+        for i, v in enumerate(vals):
+            frac = (self._agc_pos + 0.5) / _AGC_BLOCK
+            gain = self._agc_from + (self._agc_to - self._agc_from) * frac
+            outs[i] = v * gain
+            self._agc_sum += v * v
+            self._agc_pos += 1
+            if self._agc_pos >= _AGC_BLOCK:
+                rms = math.sqrt(self._agc_sum / _AGC_BLOCK)
+                desired = self._agc_target / max(rms, 1e-9)
+                desired = max(0.05, min(50.0, desired))
+                coef = _AGC_ATTACK if desired < self._agc_to else _AGC_RELEASE
+                new_gain = coef * self._agc_to + (1.0 - coef) * desired
+                self._agc_from = self._agc_to
+                self._agc_to = new_gain
+                self._agc_pos = 0
+                self._agc_sum = 0.0
+        return _np.asarray(outs, dtype=_np.float64)
 
     def _update_noise_profile(self) -> None:
         n = self._ring_count
@@ -210,7 +299,7 @@ class LiveAudioFilter:
         return x
 
     def process_pcm16(self, pcm: bytes) -> bytes:
-        if self.mode == "off" or not pcm:
+        if self.mode == "off" or (self.mode == "custom" and self._custom_bypass) or not pcm:
             return pcm
         if _np is None:
             samples = array("h")
@@ -229,19 +318,23 @@ class LiveAudioFilter:
                 out.append(int(round(v * 32767.0)))
             return out.tobytes()
         x = _np.frombuffer(pcm[: len(pcm) - (len(pcm) % 2)], dtype="<i2").astype(_np.float64) / 32768.0
+        if self.mode == "custom" and self._declick_on and len(x):
+            x = self._declick_chunk_np(x)
         x = self._run_biquads_np(x)
         if self._gate and len(x):
             x = self._gate_chunk(x)
             if len(x) == 0:
                 return b""
+        if self.mode == "custom" and self._agc_on and len(x):
+            x = self._agc_chunk_np(x)
         if len(x):
             x = self._limit_np(x)
             x = _np.clip(x, -0.999969, 0.999969)
         return _np.rint(x * 32767.0).astype("<i2").tobytes()
 
 
-def create_live_filter(mode: str = "off") -> LiveAudioFilter:
-    return LiveAudioFilter(mode)
+def create_live_filter(mode: str = "off", custom_settings: dict | None = None) -> LiveAudioFilter:
+    return LiveAudioFilter(mode, custom_settings)
 
 
 __all__ = [
