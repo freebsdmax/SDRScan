@@ -89,7 +89,7 @@ class SdrService : Service(), SdrClient.Listener {
     @Volatile private var serverError = false
     private val liveFilterLock = Any()
     @Volatile private var liveFilterMode = "off"
-    private var liveCustomSettings = AudioFilterSettings().normalized()
+    private var liveCustomSettings = defaultLiveCustomSettings()
     private val liveFilter = LiveAudioFilter("off")
 
     override fun onCreate() {

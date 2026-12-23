@@ -1504,6 +1504,24 @@ class LiveFilterTests(unittest.TestCase):
         self.assertEqual(f.mode, "off")
         self.assertEqual(f.process_pcm16(pcm), pcm)
 
+    def test_custom_defaults_are_neutral_noop(self):
+        cfg = live_filter.default_live_custom_settings()
+        self.assertEqual(cfg["preset"], "custom")
+        self.assertEqual(cfg["highpass_hz"], 0.0)
+        self.assertEqual(cfg["lowpass_hz"], 0.0)
+        self.assertFalse(cfg["denoise"])
+        self.assertFalse(cfg["normalize"])
+        raw = bytes([0x10, 0x00, 0xf0, 0xff, 0x20, 0x00])
+        f = live_filter.LiveAudioFilter("custom")
+        self.assertEqual(f.mode, "custom")
+        self.assertEqual(f.process_pcm16(raw), raw)
+        # an untouched copy of the analysis default must not be applied as a live preset
+        migrated = live_filter.normalize_live_custom_settings(audio_filter.default_settings())
+        self.assertEqual(migrated, cfg)
+        # user-configured settings survive (e.g. HP 120 / LP 3700 + gate, normalize off)
+        configured = dict(cfg, highpass_hz=120.0, lowpass_hz=3700.0, denoise=True)
+        self.assertEqual(live_filter.normalize_live_custom_settings(configured)["denoise"], True)
+
     def test_custom_settings_stream_and_update(self):
         import random
         rng = random.Random(3)

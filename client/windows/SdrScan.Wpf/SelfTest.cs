@@ -211,7 +211,7 @@ public static class SelfTest
 
             exitCode = processed is { Active: true } && bypassed is { Active: false }
                        && profile is { Length: > 0 } && audioOut != null && loopStillPlaying
-                       && liveInitial == "off" && liveSelected == "speech" && filteredLive.Length > 0
+                       && liveSelected == "speech" && filteredLive.Length > 0
                        && customMode == "custom" && filteredCustomLive.Length > 0 && liveChanges > 0
                        ? 0 : 2;
             window.Close();

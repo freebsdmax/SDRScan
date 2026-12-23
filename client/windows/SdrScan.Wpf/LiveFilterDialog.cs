@@ -44,7 +44,7 @@ public sealed class LiveFilterDialog : Window
     public LiveFilterDialog(AudioFilterSettings current, Action<AudioFilterSettings>? onChanged = null)
     {
         _onChanged = onChanged;
-        _base = (current ?? new AudioFilterSettings()).Sanitized();
+        _base = LiveAudioFilter.NormalizeCustomSettings(current);
         Result = _base.Clone();
         Title = "Користувацький фільтр звуку (Live)";
         Width = 470;
@@ -202,7 +202,7 @@ public sealed class LiveFilterDialog : Window
         var resetBtn = new Button { Content = "Скинути", MinWidth = 86, Margin = new Thickness(0, 0, 6, 0) };
         resetBtn.Click += (_, _) =>
         {
-            SetControls(new AudioFilterSettings());
+            SetControls(LiveAudioFilter.DefaultCustomSettings());
             EmitChanged();
         };
         var doneBtn = new Button { Content = "Готово", MinWidth = 100 };
@@ -278,14 +278,41 @@ public sealed class LiveFilterDialog : Window
         return row;
     }
 
+    private static readonly Style BoxStyle = CreateBoxStyle();
+
+    private static Style CreateBoxStyle()
+    {
+        var template = new ControlTemplate(typeof(TextBox));
+        var border = new FrameworkElementFactory(typeof(Border));
+        border.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(TextBox.BackgroundProperty));
+        border.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(TextBox.BorderBrushProperty));
+        border.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(TextBox.BorderThicknessProperty));
+        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
+        var scroll = new FrameworkElementFactory(typeof(ScrollViewer), "PART_ContentHost");
+        scroll.SetValue(ScrollViewer.MarginProperty, new Thickness(6, 0, 6, 0));
+        scroll.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        scroll.SetValue(ScrollViewer.FocusableProperty, false);
+        border.AppendChild(scroll);
+        template.VisualTree = border;
+
+        var style = new Style(typeof(TextBox));
+        style.Setters.Add(new Setter(Control.BackgroundProperty, Card));
+        style.Setters.Add(new Setter(Control.ForegroundProperty, TextBrush));
+        style.Setters.Add(new Setter(Control.BorderBrushProperty, Line));
+        style.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
+        style.Setters.Add(new Setter(TextBox.CaretBrushProperty, TextBrush));
+        style.Setters.Add(new Setter(TextBox.SelectionBrushProperty, new SolidColorBrush(Color.FromRgb(0x2F, 0x6F, 0x4E))));
+        style.Setters.Add(new Setter(Control.HeightProperty, 26.0));
+        style.Setters.Add(new Setter(Control.FontSizeProperty, 11.0));
+        style.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(0)));
+        style.Setters.Add(new Setter(Control.VerticalContentAlignmentProperty, VerticalAlignment.Center));
+        style.Setters.Add(new Setter(Control.TemplateProperty, template));
+        return style;
+    }
+
     private static void StyleBox(TextBox box)
     {
-        box.Background = Card;
-        box.Foreground = TextBrush;
-        box.BorderBrush = Line;
-        box.FontSize = 11;
-        box.Height = 24;
-        box.VerticalContentAlignment = VerticalAlignment.Center;
+        box.Style = BoxStyle;
         box.Margin = new Thickness(0, 0, 10, 0);
     }
 

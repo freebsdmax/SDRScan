@@ -924,7 +924,9 @@ class Window(Gtk.ApplicationWindow):
         self._spec_mode = "wfm"
         self._syncing = False
         self.live_filter_mode = live_audio_filter.normalize_live_mode(settings.get("live_filter", "off"))
-        self.live_custom_settings = audio_filters.normalize_settings(settings.get("live_filter_custom"))
+        self.live_custom_settings = live_audio_filter.normalize_live_custom_settings(
+            settings.get("live_filter_custom")
+        )
         self.live_filter = live_audio_filter.create_live_filter(
             self.live_filter_mode, self.live_custom_settings
         )
@@ -3848,7 +3850,9 @@ class Window(Gtk.ApplicationWindow):
     def _save_live_filter_settings(self) -> None:
         client_settings = load_client_settings()
         client_settings["live_filter"] = self.live_filter_mode
-        client_settings["live_filter_custom"] = audio_filters.normalize_settings(self.live_custom_settings)
+        client_settings["live_filter_custom"] = live_audio_filter.normalize_live_custom_settings(
+            self.live_custom_settings
+        )
         save_client_settings(client_settings)
 
     def _set_live_filter_mode(self, mode: str, save: bool = True) -> None:
@@ -3897,7 +3901,7 @@ class Window(Gtk.ApplicationWindow):
             self._save_live_filter_settings()
 
             def on_change(settings: dict) -> None:
-                self.live_custom_settings = audio_filters.normalize_settings(settings)
+                self.live_custom_settings = live_audio_filter.normalize_live_custom_settings(settings)
                 with self._live_filter_lock:
                     self.live_filter.set_mode("custom", self.live_custom_settings)
                 self._schedule_live_filter_save()

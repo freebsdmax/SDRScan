@@ -52,12 +52,53 @@ def normalize_live_mode(mode: str | None) -> str:
     return value if value in LIVE_MODE_KEYS else "off"
 
 
+def default_live_custom_settings() -> dict:
+    """Neutral custom filter: selecting Custom changes nothing until configured."""
+    return af.normalize_settings({
+        "bypass": False,
+        "preset": "custom",
+        "highpass_hz": 0.0,
+        "lowpass_hz": 0.0,
+        "notch50": False,
+        "notch60": False,
+        "tone_notch": False,
+        "tone_notch_hz": 3200.0,
+        "tone_notch_q": 30.0,
+        "denoise": False,
+        "denoise_strength": 0.6,
+        "agc": False,
+        "agc_target_db": -16.0,
+        "normalize": False,
+        "declick": False,
+        "eq": [0.0] * len(af.EQ_FREQS),
+    })
+
+
+def normalize_live_custom_settings(settings: dict | None) -> dict:
+    """Sanitise saved custom live settings; migrate an untouched analysis default copy."""
+    if not isinstance(settings, dict):
+        return default_live_custom_settings()
+    s = af.normalize_settings(settings)
+    untouched_default = (
+        s["preset"] == "custom"
+        and abs(s["highpass_hz"] - 120.0) < 0.01
+        and abs(s["lowpass_hz"] - 3700.0) < 0.01
+        and s["denoise"]
+        and abs(s["denoise_strength"] - 0.6) < 0.01
+        and s["normalize"]
+        and not s["notch50"] and not s["notch60"] and not s["tone_notch"]
+        and not s["declick"] and not s["agc"]
+        and all(abs(float(v)) < 0.01 for v in s["eq"])
+    )
+    return default_live_custom_settings() if untouched_default else s
+
+
 class LiveAudioFilter:
     """Stateful streaming filter; call :meth:`set_mode` under the caller's lock."""
 
     def __init__(self, mode: str = "off", custom_settings: dict | None = None) -> None:
         self.mode = "off"
-        self._custom = af.normalize_settings(custom_settings)
+        self._custom = normalize_live_custom_settings(custom_settings)
         self._stages: list[list] = []
         self._gate = False
         self._gate_strength = LIVE_GATE_STRENGTH
@@ -76,7 +117,7 @@ class LiveAudioFilter:
         self.set_mode(mode)
 
     def set_custom_settings(self, settings: dict | None) -> None:
-        self._custom = af.normalize_settings(settings)
+        self._custom = normalize_live_custom_settings(settings)
         if self.mode == "custom":
             self.set_mode("custom")
 
@@ -121,7 +162,7 @@ class LiveAudioFilter:
 
     def set_mode(self, mode: str | None, custom_settings: dict | None = None) -> None:
         if custom_settings is not None:
-            self._custom = af.normalize_settings(custom_settings)
+            self._custom = normalize_live_custom_settings(custom_settings)
         mode = normalize_live_mode(mode)
         self.mode = mode
         self._stages = []
@@ -300,6 +341,9 @@ class LiveAudioFilter:
     def process_pcm16(self, pcm: bytes) -> bytes:
         if self.mode == "off" or (self.mode == "custom" and self._custom_bypass) or not pcm:
             return pcm
+        if (self.mode == "custom" and not self._stages and not self._declick_on
+                and not self._gate and not self._agc_on):
+            return pcm
         if _np is None:
             samples = array("h")
             samples.frombytes(pcm[: len(pcm) - (len(pcm) % 2)])
@@ -344,5 +388,7 @@ __all__ = [
     "LIVE_SAMPLE_RATE",
     "LiveAudioFilter",
     "create_live_filter",
+    "default_live_custom_settings",
+    "normalize_live_custom_settings",
     "normalize_live_mode",
 ]

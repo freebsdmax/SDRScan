@@ -283,7 +283,7 @@ public partial class MainWindow : Window
                 ? savedFilter.Sanitized()
                 : new AudioFilterSettings();
             _analysisLoop = settings.AnalysisLoop;
-            _liveCustomSettings = (settings.LiveFilterCustom ?? new AudioFilterSettings()).Sanitized();
+            _liveCustomSettings = LiveAudioFilter.NormalizeCustomSettings(settings.LiveFilterCustom);
             lock (_liveFilterLock)
             {
                 _liveFilter.SetCustomSettings(_liveCustomSettings);
@@ -370,7 +370,7 @@ public partial class MainWindow : Window
                     FilterAudio = _filterAudio,
                     AnalysisLoop = _analysisLoop,
                     LiveFilter = _liveFilterMode,
-                    LiveFilterCustom = _liveCustomSettings.Sanitized(),
+                    LiveFilterCustom = LiveAudioFilter.NormalizeCustomSettings(_liveCustomSettings),
                     AudioFilter = _audioFilter.Sanitized(),
                 }, Json.Options));
         }

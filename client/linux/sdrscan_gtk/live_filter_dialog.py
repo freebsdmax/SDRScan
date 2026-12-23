@@ -8,6 +8,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gtk  # noqa: E402
 
 import audio_filter as af  # noqa: E402
+import live_filter as live_audio_filter  # noqa: E402
 
 
 def _fmt(value: float) -> str:
@@ -267,7 +268,7 @@ def open_live_filter_dialog(parent, current_settings: dict, on_change, on_close)
     reset_btn = Gtk.Button(label="Скинути")
 
     def reset_clicked(*_args) -> None:
-        set_controls(af.default_settings())
+        set_controls(live_audio_filter.default_live_custom_settings())
         emit_change()
 
     closed = {"v": False}

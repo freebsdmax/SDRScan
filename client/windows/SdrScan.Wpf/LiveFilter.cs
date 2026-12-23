@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace SdrScan.Wpf;
 
@@ -55,7 +56,7 @@ public sealed class LiveAudioFilter
     }
 
     private string _mode = "off";
-    private AudioFilterSettings _custom = new AudioFilterSettings().Sanitized();
+    private AudioFilterSettings _custom = DefaultCustomSettings();
     private readonly List<BiquadState> _stages = new();
 
     // streaming STFT gate state (16 kHz => 512 samples, hop 128, 257 bins)
@@ -92,7 +93,7 @@ public sealed class LiveAudioFilter
 
     public LiveAudioFilter(string? mode = "off", AudioFilterSettings? customSettings = null)
     {
-        if (customSettings != null) _custom = customSettings.Sanitized();
+        if (customSettings != null) _custom = NormalizeCustomSettings(customSettings);
         (_nperseg, _hop) = AudioFilter.StftParams(SampleRate);
         _bins = _nperseg / 2 + 1;
         _window = AudioFilter.Hann(_nperseg);
@@ -122,9 +123,45 @@ public sealed class LiveAudioFilter
         return Array.IndexOf(ModeKeys, value) >= 0 ? value : "off";
     }
 
+    /// <summary>Neutral custom filter: selecting Custom changes nothing until configured.</summary>
+    public static AudioFilterSettings DefaultCustomSettings() => new AudioFilterSettings
+    {
+        Bypass = false,
+        Preset = "custom",
+        HighpassHz = 0.0,
+        LowpassHz = 0.0,
+        Notch50 = false,
+        Notch60 = false,
+        ToneNotch = false,
+        ToneNotchHz = 3200.0,
+        ToneNotchQ = 30.0,
+        Denoise = false,
+        DenoiseStrength = 0.6,
+        Agc = false,
+        AgcTargetDb = -16.0,
+        Normalize = false,
+        Declick = false,
+        Eq = new double[AudioFilterSettings.EqBands],
+    }.Sanitized();
+
+    /// <summary>Sanitise saved custom live settings; migrate an untouched analysis-default copy.</summary>
+    public static AudioFilterSettings NormalizeCustomSettings(AudioFilterSettings? settings)
+    {
+        if (settings == null) return DefaultCustomSettings();
+        var s = settings.Sanitized();
+        var untouchedDefault = s.Preset == "custom"
+            && Math.Abs(s.HighpassHz - 120.0) < 0.01
+            && Math.Abs(s.LowpassHz - 3700.0) < 0.01
+            && s.Denoise && Math.Abs(s.DenoiseStrength - 0.6) < 0.01
+            && s.Normalize
+            && !s.Notch50 && !s.Notch60 && !s.ToneNotch && !s.Declick && !s.Agc
+            && s.Eq.All(v => Math.Abs(v) < 0.01);
+        return untouchedDefault ? DefaultCustomSettings() : s;
+    }
+
     public void SetCustomSettings(AudioFilterSettings? settings)
     {
-        _custom = (settings ?? new AudioFilterSettings()).Sanitized();
+        _custom = NormalizeCustomSettings(settings);
         if (_mode == "custom") SetMode("custom");
     }
 
@@ -200,7 +237,7 @@ public sealed class LiveAudioFilter
 
     public void SetMode(string? mode, AudioFilterSettings? customSettings = null)
     {
-        if (customSettings != null) _custom = customSettings.Sanitized();
+        if (customSettings != null) _custom = NormalizeCustomSettings(customSettings);
         mode = NormalizeMode(mode);
         _mode = mode;
         _stages.Clear();
@@ -443,6 +480,7 @@ public sealed class LiveAudioFilter
     public byte[] ProcessPcm16(byte[] pcm)
     {
         if (_mode == "off" || (_mode == "custom" && _customBypass) || pcm.Length < 2) return pcm;
+        if (_mode == "custom" && _stages.Count == 0 && !_declickOn && !_gate && !_agcOn) return pcm;
         var usable = pcm.Length - (pcm.Length % 2);
         var n = usable / 2;
         var x = new double[n];

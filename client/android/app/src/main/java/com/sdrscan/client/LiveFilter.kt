@@ -33,6 +33,40 @@ fun normalizeLiveMode(mode: String?): String {
     return if (value in LIVE_MODE_KEYS) value else "off"
 }
 
+/** Neutral custom filter: selecting Custom changes nothing until configured. */
+fun defaultLiveCustomSettings(): AudioFilterSettings = AudioFilterSettings(
+    bypass = false,
+    preset = "custom",
+    highpassHz = 0.0,
+    lowpassHz = 0.0,
+    notch50 = false,
+    notch60 = false,
+    toneNotch = false,
+    toneNotchHz = 3200.0,
+    toneNotchQ = 30.0,
+    denoise = false,
+    denoiseStrength = 0.6,
+    agc = false,
+    agcTargetDb = -16.0,
+    normalize = false,
+    declick = false,
+    eq = List(EQ_BANDS) { 0.0 },
+).normalized()
+
+/** Sanitise saved custom live settings; migrate an untouched analysis-default copy. */
+fun normalizeLiveCustomSettings(settings: AudioFilterSettings?): AudioFilterSettings {
+    if (settings == null) return defaultLiveCustomSettings()
+    val s = settings.normalized()
+    val untouchedDefault = s.preset == "custom" &&
+        abs(s.highpassHz - 120.0) < 0.01 &&
+        abs(s.lowpassHz - 3700.0) < 0.01 &&
+        s.denoise && abs(s.denoiseStrength - 0.6) < 0.01 &&
+        s.normalize &&
+        !s.notch50 && !s.notch60 && !s.toneNotch && !s.declick && !s.agc &&
+        s.eq.all { abs(it) < 0.01 }
+    return if (untouchedDefault) defaultLiveCustomSettings() else s
+}
+
 /**
  * Streaming cleanup for live Spectrum audio (16 kHz mono PCM16).
  * Mirrors client/linux/sdrscan_gtk/live_filter.py and Windows LiveFilter.cs.
@@ -69,7 +103,7 @@ class LiveAudioFilter(mode: String? = "off", custom: AudioFilterSettings? = null
 
     var mode: String = "off"
         private set
-    var customSettings: AudioFilterSettings = AudioFilterSettings().normalized()
+    var customSettings: AudioFilterSettings = defaultLiveCustomSettings()
         private set
 
     private val stages = ArrayList<Stage>()
@@ -105,7 +139,7 @@ class LiveAudioFilter(mode: String? = "off", custom: AudioFilterSettings? = null
     private var agcTo = 1.0
 
     init {
-        if (custom != null) customSettings = custom.normalized()
+        if (custom != null) customSettings = normalizeLiveCustomSettings(custom)
         val (n, h) = AudioFilter.stftParams(SAMPLE_RATE)
         nperseg = n
         hop = h
@@ -130,12 +164,12 @@ class LiveAudioFilter(mode: String? = "off", custom: AudioFilterSettings? = null
     }
 
     fun setCustomSettings(settings: AudioFilterSettings) {
-        customSettings = settings.normalized()
+        customSettings = normalizeLiveCustomSettings(settings)
         if (mode == "custom") setMode("custom")
     }
 
     fun setMode(modeIn: String?, custom: AudioFilterSettings? = null) {
-        if (custom != null) customSettings = custom.normalized()
+        if (custom != null) customSettings = normalizeLiveCustomSettings(custom)
         val m = normalizeLiveMode(modeIn)
         mode = m
         stages.clear()
@@ -446,6 +480,7 @@ class LiveAudioFilter(mode: String? = "off", custom: AudioFilterSettings? = null
     /** Filters 16 kHz mono PCM16 bytes; non-aligned lengths are preserved by hopping. */
     fun processPcm16(pcm: ByteArray): ByteArray {
         if (mode == "off" || (mode == "custom" && customBypass) || pcm.size < 2) return pcm
+        if (mode == "custom" && stages.isEmpty() && !declickOn && !gate && !agcOn) return pcm
         val usable = pcm.size - (pcm.size % 2)
         val n = usable / 2
         var x = DoubleArray(n) { i ->

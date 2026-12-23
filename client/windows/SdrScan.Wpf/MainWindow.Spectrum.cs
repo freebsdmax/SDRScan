@@ -85,7 +85,7 @@ public partial class MainWindow
     private bool _syncingMode;
     private bool _syncingSpan;
     private string _liveFilterMode = "off";
-    private AudioFilterSettings _liveCustomSettings = new();
+    private AudioFilterSettings _liveCustomSettings = LiveAudioFilter.DefaultCustomSettings();
     private readonly LiveAudioFilter _liveFilter = new("off");
     private readonly object _liveFilterLock = new();
     private bool _syncingLiveFilter;
@@ -286,7 +286,7 @@ public partial class MainWindow
 
     private void ApplyLiveCustomSettings(AudioFilterSettings settings)
     {
-        _liveCustomSettings = (settings ?? new AudioFilterSettings()).Sanitized();
+        _liveCustomSettings = LiveAudioFilter.NormalizeCustomSettings(settings);
         lock (_liveFilterLock)
         {
             _liveFilter.SetCustomSettings(_liveCustomSettings);

@@ -47,11 +47,11 @@ private val LivePanel = Color(0xFF0E151D)
 private val LiveBorder = Color(0xFF1B2532)
 
 fun loadLiveCustomSettings(prefs: SharedPreferences): AudioFilterSettings {
-    val raw = prefs.getString("live_filter_custom", null) ?: return AudioFilterSettings().normalized()
+    val raw = prefs.getString("live_filter_custom", null) ?: return defaultLiveCustomSettings()
     return try {
-        AudioFilterSettings.fromJson(JSONObject(raw)).normalized()
+        normalizeLiveCustomSettings(AudioFilterSettings.fromJson(JSONObject(raw)))
     } catch (_: Exception) {
-        AudioFilterSettings().normalized()
+        defaultLiveCustomSettings()
     }
 }
 
@@ -263,7 +263,7 @@ fun LiveFilterCustomDialog(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OutlinedButton(onClick = { s = AudioFilterSettings().normalized() }) {
+                OutlinedButton(onClick = { s = defaultLiveCustomSettings() }) {
                     Text("Скинути", fontSize = 11.sp)
                 }
                 Spacer(Modifier.weight(1f))

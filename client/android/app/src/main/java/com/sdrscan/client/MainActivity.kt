@@ -1329,7 +1329,7 @@ fun SpectrumTab(status: Status, profile: Profile) {
         LiveFilterCustomDialog(
             initial = liveCustomSettings,
             onSettingsChange = { settings ->
-                liveCustomSettings = settings.normalized()
+                liveCustomSettings = normalizeLiveCustomSettings(settings)
                 specPrefs.edit()
                     .putString("live_filter_custom", liveCustomSettings.toJson().toString())
                     .putString("live_filter", "custom")
