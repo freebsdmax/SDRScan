@@ -197,6 +197,7 @@ def main() -> None:
     lines.append("## Документація та посилання")
     lines.append("")
     lines.append(f"- Репозиторій: https://github.com/{REPO}")
+    lines.append(f"- Вікі-довідка: https://github.com/{REPO}/wiki")
     lines.append(f"- Онлайн-довідка (HTML): https://freebsdmax.github.io/SDRScan/")
     lines.append("- Інструкція з налаштування та опис програми — у файлах "
                  "`SDRScan-Setup-Guide.pdf`, `SDRScan-Program-Description.pdf` і "
