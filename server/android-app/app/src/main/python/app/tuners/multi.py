@@ -276,6 +276,13 @@ def stitch_psd(
         psd = np.asarray(item["psd"], dtype=np.float64) + float(item.get("offset_db") or 0.0)
         if len(psd) < 2:
             continue
+        if flatten:
+            # Normalise each receiver's baseline independently.  The global
+            # stitched panorama can be much wider than one edge slice; a
+            # single opening window over the whole width would otherwise
+            # leave the narrow slice systematically brighter/darker.
+            psd = psd - _flatten_baseline(psd)
+            psd = psd - float(np.median(psd))
         span = float(item["span"])
         usable = float(item.get("usable") or span * 0.90)
         if span <= 0.0:
@@ -304,12 +311,7 @@ def stitch_psd(
         fill = float(np.nanmedian(out[good])) - 12.0 if np.any(good) else -120.0
         out[~good] = fill
 
-    if flatten:
-        baseline = _flatten_baseline(out)
-        rel = out - baseline
-        rel = rel - float(np.median(rel))
-    else:
-        rel = out - float(np.median(out))
+    rel = out - float(np.median(out))
 
     scaled = (rel - SPECTRUM_LO_DB) / (SPECTRUM_HI_DB - SPECTRUM_LO_DB)
     return np.clip(scaled * 255.0, 0.0, 255.0).astype(np.uint8).tobytes()
@@ -1700,16 +1702,16 @@ class MultiDevice(SdrDevice):
         # Receiver levels must line up at the seams, otherwise one dongle's
         # slice looks like a bright/dark step in the panorama.
         #
-        # Manual gain: align along the overlap of adjacent slices (the user
-        # chose one dB value for all receivers, hardware differences remain).
-        # Auto gain: align each slice's noise floor to the first receiver.
-        # This uses the measured PSD baseline per receiver (characteristic of
-        # its tuner/ADC/gain chain), so RTL-SDR, SDRplay, Fobos and HackRF all
-        # show the same brightness even without an overlap between outer
-        # slices and even though their AGC/gain scales differ.
+        # Both auto and manual gain: align each slice's noise floor to the
+        # first receiver.  This uses the measured PSD baseline per receiver
+        # (characteristic of its tuner/ADC/gain chain), so RTL-SDR, SDRplay,
+        # Fobos and HackRF all show the same brightness even without an
+        # overlap between outer slices and even though their reports differ
+        # greatly at the same manual dB setting.  The overlap-based chain is
+        # only a fallback for a receiver that has not produced a PSD yet.
         first = ready[0]
         raw_offsets: dict[int, float] = {}
-        use_floor_leveling = self._gain_db is None
+        use_floor_leveling = True
         if use_floor_leveling:
             floors: list[float] = []
             for slot in ready:

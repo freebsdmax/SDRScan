@@ -164,6 +164,15 @@ class PanoramaSliceTests(unittest.TestCase):
         )
         self.assertEqual(slices["sdrplay"]["noise_floor_db"], -84.0)
 
+        # The same floor levelling also protects manual gain mode from a
+        # step between receivers with very different gain scales.
+        device._gain_db = 0.0
+        device._level_offsets = None
+        device._stitched_bytes(ready)
+        for slot in ready:
+            expected = reference - floors[slot.device.info.id]
+            self.assertAlmostEqual(device._level_offsets[id(slot)], expected, places=3)
+
     def test_sdrplay_auto_gain_sets_safe_agc_setpoint(self) -> None:
         from app.tuners import sdrplay
 
