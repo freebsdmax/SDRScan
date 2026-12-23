@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -69,6 +70,11 @@ def run_git(*args: str) -> str:
         return ""
 
 
+def is_beta(version: str) -> bool:
+    """Versions ending with a letter (0.2.5a, 0.2.5c, ...) are beta releases."""
+    return bool(re.search(r"[A-Za-z]$", version.strip().lstrip("vV")))
+
+
 def curated_notes(version: str) -> str | None:
     for name in (f"v{version}.md", f"{version}.md"):
         path = ROOT / "docs" / "releases" / name
@@ -100,12 +106,19 @@ def main() -> None:
 
     version = args.version.lstrip("vV")
     tag = args.tag or f"v{version}"
+    beta = is_beta(version)
     assets_dir = Path(args.assets_dir)
     notes = curated_notes(version) or auto_notes(tag)
 
     lines: list[str] = []
-    lines.append(f"# SDR Scan {version}")
+    lines.append(f"# SDR Scan {version}{' — бета-реліз' if beta else ''}")
     lines.append("")
+    if beta and "бета-реліз" not in notes.lower():
+        lines.append(
+            f"> **Бета-реліз {version}.** Це тестова версія SDR Scan; можливі помилки та "
+            "зміни до стабільного релізу. Повідомляйте про проблеми в GitHub Issues."
+        )
+        lines.append("")
     lines.append("Система автоматичного сканування радіоефіру на RTL-SDR і SDRplay RSP: сервер із "
                  "приймачами шукає, демодулює й записує сигнали, а нативні клієнти для Windows, Linux і "
                  "Android слухають ефір, керують сервером і зберігають записи.")
