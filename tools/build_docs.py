@@ -2,16 +2,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Builds the SDR Scan documentation.
 
-Outputs (in docs/help/out):
-  * SDRScan-Довідка.chm       - HTML Help (compiled with chmkit)
-  * Інструкція_з_налаштування.pdf
-  * Опис_програми.pdf
+Outputs:
+  * docs/help/site/          - static HTML help site for GitHub Pages (dark theme)
+  * docs/help/out/SDRScan-Довідка.chm - HTML Help (compiled with chmkit)
+  * docs/help/out/Інструкція_з_налаштування.pdf
+  * docs/help/out/Опис_програми.pdf
 
-Requirements: Microsoft Edge (headless print-to-pdf), Node.js + chmkit
-(tools/chmkit), PyMuPDF (pip install pymupdf).
+Use ``--site-only`` to rebuild only the HTML help site (no Edge/PyMuPDF needed).
+
+Requirements for full build: Microsoft Edge (headless print-to-pdf), Node.js +
+chmkit (tools/chmkit), PyMuPDF (pip install pymupdf).
 """
 from __future__ import annotations
 
+import argparse
 import datetime
 import html
 import shutil
@@ -23,6 +27,10 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "docs" / "help" / "src"
 OUT = ROOT / "docs" / "help" / "out"
 BUILD = ROOT / "docs" / "help" / "build"
+SITE = ROOT / "docs" / "help" / "site"
+GITHUB_URL = "https://github.com/freebsdmax/SDRScan"
+WIKI_URL = f"{GITHUB_URL}/wiki"
+SITE_URL = "https://freebsdmax.github.io/SDRScan/"
 CHMKIT = ROOT / "tools" / "chmkit" / "node_modules" / "chmkit" / "dist" / "cjs" / "cli" / "index.js"
 EDGE_CANDIDATES = [
     Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
@@ -257,6 +265,141 @@ def build_combined(name: str, subtitle: str, title: str, lead: str, sections: li
     return path
 
 
+def _site_nav(active_name: str) -> str:
+    groups: list[str] = []
+    for _name, _title, group in PAGES:
+        if group not in groups:
+            groups.append(group)
+    blocks: list[str] = []
+    for group in groups:
+        links: list[str] = []
+        for name, title, page_group in PAGES:
+            if page_group != group:
+                continue
+            active = name == active_name
+            classes = "nav-link active" if active else "nav-link"
+            current = ' aria-current="page"' if active else ""
+            links.append(
+                f'<a class="{classes}" href="{html.escape(name)}"{current}>'
+                f'<span class="nav-dot" aria-hidden="true"></span>'
+                f'<span>{html.escape(title)}</span></a>'
+            )
+        blocks.append(
+            '<div class="nav-group">'
+            f'<div class="nav-title">{html.escape(group)}</div>'
+            + "".join(links)
+            + "</div>"
+        )
+    return "\n".join(blocks)
+
+
+def _site_pager(index: int) -> str:
+    prev_item = PAGES[index - 1] if index > 0 else None
+    next_item = PAGES[index + 1] if index + 1 < len(PAGES) else None
+    parts = ['<nav class="pager" aria-label="Навігація між сторінками">']
+    if prev_item:
+        name, title, _group = prev_item
+        parts.append(
+            f'<a class="pager-prev" href="{html.escape(name)}">'
+            '<span class="pager-label">← Попередня</span>'
+            f'<span class="pager-title">{html.escape(title)}</span></a>'
+        )
+    if next_item:
+        name, title, _group = next_item
+        parts.append(
+            f'<a class="pager-next" href="{html.escape(name)}">'
+            '<span class="pager-label">Наступна →</span>'
+            f'<span class="pager-title">{html.escape(title)}</span></a>'
+        )
+    parts.append("</nav>")
+    return "".join(parts)
+
+
+def wrap_site_page(title: str, group: str, name: str, content: str, index: int) -> str:
+    nav = _site_nav(name)
+    pager = _site_pager(index)
+    return f"""<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#080d13">
+<title>{html.escape(title)} · SDR Scan — довідка</title>
+<link rel="stylesheet" href="site.css">
+<script src="site.js" defer></script>
+</head>
+<body class="site-body">
+<div class="site-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Навігація по довідці">
+    <a class="brand" href="index.html" aria-label="SDR Scan — головна сторінка довідки">
+      <span class="brand-icon" aria-hidden="true">S</span>
+      <span class="brand-text">
+        <span class="brand-title">SDR<span>Scan</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v{DOC_VERSION}</span></span>
+      </span>
+    </a>
+    <div class="nav-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="nav-filter" type="search" placeholder="Пошук по меню…" aria-label="Пошук по меню" autocomplete="off">
+    </div>
+    <nav class="side-nav">
+{nav}
+      <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
+    </nav>
+    <div class="side-foot">
+      SDR Scan {DOC_VERSION} · GPL-3.0-or-later<br>
+      Офлайн-довідка: PDF і CHM у дистрибутиві.
+      <div class="side-foot-links">
+        <a href="{GITHUB_URL}">GitHub</a>
+        <a href="{WIKI_URL}">Вікі</a>
+        <a href="{SITE_URL}">HTML-довідка</a>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Відкрити меню" aria-controls="sidebar" aria-expanded="false">☰</button>
+      <div class="crumb">Довідка <span aria-hidden="true">/</span> {html.escape(group)} <span aria-hidden="true">/</span> <b>{html.escape(title)}</b></div>
+      <div class="top-actions">
+        <a class="top-link" href="{GITHUB_URL}">GitHub</a>
+        <a class="top-link" href="{WIKI_URL}">Вікі</a>
+      </div>
+    </header>
+    <main class="content-wrap">
+      <article class="doc">
+{content}
+      </article>
+      {pager}
+      <footer class="site-footer">
+        <span>SDR Scan {DOC_VERSION} · Довідка користувача · GPL-3.0-or-later</span>
+        <span><a href="{GITHUB_URL}">GitHub</a> · <a href="{WIKI_URL}">Вікі</a> · <a href="{GITHUB_URL}/releases/latest">Завантаження</a></span>
+      </footer>
+    </main>
+  </div>
+</div>
+</body>
+</html>
+"""
+
+
+def build_site() -> None:
+    """Generate the GitHub Pages-friendly dark-themed static help site."""
+    if SITE.exists():
+        shutil.rmtree(SITE)
+    SITE.mkdir(parents=True)
+    for asset in ("site.css", "site.js"):
+        shutil.copyfile(SRC / asset, SITE / asset)
+    img_src = SRC / "img"
+    if img_src.exists():
+        shutil.copytree(img_src, SITE / "img")
+    for index, (name, title, group) in enumerate(PAGES):
+        page = wrap_site_page(title, group, name, read(name), index)
+        write(SITE / name, page)
+    print(f"site: {len(PAGES)} pages -> {SITE.relative_to(ROOT)}")
+
+
 def find_edge() -> Path:
     for candidate in EDGE_CANDIDATES:
         if candidate.exists():
@@ -342,6 +485,17 @@ def build_chm() -> Path:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--site-only", action="store_true",
+        help="rebuild only the static HTML site (docs/help/site), skip PDF/CHM",
+    )
+    args = parser.parse_args()
+
+    build_site()
+    if args.site_only:
+        return
+
     BUILD.mkdir(parents=True, exist_ok=True)
     OUT.mkdir(parents=True, exist_ok=True)
 

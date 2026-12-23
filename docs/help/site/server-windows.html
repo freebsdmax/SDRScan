@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#080d13">
+<title>Сервер · Windows · SDR Scan — довідка</title>
+<link rel="stylesheet" href="site.css">
+<script src="site.js" defer></script>
+</head>
+<body class="site-body">
+<div class="site-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Навігація по довідці">
+    <a class="brand" href="index.html" aria-label="SDR Scan — головна сторінка довідки">
+      <span class="brand-icon" aria-hidden="true">S</span>
+      <span class="brand-text">
+        <span class="brand-title">SDR<span>Scan</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.5c</span></span>
+      </span>
+    </a>
+    <div class="nav-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="nav-filter" type="search" placeholder="Пошук по меню…" aria-label="Пошук по меню" autocomplete="off">
+    </div>
+    <nav class="side-nav">
+<div class="nav-group"><div class="nav-title">Довідка</div><a class="nav-link" href="index.html"><span class="nav-dot" aria-hidden="true"></span><span>Головна</span></a></div>
+<div class="nav-group"><div class="nav-title">Налаштування</div><a class="nav-link" href="quickstart.html"><span class="nav-dot" aria-hidden="true"></span><span>Швидкий старт</span></a></div>
+<div class="nav-group"><div class="nav-title">Сервер</div><a class="nav-link active" href="server-windows.html" aria-current="page"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Windows</span></a><a class="nav-link" href="server-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Linux</span></a><a class="nav-link" href="server-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Клієнт</div><a class="nav-link" href="client-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Windows</span></a><a class="nav-link" href="client-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Linux</span></a><a class="nav-link" href="client-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Користувачу</div><a class="nav-link" href="usage.html"><span class="nav-dot" aria-hidden="true"></span><span>Робота з програмою</span></a><a class="nav-link" href="modes.html"><span class="nav-dot" aria-hidden="true"></span><span>Режими та фільтр шуму</span></a><a class="nav-link" href="proscan.html"><span class="nav-dot" aria-hidden="true"></span><span>Списки частот ProScan</span></a><a class="nav-link" href="troubleshooting.html"><span class="nav-dot" aria-hidden="true"></span><span>Типові проблеми</span></a></div>
+<div class="nav-group"><div class="nav-title">Про програму</div><a class="nav-link" href="description.html"><span class="nav-dot" aria-hidden="true"></span><span>Опис програми</span></a><a class="nav-link" href="reference.html"><span class="nav-dot" aria-hidden="true"></span><span>Довідник</span></a></div>
+      <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
+    </nav>
+    <div class="side-foot">
+      SDR Scan 0.2.5c · GPL-3.0-or-later<br>
+      Офлайн-довідка: PDF і CHM у дистрибутиві.
+      <div class="side-foot-links">
+        <a href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+        <a href="https://freebsdmax.github.io/SDRScan/">HTML-довідка</a>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Відкрити меню" aria-controls="sidebar" aria-expanded="false">☰</button>
+      <div class="crumb">Довідка <span aria-hidden="true">/</span> Сервер <span aria-hidden="true">/</span> <b>Сервер · Windows</b></div>
+      <div class="top-actions">
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+      </div>
+    </header>
+    <main class="content-wrap">
+      <article class="doc">
+<h1>Сервер · Windows</h1>
+
+<p class="lead">Інсталятор для Windows 10/11 x64 ставить графічне вікно сервера,
+сам сервер, <code>rtl_tcp</code>, бібліотеки <code>librtlsdr</code> /
+<code>libusb</code>, утиліту Zadig для драйвера WinUSB та офіційний SDRplay API 3.15
+з драйверами RSP.</p>
+
+<h2>Що потрібно</h2>
+<ul>
+  <li>Windows 10 або 11, 64-бітна (x64).</li>
+  <li>Права адміністратора — для встановлення та правила брандмауера.</li>
+  <li>Один або кілька RTL-SDR-донглів (RTL2832U з тюнером R820T / R828D або сумісний),
+      SDRplay RSP1/RSP1A/RSP1B/RSP2/RSPduo/RSPdx/RSPdxR2 та/або RigExpert Fobos SDR
+      (rev 2.x/3.x/4.x з agile-прошивкою).</li>
+  <li>Донгли підключайте напряму в USB-порт ПК, бажано USB 2.0 (через USB-хаб
+      можливі обриви потоку).</li>
+</ul>
+
+<h2>Крок 1. Драйвер WinUSB через Zadig</h2>
+<p>Windows не має «рідного» драйвера для RTL-SDR, тому один раз треба замінити
+драйвер інтерфейсу донгла на <b>WinUSB</b>. Це робиться утилітою <b>Zadig</b>, яка
+входить до інсталятора сервера. Той самий драйвер WinUSB потрібен і для Fobos SDR
+(виберіть у Zadig <code>Fobos SDR</code>; можна також поставити офіційний драйвер
+RigExpert).</p>
+<ol class="steps">
+  <li>Підключіть донгл до USB-порту ПК.</li>
+  <li>Запустіть Zadig: меню Пуск → <b>SDR Scan Server</b> → <b>Zadig (драйвер RTL-SDR)</b>
+      (або <code>C:\Program Files\SDR Scan Server\zadig.exe</code>).</li>
+  <li>У вікні Zadig відкрийте <b>Options → List All Devices</b>.</li>
+  <li>У списку виберіть донгл: <code>RTL2838UHIDIR</code> або
+      <code>Bulk-In, Interface (Interface 0)</code>.</li>
+  <li>Перевірте поле драйвера праворуч: має бути <b>WinUSB</b> (не libusb-win32 і
+      не libusbK). Натисніть <b>Replace Driver</b> і дочекайтеся завершення.</li>
+</ol>
+<div class="warn"><b>Обережно.</b> У Zadig змінюйте драйвер лише для свого
+RTL-SDR-донгла. Не вибирайте мишу, клавіатуру, Bluetooth-адаптер чи інші
+пристрої зі списку.</div>
+
+<h2>Крок 2. Встановлення сервера</h2>
+<ol class="steps">
+  <li>Запустіть <code>Сервер\Windows\SDRScan-Server-Setup.exe</code>.</li>
+  <li>На кроці додаткових значків можна поставити галочку «Створити значок на
+      робочому столі».</li>
+  <li>На кроці «Мережа» залиште галочку <b>Open TCP port 47391 in Windows Firewall</b> —
+      інсталятор додасть правило для TCP 47391 (потрібно, щоб клієнти з телефонів
+      і інших ПК могли підключитися).</li>
+  <li>Наприкінці можна одразу запустити Zadig і/або <b>SDR Scan Server</b>.</li>
+</ol>
+
+<p>Після встановлення в меню Пуск з'являться:</p>
+<table>
+  <tr><th style="width:34%">Ярлик</th><th>Призначення</th></tr>
+  <tr><td><b>SDR Scan Server</b></td><td>Графічне вікно сервера (основний спосіб).</td></tr>
+  <tr><td><b>SDR Scan Server (console)</b></td><td>Запуск <code>sdrscan-server.exe</code> у консолі — зручно для перегляду журналу.</td></tr>
+  <tr><td><b>Zadig (драйвер RTL-SDR)</b></td><td>Утиліта для драйвера WinUSB.</td></tr>
+  <tr><td><b>Uninstall SDR Scan Server</b></td><td>Видалення.</td></tr>
+</table>
+
+<p>Тека програми: <code>C:\Program Files\SDR Scan Server</code> — там лежать
+<code>SdrScanServerGui.exe</code>, <code>sdrscan-server.exe</code>,
+<code>rtl_tcp.exe</code>, <code>librtlsdr.dll</code>, <code>libusb-1.0.dll</code>,
+<code>libwinpthread-1.dll</code>, <code>zadig.exe</code>.</p>
+
+<h2>Крок 3. Вікно сервера</h2>
+<p>У верхньому рядку вікна — логотип <b>SDR Scan SERVER</b>, індикатор і статус
+(«зупинено» / «працює»), а праворуч — кнопка <b>⟳ Оновлення</b>: при старті вікно саме
+перевіряє GitHub Releases, і якщо є новіша версія, кнопка стає <b>«⬇ Доступна версія
+X.Y.Z»</b> (клік відкриває завантаження у браузері). Нижче — чотири вкладки: <b>Сервер</b>, <b>Сканування</b>, <b>Пристрої</b> та <b>Налаштування</b>.</p>
+
+<h3>Вкладка «Сервер»</h3>
+<ul>
+  <li><b>▶ Запустити</b> / <b>■ Зупинити</b> — керування сервером.</li>
+  <li><b>ПІДКЛЮЧЕНІ КЛІЄНТИ</b> — список підключених клієнтів із часом підключення.</li>
+  <li><b>АДРЕСИ ДЛЯ КЛІЄНТІВ</b> — рядки виду <code>192.168.0.10:47391</code> для
+      кожного мережевого інтерфейсу. У клієнті IP і порт вводяться окремими полями;
+      <code>http://</code> писати не потрібно.</li>
+  <li><b>ЖУРНАЛ</b> — події сервера; кнопка <b>Очистити</b> очищає вікно журналу.</li>
+</ul>
+<p><b>Згортання в трей.</b> Кнопка згортання вікна ховає сервер у системний трей
+(область сповіщень) — сервер і <code>rtl_tcp</code> продовжують працювати. Клік або
+подвійний клік по значку повертає вікно; контекстне меню значка: «Відкрити вікно»,
+«Запустити сервер», «Зупинити сервер», «Вийти». Кнопка закриття вікна (×) питає:
+<b>«Згорнути в трей»</b>, <b>«Закрити програму»</b> або <b>«Скасувати»</b>; галочка
+«Запам'ятати вибір» зберігає відповідь у <code>server-gui.json</code>.</p>
+
+
+<h3>Вкладка «Пристрої»</h3>
+<div class="shot">
+  <img src="img/server-windows-devices.png" alt="Сервер — вкладка Пристрої">
+  <div class="cap"><b>Вкладка «Пристрої».</b> Блок <b>ВИЯВЛЕННЯ ПРИСТРОЇВ</b>
+  показує, скільки SDR знайдено й підключено (демо-режим не
+  використовується). Таблиця нижче оновлюється щосекунди: <b>ПРИСТРІЙ</b>
+  (назва й драйвер), <b>ДРАЙВЕР</b>, <b>РОЛЬ</b> (<b>Спектр</b> / <b>Сканер</b> /
+  <b>Універсальний</b>), <b>ЩО РОБИТЬ ЗАРАЗ</b> (ручне прослуховування VFO,
+  сканування профілю, запис, очікування), <b>ЦЕНТР</b> і <b>СМУГА</b> кожного
+  приймача. Серійні номери на скріншоті приховано.</div>
+</div>
+<p>У мульти-SDR сервер сам розподіляє роботу: приймачі з роллю
+<b>«Тільки спектр»</b> тримають панораму/водоспад і ручне VFO-прослуховування;
+приймачі <b>«Тільки сканер частот»</b> сканують профіль. Якщо діапазон один —
+його сканує один донгл; якщо діапазонів кілька — кожен діапазон цілком дістається
+своєму донглу; окремі частоти розподіляються між вільними scan-донглами. Ролі
+змінюються на льоту з клієнта й одразу відображаються тут.</p>
+
+<h3>Вкладка «Сканування»</h3>
+<ul>
+  <li>Стан сканера («сервер зупинено», поточна частота тощо).</li>
+  <li><b>Імпорт ProScan…</b> — додати частоти з CSV або HTML-файлу ProScan.</li>
+  <li><b>Експорт ProScan…</b> — зберегти поточний профіль у CSV або HTML.</li>
+  <li><b>Очистити список</b> — видалити всі точки профілю.</li>
+  <li>Текстове поле з поточним профілем (JSON). Детально — розділ
+      <a href="proscan.html">«Списки частот ProScan»</a>.</li>
+</ul>
+
+
+<div class="shot">
+  <img src="img/server-windows-scanning.png" alt="Сервер — вкладка Сканування">
+  <div class="cap"><b>Вкладка «Сканування».</b> Стан сканера, поточний профіль
+  (назва, кількість точок, діапазони/частоти з кроком і режимом) та кнопки
+  <b>Імпорт ProScan…</b>, <b>Експорт ProScan…</b>, <b>Очистити список</b>.</div>
+</div>
+<h3>Вкладка «Налаштування»</h3>
+<p>Зміни застосовуються після натискання <b>Зберегти налаштування</b> та перезапуску сервера.</p>
+
+<div class="shot">
+  <img src="img/server-windows-settings.png" alt="Сервер — вкладка Налаштування">
+  <div class="cap"><b>Вкладка «Налаштування».</b> Групи <b>СЕРВЕР</b> (адреса,
+  порт, демо-режим), <b>ЗБЕРІГАННЯ</b> (термін зберігання записів, максимальний
+  запис, тека даних та IQ-записів), <b>RTL-SDR / RTL_TCP</b> (базовий порт,
+  підсилення, перекриття панорами 0–50 %) і <b>АВТОЗАПУСК</b>. Зміни
+  застосовуються кнопкою <b>Зберегти налаштування</b> і перезапуском сервера;
+  <b>Конфіг</b> відкриває <code>config.json</code>.</div>
+</div>
+<table>
+  <tr><th style="width:24%">Група</th><th style="width:28%">Поле</th><th>Що означає</th></tr>
+  <tr><td rowspan="3"><b>СЕРВЕР</b></td>
+      <td>Адреса</td><td><code>0.0.0.0</code> — слухати всі інтерфейси; можна вказати конкретний IP ПК.</td></tr>
+  <tr><td>Порт</td><td>Типово <code>47391</code>.</td></tr>
+  <tr><td>Демо-режим (емулятор)</td><td>Єдина галочка режиму. Знята (типово) — сервер завжди автоматично знаходить усі RTL-SDR і SDRplay RSP. Увімкнена — примусово використовується емулятор. Якщо галочка знята, а реальних SDR немає, емулятор вмикається автоматично.</td></tr>
+  <tr><td rowspan="3"><b>RTL-SDR / RTL_TCP</b></td>
+      <td>Базовий порт</td><td>Типово <code>1234</code>; кожен знайдений RTL-SDR автоматично отримує власний <code>rtl_tcp.exe -d &lt;індекс&gt;</code> на наступному вільному локальному порту.</td></tr>
+  <tr><td>Підсилення, дБ</td><td><code>auto</code> — автоматичне; або число, наприклад <code>28.0</code> (діє і для SDRplay: <code>auto</code> = AGC).</td></tr>
+  <tr><td>Перекриття панорами, %</td><td>Для двох приймачів: 0–50 %, типово <code>25</code>. Менше — ширша панорама, але VFO в центрі ближче до краю смуги тюнерів: 25 % → 3.78 МГц для 2×RTL 2.4; 10 % → 4.10 МГц; 0 % → 4.32 МГц. Зберігається як <code>multi_overlap_percent</code>.</td></tr>
+  <tr><td rowspan="3"><b>ЗБЕРІГАННЯ</b></td>
+      <td>Зберігати записи, год</td><td>Скільки годин сервер тримає записи, поки їх не забирали клієнти (типово 72).</td></tr>
+  <tr><td>Макс. запис, с</td><td>Верхня межа одного запису (типово 30 с; захист від «залипання» на носії).</td></tr>
+  <tr><td>Тека даних</td><td>Порожньо — типова <code>%LOCALAPPDATA%\SdrScan\data</code>; можна вибрати іншу кнопкою «Огляд…».</td></tr>
+  <tr><td rowspan="2"><b>АВТОЗАПУСК</b></td>
+      <td>Запускати сервер при відкритті вікна</td><td>Корисно, якщо вікно відкривається вручну.</td></tr>
+  <tr><td>Запускати сервер при старті Windows</td><td>Додає запис до автозапуску поточного користувача.</td></tr>
+</table>
+<p>Кнопки внизу: <b>Зберегти налаштування</b> і <b>📂 Конфіг</b> (відкриває теку з
+<code>config.json</code>).</p>
+
+<h2>Запуск із реальними SDR</h2>
+<ol class="steps">
+  <li>Переконайтеся, що драйвер WinUSB встановлено (крок 1), а донгли підключені.
+      Для SDRplay RSP Zadig не потрібен.</li>
+  <li>Вкладка <b>Налаштування</b>: переконайтеся, що галочка <b>Демо-режим (емулятор)</b>
+      знята — автоматичне виявлення всіх SDR працює завжди. Окремих галочок SDRplay чи
+      автозапуску <code>rtl_tcp</code> більше немає. За бажанням задайте базовий порт,
+      фіксоване підсилення (наприклад <code>28.0</code>) або <b>Перекриття панорами, %</b>
+      (0–50, типово 25; менше — ширша панорама, але VFO в центрі ближче до краю смуги).</li>
+  <li>Натисніть <b>Зберегти налаштування</b>.</li>
+  <li>Вкладка <b>Сервер</b> → <b>▶ Запустити</b>. У журналі з'являться рядки
+      <code>auto: detected N RTL-SDR dongle(s)</code>, запуск <code>rtl_tcp</code> для
+      кожного донгла, <code>connected to SDRplay API ...</code> і
+      <code>multi-SDR ready: ... span ...</code>.</li>
+  <li>Вкладка <b>Пристрої</b> покаже кожен знайдений SDR, драйвер, стан (працює /
+      очікування / помилка), що він робить зараз («прийом (VFO)…» або «панорама…»),
+      центр, смугу й текст помилки. Якщо пристрій зайнятий іншою програмою, він буде в
+      стані «очікування», а не замінений демо-режимом.</li>
+  <li>У блоці «АДРЕСИ ДЛЯ КЛІЄНТІВ» візьміть адресу свого ПК у локальній мережі,
+      наприклад <code>192.168.0.10</code>, і порт <code>47391</code> — введіть їх у клієнті.</li>
+</ol>
+
+<div class="tip"><b>Перевірка без клієнта.</b> Відкрийте в браузері на іншому ПК
+<code>http://IP-сервера:47391/api/health</code> — сервер відповість JSON із полем
+<code>"backend"</code> (<code>"multi"</code> для кількох SDR, <code>"rtltcp"</code>,
+<code>"sdrplay"</code> або <code>"mock"</code>) і списком <code>"devices"</code>.
+<code>/api/sdrs</code> показує кожен приймач, його роль і стан.</div>
+
+<h2>Де зберігаються налаштування й дані</h2>
+<table>
+  <tr><th style="width:44%">Шлях</th><th>Що там</th></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\config.json</code></td><td>Налаштування сервера (host, port, backend, auto_rtl_tcp, rtl_tcp_*, rtl_gain, sdrplay_*, noise_gate, noise_flatness, retention_hours, max_record_seconds, data_dir).</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\server-gui.json</code></td><td>Налаштування вікна (автозапуск, auto_rtl, вибрана тека тощо).</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\state.json</code></td><td>Поточний стан сервера для вікна — його читає графічна оболонка.</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\data\profile.json</code></td><td>Поточний профіль сканування (переживає перезапуск).</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\data\sdrscan.sqlite3</code></td><td>База метаданих записів.</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\data\audio\РІК\МІСЯЦЬ\ДЕНЬ\*.wav</code></td><td>Записи WAV (16 кГц, моно, PCM16).</td></tr>
+</table>
+
+<p>Додаткові змінні середовища (необов'язково): <code>SDRSCAN_BACKEND</code>,
+<code>SDRSCAN_AUTO_RTL</code>, <code>SDRSCAN_RTL_TCP_EXE</code>,
+<code>SDRSCAN_PORT</code>, <code>SDRSCAN_RTL_TCP_HOST</code>,
+<code>SDRSCAN_RTL_TCP_PORT</code>, <code>SDRSCAN_DATA</code>,
+<code>SDRSCAN_CONFIG</code>, <code>SDRSCAN_HOME</code>,
+<code>SDRSCAN_SDRPLAY_API</code>.</p>
+
+<div class="warn"><b>Брандмауер.</b> Якщо клієнти не бачать сервер, перевірте, що в
+брандмауері Windows є вхідне правило для TCP 47391 для приватної мережі. Якщо
+мережа позначена як «Громадська», Windows може блокувати підключення — перемкніть
+її на «Приватна» або дозвольте правило для всіх профілів.</div>
+<h2>Оновлення 0.2.4: тека IQ, смуги, сканер</h2>
+<ul>
+  <li>У вкладці <b>«Налаштування»</b> є поле <b>«Тека IQ-записів»</b> (порожньо —
+      <code>%LOCALAPPDATA%\SdrScan\data\iq_recordings</code>). Значення зберігається в
+      <code>config.json</code> як <code>iq_recordings_dir</code> і використовується для
+      запису/списку IQ-файлів.</li>
+  <li>Смуги демодулятора за режимами зберігаються в <code>config.json</code>
+      (<code>bandwidth_by_mode</code>, Гц) і змінюються з клієнта (розділ «Смуги, кГц» у
+      налаштуваннях частот або поле «Смуга» на вкладці «Спектр»).</li>
+  <li>Сканер: автоматичне ущільнення кроку діапазону до половини смуги каналу, очищення
+      старого IQ після перестройки, вимірювання щонайменше двох блоків, утримання
+      <code>hang_ms</code> після зникнення сигналу (в т.ч. до підтвердження запису).</li>
+  <li>Вікно сервера має власний заголовок із вкладками <b>Сервер</b>, <b>Сканування</b>,
+      <b>Налаштування</b> поруч із кнопками керування вікном; закриття (×) питає:
+      згорнути в трей / закрити / скасувати (можна запам'ятати).</li>
+  <li>Сервер і <code>rtl_tcp</code> продовжують працювати у треї; після від'єднання донгла
+      сервер сам перезапускає <code>rtl_tcp</code> і відновлює роботу.</li>
+</ul>
+<h3>Додаткові поля config.json</h3>
+<table>
+  <tr><th style="width:32%">Поле</th><th>Опис</th></tr>
+  <tr><td><code>iq_recordings_dir</code></td><td>Тека IQ-записів; порожньо — <code>data/iq_recordings</code>.</td></tr>
+  <tr><td><code>bandwidth_by_mode</code></td><td>Смуги за режимами (Гц): wfm, nfm, am, usb, lsb, p25, dmr, nxdn, nxdn96.</td></tr>
+  <tr><td><code>spectrum_fft</code>, <code>sample_rate</code>, <code>spectrum_avg</code>, <code>spectrum_flatten</code></td><td>Спільні параметри панорами/водоспаду.</td></tr>
+  <tr><td><code>noise_gate</code>, <code>noise_flatness</code></td><td>Фільтр спектральної пласкості.</td></tr>
+  <tr><td><code>rtl_gain</code>, <code>fobos_serial</code>, <code>fobos_sample_rate</code>, <code>dsd_trunking</code>, <code>dsd_channel_map</code>, <code>dsd_group_list</code></td><td>Підсилення, параметри Fobos SDR та транкинг DSD-FME.</td></tr>
+</table>
+<h2>SDRplay RSP: API, драйвер і запуск</h2>
+<p>Інсталятор сервера містить офіційний <code>SDRplay_RSP_API-Windows-3.15.exe</code>.
+На кроці задач позначена типово задача <b>«SDRplay API 3.15 + RSP driver»</b>; інсталятор
+запускає офіційний інсталятор приховано (<code>/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-</code>)
+і встановлює службу <code>SDRplayAPIService</code>, <code>sdrplay_api.dll</code>
+(<code>C:\Program Files\SDRplay\API\x64</code>) та підписані драйвери для RSP1,
+RSP1A, RSP1B, RSP2, RSPduo, RSPdx, RSPdxR2.</p>
+<ol class="steps">
+  <li>Підключіть SDRplay RSP. Драйвер WinUSB через Zadig для RSP <b>не потрібен</b>.</li>
+  <li>Вкладка <b>«Налаштування»</b> → переконайтеся, що галочка <b>«Демо-режим
+      (емулятор)»</b> знята. RSP знаходиться автоматично разом з RTL-SDR. Натисніть
+      <b>«Зберегти налаштування»</b>.</li>
+  <li>Вкладка <b>«Сервер»</b> → <b>▶ Запустити</b>. У журналі з'явиться
+      <code>connected to SDRplay API 3.15: SDRplay RSP ...</code>, а на вкладці
+      <b>«Пристрої»</b> — рядок RSP.</li>
+</ol>
+<p>Явний одиночний бекенд <code>"sdrplay"</code> можна задати лише в <code>config.json</code>
+(або <code>SDRSCAN_BACKEND=sdrplay</code> / <code>run-sdrplay.ps1</code>); у GUI окремої
+галочки немає — автоматичне виявлення і так використовує RSP. Параметри
+<code>config.json</code>: <code>"sdrplay_serial": ""</code>,
+<code>"sdrplay_sample_rate": 2400000</code>, <code>"sdrplay_ppm": 0.0</code>. Якщо API
+встановлено в нестандартне місце — задайте <code>SDRSCAN_SDRPLAY_API</code> як повний шлях
+до <code>sdrplay_api.dll</code>.</p>
+
+<h2>RigExpert Fobos SDR (native libusb, agile firmware)</h2>
+<p>Fobos SDR (USB <code>16d0:132e</code>, ревізії 2.x/3.x з agile-прошивкою та 4.x/Fobos
+PRO) відкривається напряму через <code>libusb-1.0.dll</code>, яка вже лежить у теці
+сервера поруч із <code>rtl_tcp.exe</code>. Потрібен драйвер WinUSB (Zadig або офіційний
+драйвер RigExpert).</p>
+<ul>
+  <li>Rev 2.x/3.x: 8, 10, 12.5, 16, 20, 25, 32, 40, 50 MS/s, діапазон 50 МГц–6 ГГц.</li>
+  <li>Rev 4.x/Fobos PRO: 8–64 MS/s, діапазон 50 МГц–8.8 ГГц.</li>
+  <li>RF gain клієнта (0…50 дБ) перетворюється на LNA 0/16/33 дБ + VGA кроком 2 дБ;
+      «Авто» для Fobos вмикає високе фіксоване підсилення ~49 дБ (LNA +33 дБ + VGA +16 дБ),
+      оскільки апаратного AGC в agile-протоколі немає.</li>
+  <li><code>config.json</code>: <code>fobos_serial</code> (порожньо — перший приймач),
+      <code>fobos_sample_rate</code> (типово 8000000); явний бекенд
+      <code>"backend": "fobos"</code> / <code>run-fobos.ps1</code>; змінні середовища
+      <code>SDRSCAN_FOBOS_SERIAL</code>, <code>SDRSCAN_FOBOS_SAMPLE_RATE</code>,
+      <code>SDRSCAN_FOBOS_LIBUSB</code>.</li>
+  <li>Якщо пристрій має стокову прошивку або зайнятий, він показується як «очікування» з
+      поясненням; демо-режим автоматично не вмикається.</li>
+</ul>
+
+<h2>HackRF One (native libhackrf)</h2>
+<p>HackRF One (USB <code>1d50:6089</code>) відкривається через вбудовану
+<code>libhackrf.dll</code> (статично зібрана з libusb 1.0.27). Потрібен драйвер WinUSB
+(Zadig → HackRF One → WinUSB).</p>
+<ul>
+  <li>Діапазон 1 МГц–6 ГГц, частоти дискретизації 2–20 MS/s (2/4/8/10/12.5/16/20 МГц),
+      8-бітні I/Q.</li>
+  <li>RF gain клієнта 0…50 дБ → LNA (0–40 дБ кроком 8 дБ) + VGA (0–62 дБ кроком 2 дБ);
+      «Авто» = LNA 24 дБ + VGA 24 дБ.</li>
+  <li><code>config.json</code>: <code>hackrf_serial</code>, <code>hackrf_sample_rate</code>
+      (типово 8000000); явний бекенд <code>"backend": "hackrf"</code> /
+      <code>run-hackrf.ps1</code>; змінні <code>SDRSCAN_HACKRF_SERIAL</code>,
+      <code>SDRSCAN_HACKRF_SAMPLE_RATE</code>, <code>SDRSCAN_HACKRF_LIB</code>.</li>
+</ul>
+
+<h2>Кілька SDR: автоматична широка панорама</h2>
+<p>Типовий <code>"backend": "auto"</code> знаходить усі підключені RTL-SDR, SDRplay RSP,
+Fobos SDR і HackRF One. Для кожного RTL-SDR запускається власний <code>rtl_tcp.exe</code>
+(<code>-d 0</code>, <code>-d 1</code>, …) на вільному локальному порту; SDRplay RSP
+відкриваються через API, Fobos SDR — через libusb, HackRF One — через libhackrf. Якщо приймачів два або більше, їхні смуги зшиваються в одну
+панораму:</p>
+<ul>
+  <li>кожен приймач налаштовується на свою ділянку навколо спільного центру;</li>
+  <li>використовується 90 % смуги RTL-SDR і 92 % SDRplay (краї з завалом відсікаються),
+      сусідні ділянки перекриваються й вирівнюються за рівнем;</li>
+  <li>VFO, Live-звук, сканер і записи обслуговує приймач, чия ділянка покриває поточну
+      частоту; решта приймачів наповнює спектр і водоспад;</li>
+  <li>клієнт бачить одну широку панораму: наприклад, три RTL-SDR по 2.4 MS/s —
+      близько 6.48 МГц, два RTL-SDR по 2.4 MS/s — близько 3.78 МГц, RTL-SDR 2.4 MS/s +
+      SDRplay 2.4 MS/s — близько 3.8 МГц (RTL-SDR + SDRplay 3.2 MS/s — близько 4.2 МГц).</li>
+</ul>
+<p>У Windows-клієнті перемикач смуги на вкладці «Спектр» показує для мульти-SDR один
+пункт із сумарною шириною; масштаб панорами регулюється зумом. Ширина динамічна: коли
+приймач зникає, панорама одразу звужується (для одного приймача — до його повної смуги,
+напр. 2.4 МГц), а після повторного підключення сервер перезапускає «завислий»
+<code>rtl_tcp</code>, повертає приймач і знову розширює панораму. Якщо сервер
+стартував з одним донглом, а потім підключили другий RTL-SDR або SDRplay RSP — фоновий
+спостерігач (опитування кожні 2 с) сам додає його в панораму без перезапуску сервера;
+перезапуск потрібен лише якщо при старті реальних SDR не було зовсім. Перекриття двох
+внутрішніх ділянок задається полем «Перекриття панорами, %» (0–50, типово 25; менше —
+ширше, але VFO в центрі ближче до краю смуги). Для перегляду складу приймачів
+використовуйте вкладку <b>«Пристрої»</b> у вікні сервера, <code>GET /api/sdrs</code>
+або поле <code>devices</code> у <code>/api/status</code>. Демо-режим (mock) вмикається
+лише галочкою «Демо-режим (емулятор)» або коли реальних SDR немає; якщо пристрій
+знайдено, але він зайнятий/недоступний, він показується як «очікування» і сервер
+повторює підключення. Клієнт Windows при втраті зв'язку автоматично перепідключається
+кожні 5 с і очищає застарілу помилку в нижній строці після відновлення стану.</p>
+<p>Додаткові поля <code>config.json</code>: <code>"auto_rtl_tcp": true</code> (запускати
+<code>rtl_tcp</code> для кожного RTL-SDR), <code>"rtl_tcp_port": 1234</code> (базовий
+порт), <code>"rtl_tcp_exe": ""</code> (шлях до бінарника; порожньо — пошук поруч із
+сервером, у <code>vendor\windows-rtlsdr</code> або в <code>PATH</code>),
+<code>"multi_overlap_percent": 25.0</code> (перекриття 0–50 %). Змінні
+середовища: <code>SDRSCAN_BACKEND=auto</code>, <code>SDRSCAN_AUTO_RTL=0|1</code>,
+<code>SDRSCAN_RTL_TCP_EXE</code>, <code>SDRSCAN_MULTI_OVERLAP</code>.</p>
+
+      </article>
+      <nav class="pager" aria-label="Навігація між сторінками"><a class="pager-prev" href="quickstart.html"><span class="pager-label">← Попередня</span><span class="pager-title">Швидкий старт</span></a><a class="pager-next" href="server-linux.html"><span class="pager-label">Наступна →</span><span class="pager-title">Сервер · Linux</span></a></nav>
+      <footer class="site-footer">
+        <span>SDR Scan 0.2.5c · Довідка користувача · GPL-3.0-or-later</span>
+        <span><a href="https://github.com/freebsdmax/SDRScan">GitHub</a> · <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a> · <a href="https://github.com/freebsdmax/SDRScan/releases/latest">Завантаження</a></span>
+      </footer>
+    </main>
+  </div>
+</div>
+</body>
+</html>

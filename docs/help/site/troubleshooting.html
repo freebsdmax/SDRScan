@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#080d13">
+<title>Типові проблеми · SDR Scan — довідка</title>
+<link rel="stylesheet" href="site.css">
+<script src="site.js" defer></script>
+</head>
+<body class="site-body">
+<div class="site-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Навігація по довідці">
+    <a class="brand" href="index.html" aria-label="SDR Scan — головна сторінка довідки">
+      <span class="brand-icon" aria-hidden="true">S</span>
+      <span class="brand-text">
+        <span class="brand-title">SDR<span>Scan</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.5c</span></span>
+      </span>
+    </a>
+    <div class="nav-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="nav-filter" type="search" placeholder="Пошук по меню…" aria-label="Пошук по меню" autocomplete="off">
+    </div>
+    <nav class="side-nav">
+<div class="nav-group"><div class="nav-title">Довідка</div><a class="nav-link" href="index.html"><span class="nav-dot" aria-hidden="true"></span><span>Головна</span></a></div>
+<div class="nav-group"><div class="nav-title">Налаштування</div><a class="nav-link" href="quickstart.html"><span class="nav-dot" aria-hidden="true"></span><span>Швидкий старт</span></a></div>
+<div class="nav-group"><div class="nav-title">Сервер</div><a class="nav-link" href="server-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Windows</span></a><a class="nav-link" href="server-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Linux</span></a><a class="nav-link" href="server-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Клієнт</div><a class="nav-link" href="client-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Windows</span></a><a class="nav-link" href="client-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Linux</span></a><a class="nav-link" href="client-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Користувачу</div><a class="nav-link" href="usage.html"><span class="nav-dot" aria-hidden="true"></span><span>Робота з програмою</span></a><a class="nav-link" href="modes.html"><span class="nav-dot" aria-hidden="true"></span><span>Режими та фільтр шуму</span></a><a class="nav-link" href="proscan.html"><span class="nav-dot" aria-hidden="true"></span><span>Списки частот ProScan</span></a><a class="nav-link active" href="troubleshooting.html" aria-current="page"><span class="nav-dot" aria-hidden="true"></span><span>Типові проблеми</span></a></div>
+<div class="nav-group"><div class="nav-title">Про програму</div><a class="nav-link" href="description.html"><span class="nav-dot" aria-hidden="true"></span><span>Опис програми</span></a><a class="nav-link" href="reference.html"><span class="nav-dot" aria-hidden="true"></span><span>Довідник</span></a></div>
+      <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
+    </nav>
+    <div class="side-foot">
+      SDR Scan 0.2.5c · GPL-3.0-or-later<br>
+      Офлайн-довідка: PDF і CHM у дистрибутиві.
+      <div class="side-foot-links">
+        <a href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+        <a href="https://freebsdmax.github.io/SDRScan/">HTML-довідка</a>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Відкрити меню" aria-controls="sidebar" aria-expanded="false">☰</button>
+      <div class="crumb">Довідка <span aria-hidden="true">/</span> Користувачу <span aria-hidden="true">/</span> <b>Типові проблеми</b></div>
+      <div class="top-actions">
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+      </div>
+    </header>
+    <main class="content-wrap">
+      <article class="doc">
+﻿<h1>Типові проблеми</h1>
+
+<p class="lead">Швидка діагностика: спершу перевірте <b>/api/health</b> сервера
+(<code>http://IP:47391/api/health</code> у браузері) — поле <code>"backend"</code>
+показує, що працює (<code>multi</code> — кілька SDR, <code>rtltcp</code>, <code>sdrplay</code>
+або <code>mock</code>), а <code>devices</code> / <code>GET /api/sdrs</code> — склад
+приймачів, їхні ролі та стан.</p>
+
+<h2>Сервер не бачить SDR</h2>
+<table>
+  <tr><th style="width:24%">Платформа</th><th>Що перевірити</th></tr>
+  <tr><td><b>Windows</b></td>
+      <td>Драйвер WinUSB встановлено через Zadig саме для <code>Bulk-In, Interface 0</code>
+          донгла (не libusb-win32/libusbK). У вікні сервера на вкладці «Налаштування»
+          зніміть галочку «Демо-режим (емулятор)» (окремих галочок SDRplay чи автозапуску
+          <code>rtl_tcp</code> немає — виявлення завжди автоматичне), збережіть налаштування
+          й перезапустіть сервер. У журналі має бути <code>auto: detected N RTL-SDR
+          dongle(s)</code> і <code>auto: rtl_tcp for RTL-SDR #0 ...</code>; на вкладці
+          <b>«Пристрої»</b> донгл має бути в списку. Спробуйте інший USB-порт (краще USB 2.0,
+          без хаба). Явний бекенд <code>rtltcp</code> задається лише в <code>config.json</code>
+          і потребує запущеного <code>rtl_tcp.exe -a 127.0.0.1 -p 1234</code>.</td></tr>
+  <tr><td><b>Linux</b></td>
+      <td><code>rtl_test -t</code> бачить донгл? Якщо «Permission denied» — користувач не
+          в групі <code>plugdev</code> або немає правил udev (див.
+          <a href="server-linux.html">Сервер · Linux</a>). Для <code>auto</code> достатньо,
+          щоб <code>rtl_tcp</code> був у <code>PATH</code> (пакет <code>rtl-sdr</code>) —
+          сервер запускає його сам. Для явного <code>rtltcp</code> <code>rtl_tcp</code>
+          має бути запущений до старту сервера; для systemd — окремий сервіс або
+          <code>ExecStartPre</code>.</td></tr>
+  <tr><td><b>Кілька SDR</b></td>
+      <td><code>/api/sdrs</code> показує кожен приймач, <code>role</code>
+          (<code>active</code>/<code>panorama</code>), <code>connected</code> і
+          <code>error</code>. Якщо приймач витягнути, панорама одразу звужується (для
+          одного — до його повної смуги), а після повторного підключення сервер сам
+          перезапускає <code>rtl_tcp</code> / перевідкриває RSP і знову розширює
+          панораму. Якщо сервер стартував з одним донглом, а потім підключили другий
+          RTL-SDR або SDRplay RSP — він автоматично знаходиться (опитування кожні 2 с) і
+          додається без перезапуску сервера. Ширина перекриття для двох приймачів —
+          поле «Перекриття панорами, %» (0–50, типово 25).</td></tr>
+  <tr><td><b>Android</b></td>
+      <td>У вкладці «USB / RTL-SDR» список «Пристрої USB» порожній → перевірте
+          OTG-перехідник (має передавати дані), інший кабель/адаптер, кнопку «Оновити».
+          Пристрій є з позначкою ✗ → натисніть на рядок або «Запустити USB» і дозвольте
+          доступ (увімкнувши «Завжди дозволяти»). Режим — <b>B</b> або <b>A</b>
+          (не «Емулятор»).</td></tr>
+</table>
+
+<h2>Android-сервер: дозволи й автозапуск</h2>
+<table>
+  <tr><th style="width:34%">Симптом</th><th>Рішення</th></tr>
+  <tr><td>Статус «немає дозволу USB», «очікую розблокування»</td>
+      <td>Розблокуйте екран і натисніть «Запустити USB» (або дочекайтеся автоматичної
+          спроби після розблокування). Дозвольте USB-діалог.</td></tr>
+  <tr><td>«Автопідтвердження USB»: «спочатку дозвольте обмежені налаштування»</td>
+      <td>Налаштування → Застосунки → SDR Scan Server → ⋮ → «Дозволити обмежені
+          налаштування». Потім знову перемикач «Автопідтвердження USB» → увімкнути
+          службу в «Спеціальних можливостях».</td></tr>
+  <tr><td>Після перезавантаження сервер в емуляторі</td>
+      <td>Так і задумано, поки телефон заблокований: Android не показує USB-діалог на
+          екрані блокування. Розблокуйте телефон — сервер сам перемкнеться на донгл
+          (перевірте «Автозапуск: останні події»: <code>USB після розблокування: ок</code>).</td></tr>
+  <tr><td>Після перезавантаження сервер не запускається зовсім</td>
+      <td>Увімкніть «Автозапуск при старті системи», «Дозволити фон» (без оптимізації
+          батареї), а на OnePlus — Налаштування → Батарея → Автозапуск → дозволити
+          SDR Scan Server. Перевірте блок «Автозапуск: останні події» і кнопку «Тест старту».</td></tr>
+  <tr><td>Сервіс зупиняється у фоні</td>
+      <td>Не закривайте застосунок зі списку останніх; вимкніть оптимізацію батареї,
+          увімкніть автозапуск у прошивці (Auto-launch).</td></tr>
+</table>
+
+<h2>Клієнт не підключається (offline)</h2>
+<ol>
+  <li>Перевірте, що сервер запущено: на Android — статус <b>СЕРВЕР ПРАЦЮЄ</b>, у
+      Windows — зелений індикатор; у блоці «Адреси для клієнтів» візьміть саме ту
+      IP-адресу, що відповідає вашій мережі.</li>
+  <li>Введіть IP і порт <b>окремими полями</b>, без <code>http://</code> і без слеша.
+      Типовий порт — <code>47391</code>.</li>
+  <li>Перевірте з іншого пристрою в тій самій мережі:
+      <code>http://IP:47391/api/health</code>.</li>
+  <li><b>Windows:</b> брандмауер має пропускати TCP 47391 для приватної мережі (правило
+      «SDR Scan Server» додає інсталятор). Перевірте також, що мережа позначена як
+      «Приватна».</li>
+  <li><b>Роутер:</b> ізоляція клієнтів (AP isolation / Guest network) забороняє зв'язок
+      між пристроями Wi-Fi — підключіть обидва до однієї мережі або вимкніть ізоляцію.</li>
+  <li>Якщо на телефоні/ПК увімкнено VPN — вимкніть його або додайте локальну мережу в
+      винятки.</li>
+</ol>
+
+<h2>Тиша в динаміку</h2>
+<ul>
+  <li>Увімкніть <b>Live</b> (кнопка має показувати <b>Live ON</b> / активний стан).</li>
+  <li>Під час сканування звук з'являється лише тоді, коли сигнал перевищує поріг і
+      фільтр шуму. Для перевірки натисніть «Налаштувати» на відомій станції.</li>
+  <li>Для FM-мовлення 88–108 МГц виберіть режим <code>wfm</code>; для рацій — <code>nfm</code>.</li>
+  <li>Перевірте гучність мультимедіа на пристрої.</li>
+  <li>Якщо сервер у режимі «Емулятор (mock)» — звук синтетичний; для реального ефіру
+      потрібен донгл.</li>
+</ul>
+
+<h2>Немає записів сигналів</h2>
+<ul>
+  <li>Перевірте, що точки профілю увімкнені (галочки) і профіль застосований
+      («Застосувати» / «Застосувати профіль»).</li>
+  <li>Знизьте <b>Поріг, дБ</b> (наприклад з 6 до 3) або зменшіть <b>Мін. сигнал, мс</b>.</li>
+  <li>Фільтр шуму навмисно не записує рівний шум навіть при сильному рівні — це нормально.
+      Перевірити можна ручним записом (<b>● Запис</b>): він фільтром не обмежується.</li>
+  <li>Перевірте, що <b>Макс. запис, с</b> не дорівнює малому значенню (0 — серверне,
+      типово 30 с).</li>
+  <li>Дивіться журнал сервера: повідомлення <code>signal_discard</code>/<code>warn</code>
+      підказують причину.</li>
+</ul>
+
+<h2>RSSI майже завжди 0</h2>
+<p>Це наслідок автоматичного підсилення (<code>auto</code>). Задайте фіксоване підсилення,
+наприклад <code>28.0</code> дБ: Windows-сервер → «Налаштування» → RTL-SDR / RTL_TCP →
+«Підсилення, дБ» → «Зберегти налаштування» → перезапуск; або поле
+<code>"rtl_gain"</code> у <code>config.json</code>.</p>
+
+<h2>Інше</h2>
+<table>
+  <tr><th style="width:34%">Проблема</th><th>Рішення</th></tr>
+  <tr><td>Порт 47391 зайнятий іншою програмою</td>
+      <td>Змініть порт у налаштуваннях сервера (Windows: вкладка «Налаштування», Android:
+          поле «порт»), перезапустіть сервер, відкрийте новий порт у брандмауері й
+          вкажіть його в клієнтах.</td></tr>
+  <tr><td>Записи не з'являються в клієнті</td>
+      <td>Натисніть «⟳ Синхронізувати». Сервер тримає записи лише <code>retention_hours</code>
+          (типово 72 год) і видаляє їх після синхронізації, якщо ввімкнено «Видаляти з
+          сервера після синхронізації».</td></tr>
+  <tr><td>Імпорт ProScan нічого не додав</td>
+      <td>Файл має містити таблицю із заголовком <code>Channel Name,Avoid,Frequency</code>
+          (CSV) або відповідну HTML-таблицю; наявні частоти пропускаються як дублікати.
+          Перевірте текст статусу біля кнопки імпорту.</td></tr>
+  <tr><td>Донгл від'єднали й підключили знову</td>
+      <td>На Android застосунок сам підхоплює донгл (подія attach) і перемикає сервер на
+          USB. Якщо ні — вкладка «USB / RTL-SDR» → «Запустити USB», потім «Сервер» →
+          «Стоп» і «Запустити». На Windows/Linux сервер сам чекає відновлення донгла:
+          <code>rtl_tcp</code> автоматично перезапускається (якщо увімкнено «Запускати
+          rtl_tcp автоматично»), а сервер продовжує спроби підключення й автоматично
+          відновлює сканування чи прийом без ручного перезапуску.</td></tr>
+  <tr><td>Android-клієнт: звук зникає у фоні</td>
+      <td>Дозвольте роботу без обмежень батареї (Налаштування → Застосунки → SDR Scan →
+          Батарея → «Без обмежень»).</td></tr>
+</table>
+<h2>Проблеми, виправлені в 0.2.4</h2>
+<table>
+  <tr><th style="width:34%">Симптом</th><th>Рішення / причина</th></tr>
+  <tr><td>Числа в полях «Смуги», «Крок» та інших обрізаються</td>
+      <td>Оновіть Windows-клієнт до 0.2.4: числові поля переведено на центрований стиль
+          <code>NumberBox</code> із достатньою шириною.</td></tr>
+  <tr><td>Локальні записи стоять не за порядком (21:46 нижче за 21:39)</td>
+      <td>Оновіть клієнт до 0.2.4: сортування виконується за реальним часом (UTC), а не за
+          текстовими полями з різними часовими поясами. Те саме виправлено в Android.</td></tr>
+  <tr><td>У списку локальних записів є «0 MHz»</td>
+      <td>У 0.2.4 такі старі записи прибираються з індексу під час запуску клієнта
+          (аудіофайли не видаляються).</td></tr>
+  <tr><td>При кроці 50/100 кГц пропускаються сигнали</td>
+      <td>Сервер автоматично ущільнює крок до половини смуги каналу режиму, очищає
+          застарілий IQ після перестройки й вимірює щонайменше два блоки. Переконайтеся,
+          що смуга режиму не задана занадто вузькою.</td></tr>
+  <tr><td>Сигнал зник, а сканер одразу пішов далі</td>
+      <td>Збільште <b>Утримання, мс</b> (<code>hang_ms</code>): сервер лишається на
+          частоті ще цей час, у т.ч. якщо сигнал зник до підтвердження запису, і
+          продовжує запис, коли сигнал повертається.</td></tr>
+  <tr><td>Не видно кнопок відтворення/паузи в списку записів</td>
+      <td>У 0.2.4 списки мають фіксовану висоту й внутрішню прокрутку; кнопки
+          відтворення, паузи й видалення завжди внизу.</td></tr>
+  <tr><td>Потрібно поставити відтворення на паузу</td>
+      <td>Кнопка <b>⏸ Пауза</b> (перетворюється на <b>▶ Продовжити</b>) є під обома
+          списками; відтворення одне, тому стан синхронізований.</td></tr>
+  <tr><td>Потрібно змінити теку IQ-записів</td>
+      <td>Windows-сервер: «Налаштування» → «Тека IQ-записів»; клієнт: вкладка «Аналіз
+          записів» → <b>📁 Папка IQ…</b> (змінює теку на сервері).</td></tr>
+  <tr><td>Треба задати смугу під конкретний режим</td>
+      <td>Вкладка «Сканер» → <b>▸ Налаштування частот</b> → рядок <b>«Смуги, кГц»</b>
+          (NFM, WFM, AM, USB, LSB, P25, DMR, NXDN, NXDN96) → <b>Застосувати</b>.</td></tr>
+  <tr><td>Підпис «kHz» замість «кГц»</td>
+      <td>У 0.2.4 підписи одиниць уніфіковано на <b>кГц</b> (Windows і Linux-клієнт).</td></tr>
+  <tr><td>IQ-записи не відкриваються без сервера</td>
+      <td>Windows-клієнт 0.2.4 аналізує локальні WAV/IQ автономно (спектр, водоспад,
+          демодуляція, скан), навіть якщо сервер offline.</td></tr>
+</table>
+<h2>SDRplay RSP</h2>
+<table>
+  <tr><th style="width:34%">Симптом</th><th>Рішення</th></tr>
+  <tr><td>Сервер пише «SDRplay API not installed»</td>
+      <td>Встановіть SDRplay API 3.15 (інсталятор сервера робить це задачею «SDRplay API
+          3.15 + RSP driver») або вкажіть повний шлях у <code>SDRSCAN_SDRPLAY_API</code>.
+          Перевірте службу <code>SDRplayAPIService</code> і наявність
+          <code>C:\Program Files\SDRplay\API\x64\sdrplay_api.dll</code>.</td></tr>
+  <tr><td>У диспетчері пристроїв RSP як «Unknown Device» / WinUSB через Zadig</td>
+      <td>Для SDRplay не потрібен Zadig: запустіть офіційний
+          <code>SDRplay_RSP_API-Windows-3.15.exe</code> (або перевстановіть SDR Scan
+          Server із задачею SDRplay) — він замінює драйвер на підписаний SDRplay RSP.
+          Після цього пристрій має називатися <code>SDRplay RSP...</code>.</td></tr>
+  <tr><td>Сервер працює з SDRplay, але клієнт показує помилку вибору частоти дискретизації</td>
+      <td>Для SDRplay доступні лише 2.0, 2.4 і 3.2 MS/s (менші значення API не
+          підтримує). Виберіть «Огляд» 2.0/2.4/3.2 МГц.</td></tr>
+  <tr><td>У «Пристрої» SDRplay у стані «очікування / помилка», у помилці `SDRplay API open ... (1)`</td>
+      <td>Служба <code>SDRplayAPIService</code> зупинена або впала (часто після раптового
+          витягування RSP). Сервер сам намагається її запустити; також інсталятор налаштовує
+          автоперезапуск служби Windows. Вручну: <code>net start SDRplayAPIService</code> від
+          адміністратора або перезавантаження; після цього RSP підключиться сам, без
+          перезапуску сервера.</td></tr>
+  <tr><td>Замість реального SDR працює демо-режим (mock)</td>
+      <td>Перевірте вкладку <b>«Пристрої»</b> у вікні сервера. Демо вмикається лише галочкою
+          «Демо-режим (емулятор)» або коли реальних пристроїв зовсім не знайдено. Якщо
+          пристрій знайдено, але він зайнятий іншою програмою (SDRuno, старий сервер) або
+          немає драйвера, він показується як «очікування / помилка», а не як демо; звільніть
+          пристрій або встановіть драйвер — сервер підключиться сам.</td></tr>
+  <tr><td>Немає звуку/сигналу з SDRplay</td>
+      <td>Перевірте, що RSP не зайнятий іншою програмою (SDRuno/SDRconnect/старий сервер),
+          підключіть антену й перевірте вкладку «Пристрої» або <code>/api/health</code>:
+          <code>backend</code> має бути <code>"sdrplay"</code> (або <code>"multi"</code> разом
+          з іншими SDR), <code>device.connected</code> — true, у <code>devices</code> RSP
+          присутній. Якщо він «очікування» — зачекайте: сервер повторює підключення щосекунди.</td></tr>
+  <tr><td>Другий RTL-SDR / SDRplay не додався до панорами</td>
+      <td>Перевірте <code>GET /api/sdrs</code>: чи є приймач у списку, чи
+          <code>connected: true</code>. Якщо пристрій підключили після старту сервера —
+          перезапустіть сервер (набір фіксується при старті). Якщо RSP зайнятий іншою
+          програмою або для RTL-SDR немає драйвера WinUSB, він не відкриється; журнал
+          покаже причину.</td></tr>
+  <tr><td>Клієнт показує лише один приймач або стару ширину</td>
+      <td>У мульти-SDR режимі сервер повертає сумарну ширину в <code>state.sample_rate</code>
+          і <code>sr</code> кадрів <code>spectrum</code>; Windows-клієнт показує в «Огляд»
+          один пункт із сумарною шириною. Перепідключіть клієнт після зміни складу SDR.</td></tr>
+</table>
+
+      </article>
+      <nav class="pager" aria-label="Навігація між сторінками"><a class="pager-prev" href="reference.html"><span class="pager-label">← Попередня</span><span class="pager-title">Довідник</span></a></nav>
+      <footer class="site-footer">
+        <span>SDR Scan 0.2.5c · Довідка користувача · GPL-3.0-or-later</span>
+        <span><a href="https://github.com/freebsdmax/SDRScan">GitHub</a> · <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a> · <a href="https://github.com/freebsdmax/SDRScan/releases/latest">Завантаження</a></span>
+      </footer>
+    </main>
+  </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#080d13">
+<title>Сервер · Linux · SDR Scan — довідка</title>
+<link rel="stylesheet" href="site.css">
+<script src="site.js" defer></script>
+</head>
+<body class="site-body">
+<div class="site-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Навігація по довідці">
+    <a class="brand" href="index.html" aria-label="SDR Scan — головна сторінка довідки">
+      <span class="brand-icon" aria-hidden="true">S</span>
+      <span class="brand-text">
+        <span class="brand-title">SDR<span>Scan</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.5c</span></span>
+      </span>
+    </a>
+    <div class="nav-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="nav-filter" type="search" placeholder="Пошук по меню…" aria-label="Пошук по меню" autocomplete="off">
+    </div>
+    <nav class="side-nav">
+<div class="nav-group"><div class="nav-title">Довідка</div><a class="nav-link" href="index.html"><span class="nav-dot" aria-hidden="true"></span><span>Головна</span></a></div>
+<div class="nav-group"><div class="nav-title">Налаштування</div><a class="nav-link" href="quickstart.html"><span class="nav-dot" aria-hidden="true"></span><span>Швидкий старт</span></a></div>
+<div class="nav-group"><div class="nav-title">Сервер</div><a class="nav-link" href="server-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Windows</span></a><a class="nav-link active" href="server-linux.html" aria-current="page"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Linux</span></a><a class="nav-link" href="server-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Клієнт</div><a class="nav-link" href="client-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Windows</span></a><a class="nav-link" href="client-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Linux</span></a><a class="nav-link" href="client-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Користувачу</div><a class="nav-link" href="usage.html"><span class="nav-dot" aria-hidden="true"></span><span>Робота з програмою</span></a><a class="nav-link" href="modes.html"><span class="nav-dot" aria-hidden="true"></span><span>Режими та фільтр шуму</span></a><a class="nav-link" href="proscan.html"><span class="nav-dot" aria-hidden="true"></span><span>Списки частот ProScan</span></a><a class="nav-link" href="troubleshooting.html"><span class="nav-dot" aria-hidden="true"></span><span>Типові проблеми</span></a></div>
+<div class="nav-group"><div class="nav-title">Про програму</div><a class="nav-link" href="description.html"><span class="nav-dot" aria-hidden="true"></span><span>Опис програми</span></a><a class="nav-link" href="reference.html"><span class="nav-dot" aria-hidden="true"></span><span>Довідник</span></a></div>
+      <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
+    </nav>
+    <div class="side-foot">
+      SDR Scan 0.2.5c · GPL-3.0-or-later<br>
+      Офлайн-довідка: PDF і CHM у дистрибутиві.
+      <div class="side-foot-links">
+        <a href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+        <a href="https://freebsdmax.github.io/SDRScan/">HTML-довідка</a>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Відкрити меню" aria-controls="sidebar" aria-expanded="false">☰</button>
+      <div class="crumb">Довідка <span aria-hidden="true">/</span> Сервер <span aria-hidden="true">/</span> <b>Сервер · Linux</b></div>
+      <div class="top-actions">
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+      </div>
+    </header>
+    <main class="content-wrap">
+      <article class="doc">
+<h1>Сервер · Linux</h1>
+
+<p class="lead">Для Linux сервер постачається як архів <code>sdrscan-server-linux.tar.gz</code>
+зі скриптами встановлення й запуску та systemd-юнітом. Підходить для ПК, міні-ПК
+і Raspberry Pi (arm64).</p>
+
+<h2>Що потрібно</h2>
+<ul>
+  <li>Python 3.10+ (на Ubuntu 22.04+/Debian 12+ — штатний), пакет <code>python3-venv</code> і <code>python3-pip</code>.</li>
+  <li>Пакет <code>rtl-sdr</code> — містить <code>rtl_tcp</code> і правила udev для донгла;
+      для Fobos SDR — <code>libusb-1.0-0</code> і правило <code>99-fobos-sdr.rules</code>;
+      для HackRF One — <code>libhackrf0</code> і правило <code>99-hackrf.rules</code>.</li>
+  <li>Для вікна сервера (необов'язково): <code>python3-gi</code> і
+      <code>gir1.2-gtk-4.0</code> — ставить <code>./install-gui.sh</code>.</li>
+  <li>Доступ до інтернету під час <code>./install.sh</code> (створюється venv і ставляться залежності).</li>
+</ul>
+
+<h2>Встановлення</h2>
+<pre><code>sudo apt install rtl-sdr libusb-1.0-0 libhackrf0 python3-venv python3-pip
+tar xzf sdrscan-server-linux.tar.gz
+cd sdrscan-server-linux/linux
+chmod +x install.sh run.sh run-rtl.sh run-sdrplay.sh run-fobos.sh run-hackrf.sh run-mock.sh configure.sh
+./install.sh
+./install-gui.sh    # необов'язково: GTK4-вікно сервера, значок і .desktop</code></pre>
+<p>Для Fobos SDR скопіюйте <code>99-fobos-sdr.rules</code>, для HackRF One —
+<code>99-hackrf.rules</code> у <code>/etc/udev/rules.d/</code> і перезавантажте правила udev (або додайте користувача до
+<code>plugdev</code>).</p>
+<p>Скрипт <code>install.sh</code> створює <code>sdrscan-server-linux/linux/.venv</code>
+і встановлює залежності з <code>requirements.txt</code> (FastAPI, uvicorn, numpy та ін.).
+<code>install-gui.sh</code> ставить GTK4/PyGObject для вікна сервера (серверне ядро
+лишається тим самим; можна працювати й без графіки через <code>run.sh</code> або systemd).</p>
+
+<h2>Вікно сервера (GTK4)</h2>
+<pre><code>./run-gui.sh          # відкрити вікно; сервер стартує автоматично
+./run-gui.sh --start  # одразу запустити сервер (для автозапуску)</code></pre>
+<p>Вікно має чотири вкладки, як у Windows/Android-сервері: <b>Сервер</b>
+(запуск/зупинка, стан сигналу, підключені клієнти, адреси, журнал),
+<b>Сканування</b> (перегляд профілю, імпорт/експорт ProScan CSV/HTML, очищення
+профілю), <b>Пристрої</b> (автовиявлені RTL-SDR/SDRplay RSP: драйвер, статус,
+роль, центр, смуга), <b>Налаштування</b> (хост/порт, демо-режим, порт/підсилення
+rtl_tcp, перекриття панорами, зберігання записів, макс. запис, тека даних, тека
+IQ-записів, автозапуск застосунку й при вході в систему). Вікно запускає те саме
+ядро з <code>config.json</code>; не запускайте його одночасно зі службою systemd на
+тому самому порту. Налаштування вікна: <code>~/.config/sdrscan/server-gui.json</code>,
+автозапуск при вході: <code>~/.config/autostart/sdrscan-server-gui.desktop</code>.</p>
+
+<h2>Запуск із реальними SDR</h2>
+<ol class="steps">
+  <li>Перевірте, що донгли бачаться: <code>rtl_test -t</code>; для SDRplay RSP
+      встановіть офіційний SDRplay API Linux 3.15 (файл <code>libsdrplay_api.so</code>).</li>
+  <li>У типовому режимі <code>auto</code> просто запустіть сервер:
+<pre><code>./run.sh</code></pre>
+      Сервер сам знаходить усі RTL-SDR, запускає для кожного власний
+      <code>rtl_tcp -a 127.0.0.1 -p &lt;базовий+індекс&gt; -d &lt;індекс&gt;</code>
+      (бінарник <code>rtl_tcp</code> має бути в <code>PATH</code>), відкриває всі
+      SDRplay RSP через API, усі Fobos SDR напряму через libusb і HackRF One через libhackrf. Якщо приймачів два або більше, їхні смуги зшиваються в одну
+      широку панораму; VFO/звук/сканер обслуговує приймач, що покриває поточну частоту.</li>
+  <li>Для явного одиночного <code>rtl_tcp</code> (наприклад, віддаленого) запустіть
+      <code>rtl_tcp -a 127.0.0.1 -p 1234 &amp;</code> і <code>./run-rtl.sh</code>.
+      Для явного лише SDRplay — <code>./run-sdrplay.sh</code>; лише Fobos —
+      <code>./run-fobos.sh</code>; лише HackRF One — <code>./run-hackrf.sh</code>.</li>
+</ol>
+
+<p>Якщо <code>rtl_tcp</code> запущено на іншій машині:</p>
+<pre><code>SDRSCAN_BACKEND=rtltcp SDRSCAN_RTL_TCP_HOST=192.168.1.50 ./run-rtl.sh</code></pre>
+<p>Вимкнути автозапуск <code>rtl_tcp</code> у режимі <code>auto</code> (наприклад, щоб
+використовувати лише SDRplay): <code>SDRSCAN_AUTO_RTL=0 ./run.sh</code>.</p>
+
+<h2>Запуск без донгла (емулятор)</h2>
+<pre><code>./run-mock.sh</code></pre>
+<p>Сервер працюватиме з синтетичним сигналом — зручно для перевірки клієнтів і мережі.</p>
+
+<h2>Права доступу до донгла</h2>
+<p>Пакет <code>rtl-sdr</code> ставить правила udev; щоб <code>rtl_tcp</code> працював
+без root, користувач має входити до групи <code>plugdev</code>. Перевірка:</p>
+<pre><code>groups | grep plugdev
+sudo usermod -aG plugdev $USER      # після цього — вийти і зайти знову</code></pre>
+<p>Якщо правила для вашої системи відсутні, створіть
+<code>/etc/udev/rules.d/60-rtl-sdr.rules</code> з рядком
+<code>SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2838", MODE="0666"</code>
+і виконайте <code>sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code>.</p>
+
+<h2>Налаштування</h2>
+<pre><code>./configure.sh</code></pre>
+<p>Редагує <code>sdrscan-server-linux/config.json</code> (host, port, backend,
+rtl_tcp, retention). Після зміни перезапустіть сервер. Ті самі та додаткові
+параметри (демо-режим, перекриття, теки даних/IQ, макс. запис, автозапуск) можна
+змінити у вкладці <b>Налаштування</b> вікна <code>./run-gui.sh</code>. Можна також
+редагувати файл вручну — формат описаний у розділі <a href="reference.html">«Довідник»</a>.</p>
+
+<h2>Автозапуск через systemd</h2>
+<pre><code>sudo cp sdrscan.service /etc/systemd/system/
+sudo nano /etc/systemd/system/sdrscan.service   # виправте User= і шляхи
+sudo systemctl daemon-reload
+sudo systemctl enable --now sdrscan
+journalctl -u sdrscan -f</code></pre>
+<p>Типовий юніт розрахований на теку <code>/opt/sdrscan/server</code> і користувача
+<code>pi</code>; якщо сервер лежить в іншому місці, змініть <code>User</code>,
+<code>WorkingDirectory</code>, <code>PYTHONPATH</code> і <code>ExecStart</code>.
+У режимі <code>auto</code> сервер сам запускає <code>rtl_tcp</code> для кожного RTL-SDR
+(переконайтеся, що <code>rtl_tcp</code> є в <code>PATH</code> служби). Для явного
+<code>rtltcp</code> <code>rtl_tcp</code> має бути запущений окремо (окремим сервісом або
+рядком <code>ExecStartPre</code>).</p>
+
+<h2>Мережа й дані</h2>
+<ul>
+  <li>Сервер слухає <code>0.0.0.0:47391</code>. Відкрийте порт у файрволі:
+      <code>sudo ufw allow 47391/tcp</code> (або відповідно у firewalld).</li>
+  <li>Дані: <code>sdrscan-server-linux/data/</code> (<code>profile.json</code>,
+      <code>sdrscan.sqlite3</code>, <code>audio/РІК/МІСЯЦЬ/ДЕНЬ/*.wav</code>).</li>
+  <li>Налаштування: <code>sdrscan-server-linux/config.json</code>.</li>
+  <li>Змінні середовища: <code>SDRSCAN_BACKEND</code>, <code>SDRSCAN_AUTO_RTL</code>,
+      <code>SDRSCAN_RTL_TCP_EXE</code>, <code>SDRSCAN_PORT</code>,
+      <code>SDRSCAN_RTL_TCP_HOST</code>, <code>SDRSCAN_RTL_TCP_PORT</code>,
+      <code>SDRSCAN_DATA</code>, <code>SDRSCAN_SDRPLAY_API</code>.</li>
+</ul>
+
+<div class="tip"><b>Перевірка.</b> <code>curl http://127.0.0.1:47391/api/health</code>
+має повернути JSON із <code>"ok": true</code> і полем <code>"backend"</code>.</div>
+<h2>Оновлення 0.2.5a: вікно сервера GTK4</h2>
+<ul>
+  <li>Додано нативне вікно сервера <code>./run-gui.sh</code> з вкладками
+      «Сервер», «Сканування», «Пристрої», «Налаштування»: запуск/зупинка ядра,
+      стан сигналу й журнал, підключені клієнти та адреси, список виявлених SDR,
+      редагування <code>config.json</code>, імпорт/експорт ProScan і очищення
+      профілю, автозапуск застосунку й при вході в систему, перевірка оновлень.</li>
+  <li>ProScan імпорт/експорт спільний із Linux-клієнтом модуль
+      (<code>shared/proscan.py</code>): CSV/HTML, дублікати пропускаються, діапазони
+      розгортаються за кроком.</li>
+</ul>
+<h2>Оновлення 0.2.4</h2>
+<ul>
+  <li>Спільне ядро сканера: автоматичне ущільнення кроку діапазону до половини смуги
+      режиму, очищення застарілого IQ після перестройки, вимірювання щонайменше двох
+      блоків, утримання <code>hang_ms</code> після зникнення сигналу (в т.ч. до
+      підтвердження запису).</li>
+  <li>Смуги за режимами: <code>bandwidth_by_mode</code> у <code>config.json</code>
+      (задаються з клієнта й застосовуються до активного режиму).</li>
+  <li>IQ-записи: <code>iq_recordings_dir</code> у <code>config.json</code> (порожньо —
+      <code>data/iq_recordings</code>), запис сирого IQ через кнопку «⏺ Записати IQ» у
+      клієнті, список/керування IQ, аналіз IQ-файлів.</li>
+  <li>Цифрові режими P25/DMR/NXDN: встановіть <code>dsd-fme</code> у <code>PATH</code>
+      (або задайте <code>SDRSCAN_DSD_FME</code>); у ручному режимі Live доступний транкинг.</li>
+</ul>
+
+      </article>
+      <nav class="pager" aria-label="Навігація між сторінками"><a class="pager-prev" href="server-windows.html"><span class="pager-label">← Попередня</span><span class="pager-title">Сервер · Windows</span></a><a class="pager-next" href="server-android.html"><span class="pager-label">Наступна →</span><span class="pager-title">Сервер · Android</span></a></nav>
+      <footer class="site-footer">
+        <span>SDR Scan 0.2.5c · Довідка користувача · GPL-3.0-or-later</span>
+        <span><a href="https://github.com/freebsdmax/SDRScan">GitHub</a> · <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a> · <a href="https://github.com/freebsdmax/SDRScan/releases/latest">Завантаження</a></span>
+      </footer>
+    </main>
+  </div>
+</div>
+</body>
+</html>

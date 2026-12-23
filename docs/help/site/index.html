@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#080d13">
+<title>Головна · SDR Scan — довідка</title>
+<link rel="stylesheet" href="site.css">
+<script src="site.js" defer></script>
+</head>
+<body class="site-body">
+<div class="site-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Навігація по довідці">
+    <a class="brand" href="index.html" aria-label="SDR Scan — головна сторінка довідки">
+      <span class="brand-icon" aria-hidden="true">S</span>
+      <span class="brand-text">
+        <span class="brand-title">SDR<span>Scan</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.5c</span></span>
+      </span>
+    </a>
+    <div class="nav-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="nav-filter" type="search" placeholder="Пошук по меню…" aria-label="Пошук по меню" autocomplete="off">
+    </div>
+    <nav class="side-nav">
+<div class="nav-group"><div class="nav-title">Довідка</div><a class="nav-link active" href="index.html" aria-current="page"><span class="nav-dot" aria-hidden="true"></span><span>Головна</span></a></div>
+<div class="nav-group"><div class="nav-title">Налаштування</div><a class="nav-link" href="quickstart.html"><span class="nav-dot" aria-hidden="true"></span><span>Швидкий старт</span></a></div>
+<div class="nav-group"><div class="nav-title">Сервер</div><a class="nav-link" href="server-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Windows</span></a><a class="nav-link" href="server-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Linux</span></a><a class="nav-link" href="server-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Клієнт</div><a class="nav-link" href="client-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Windows</span></a><a class="nav-link" href="client-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Linux</span></a><a class="nav-link" href="client-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Користувачу</div><a class="nav-link" href="usage.html"><span class="nav-dot" aria-hidden="true"></span><span>Робота з програмою</span></a><a class="nav-link" href="modes.html"><span class="nav-dot" aria-hidden="true"></span><span>Режими та фільтр шуму</span></a><a class="nav-link" href="proscan.html"><span class="nav-dot" aria-hidden="true"></span><span>Списки частот ProScan</span></a><a class="nav-link" href="troubleshooting.html"><span class="nav-dot" aria-hidden="true"></span><span>Типові проблеми</span></a></div>
+<div class="nav-group"><div class="nav-title">Про програму</div><a class="nav-link" href="description.html"><span class="nav-dot" aria-hidden="true"></span><span>Опис програми</span></a><a class="nav-link" href="reference.html"><span class="nav-dot" aria-hidden="true"></span><span>Довідник</span></a></div>
+      <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
+    </nav>
+    <div class="side-foot">
+      SDR Scan 0.2.5c · GPL-3.0-or-later<br>
+      Офлайн-довідка: PDF і CHM у дистрибутиві.
+      <div class="side-foot-links">
+        <a href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+        <a href="https://freebsdmax.github.io/SDRScan/">HTML-довідка</a>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Відкрити меню" aria-controls="sidebar" aria-expanded="false">☰</button>
+      <div class="crumb">Довідка <span aria-hidden="true">/</span> Довідка <span aria-hidden="true">/</span> <b>Головна</b></div>
+      <div class="top-actions">
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+      </div>
+    </header>
+    <main class="content-wrap">
+      <article class="doc">
+<h1>SDR Scan — довідка</h1>
+
+<p class="lead">SDR Scan — це система для автоматичного сканування радіоефіру на RTL-SDR:
+сервер керує донглом, шукає сигнали, демодулює та записує їх, а нативні клієнти
+на Windows, Linux і Android слухають ефір, керують сервером і забирають записи.</p>
+
+<h2>Що в цій довідці</h2>
+<table>
+  <tr><th style="width:33%">Розділ</th><th>Про що</th></tr>
+  <tr><td><a href="quickstart.html">Швидкий старт</a></td>
+      <td>Найкоротший шлях: поставити сервер і клієнт, підключитися за 5–10 хвилин.</td></tr>
+  <tr><td><a href="server-windows.html">Сервер · Windows</a></td>
+      <td>Драйвер WinUSB (Zadig), інсталятор, вікно сервера, робота з донглом.</td></tr>
+  <tr><td><a href="server-linux.html">Сервер · Linux</a></td>
+      <td>Встановлення з tar.gz, rtl_tcp, автозапуск через systemd.</td></tr>
+  <tr><td><a href="server-android.html">Сервер · Android</a></td>
+      <td>APK без Termux і root, OTG-донгл, дозволи USB, автозапуск після перезавантаження.</td></tr>
+  <tr><td><a href="client-windows.html">Клієнт · Windows</a></td>
+      <td>Інсталятор, підключення до сервера, огляд вікна.</td></tr>
+  <tr><td><a href="client-linux.html">Клієнт · Linux</a></td>
+      <td>GTK4-клієнт: встановлення, запуск, теки даних.</td></tr>
+  <tr><td><a href="client-android.html">Клієнт · Android</a></td>
+      <td>APK-клієнт: екран сканера, профіль, записи, фонова робота.</td></tr>
+  <tr><td><a href="usage.html">Робота з програмою</a></td>
+      <td>Сканування, ручна частота, запис, профіль, синхронізація записів.</td></tr>
+  <tr><td><a href="modes.html">Режими та фільтр шуму</a></td>
+      <td>nfm / wfm / am / usb / lsb, фільтр спектральної пласкості, RSSI і підсилення.</td></tr>
+  <tr><td><a href="proscan.html">Списки частот ProScan</a></td>
+      <td>Імпорт CSV/HTML із додаванням, експорт, очищення списку.</td></tr>
+  <tr><td><a href="description.html">Опис програми</a></td>
+      <td>Призначення, архітектура, можливості, технології, склад дистрибутива.</td></tr>
+  <tr><td><a href="reference.html">Довідник</a></td>
+      <td>REST/WebSocket API, config.json, profile.json, теки даних.</td></tr>
+  <tr><td><a href="troubleshooting.html">Типові проблеми</a></td>
+      <td>Донгл не знайдено, немає дозволу USB, клієнт не підключається, тиша в динаміку.</td></tr>
+</table>
+
+<h2>Як влаштована система</h2>
+<pre>
+   Донгл RTL-SDR ──► СЕРВЕР (Windows / Linux / Android) ──► Wi-Fi / LAN ──► КЛІЄНТИ
+                     сканування, демодуляція,                порт 47391      Windows (WPF)
+                     запис WAV, SQLite, буфер записів                        Linux (GTK4)
+                                                                             Android (Compose)
+</pre>
+
+<ul>
+  <li><b>Сервер</b> — єдиний власник донгла. Він сканує профіль частот, демодулює
+      аудіо (PCM16, 16 кГц, моно), пише WAV-файли, зберігає метадані в SQLite і
+      транслює звук та стан клієнтам через WebSocket.</li>
+  <li><b>Клієнт</b> — нативна програма. Вводить IP-адресу й порт сервера
+      окремими полями (типово <code>47391</code>), показує стан, дозволяє
+      слухати «наживо», налаштовувати частоту, вести профіль, робити ручний
+      запис і синхронізувати записи на свій пристрій.</li>
+  <li><b>Веб-інтерфейсу немає</b> — сервер обслуговує лише нативні клієнти.</li>
+</ul>
+
+<div class="tip"><b>Порада.</b> Якщо ви вперше бачите програму — почніть зі
+<a href="quickstart.html">«Швидкого старту»</a>, а потім відкрийте сторінку тієї
+платформи, на якій працюватиме сервер.</div>
+<h2>Що реалізовано у 0.2.4</h2>
+<ul>
+  <li><b>Сканер:</b> профіль із частотами й діапазонами, смуги за режимами в
+      «Налаштуваннях частот», автоматичне ущільнення кроку за смугою (50/100 кГц не
+      пропускають частоти), очищення старого IQ, вимірювання щонайменше двох блоків,
+      утримання <code>hang_ms</code> після зникнення сигналу.</li>
+  <li><b>Смуги за режимами:</b> NFM, WFM, AM, USB, LSB, P25, DMR, NXDN, NXDN96 —
+      зберігаються на сервері й синхронізуються з клієнтами.</li>
+  <li><b>Записи:</b> списки з прокруткою, пауза/продовження, живий час серверного запису,
+      сортування за UTC, очищення записів із частотою 0.</li>
+  <li><b>Спектр/IQ:</b> панель «ВИГЛЯД» однакового розміру з «Аналізом записів»,
+      запис IQ, налаштовувана тека IQ, керування IQ-записами.</li>
+  <li><b>Аналіз записів:</b> WAV та IQ, перетягуваний роздільник, частотна лінійка IQ,
+      демодуляція й скан IQ, офлайн-аналіз без сервера.</li>
+  <li><b>Інтерфейс:</b> центровані числові поля без обрізання цифр, узгоджені підписи
+      <b>кГц</b>, власний заголовок із вкладками, зручне компонування панелей.</li>
+</ul>
+<p>Повна вікі-довідка в репозиторії: <code>docs/wiki/Home.md</code>. Офлайн-версія
+довідки — у дистрибутиві (PDF/CHM), вихідні HTML-сторінки — у репозиторії
+(<code>docs/help/src</code>).</p>
+<h2>SDRplay RSP і кілька SDR</h2>
+<ul>
+  <li><b>Native API 3.x:</b> підтримка RSP1/RSP1A/RSP1B/RSP2/RSPduo/RSPdx/RSPdxR2 через
+      <code>sdrplay_api.dll</code> (Windows) / <code>libsdrplay_api.so</code> (Linux) —
+      без <code>rtl_tcp</code>; RSP завжди знаходиться автоматично, окремої галочки в GUI
+      немає.</li>
+  <li><b>Автоматичний режим (завжди):</b> сервер знаходить усі RTL-SDR
+      (запускає для кожного власний <code>rtl_tcp</code>) і всі SDRplay RSP. Два й більше
+      приймачів зшиваються в одну ширшу панораму: 3×RTL-SDR 2.4 MS/s ≈ 6.48 МГц,
+      RTL-SDR + SDRplay ≈ 3.8–4.2 МГц; вкладка <b>«Пристрої»</b> у вікні сервера та
+      <code>GET /api/sdrs</code> показують склад, стан і ролі приймачів. Демо-режим — лише
+      галочкою «Демо-режим (емулятор)» або коли реальних SDR немає; зайнятий пристрій
+      показується як «очікування» і не замінюється демо.</li>
+  <li><b>Драйвер в інсталяторі:</b> офіційний SDRplay API 3.15 + підписані драйвери RSP
+      встановлюються задачею «SDRplay API 3.15 + RSP driver» під час установки сервера.</li>
+  <li><b>Керування:</b> <code>config.json</code> → <code>backend: "auto"</code> (типово),
+      <code>"mock"</code> (демо), <code>auto_rtl_tcp</code>, <code>rtl_tcp_port</code>,
+      <code>sdrplay_serial</code>, <code>sdrplay_sample_rate</code> (2.0–3.2 MS/s),
+      <code>sdrplay_ppm</code>; скрипт <code>run-sdrplay.ps1</code> /
+      <code>run-sdrplay.sh</code>.</li>
+</ul>
+
+      </article>
+      <nav class="pager" aria-label="Навігація між сторінками"><a class="pager-next" href="quickstart.html"><span class="pager-label">Наступна →</span><span class="pager-title">Швидкий старт</span></a></nav>
+      <footer class="site-footer">
+        <span>SDR Scan 0.2.5c · Довідка користувача · GPL-3.0-or-later</span>
+        <span><a href="https://github.com/freebsdmax/SDRScan">GitHub</a> · <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a> · <a href="https://github.com/freebsdmax/SDRScan/releases/latest">Завантаження</a></span>
+      </footer>
+    </main>
+  </div>
+</div>
+</body>
+</html>

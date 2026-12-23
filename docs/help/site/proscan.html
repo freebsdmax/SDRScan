@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#080d13">
+<title>Списки частот ProScan · SDR Scan — довідка</title>
+<link rel="stylesheet" href="site.css">
+<script src="site.js" defer></script>
+</head>
+<body class="site-body">
+<div class="site-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Навігація по довідці">
+    <a class="brand" href="index.html" aria-label="SDR Scan — головна сторінка довідки">
+      <span class="brand-icon" aria-hidden="true">S</span>
+      <span class="brand-text">
+        <span class="brand-title">SDR<span>Scan</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.5c</span></span>
+      </span>
+    </a>
+    <div class="nav-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="nav-filter" type="search" placeholder="Пошук по меню…" aria-label="Пошук по меню" autocomplete="off">
+    </div>
+    <nav class="side-nav">
+<div class="nav-group"><div class="nav-title">Довідка</div><a class="nav-link" href="index.html"><span class="nav-dot" aria-hidden="true"></span><span>Головна</span></a></div>
+<div class="nav-group"><div class="nav-title">Налаштування</div><a class="nav-link" href="quickstart.html"><span class="nav-dot" aria-hidden="true"></span><span>Швидкий старт</span></a></div>
+<div class="nav-group"><div class="nav-title">Сервер</div><a class="nav-link" href="server-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Windows</span></a><a class="nav-link" href="server-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Linux</span></a><a class="nav-link" href="server-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Клієнт</div><a class="nav-link" href="client-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Windows</span></a><a class="nav-link" href="client-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Linux</span></a><a class="nav-link" href="client-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Користувачу</div><a class="nav-link" href="usage.html"><span class="nav-dot" aria-hidden="true"></span><span>Робота з програмою</span></a><a class="nav-link" href="modes.html"><span class="nav-dot" aria-hidden="true"></span><span>Режими та фільтр шуму</span></a><a class="nav-link active" href="proscan.html" aria-current="page"><span class="nav-dot" aria-hidden="true"></span><span>Списки частот ProScan</span></a><a class="nav-link" href="troubleshooting.html"><span class="nav-dot" aria-hidden="true"></span><span>Типові проблеми</span></a></div>
+<div class="nav-group"><div class="nav-title">Про програму</div><a class="nav-link" href="description.html"><span class="nav-dot" aria-hidden="true"></span><span>Опис програми</span></a><a class="nav-link" href="reference.html"><span class="nav-dot" aria-hidden="true"></span><span>Довідник</span></a></div>
+      <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
+    </nav>
+    <div class="side-foot">
+      SDR Scan 0.2.5c · GPL-3.0-or-later<br>
+      Офлайн-довідка: PDF і CHM у дистрибутиві.
+      <div class="side-foot-links">
+        <a href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+        <a href="https://freebsdmax.github.io/SDRScan/">HTML-довідка</a>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Відкрити меню" aria-controls="sidebar" aria-expanded="false">☰</button>
+      <div class="crumb">Довідка <span aria-hidden="true">/</span> Користувачу <span aria-hidden="true">/</span> <b>Списки частот ProScan</b></div>
+      <div class="top-actions">
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+      </div>
+    </header>
+    <main class="content-wrap">
+      <article class="doc">
+<h1>Списки частот ProScan</h1>
+
+<p class="lead">SDR Scan читає та зберігає списки частот у форматах CSV і HTML, які
+експортує програма ProScan. Імпорт <b>додає</b> частоти до профілю й не затирає вже
+наявні.</p>
+
+<h2>Де це є</h2>
+<ul>
+  <li><b>Windows-клієнт:</b> панель <b>«▸ Налаштування частот»</b> → кнопки
+      <b>«Імпорт ProScan…»</b>, <b>«Експорт ProScan…»</b>, <b>«Очистити список»</b>.
+      Після імпорту натисніть <b>«Застосувати»</b>, щоб надіслати профіль на сервер.</li>
+  <li><b>Windows-сервер:</b> вкладка <b>«Сканування»</b> → ті самі три кнопки. Тут зміни
+      застосовуються до профілю сервера одразу.</li>
+</ul>
+
+<h2>Імпорт</h2>
+<ol class="steps">
+  <li>Експортуйте список із ProScan у файл CSV або HTML.</li>
+  <li>Натисніть <b>«Імпорт ProScan…»</b> і виберіть файл.</li>
+  <li>Нові частоти <b>додаються</b> до наявних точок профілю. Точки, що вже є
+      (збігається частота або діапазон), <b>пропускаються</b> — дублікатів не буде.</li>
+  <li>У клієнті натисніть <b>«Застосувати»</b> (у вікні сервера зміни вже застосовані).</li>
+</ol>
+
+<h3>Правила перетворення</h3>
+<table>
+  <tr><th style="width:36%">У файлі ProScan</th><th>У профілі SDR Scan</th></tr>
+  <tr><td>Частота 108–137 МГц або 225–400 МГц</td><td>Режим <code>am</code> (авіаційний діапазон).</td></tr>
+  <tr><td>Будь-яка інша частота</td><td>Режим <code>nfm</code>.</td></tr>
+  <tr><td>Позначка <code>Avoid = On</code></td><td>Точка додається, але <b>вимкнена</b> (галочку знято).</td></tr>
+  <tr><td>Назва / опис каналу</td><td>Поле «Назва» точки (потрапляє в ім'я WAV-файлу).</td></tr>
+  <tr><td>Діапазон із кроком</td><td>Розгортається в окремі частоти за кроком.</td></tr>
+</table>
+
+<h2>Експорт</h2>
+<ol class="steps">
+  <li>Натисніть <b>«Експорт ProScan…»</b>.</li>
+  <li>У діалозі збереження виберіть тип файлу: <b>CSV</b> або <b>HTML</b> і вкажіть ім'я
+      (наприклад <code>sdrscan-proscan.csv</code>).</li>
+  <li>Поточний профіль буде збережено у вибраному форматі; діапазони розгортаються в
+      окремі частоти за своїм кроком.</li>
+</ol>
+<p>Такий файл можна відкрити в ProScan або знову імпортувати в SDR Scan — формат
+узгоджений, тому «експорт → імпорт» дає той самий набір частот.</p>
+
+<h2>Очистити список</h2>
+<p>Кнопка <b>«Очистити список»</b> видаляє всі точки профілю (на сервері — одразу, в
+Windows-клієнті — після натискання <b>«Застосувати»</b>). Скасувати не можна; якщо
+список потрібен, спершу зробіть <b>«Експорт ProScan…»</b>.</p>
+
+<h2>Як виглядає файл</h2>
+<p>Файл ProScan містить кілька секцій; імпорт шукає таблицю з заголовком
+<code>Channel Name,Avoid,Frequency</code> (у HTML — відповідну таблицю) і читає
+рядки з нею:</p>
+<pre><code>Channel Name,Avoid,Frequency
+"MP Marina 02.12.26","Off","112.300000"
+"pp 15K 1","Off","118.900000"
+"124.0 Zagalna","Off","124.000000"
+"PMR 446","On","433.100000"</code></pre>
+<p>Після імпорту цього фрагмента в профілі з'являться чотири точки: 112.300, 118.900 і
+124.000 MHz (режим <code>am</code>, бо це 108–137 МГц) та 433.100 MHz (режим
+<code>nfm</code>, <b>вимкнено</b> через <code>Avoid = On</code>).</p>
+<h2>Узгодження зі сканером 0.2.4</h2>
+<ul>
+  <li>Після імпорту перевірте <b>крок</b> діапазонів і <b>смуги, кГц</b> для режимів у
+      «Налаштуваннях частот»: сервер автоматично ущільнює крок діапазону до половини
+      смуги каналу відповідного режиму, тому частоти між точками не пропускаються.</li>
+  <li>Назви каналів із ProScan потрапляють у поле «Назва» точки, а після запису — в ім'я
+      WAV-файлу та список записів.</li>
+  <li>Для авіаційних частот 108–137 МГц і 225–400 МГц імпорт вибирає режим
+      <code>am</code>, для решти — <code>nfm</code>; режим можна змінити в редакторі
+      профілю.</li>
+</ul>
+
+      </article>
+      <nav class="pager" aria-label="Навігація між сторінками"><a class="pager-prev" href="modes.html"><span class="pager-label">← Попередня</span><span class="pager-title">Режими та фільтр шуму</span></a><a class="pager-next" href="description.html"><span class="pager-label">Наступна →</span><span class="pager-title">Опис програми</span></a></nav>
+      <footer class="site-footer">
+        <span>SDR Scan 0.2.5c · Довідка користувача · GPL-3.0-or-later</span>
+        <span><a href="https://github.com/freebsdmax/SDRScan">GitHub</a> · <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a> · <a href="https://github.com/freebsdmax/SDRScan/releases/latest">Завантаження</a></span>
+      </footer>
+    </main>
+  </div>
+</div>
+</body>
+</html>

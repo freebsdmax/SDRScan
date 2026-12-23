@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#080d13">
+<title>Сервер · Android · SDR Scan — довідка</title>
+<link rel="stylesheet" href="site.css">
+<script src="site.js" defer></script>
+</head>
+<body class="site-body">
+<div class="site-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Навігація по довідці">
+    <a class="brand" href="index.html" aria-label="SDR Scan — головна сторінка довідки">
+      <span class="brand-icon" aria-hidden="true">S</span>
+      <span class="brand-text">
+        <span class="brand-title">SDR<span>Scan</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.5c</span></span>
+      </span>
+    </a>
+    <div class="nav-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="nav-filter" type="search" placeholder="Пошук по меню…" aria-label="Пошук по меню" autocomplete="off">
+    </div>
+    <nav class="side-nav">
+<div class="nav-group"><div class="nav-title">Довідка</div><a class="nav-link" href="index.html"><span class="nav-dot" aria-hidden="true"></span><span>Головна</span></a></div>
+<div class="nav-group"><div class="nav-title">Налаштування</div><a class="nav-link" href="quickstart.html"><span class="nav-dot" aria-hidden="true"></span><span>Швидкий старт</span></a></div>
+<div class="nav-group"><div class="nav-title">Сервер</div><a class="nav-link" href="server-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Windows</span></a><a class="nav-link" href="server-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Linux</span></a><a class="nav-link active" href="server-android.html" aria-current="page"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Клієнт</div><a class="nav-link" href="client-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Windows</span></a><a class="nav-link" href="client-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Linux</span></a><a class="nav-link" href="client-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Користувачу</div><a class="nav-link" href="usage.html"><span class="nav-dot" aria-hidden="true"></span><span>Робота з програмою</span></a><a class="nav-link" href="modes.html"><span class="nav-dot" aria-hidden="true"></span><span>Режими та фільтр шуму</span></a><a class="nav-link" href="proscan.html"><span class="nav-dot" aria-hidden="true"></span><span>Списки частот ProScan</span></a><a class="nav-link" href="troubleshooting.html"><span class="nav-dot" aria-hidden="true"></span><span>Типові проблеми</span></a></div>
+<div class="nav-group"><div class="nav-title">Про програму</div><a class="nav-link" href="description.html"><span class="nav-dot" aria-hidden="true"></span><span>Опис програми</span></a><a class="nav-link" href="reference.html"><span class="nav-dot" aria-hidden="true"></span><span>Довідник</span></a></div>
+      <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
+    </nav>
+    <div class="side-foot">
+      SDR Scan 0.2.5c · GPL-3.0-or-later<br>
+      Офлайн-довідка: PDF і CHM у дистрибутиві.
+      <div class="side-foot-links">
+        <a href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+        <a href="https://freebsdmax.github.io/SDRScan/">HTML-довідка</a>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Відкрити меню" aria-controls="sidebar" aria-expanded="false">☰</button>
+      <div class="crumb">Довідка <span aria-hidden="true">/</span> Сервер <span aria-hidden="true">/</span> <b>Сервер · Android</b></div>
+      <div class="top-actions">
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+      </div>
+    </header>
+    <main class="content-wrap">
+      <article class="doc">
+<h1>Сервер · Android</h1>
+
+<p class="lead">APK <code>Сервер\Android\SdrScan-Server.apk</code> містить
+усередині Python-сервер, <code>librtlsdr</code>, <code>rtl_tcp</code>, вбудований
+<code>libfobosusb.so</code> (libusb 1.0.27 для Fobos SDR), <code>libhackrfusb.so</code>
+(libhackrf для HackRF One) і місток
+SDRplay API 3.15 (<code>sdrplay_apiService</code> + glibc). Termux і root не потрібні —
+приймач підключається через OTG-перехідник.</p>
+
+<h2>Що потрібно</h2>
+<ul>
+  <li>Телефон або планшет з Android 8.0+ (arm64; x86_64 — для емулятора).</li>
+  <li>USB OTG-перехідник (для USB-C телефонів — OTG-кабель/адаптер, що підтримує
+      передачу даних, а не лише зарядку). Для кількох донглів — USB-хаб із живленням.</li>
+  <li>Один або кілька RTL-SDR-донглів (RTL2832U), SDRplay RSP (на arm64), один
+      RigExpert Fobos SDR (agile-прошивка) та/або один HackRF One: усі підключені приймачі автоматично
+      зшиваються в одну мульти-SDR панораму. SDRplay на x86_64-емуляторі не
+      підтримується.</li>
+</ul>
+
+<h2>Встановлення</h2>
+<ol class="steps">
+  <li>Скопіюйте <code>SdrScan-Server.apk</code> на телефон (USB-кабель, хмара тощо).</li>
+  <li>Відкрийте файл. Якщо Android запитає — дозвольте встановлення з цього джерела
+      («Встановлення невідомих застосунків»).</li>
+  <li>Запустіть застосунок <b>SDR Scan Server</b> — у ньому чотири вкладки:
+      <b>Сервер</b>, <b>Сканування</b>, <b>Пристрої</b> і <b>Налаштування</b>.</li>
+</ol>
+
+<h2>Підключення донгла (вкладка «USB / RTL-SDR»)</h2>
+<ol class="steps">
+  <li>Підключіть донгл до телефону через OTG-перехідник. У списку <b>Пристрої USB</b>
+      має з'явитися <code>RTL2838UHIDIR (0bda:2838)</code> (кнопка <b>Оновити</b>
+      оновлює список).</li>
+  <li>Позначка <b>✓</b> — дозвіл уже є, <b>✗</b> — дозволу ще немає (натисніть на
+      рядок пристрою, щоб попросити дозвіл).</li>
+  <li>У блоці <b>«Режим USB-стріму»</b> виберіть <b>B — librtlsdr через JNI (у процесі)</b> —
+      це рекомендований режим для одного донгла. (<b>A — rtl_tcp окремим процесом</b> —
+      альтернатива; <b>Емулятор (без донгла)</b> — без заліза.) Якщо підключено 2+ RTL-SDR,
+      режим B автоматично запускає окремі <code>rtl_tcp</code> процеси для кожного донгла,
+      щоб працювала мульти-панорама.</li>
+  <li>Натисніть <b>Запустити USB</b>. Android один раз запитає: «Дозволити доступ до
+      USB-пристрою?» — увімкніть <b>«Завжди дозволяти»</b> (якщо є такий пункт) і
+      натисніть <b>OK</b> (для кожного донгла).</li>
+  <li>Угорі вкладки статус стане зеленим, а список активних стрімів покаже кожен донгл і
+      його порт, напр. <code>працює: 2 RTL-SDR — 127.0.0.1:1234, 127.0.0.1:1235</code>.</li>
+  <li>При підключенні/від'єднанні донгла під час роботи сервера панорама оновлюється
+      автоматично без перезапуску сервера. Новий донгл без постійного дозволу один раз
+      дозвольте, натиснувши на його рядок у списку USB-пристроїв.</li>
+</ol>
+
+<h2>SDRplay RSP на Android (arm64)</h2>
+<ol class="steps">
+  <li>Підключіть RSP через OTG-перехідник (за потреби — USB-хаб із живленням) і натисніть
+      <b>Оновити</b> у вкладці <b>Пристрої</b>. У списку з'явиться
+      <code>SDRplay RSP (1df7:…)</code>; натисніть на рядок, щоб надати дозвіл USB.</li>
+  <li>APK містить офіційні Linux ARM64 файли SDRplay API 3.15. Вони працюють не в
+      bionic-процесі застосунку, а в окремому glibc-процесі-містку, який віддає
+      Python-серверу 16-бітний IQ через локальний TCP-порт (наступний після базового
+      порту RTL-SDR). Окремий SDRplay-драйвер чи root не потрібні.</li>
+  <li>Натисніть <b>▶ Запустити USB</b>. SDRplay стартує автоматично разом із RTL-SDR;
+      режим A/B впливає лише на RTL-SDR. У журналі USB з'явиться
+      <code>SDRplay bridge: … (pid=…)</code> і повідомлення Python
+      <code>connected to SDRplay bridge …</code>, а в клієнті — SDRplay RSP у панорамі.
+      Для старіших RSP (наприклад RSP1 <code>1df7:2500</code>) служба один раз завантажує
+      прошивку, після чого пристрій перераховується; сервер сам чекає новий пристрій і
+      повторює запуск на новому USB-fd (дозвіл USB зберігається).</li>
+  <li>Від'єднання RSP прибирає його з панорами, повторне підключення — додає знову.
+      Використання файлів SDRplay регулюється EULA SDRplay (див.
+      <code>android-usb\sdrplay\vendor\sdrplay_linux_api_arm64\LICENSE-sdrplay.txt</code>).</li>
+</ol>
+
+<h2>RigExpert Fobos SDR на Android</h2>
+<ol class="steps">
+  <li>Підключіть Fobos SDR через OTG-перехідник (для високих частот дискретизації
+      бажано USB 3.x OTG і живлення хаба) і натисніть <b>Оновити</b> у вкладці
+      <b>Пристрої</b>. У списку з'явиться <code>Fobos SDR (16d0:132e)</code>;
+      натисніть на рядок, щоб надати дозвіл USB.</li>
+  <li>Натисніть <b>▶ Запустити USB</b>. Застосунок відкриває Fobos через Kotlin
+      USB-шар і передає файловий дескриптор вбудованому <code>libfobosusb.so</code>
+      (libusb 1.0.27). Python-ядро запускає той самий agile-протокол, асинхронний
+      USB-читач і швидкий DSP, що на Windows/Linux; у журналі USB буде
+      <code>Fobos SDR (libusb)</code> і endpoint <code>fobos 127.0.0.1:&lt;порт&gt;</code>.</li>
+  <li>Підтримуються agile-пристрої rev 2.x/3.x (8–50 MS/s) і 4.x / Fobos PRO
+      (8–64 MS/s); потрібна agile-прошивка (<code>bcdDevice 0x0101</code>). Частота
+      дискретизації вибирається в меню «Огляд» клієнта, RF gain — повзунком 0…50 дБ
+      («Авто» вмикає високе фіксоване підсилення ~49 дБ, бо апаратного AGC в agile
+      немає), IQ-запис — кнопкою «⏺ Записати IQ».</li>
+  <li>Одночасно підтримується один Fobos SDR; його можна поєднувати з RTL-SDR/SDRplay/HackRF
+      у спільній панорамі. Від'єднання й повторне підключення Fobos прибирає та додає
+      приймач без перезапуску Python-сервера.</li>
+</ol>
+
+<h2>HackRF One на Android</h2>
+<ol class="steps">
+  <li>Підключіть HackRF One через OTG-перехідник і натисніть <b>Оновити</b> у вкладці
+      <b>Пристрої</b>. У списку з'явиться <code>HackRF One (1d50:6089)</code>;
+      натисніть на рядок, щоб надати дозвіл USB.</li>
+  <li>Натисніть <b>▶ Запустити USB</b>. Kotlin USB-шар відкриває пристрій і передає fd
+      у <code>HACKRF_USB_FD</code> вбудованому <code>libhackrfusb.so</code>
+      (libhackrf + libusb 1.0.27); Python-ядро приймає 8-бітний IQ, демодулює й формує
+      панораму 2–20 МГц.</li>
+  <li>Одночасно підтримується один HackRF One; його можна поєднувати з RTL-SDR, SDRplay
+      і Fobos у спільній панорамі та використовувати ролі «Спектр»/«Сканер» у клієнтах.</li>
+</ol>
+
+<h3>Інші елементи вкладки</h3>
+<table>
+  <tr><th style="width:30%">Елемент</th><th>Призначення</th></tr>
+  <tr><td><b>Оновити</b></td><td>Перечитати список USB-пристроїв.</td></tr>
+  <tr><td><b>Стоп</b></td><td>Зупинити USB-стрім.</td></tr>
+  <tr><td><b>Перевірка</b></td><td>Самоперевірка вбудованої <code>librtlsdr</code> і запуску <code>rtl_tcp</code> без донгла.</td></tr>
+  <tr><td><b>Тест стріму</b></td><td>Синтетичний IQ (1 кГц FM) — перевірити весь ланцюжок «сервер → клієнт» без донгла.</td></tr>
+  <tr><td><b>rtl_tcp порт</b></td><td>Базовий локальний порт (типово 1234); перший RTL-SDR отримує його, наступні — 1235, 1236… Python-сервер отримує список усіх локальних endpoint'ів.</td></tr>
+  <tr><td><b>USB журнал</b></td><td>Події USB, rtl_tcp і помилки.</td></tr>
+</table>
+
+<h2>Запуск сервера (вкладка «Сервер»)</h2>
+<ol class="steps">
+  <li>Угорі вкладки — статус <b>ЗУПИНЕНО</b> / <b>СЕРВЕР ПРАЦЮЄ</b>.</li>
+  <li>Поле <b>порт</b> (типово <code>47391</code>) і кнопка <b>Запустити</b>.</li>
+  <li>Після запуску з'являться рядки <b>«Джерело: B: JNI (librtlsdr у застосунку)»</b>
+      (або A / емулятор), стан USB-стріму, блок <b>«Адреси для клієнтів»</b> з рядком
+      <code>IP:47391</code> (наприклад <code>192.168.0.101:47391</code>) і журнал сервера.</li>
+  <li>Якщо USB-стрім уже запущено — сервер підхопить його без повторного відкриття
+      донгла (донгл не «відпадає» при натисканні «Запустити»).</li>
+  <li>Вкладки застосунку (як у Windows-сервера): <b>Сервер</b> (стан, сигнал зараз,
+      клієнти, адреси, журнал), <b>Сканування</b> (стан і профіль), <b>Пристрої</b>
+      (USB-стріми, режим, порти, список донглів, діагностика), <b>Налаштування</b>
+      (порт, явний демо-режим, автозапуск, дозволи USB).</li>
+  <li>Якщо підключений RTL-SDR не запустився, сервер <b>не переходить сам у демо-режим</b>:
+      він показує причину (немає дозволу USB, екран заблоковано, донгл не знайдено) і
+      дозволяє повторити запуск. Емулятор вмикається лише явним вибором режиму.</li>
+  <li>Для 2+ RTL-SDR потрібен <b>USB-хаб із зовнішнім живленням</b> (2–2.5 А для 2–4
+      донглів). Практично стабільно працюють 2–4 донгли; по USB 2.0 і CPU телефона
+      5–6 — межа, 7–8 недоцільно.</li>
+</ol>
+
+<div class="tip"><b>Порада.</b> Якщо USB-стрім не запущено, а режим — A або B, сервер
+<b>не перемикається в емулятор сам</b>: він показує причину й чекає приймач. Перевірте
+статус USB і журнал у вкладці «Пристрої».</div>
+
+<h2>Автозапуск після перезавантаження</h2>
+<p>Увімкніть перемикач <b>«Автозапуск при старті системи»</b> на вкладці «Сервер».
+Тоді після перезавантаження телефону застосунок сам:</p>
+<ol class="steps">
+  <li>намагається підняти USB-приймачі (RTL-SDR / SDRplay / Fobos); якщо екран ще заблоковано —
+      чекає розблокування, <b>не вмикаючи демо-режим</b>;</li>
+  <li>після <b>розблокування</b> екрана запускає приймачі й стартує сервер на реальному
+      USB (запис у журналі: <code>USB після розблокування: ок</code>,
+      <code>сервер перемкнувся на USB</code>); якщо приймача немає або немає дозволу —
+      показує причину й чекає повторної спроби;</li>
+  <li>так само підхоплює приймач, щойно його підключають (подія USB attach).</li>
+</ol>
+
+<div class="warn"><b>Чому потрібне розблокування.</b> Android з міркувань безпеки
+скидає дозвіл USB при перезавантаженні й показує системний діалог підтвердження
+лише на розблокованому екрані. Звичайний застосунок не може видати собі цей дозвіл
+назавжди. Тому після ребута сервер чекає розблокування, а приймач підключається після
+першого підтвердження.</div>
+
+<h3>Автопідтвердження USB (щоб діалог натискався сам)</h3>
+<p>Щоб після розблокування не натискати «Дозволити» вручну, увімкніть службу
+спеціальних можливостей, яка підтверджує лише системний USB-діалог для донгла:</p>
+<ol class="steps">
+  <li><b>Android 13 і новіше:</b> Налаштування → Застосунки → <b>SDR Scan Server</b> →
+      меню <b>⋮</b> → <b>«Дозволити обмежені налаштування»</b>. Без цього кроку Android
+      не дасть увімкнути спеціальні можливості для APK, встановленого не з Play.</li>
+  <li>У застосунку, вкладка «Пристрої» → перемикач <b>«Автопідтвердження USB»</b>.
+      Якщо обмежені налаштування ще заборонені, застосунок покаже підказку й відкриє
+      сторінку застосунку.</li>
+  <li>У вікні <b>Спеціальні можливості</b> → <b>SDR Scan Server</b> → <b>Увімкнути</b>.</li>
+  <li>Поверніться в застосунок: під перемикачем має бути зелений рядок
+      <b>«увімкнено — системний діалог підтверджується сам»</b>.</li>
+</ol>
+
+<h3>Фонова робота й прошивки (OnePlus, Xiaomi, Samsung…)</h3>
+<ul>
+  <li>Кнопка <b>«Дозволити фон»</b> відкриває системний діалог виключення з оптимізації
+      батареї — дозвольте.</li>
+  <li>Кнопка <b>«Налаштування»</b> відкриває сторінку застосунку — там деякі прошивки
+      ховають додаткові дозволи.</li>
+  <li><b>OnePlus / OxygenOS:</b> Налаштування → Батарея → <b>Автозапуск</b> (Auto-launch)
+      → дозвольте <b>SDR Scan Server</b>; там же вимкніть оптимізацію батареї.</li>
+  <li><b>Xiaomi / MIUI:</b> Безпека → Дозволи → Автозапуск → увімкнути.</li>
+</ul>
+
+<h3>Перевірка без перезавантаження</h3>
+<ul>
+  <li>Кнопка <b>«Тест старту»</b> на вкладці «Сервер» запускає ту саму послідовність, що
+      й після перезавантаження: пауза 8 с → спроби підняти USB → запуск сервера.</li>
+  <li>Блок <b>«Автозапуск: останні події»</b> показує останні рядки журналу автозапуску.
+      Приклади записів:
+<pre><code>подія BOOT_COMPLETED: mode=b, порт=47391, екран заблоковано=true
+авто-USB=true, заблоковано=true
+… (сервер чекає розблокування, демо-режим не вмикається)
+подія android.intent.action.SCREEN_ON → перевіряю USB після розблокування
+USB android.intent.action.SCREEN_ON: ок (rtl 127.0.0.1:1234,sdrplay 127.0.0.1:1235)
+сервер перемкнувся на USB (rtl 127.0.0.1:1234,sdrplay 127.0.0.1:1235)</code></pre></li>
+</ul>
+
+<h2>Особливості Android-сервера</h2>
+<ul>
+  <li>Сервер працює як foreground service із постійним сповіщенням — не закривайте
+      його зі списку останніх застосунків, якщо хочете, щоб він працював у фоні.</li>
+  <li>Дані (профіль, база, записи) зберігаються у приватній теці застосунку.</li>
+  <li>Порт за замовчуванням — <code>47391</code>; IP-адреса — у блоці «Адреси для клієнтів».</li>
+  <li>Веб-інтерфейсу немає: лише нативні клієнти SDR Scan.</li>
+</ul>
+<h2>Оновлення 0.2.5</h2>
+<ul>
+  <li><b>Мульти-SDR на Android:</b> усі підключені через OTG/USB-хаб RTL-SDR автоматично
+      зшиваються в одну широку панораму. Кожен донгл отримує окремий локальний
+      rtl_tcp-стрім; у режимі B один донгл працює через JNI у процесі, а 2+ — окремими
+      rtl_tcp процесами. Підключення/від'єднання донгла під час роботи сервера оновлює
+      панораму без перезапуску сервера.</li>
+  <li>Python-ядро Android-сервера синхронізовано зі спільним <code>server/core/app</code>
+      (протокол <code>devices</code>/<code>span_choices</code>/<code>multi_overlap_percent</code>,
+      виправлення звуку й перепідключень).</li>
+</ul>
+<h2>Оновлення 0.2.4</h2>
+<ul>
+  <li>В APK вбудовано нативний <b>DSD-FME</b> (arm64-v8a та x86_64) — цифрові режими
+      P25/DMR/NXDN і транкинг працюють на Android-сервері без зовнішніх бінарників.</li>
+  <li>Спільне ядро сканера: автоматичне ущільнення кроку діапазону до половини смуги
+      режиму, очищення застарілого IQ, вимірювання щонайменше двох блоків, утримання
+      <code>hang_ms</code> після зникнення сигналу.</li>
+  <li>Смуги за режимами (<code>bandwidth_by_mode</code>) та IQ-записи
+      (<code>iq_recordings_dir</code>) зберігаються в налаштуваннях сервера; IQ-записи
+      доступні з клієнта (вкладка «Спектр» → «⏺ Записати IQ»).</li>
+</ul>
+
+      </article>
+      <nav class="pager" aria-label="Навігація між сторінками"><a class="pager-prev" href="server-linux.html"><span class="pager-label">← Попередня</span><span class="pager-title">Сервер · Linux</span></a><a class="pager-next" href="client-windows.html"><span class="pager-label">Наступна →</span><span class="pager-title">Клієнт · Windows</span></a></nav>
+      <footer class="site-footer">
+        <span>SDR Scan 0.2.5c · Довідка користувача · GPL-3.0-or-later</span>
+        <span><a href="https://github.com/freebsdmax/SDRScan">GitHub</a> · <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a> · <a href="https://github.com/freebsdmax/SDRScan/releases/latest">Завантаження</a></span>
+      </footer>
+    </main>
+  </div>
+</div>
+</body>
+</html>

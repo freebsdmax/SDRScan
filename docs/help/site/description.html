@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#080d13">
+<title>Опис програми · SDR Scan — довідка</title>
+<link rel="stylesheet" href="site.css">
+<script src="site.js" defer></script>
+</head>
+<body class="site-body">
+<div class="site-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Навігація по довідці">
+    <a class="brand" href="index.html" aria-label="SDR Scan — головна сторінка довідки">
+      <span class="brand-icon" aria-hidden="true">S</span>
+      <span class="brand-text">
+        <span class="brand-title">SDR<span>Scan</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.5c</span></span>
+      </span>
+    </a>
+    <div class="nav-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="nav-filter" type="search" placeholder="Пошук по меню…" aria-label="Пошук по меню" autocomplete="off">
+    </div>
+    <nav class="side-nav">
+<div class="nav-group"><div class="nav-title">Довідка</div><a class="nav-link" href="index.html"><span class="nav-dot" aria-hidden="true"></span><span>Головна</span></a></div>
+<div class="nav-group"><div class="nav-title">Налаштування</div><a class="nav-link" href="quickstart.html"><span class="nav-dot" aria-hidden="true"></span><span>Швидкий старт</span></a></div>
+<div class="nav-group"><div class="nav-title">Сервер</div><a class="nav-link" href="server-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Windows</span></a><a class="nav-link" href="server-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Linux</span></a><a class="nav-link" href="server-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Клієнт</div><a class="nav-link" href="client-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Windows</span></a><a class="nav-link" href="client-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Linux</span></a><a class="nav-link" href="client-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Користувачу</div><a class="nav-link" href="usage.html"><span class="nav-dot" aria-hidden="true"></span><span>Робота з програмою</span></a><a class="nav-link" href="modes.html"><span class="nav-dot" aria-hidden="true"></span><span>Режими та фільтр шуму</span></a><a class="nav-link" href="proscan.html"><span class="nav-dot" aria-hidden="true"></span><span>Списки частот ProScan</span></a><a class="nav-link" href="troubleshooting.html"><span class="nav-dot" aria-hidden="true"></span><span>Типові проблеми</span></a></div>
+<div class="nav-group"><div class="nav-title">Про програму</div><a class="nav-link active" href="description.html" aria-current="page"><span class="nav-dot" aria-hidden="true"></span><span>Опис програми</span></a><a class="nav-link" href="reference.html"><span class="nav-dot" aria-hidden="true"></span><span>Довідник</span></a></div>
+      <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
+    </nav>
+    <div class="side-foot">
+      SDR Scan 0.2.5c · GPL-3.0-or-later<br>
+      Офлайн-довідка: PDF і CHM у дистрибутиві.
+      <div class="side-foot-links">
+        <a href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+        <a href="https://freebsdmax.github.io/SDRScan/">HTML-довідка</a>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Відкрити меню" aria-controls="sidebar" aria-expanded="false">☰</button>
+      <div class="crumb">Довідка <span aria-hidden="true">/</span> Про програму <span aria-hidden="true">/</span> <b>Опис програми</b></div>
+      <div class="top-actions">
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+      </div>
+    </header>
+    <main class="content-wrap">
+      <article class="doc">
+<h1>Опис програми</h1>
+
+<p class="lead"><b>SDR Scan 0.2.5c</b> — система автоматичного сканування радіоефіру на
+RTL-SDR: сервер із донглом шукає активні сигнали, демодулює та записує їх, а нативні
+клієнти на Windows, Linux і Android слухають ефір, керують сервером, аналізують записи
+й зберігають архів.</p>
+
+<h2>Призначення</h2>
+<p>Система призначена для безперервного моніторингу радіоефіру без постійної присутності
+оператора: радіоаматорські діапазони, PMR446/dPMR, авіація, FM-мовлення, служби
+VHF/UHF, цифрові мережі P25/DMR/NXDN. Сервер працює автономно (навіть без підключених
+клієнтів), а клієнт може підключитися з будь-якого пристрою в локальній мережі,
+подивитися стан, послухати ефір і забрати накопичені записи.</p>
+
+
+<h2>Скріншоти інтерфейсу</h2>
+<p>Знімки зроблено на реальному мульти-SDR стенді (RTL-SDR, SDRplay RSP,
+RigExpert Fobos SDR і HackRF One). Серійні номери приймачів приховано. Повний
+опис елементів кожної вкладки — у довідці
+<a href="client-windows.html">«Клієнт · Windows»</a> та
+<a href="server-windows.html">«Сервер · Windows»</a>.</p>
+
+<div class="shot">
+  <img src="img/client-windows-scanner.png" alt="Вкладка Сканер">
+  <div class="cap"><b>Клієнт, вкладка «Сканер».</b> Стан сервера, частота й режим,
+  RSSI та SNR; кнопки <b>▶ Сканувати</b>, <b>■ Стоп</b> (зупиняє сканування, живе
+  програвання звуку й водоспад), <b>Live</b>, ручна частота з кроком ▲/▼, список
+  режимів, <b>Налаштувати</b>, <b>● Запис</b>; згортувана панель
+  <b>▸ Налаштування частот</b> і списки серверних та локальних записів.</div>
+</div>
+
+<div class="shot">
+  <img src="img/client-windows-scanner-settings.png" alt="Налаштування частот">
+  <div class="cap"><b>Клієнт, «Налаштування частот».</b> Таблиця профілю (увімкнення,
+  тип «діапазон»/«частота», від/до або частота, крок, режим, назва), кнопки
+  додавання/імпорту/експорту ProScan/очищення, смуги каналів для дев’яти режимів,
+  пороги (SNR, мін. сигнал, утримання, макс. запис) і <b>Застосувати</b>. У
+  мульти-SDR кожен діапазон цілком сканує один донгл, а окремі частоти
+  розподіляються між вільними scan-донглами (не зайнятими діапазоном; приймач
+  водоспаду не сканує).</div>
+</div>
+
+<div class="shot">
+  <img src="img/client-windows-spectrum.png" alt="Вкладка Спектр">
+  <div class="cap"><b>Клієнт, вкладка «Спектр».</b> Панорама й водоспад: верхній
+  рядок — частота, крок, режим, смуга, <b>Фільтр</b> (типово
+  <code>Blackman-Harris 4</code>, також BH7/Blackman/Hamming/Hann/Без вікна),
+  <b>Порядок</b> (Авто = 250 для WFM, 1000 для інших; 250–2000), <b>Налаштувати</b>,
+  <b>Live</b>, <b>IQ</b>, <b>FFT</b>, <b>Огляд</b>. Праворуч — панель «ВИГЛЯД»:
+  зум, контраст, зсув, <b>RF gain</b> + <b>Авто</b>, усереднення, «Рівний шум»,
+  «Фільтр аудіо», <b>Кадри/с</b> (Авто/5/10/12/15/20/30). На графіку — клік/VFO,
+  перетягування панорами, помаранчеві лінії смуги та жовта лінія порога SNR.</div>
+</div>
+
+<div class="shot">
+  <img src="img/client-windows-devices.png" alt="Вкладка Пристрої">
+  <div class="cap"><b>Клієнт, вкладка «Пристрої» (мульти-SDR).</b> Картки всіх
+  приймачів: драйвер, поточна дія, центр/смуга, вибір ролі (<b>Тільки спектр /
+  панорама</b>, <b>Тільки сканер частот</b>, <b>Універсальний</b>) та
+  індивідуальна смуга IQ (Fs, MS/s). Ролі й частоти застосовуються на льоту та
+  зберігаються на сервері.</div>
+</div>
+
+<div class="shot">
+  <img src="img/client-windows-analysis.png" alt="Вкладка Аналіз записів">
+  <div class="cap"><b>Клієнт, вкладка «Аналіз записів».</b> Локальний перегляд WAV
+  та IQ: вибір файлу/формату/частоти/центральної частоти, осцилограма й
+  спектрограма з перетягуваним роздільником, панель «ВИГЛЯД», кнопки
+  <b>▶ Відтворити</b> / <b>■ Стоп</b> і вибір FFT.</div>
+</div>
+
+<div class="shot">
+  <img src="img/server-windows-devices.png" alt="Сервер — Пристрої">
+  <div class="cap"><b>Сервер, вкладка «Пристрої».</b> Автоматичне виявлення SDR,
+  таблиця приймачів: драйвер, роль, поточна дія (сканування, прослуховування VFO,
+  запис, очікування), центр і смуга; оновлюється щосекунди.</div>
+</div>
+
+<div class="shot">
+  <img src="img/server-windows-scanning.png" alt="Сервер — Сканування">
+  <div class="cap"><b>Сервер, вкладка «Сканування».</b> Стан сканера, поточний
+  профіль із діапазонами/частотами, кроками й режимами; імпорт/експорт ProScan і
+  очищення списку.</div>
+</div>
+
+<div class="shot">
+  <img src="img/server-windows-settings.png" alt="Сервер — Налаштування">
+  <div class="cap"><b>Сервер, вкладка «Налаштування».</b> Адреса, порт, демо-режим,
+  зберігання записів, тека даних та IQ-записів, RTL-SDR/RTL_TCP (базовий порт,
+  підсилення, перекриття панорами), автозапуск; збереження й відкриття
+  <code>config.json</code>.</div>
+</div>
+
+<h2>Реалізовані можливості</h2>
+<ul>
+  <li><b>Сканування за профілем:</b> окремі частоти й діапазони з кроком, увімкнення/
+      вимкнення точок, назви, режими <code>nfm</code>, <code>wfm</code>, <code>am</code>,
+      <code>usb</code>, <code>lsb</code>, <code>p25</code>, <code>dmr</code>,
+      <code>nxdn</code>, <code>nxdn96</code>.</li>
+  <li><b>Крок без пропусків:</b> ефективний крок діапазону автоматично обмежується
+      половиною смуги каналу обраного режиму, тому введені 50/100 кГц не залишають
+      «дірок» між частотами.</li>
+  <li><b>Смуга під кожен режим:</b> у «Налаштуваннях частот» задаються смуги для всіх
+      дев'яти режимів (кГц); вони зберігаються на сервері (<code>bandwidth_by_mode</code>)
+      і синхронізуються з клієнтами.</li>
+  <li><b>Розумний запис:</b> поріг відносно шумової доріжки, очищення застарілого IQ
+      після перестройки, вимірювання щонайменше двох блоків, pre-roll, утримання
+      (<code>hang_ms</code>) після зникнення сигналу (з поверненням до запису, якщо
+      сигнал з'явився знову), мінімальна тривалість, стеля тривалості.</li>
+  <li><b>Фільтр шуму:</b> спектральна пласкість — рівний шум не відкриває запис навіть
+      при сильному рівні; голос, музика й телеграф записуються.</li>
+  <li><b>Цифровий голос і транкинг:</b> P25 Phase 1/2, DMR, NXDN48/96 через DSD-FME
+      (Windows/Linux/Android-сервер); у ручному режимі — перемикання VFO на голосові
+      канали.</li>
+  <li><b>Ручне керування:</b> довільна частота, крокові кнопки ▲/▼ і клавіші, Live-
+      прослуховування, ручний запис.</li>
+  <li><b>Спектр і водоспад:</b> відносна шкала дБ над шумом, усереднення 1–12,
+      «Рівний шум», програмний VFO (LO/VFO), панорама 240 кГц…3.2 МГц (у мульти-SDR —
+      сумарна ширина приймачів), FFT 256–2048,
+      зум/контраст/зсув, RF gain, поріг SNR лінією, перетягування смуги й роздільника.</li>
+  <li><b>IQ-записи:</b> запис сирого IQ-потоку з донгла (cu8), список IQ-записів,
+      керування ними, налаштовувана тека IQ, перегляд і аналіз IQ-файлів.</li>
+  <li><b>Аналіз записів:</b> WAV та IQ — осцилограма, спектрограма, відтворення,
+      зум/контраст/зсув/гучність, FFT, перетягуваний роздільник, частотна лінійка IQ,
+      демодуляція й скан IQ-файлу; офлайн-аналіз локальних файлів без сервера.</li>
+  <li><b>Записи:</b> WAV 16 кГц моно PCM16, імена з датою/часом/назвою, зберігання за
+      датами, автоматичне прибирання старих записів, два списки із прокруткою,
+      пауза/продовження відтворення, сортування за реальним часом (UTC), очищення
+      некоректних записів із частотою 0.</li>
+  <li><b>Синхронізація:</b> сервер тримає записи як буфер; клієнти довантажують
+      пропущене, за бажанням видаляючи копію з сервера.</li>
+  <li><b>ProScan:</b> імпорт CSV/HTML із додаванням і дедуплікацією, експорт, очищення
+      списку.</li>
+  <li><b>Багатокористувацький доступ:</b> кілька клієнтів одночасно слухають і керують
+      одним сервером.</li>
+  <li><b>Платформи:</b> сервер — Windows, Linux, Android (APK без Termux і root);
+      клієнти — Windows (WPF), Linux (GTK4), Android (Compose).</li>
+  <li><b>Без веб-інтерфейсу:</b> сервер обслуговує лише нативні клієнти; IP і порт
+      вводяться окремими полями.</li>
+  <li><b>Перевірка оновлень:</b> кнопка «⟳ Оновлення» у Windows-сервері та клієнтах
+      (в Android — банер при старті й кнопка на вкладці «Профіль») звертається до
+      GitHub Releases і пропонує завантажити новішу версію.</li>
+</ul>
+
+<h2>Архітектура</h2>
+<pre>
+┌──────────────────────── СЕРВЕР (Windows / Linux / Android) ─────────────────────────┐
+│                                                                                     │
+│  rtl_tcp (TCP) ──IQ──► tuners/rtltcp.py ──PCM16──► ScanEngine ──► WavWriter ──► data│
+│  або mock                демодуляція numpy           │    │        WAV + SQLite + IQ │
+│  або JNI librtlsdr                                   │    └─ фільтр шуму, pre-roll │
+│                                                      ▼                               │
+│                                              Hub (WebSocket) ◄── REST /api/*         │
+└──────────────────────────────────────────┬──────────────────────────────────────────┘
+                                           │  JSON + бінарні аудіокадри (порт 47391)
+                       ┌───────────────────┼───────────────────┐
+                       ▼                   ▼                   ▼
+              Windows (C#/WPF)      Linux (GTK4)         Android (Kotlin)
+              NAudio, WAV, аналіз    GStreamer, WAV       AudioTrack, WAV, FGS
+</pre>
+
+<h3>Чому сканує саме сервер</h3>
+<ul>
+  <li>RTL-SDR бачить ~2.4 МГц за раз; «сканувати діапазон» означає перестроювати донгл.
+      Це може робити лише той, хто ним володіє фізично.</li>
+  <li>Сирий IQ — це 1–2 МБ/с, а демодульоване аудіо PCM16 16 кГц — 32 КБ/с (у 30–60 разів
+      менше), тому воно нормально передається через Wi-Fi.</li>
+  <li>Донгл один, а слухати можуть усі: сервер арбітрує сканування й розсилає звук і
+      стан кожному клієнту (для повільного клієнта застарілі кадри відкидаються).</li>
+</ul>
+
+<h2>Компоненти й технології</h2>
+<table>
+  <tr><th style="width:26%">Компонент</th><th style="width:30%">Технології</th><th>Що робить</th></tr>
+  <tr><td><b>Ядро сервера</b></td>
+      <td>Python 3.11, FastAPI, uvicorn, numpy, SQLite; Windows — PyInstaller; Android — Chaquopy</td>
+      <td>REST <code>/api/*</code>, WebSocket <code>/ws</code>, сканер, демодулятори,
+          фільтр шуму, запис WAV та IQ, аналіз IQ, база метаданих, прибирання за retention.</td></tr>
+  <tr><td><b>Сервер Windows (GUI)</b></td>
+      <td>C# / WPF (.NET 8)</td>
+      <td>Вікно сервера: запуск/зупинка, клієнти, адреси, журнал, профіль і ProScan,
+          налаштування (зокрема тека IQ), автозапуск <code>rtl_tcp</code>, читання
+          <code>state.json</code>, робота в треї.</td></tr>
+  <tr><td><b>Сервер Linux (GUI)</b></td>
+      <td>Python, GTK4</td>
+      <td>Вікно сервера з вкладками «Сервер», «Сканування», «Пристрої»,
+          «Налаштування»: запуск/зупинка ядра, стан сигналу, клієнти, адреси, журнал,
+          ProScan імпорт/експорт/очищення профілю, список SDR, редагування
+          <code>config.json</code>, автозапуск застосунку й при вході в систему,
+          перевірка оновлень. Ядро сервера спільне з Windows.</td></tr>
+  <tr><td><b>Сервер Android</b></td>
+      <td>Kotlin, Jetpack Compose, Chaquopy, JNI → <code>librtlsdr</code>, <code>rtl_tcp</code>, вбудований DSD-FME</td>
+      <td>USB-донгл через <code>UsbManager</code> без root; режими A (<code>rtl_tcp</code>
+          окремим процесом) і B (<code>librtlsdr</code> у процесі); foreground service;
+          автозапуск після перезавантаження; цифровий голос без зовнішніх бінарників.</td></tr>
+  <tr><td><b>Клієнт Windows</b></td>
+      <td>C# / WPF (.NET 8), NAudio</td>
+      <td>Підключення, сканування, Live, ручна частота, кроки, ручний запис, профіль
+          і смуги за режимами, ProScan, записи сервера й локальні (пауза, сортування,
+          синхронізація), спектр/водоспад, IQ-записи, аналіз WAV/IQ, офлайн-аналіз.</td></tr>
+  <tr><td><b>Клієнт Linux</b></td>
+      <td>Python, GTK4, GStreamer, websockets, NumPy</td>
+      <td>Сканер, крок частоти, ручний запис, Live, профіль, смуги за режимами, ProScan,
+          спектр/водоспад із VFO/смугами/порогом і налаштуванням кліком/перетягуванням,
+          IQ-записи, аналіз WAV та IQ (офлайн з NumPy), керування IQ-записами й тека IQ,
+          записи сервера й локальні (пауза, синхронізація).</td></tr>
+  <tr><td><b>Клієнт Android</b></td>
+      <td>Kotlin, Jetpack Compose, AudioTrack, foreground service</td>
+      <td>Адаптивний інтерфейс, Live-звук із сервера, профіль, записи, синхронізація
+          (сортування за UTC), фонова робота.</td></tr>
+  <tr><td><b>ProScan-сумісність</b></td>
+      <td>C# (Windows), Python (Linux, <code>shared/proscan.py</code>)</td>
+      <td>Читання/запис CSV і HTML списків ProScan, дедуплікація, евристика режимів;
+          спільний код для Windows-клієнта/сервера та Linux-клієнта/сервера.</td></tr>
+  <tr><td><b>Документація</b></td>
+      <td>HTML → Edge PDF, CHM (chmkit), Markdown-вікі</td>
+      <td>Ця довідка, опис програми, інструкція, вікі в <code>docs/wiki</code>,
+          протокол і архітектура.</td></tr>
+</table>
+
+<h2>Алгоритм сканування</h2>
+<ol>
+  <li><b>План.</b> Профіль розгортається в послідовність частот (до 20 000 точок за
+      прохід). Для діапазону ефективний крок =
+      <code>min(step, bandwidth(mode) / 2)</code> (не менше 1000 Гц) — сусідні канали
+      перекриваються, частоти не пропускаються.</li>
+  <li><b>Перестройка.</b> <code>tune(freq, mode)</code>, пауза <code>settle_ms</code>
+      (типово 60 мс), потім <b>очищення старого IQ</b> (<code>drain</code>), щоб семпли
+      попередньої частоти не потрапили у вимірювання.</li>
+  <li><b>Вимір.</b> Читається щонайменше два блоки аудіо (типово ~136 мс, не менше
+      <code>measure_ms</code>), збирається пік RSSI та оцінка шумової дорожки.</li>
+  <li><b>Поріг.</b> Активний сигнал визначається за перевищенням над шумовою дорожкою
+      <code>squelch_db</code>; додатковий блок підтверджує сигнал.</li>
+  <li><b>Фільтр шуму.</b> Спектральна пласкість відсіює рівний шум; голос, музика й тон
+      проходять.</li>
+  <li><b>Запис.</b> Пишеться pre-roll (~2–3 с до виявлення), потім потік у WAV і
+      клієнтам; запис триває, поки сигнал вище порогу.</li>
+  <li><b>Утримання.</b> Після зникнення сигналу сервер лишається на частоті ще
+      <code>hang_ms</code> (типово 1200 мс) і продовжує слухати; якщо сигнал повертається,
+      запис триває. Це працює також при зникненні сигналу до підтвердження запису.</li>
+  <li><b>Завершення.</b> Записи коротші за <code>min_signal_ms</code> видаляються
+      (<code>signal_discard</code>); довгі обмежуються <code>max_record_seconds</code>
+      (0 — серверне значення, типово 30 с; серверна стеля — 300 с).</li>
+</ol>
+<p>Ручний режим (<code>tune</code>) перемикає стан у <code>listening</code>: аудіо
+стрімиться без запису, поки не натиснути «Сканувати». Ручний запис (<b>● Запис</b>) не
+залежить від порогу й фільтра шуму.</p>
+
+<h2>Цифрові режими й DSD-FME</h2>
+<p>Для <code>p25</code>, <code>dmr</code>, <code>nxdn</code>, <code>nxdn96</code> сервер
+демодулює IQ у 48 кГц дискримінаторне аудіо й передає його в DSD-FME; клієнти отримують
+декодований голос PCM16 16 кГц. У ручному режимі працює транкинг: DSD-FME стежить за
+контрольним каналом і через RIGCTL-міст переводить VFO на голосові канали. Клієнт
+показує стан декодера, NAC/RAN/CC/TG/SRC/SLOT. На Windows <code>dsd-fme</code>
+шукається в теці сервера або <code>PATH</code> (<code>SDRSCAN_DSD_FME</code>); на Linux —
+у <code>PATH</code>; в Android-сервері DSD-FME вбудований (arm64-v8a, x86_64).</p>
+
+<h2>Зберігання даних</h2>
+<pre><code>data/
+├─ sdrscan.sqlite3                     метадані записів
+├─ profile.json                        поточний профіль
+├─ last_tune.json                      остання ручна частота/VFO/режим
+├─ audio/РІК/МІСЯЦЬ/ДЕНЬ/
+│    2026-12-13_14-35-22_PMR446.wav    WAV 16 кГц, моно, PCM16
+└─ iq_recordings/                      IQ-записи (або тека з iq_recordings_dir)</code></pre>
+<p>Розмір WAV-запису — 32 КБ/с (≈115 МБ на годину безперервного запису). Записи старші
+за <code>retention_hours</code> (типово 72 год) періодично видаляються. Сервер пише
+завжди, навіть без клієнтів («shadow-режим»); клієнти отримують копії й після
+перепідключення довантажують пропущене через REST (з підтримкою <code>Range</code>).
+Локальний індекс клієнта сортує записи за реальним часом (UTC) і не показує записи з
+частотою 0.</p>
+
+<h2>Джерело сигналу (SDR)</h2>
+<ul>
+  <li>Windows/Linux: сервер спілкується з RTL-SDR через протокол <code>rtl_tcp</code>
+      (TCP, IQ) і з SDRplay RSP напряму через SDRplay API 3.x. У типовому режимі
+      <code>auto</code> сервер сам знаходить усі RTL-SDR (запускає для кожного власний
+      <code>rtl_tcp</code>, потрібен драйвер WinUSB через Zadig) і всі SDRplay RSP.
+      Два й більше приймачів зшиваються в одну ширшу панораму: 90 % смуги RTL-SDR / 92 %
+      SDRplay, сусідні ділянки перекриваються й вирівнюються за рівнем; VFO/звук/сканер
+      веде приймач, що покриває поточну частоту. Явні режими: <code>rtltcp</code>
+      (зовнішній <code>rtl_tcp</code>), <code>sdrplay</code> (лише RSP), <code>mock</code>.</li>
+  <li>Android: донгл відкривається напряму через <code>UsbManager</code> і
+      <code>librtlsdr</code>: режим <b>B</b> — у процесі застосунку (рекомендовано),
+      режим <b>A</b> — вбудований <code>rtl_tcp</code> окремим процесом (один RTL-SDR).</li>
+  <li>Режим <b>емулятора (mock)</b> генерує синтетичний IQ — вмикається галочкою «Демо-режим
+      (емулятор)» або автоматично, коли реальних SDR зовсім не знайдено. Якщо пристрій
+      знайдено, але він тимчасово зайнятий/недоступний, сервер не переходить на демо, а
+      показує його як «очікування» на вкладці «Пристрої» і повторює підключення.</li>
+</ul>
+
+<h2>Склад дистрибутива</h2>
+<pre><code>Дистрибутив/
+├─ ПОЧНІТЬ ЗВІДСИ.txt
+├─ Інструкція_з_налаштування.pdf
+├─ Опис_програми.pdf
+├─ SDRScan-Довідка.chm              (ця довідка)
+├─ Сервер/
+│    ├─ Windows/SDRScan-Server-Setup.exe
+│    ├─ Linux/sdrscan-server-linux.tar.gz
+│    ├─ Android/SdrScan-Server.apk
+│    ├─ README.txt
+│    └─ SHA256.txt
+└─ Клієнт/
+     ├─ Windows/SDRScan-Client-Setup.exe
+     ├─ Linux/sdrscan-client-linux.tar.gz
+     ├─ Android/SdrScan-Client.apk
+     ├─ README.txt
+     └─ SHA256.txt</code></pre>
+
+<h2>Системні вимоги</h2>
+<table>
+  <tr><th style="width:24%">Компонент</th><th>Вимоги</th></tr>
+  <tr><td>Сервер · Windows</td><td>Windows 10/11 x64, RTL-SDR (драйвер WinUSB через Zadig) та/або SDRplay RSP (SDRplay API 3.15); для кількох SDR — кілька приймачів</td></tr>
+  <tr><td>Сервер · Linux</td><td>Python 3.10+, <code>python3-venv</code>, <code>rtl-sdr</code> та/або SDRplay API Linux 3.15; для вікна сервера — GTK4/PyGObject (<code>./install-gui.sh</code>); systemd — за бажанням</td></tr>
+  <tr><td>Сервер · Android</td><td>Android 8.0+, arm64, USB OTG, RTL-SDR-донгл</td></tr>
+  <tr><td>Клієнт · Windows</td><td>Windows 10/11 x64</td></tr>
+  <tr><td>Клієнт · Linux</td><td>GTK4, PyGObject, GStreamer, <code>websockets</code>; <code>python3-numpy</code> — для локального IQ-аналізу без сервера (Ubuntu 22.04+, Debian 12+, Fedora 39+)</td></tr>
+  <tr><td>Клієнт · Android</td><td>Android 8.0+</td></tr>
+  <tr><td>Мережа</td><td>Локальна мережа (Wi-Fi/LAN), TCP-порт 47391 (типово)</td></tr>
+</table>
+
+<h2>Обмеження версії 0.2.5c</h2>
+<ul>
+  <li>Одне активне сканування/демодуляція на сервер одночасно. На Windows/Linux кілька
+      SDR (RTL-SDR і/або SDRplay) працюють разом як одна ширша панорама: VFO/звук/сканер
+      веде приймач, що покриває поточну частоту, решта наповнює спектр і водоспад. Запис
+      сирого IQ доступний для одиночного RTL-SDR або SDRplay, у мульти-SDR режимі — ні.
+      Android-сервер (0.2.5a) теж зшиває кілька RTL-SDR в одну панораму (кожен донгл —
+      окремий локальний rtl_tcp-стрім) і підтримує SDRplay RSP1 через вбудований
+      arm64 Linux API 3.15.</li>
+  <li>Панорама динамічна: коли приймач витягнути, він одразу виключається зі зшивання
+      і ширина зменшується (один приймач — його повна смуга, напр. 2.4 МГц); після
+      повторного підключення сервер сам перезапускає «завислий» <code>rtl_tcp</code> /
+      перевідкриває RSP і знову розширює панораму. Якщо сервер стартував з одним
+      приймачем, а потім підключили другий RTL-SDR або SDRplay RSP — він автоматично
+      знаходиться (опитування кожні 2 с) і додається в панораму без перезапуску сервера
+      (перезапуск потрібен лише якщо при старті реальних SDR не було зовсім).
+      Перекриття двох внутрішніх ділянок налаштовується полем
+      <code>multi_overlap_percent</code> (0–50 %, типово 25).</li>
+  <li>Немає автентифікації й шифрування: сервер призначений для довіреної локальної
+      мережі. Для доступу через інтернет використовуйте VPN.</li>
+  <li>Аудіо — PCM16 16 кГц (без стиснення); трафік ~32 КБ/с.</li>
+  <li>Веб-інтерфейсу немає — лише нативні клієнти.</li>
+  <li>Облік користувачів і хмарної синхронізації відсутній: архів записів зберігається
+      на клієнті.</li>
+  <li>Автоматичне встановлення оновлень не виконується: застосунок повідомляє про нову
+      версію й відкриває сторінку завантаження в браузері (інсталятори не підписані
+      сертифікатом).</li>
+</ul>
+
+<h2>Оновлення та вихідний код</h2>
+<p>Запущена версія 0.2.5c Вихідний код, GitHub Actions (автоматична збірка інсталяторів,
+APK і документації) та релізи розташовані у публічному репозиторії
+<a href="https://github.com/freebsdmax/SDRScan">github.com/freebsdmax/SDRScan</a>.
+Перевірка оновлень читає останній реліз через
+<code>https://api.github.com/repos/freebsdmax/SDRScan/releases/latest</code> і порівнює
+його тег із версією застосунку. Нові версії публікуються тегами виду <code>v0.2.5c</code>;
+після тегу CI сам збирає інсталятори, Linux-архіви, APK, PDF/CHM та архів дистрибутива.</p>
+<h2>SDRplay RSP (реалізовано)</h2>
+<ul>
+  <li><b>Native backend:</b> <code>tuners/sdrplay.py</code> працює через SDRplay API 3.x
+      (<code>sdrplay_api.dll</code> на Windows, <code>libsdrplay_api.so</code> на Linux) —
+      без <code>rtl_tcp</code>. Підтримуються RSP1, RSP1A, RSP1B, RSP2, RSPduo (single
+      tuner), RSPdx, RSPdxR2; демодуляція, сканер, IQ-записи, аналіз і DSD-FME спільні з
+      RTL-SDR.</li>
+  <li><b>Вибір backend:</b> автоматичне виявлення SDR працює завжди (окремих галочок SDRplay
+      чи автозапуску <code>rtl_tcp</code> немає). У Windows-сервері єдина галочка
+      <b>«Демо-режим (емулятор)»</b>; вона, як і відсутність реальних пристроїв, вмикає
+      <code>"backend": "mock"</code>. Типово <code>"backend": "auto"</code> — усі RTL-SDR
+      і SDRplay RSP, широка панорама для 2+ SDR; явні <code>rtltcp</code>/<code>sdrplay</code>
+      можна задати лише в <code>config.json</code>. Параметри: <code>sdrplay_serial</code>,
+      <code>sdrplay_sample_rate</code> (2.0–3.2 MS/s, типово 2.4), <code>sdrplay_ppm</code>,
+      <code>auto_rtl_tcp</code>, <code>rtl_tcp_port</code>, <code>rtl_tcp_exe</code>.
+      Вкладка <b>«Пристрої»</b> показує виявлені SDR, стан і поточне використання.</li>
+  <li><b>Драйвер в інсталяторі:</b> Windows-інсталятор сервера містить офіційний
+      <code>SDRplay_RSP_API-Windows-3.15.exe</code> (задача «SDRplay API 3.15 + RSP
+      driver», увімкнена типово) і запускає його приховано; встановлюються служба
+      <code>SDRplayAPIService</code>, API DLL і підписані драйвери RSP. Zadig для RSP не
+      потрібен.</li>
+  <li><b>Клієнт:</b> для одиночного драйвера <code>sdrplay</code> список «Огляд» містить
+      2.0/2.4/3.2 МГц; у мульти-SDR режимі — один пункт із сумарною шириною зшитої
+      панорами. RF gain працює (auto = AGC, 0…50 дБ → gain reduction 59…20 дБ).</li>
+</ul>
+<h2>Кілька SDR (0.2.5c)</h2>
+<ul>
+  <li><b>Автозапуск rtl_tcp:</b> у режимі <code>auto</code> сервер знаходить усі RTL-SDR
+      (PnP/VID 0BDA або перебором індексів) і запускає для кожного
+      <code>rtl_tcp -a 127.0.0.1 -p &lt;базовий+індекс&gt; -d &lt;індекс&gt;</code>;
+      якщо процес завершився — перезапускає його.</li>
+  <li><b>Зшита панорама:</b> приймачі шикуються навколо спільного віртуального центру;
+      для RTL-SDR використовується 90 % смуги, для SDRplay — 92 %, сусідні ділянки
+      перекриваються, рівні вирівнюються за медіаною перекриття. Непарна кількість —
+      центральний приймач у центрі; парна — два внутрішні перекриваються, щоб VFO в
+      центрі був усередині смуги. Демодуляцію/звук/сканер/записи веде приймач, чия
+      ділянка покриває VFO.</li>
+  <li><b>Протокол:</b> без змін для клієнтів — кадр <code>spectrum</code> має
+      <code>sr</code> = сумарна ширина, <code>freq</code> = спільний центр,
+      <code>offset</code>/<code>tuned</code> як раніше. <code>hello</code>,
+      <code>state</code>, <code>/api/status</code>, <code>/api/health</code> додають
+      <code>devices</code>; <code>/api/sdrs</code> повертає всі приймачі з ролями.</li>
+  <li><b>Приклади ширини:</b> 3×RTL-SDR 2.4 MS/s ≈ 6.48 МГц; 2×RTL-SDR 2.4 MS/s ≈
+      3.78 МГц; RTL-SDR 2.4 + SDRplay 2.4 MS/s ≈ 3.8 МГц; RTL-SDR 2.4 + SDRplay 3.2 MS/s
+      ≈ 4.2 МГц.</li>
+</ul>
+
+      </article>
+      <nav class="pager" aria-label="Навігація між сторінками"><a class="pager-prev" href="proscan.html"><span class="pager-label">← Попередня</span><span class="pager-title">Списки частот ProScan</span></a><a class="pager-next" href="reference.html"><span class="pager-label">Наступна →</span><span class="pager-title">Довідник</span></a></nav>
+      <footer class="site-footer">
+        <span>SDR Scan 0.2.5c · Довідка користувача · GPL-3.0-or-later</span>
+        <span><a href="https://github.com/freebsdmax/SDRScan">GitHub</a> · <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a> · <a href="https://github.com/freebsdmax/SDRScan/releases/latest">Завантаження</a></span>
+      </footer>
+    </main>
+  </div>
+</div>
+</body>
+</html>

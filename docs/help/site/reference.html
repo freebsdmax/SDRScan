@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#080d13">
+<title>Довідник · SDR Scan — довідка</title>
+<link rel="stylesheet" href="site.css">
+<script src="site.js" defer></script>
+</head>
+<body class="site-body">
+<div class="site-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Навігація по довідці">
+    <a class="brand" href="index.html" aria-label="SDR Scan — головна сторінка довідки">
+      <span class="brand-icon" aria-hidden="true">S</span>
+      <span class="brand-text">
+        <span class="brand-title">SDR<span>Scan</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.5c</span></span>
+      </span>
+    </a>
+    <div class="nav-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="nav-filter" type="search" placeholder="Пошук по меню…" aria-label="Пошук по меню" autocomplete="off">
+    </div>
+    <nav class="side-nav">
+<div class="nav-group"><div class="nav-title">Довідка</div><a class="nav-link" href="index.html"><span class="nav-dot" aria-hidden="true"></span><span>Головна</span></a></div>
+<div class="nav-group"><div class="nav-title">Налаштування</div><a class="nav-link" href="quickstart.html"><span class="nav-dot" aria-hidden="true"></span><span>Швидкий старт</span></a></div>
+<div class="nav-group"><div class="nav-title">Сервер</div><a class="nav-link" href="server-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Windows</span></a><a class="nav-link" href="server-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Linux</span></a><a class="nav-link" href="server-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Клієнт</div><a class="nav-link" href="client-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Windows</span></a><a class="nav-link" href="client-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Linux</span></a><a class="nav-link" href="client-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Користувачу</div><a class="nav-link" href="usage.html"><span class="nav-dot" aria-hidden="true"></span><span>Робота з програмою</span></a><a class="nav-link" href="modes.html"><span class="nav-dot" aria-hidden="true"></span><span>Режими та фільтр шуму</span></a><a class="nav-link" href="proscan.html"><span class="nav-dot" aria-hidden="true"></span><span>Списки частот ProScan</span></a><a class="nav-link" href="troubleshooting.html"><span class="nav-dot" aria-hidden="true"></span><span>Типові проблеми</span></a></div>
+<div class="nav-group"><div class="nav-title">Про програму</div><a class="nav-link" href="description.html"><span class="nav-dot" aria-hidden="true"></span><span>Опис програми</span></a><a class="nav-link active" href="reference.html" aria-current="page"><span class="nav-dot" aria-hidden="true"></span><span>Довідник</span></a></div>
+      <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
+    </nav>
+    <div class="side-foot">
+      SDR Scan 0.2.5c · GPL-3.0-or-later<br>
+      Офлайн-довідка: PDF і CHM у дистрибутиві.
+      <div class="side-foot-links">
+        <a href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+        <a href="https://freebsdmax.github.io/SDRScan/">HTML-довідка</a>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Відкрити меню" aria-controls="sidebar" aria-expanded="false">☰</button>
+      <div class="crumb">Довідка <span aria-hidden="true">/</span> Про програму <span aria-hidden="true">/</span> <b>Довідник</b></div>
+      <div class="top-actions">
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+      </div>
+    </header>
+    <main class="content-wrap">
+      <article class="doc">
+<h1>Довідник</h1>
+
+<p class="lead">Технічні деталі для адміністраторів і розробників: HTTP/WebSocket API,
+формат налаштувань і профілю, розташування файлів.</p>
+
+<h2>REST API</h2>
+<p>Базовий URL: <code>http://IP-сервера:47391</code>. Відповіді — JSON. Веб-інтерфейсу
+немає; маршрути <code>/</code> лише прибирають кеш старих браузерів.</p>
+<table>
+  <tr><th style="width:16%">Метод</th><th style="width:32%">Шлях</th><th>Опис</th></tr>
+  <tr><td>GET</td><td><code>/api/health</code></td>
+      <td><code>ok</code>, <code>version</code>, <code>uptime_s</code>, <code>backend</code>
+          (<code>rtltcp</code>/<code>sdrplay</code>/<code>multi</code>/<code>mock</code>), <code>device</code>,
+          <code>devices</code>, <code>clients</code>, <code>recordings</code>, <code>engine</code>.</td></tr>
+  <tr><td>GET</td><td><code>/api/status</code></td>
+      <td>Поточний стан сканера: <code>state</code>, <code>freq</code>, <code>mode</code>,
+          <code>rssi</code>, <code>snr</code>, <code>noise_floor</code>, <code>manual_record</code>…;
+          у мульти-SDR режимі також <code>devices</code> і <code>multi: true</code>.</td></tr>
+  <tr><td>GET</td><td><code>/api/sdrs</code></td>
+      <td>Список задіяних SDR. Для кількох приймачів — по елементу на приймач із
+          <code>role</code> (<code>active</code>/<code>panorama</code>), <code>connected</code>,
+          <code>center_hz</code>, <code>slice_offset_hz</code>, <code>span_hz</code>,
+          <code>usable_hz</code>, <code>psd_age_ms</code>, <code>error</code>.</td></tr>
+  <tr><td>GET</td><td><code>/api/clients</code></td><td>Підключені WebSocket-клієнти: <code>address</code>, <code>connected_at</code>.</td></tr>
+  <tr><td>GET / POST</td><td><code>/api/profile</code></td>
+      <td>Отримати / замінити профіль. <code>POST</code> зберігає <code>profile.json</code> і розсилає <code>profile</code> усім клієнтам.</td></tr>
+  <tr><td>GET</td><td><code>/api/recordings</code></td>
+      <td>Список записів (від новіших). Параметри: <code>since_ms</code> (Unix-час, мс),
+          <code>since</code> (ISO 8601), <code>limit</code> (типово 200, макс. 2000).
+          Поле <code>path</code> не повертається.</td></tr>
+  <tr><td>GET</td><td><code>/api/recordings/{id}</code></td><td>Метадані одного запису або <code>404</code>.</td></tr>
+  <tr><td>GET</td><td><code>/api/recordings/{id}/audio</code></td>
+      <td>WAV-файл; підтримує <code>Range</code> (<code>206 Partial Content</code>) для докачки після обриву.</td></tr>
+  <tr><td>DELETE</td><td><code>/api/recordings/{id}</code></td><td>Видалити метадані й файл запису.</td></tr>
+</table>
+
+<h2>WebSocket</h2>
+<p>Адреса: <code>ws://IP-сервера:47391/ws</code>. Усі текстові повідомлення — JSON із
+полем <code>type</code>. Аудіо — PCM16, 16 кГц, моно, little-endian.</p>
+
+<h3>Клієнт → сервер</h3>
+<table>
+  <tr><th style="width:16%">type</th><th style="width:30%">Поля</th><th>Дія</th></tr>
+  <tr><td><code>start</code></td><td>—</td><td>Почати сканування профілю.</td></tr>
+  <tr><td><code>stop</code></td><td>—</td><td>Зупинити сканування.</td></tr>
+  <tr><td><code>tune</code></td><td><code>freq</code> (Гц), <code>mode</code></td>
+      <td>Ручна частота; стан <code>listening</code>.</td></tr>
+  <tr><td><code>record</code></td><td><code>on</code> (true/false)</td>
+      <td>Ручний запис поточної частоти (спершу <code>tune</code>).</td></tr>
+  <tr><td><code>spectrum_config</code></td><td><code>fft</code> (128…4096)</td>
+      <td>Розмір FFT панорами (водоспаду), степінь двійки.</td></tr>
+  <tr><td><code>bandwidth</code></td><td><code>hz</code> (500…250000)</td>
+      <td>Ширина каналу демодулятора (ФНЧ на IQ).</td></tr>
+  <tr><td><code>sample_rate</code></td><td><code>hz</code> (240000…<code>max_sample_rate</code>)</td>
+      <td>Частота дискретизації донгла = ширина панорами; <code>device</code> у <code>hello</code>/<code>state</code> містить <code>tuner</code> і <code>max_sample_rate</code>. У мульти-SDR режимі <code>sample_rate</code> і <code>sr</code> кадрів <code>spectrum</code> — сумарна ширина зшитої панорами.</td></tr>
+  <tr><td><code>offset</code></td><td><code>hz</code></td>
+      <td>Зсув програмного VFO відносно спільного центру панорами (LO); <code>tune</code> скидає зсув. Повідомлення <code>spectrum</code> містить <code>freq</code> (LO), <code>tuned</code> (VFO) та <code>offset</code>. У мульти-SDR режимі VFO обслуговує той приймач, чия ділянка його покриває.</td></tr>
+  <tr><td><code>profile</code></td><td><code>profile</code> (об'єкт)</td>
+      <td>Замінити профіль, зберегти на диск, розіслати всім.</td></tr>
+  <tr><td><code>status</code></td><td>—</td><td>Попросити поточний стан (<code>state</code>).</td></tr>
+  <tr><td><code>hello</code>, <code>ping</code></td><td>—</td><td>Ігноруються (сумісність).</td></tr>
+</table>
+
+<h3>Сервер → клієнт</h3>
+<table>
+  <tr><th style="width:18%">type</th><th>Зміст</th></tr>
+  <tr><td><code>hello</code></td><td>Одразу після підключення: <code>server</code>, <code>version</code>,
+      <code>device</code>, <code>devices</code>, <code>profile</code>, <code>state</code>, <code>recordings_total</code>.</td></tr>
+  <tr><td><code>state</code></td><td>Стан сканера (періодично під час роботи): <code>sdr</code>, <code>state</code>,
+      <code>freq</code>, <code>mode</code>, <code>rssi</code>, <code>snr</code>, <code>noise_floor</code>,
+      <code>profile</code>, <code>manual_record</code>; у мульти-SDR режимі — <code>devices</code>, <code>multi</code>.</td></tr>
+  <tr><td><code>profile</code></td><td>Підтвердження застосованого профілю.</td></tr>
+  <tr><td><code>signal_start</code></td><td><code>recording</code> — почався запис сигналу (або ручний запис).</td></tr>
+  <tr><td><code>audio</code></td><td><code>rec_id</code>, <code>seq</code>, <code>sr</code>, <code>rssi</code> — перед кожним бінарним кадром PCM16 з тим самим <code>rec_id</code>. Для Live <code>rec_id = "live"</code>.</td></tr>
+  <tr><td><code>signal_end</code></td><td><code>recording</code> — запис завершено, файл збережено.</td></tr>
+  <tr><td><code>signal_discard</code></td><td><code>rec_id</code> — сигнал коротший за <code>min_signal_ms</code>, файл видалено.</td></tr>
+  <tr><td><code>warn</code>, <code>error</code></td><td><code>message</code> — некритичне попередження / помилка.</td></tr>
+</table>
+<p>Порядок кадрів гарантований: спочатку JSON <code>audio</code>, одразу за ним —
+бінарний кадр; клієнт застосовує <code>rec_id</code> до наступного бінарного кадру.
+Розмір кадру залежить від бекенда: <code>mock</code> — 100 мс, <code>rtltcp</code> — ~68 мс.</p>
+
+<h2>config.json (сервер)</h2>
+<p>Windows: <code>%LOCALAPPDATA%\SdrScan\config.json</code>; Linux:
+<code>sdrscan-server-linux/config.json</code>; Android: налаштування в застосунку.
+Пріоритет: змінна середовища → <code>config.json</code> → вбудоване значення.</p>
+<table>
+  <tr><th style="width:22%">Поле</th><th style="width:20%">Типово</th><th>Опис</th></tr>
+  <tr><td><code>host</code></td><td><code>"0.0.0.0"</code></td><td>Адреса прослуховування.</td></tr>
+  <tr><td><code>port</code></td><td><code>47391</code></td><td>Порт сервера.</td></tr>
+  <tr><td><code>backend</code></td><td><code>"auto"</code></td><td><code>auto</code> (завжди: усі RTL-SDR + SDRplay RSP; широка панорама для 2+) або <code>"mock"</code> (галочка «Демо-режим (емулятор)»; також автоматично, коли реальних SDR немає). Явні <code>rtltcp</code>/<code>sdrplay</code> — лише вручну в config.json.</td></tr>
+  <tr><td><code>auto_rtl_tcp</code></td><td><code>true</code></td><td>У режимі <code>auto</code> запускати локальний <code>rtl_tcp</code> для кожного знайденого RTL-SDR.</td></tr>
+  <tr><td><code>rtl_tcp_exe</code></td><td><code>""</code></td><td>Шлях до <code>rtl_tcp.exe</code>/<code>rtl_tcp</code>; порожньо — пошук поруч із сервером, у <code>vendor/windows-rtlsdr</code> або в <code>PATH</code>.</td></tr>
+  <tr><td><code>multi_overlap_percent</code></td><td><code>25.0</code></td><td>Перекриття двох внутрішніх ділянок для парної кількості приймачів, 0–50 %. Менше — ширша панорама (0 % → 4.32 МГц для 2×RTL 2.4), але VFO в центрі ближче до краю смуги тюнерів. Змінна середовища <code>SDRSCAN_MULTI_OVERLAP</code>.</td></tr>
+  <tr><td><code>rtl_tcp_host</code>, <code>rtl_tcp_port</code></td><td><code>"127.0.0.1"</code>, <code>1234</code></td><td>Адреса джерела <code>rtl_tcp</code> для явного <code>rtltcp</code>; у <code>auto</code> <code>rtl_tcp_port</code> — базовий порт для автозапущених процесів.</td></tr>
+  <tr><td><code>rtl_sample_rate</code></td><td><code>240000</code></td><td>Частота дискретизації IQ.</td></tr>
+  <tr><td><code>rtl_gain</code></td><td><code>"auto"</code></td><td><code>auto</code> або число (дБ), наприклад <code>"28.0"</code>.</td></tr>
+  <tr><td><code>noise_gate</code></td><td><code>true</code></td><td>Фільтр спектральної пласкості.</td></tr>
+  <tr><td><code>noise_flatness</code></td><td><code>0.50</code></td><td>Поріг пласкості (більше — суворіше).</td></tr>
+  <tr><td><code>data_dir</code></td><td><code>""</code></td><td>Тека даних; порожньо — типова.</td></tr>
+  <tr><td><code>retention_hours</code></td><td><code>72</code></td><td>Скільки годин зберігати записи.</td></tr>
+  <tr><td><code>max_record_seconds</code></td><td><code>30</code></td><td>Стеля тривалості запису.</td></tr>
+</table>
+<p>Змінні середовища: <code>SDRSCAN_HOST</code>, <code>SDRSCAN_PORT</code>,
+<code>SDRSCAN_BACKEND</code>, <code>SDRSCAN_AUTO_RTL</code>, <code>SDRSCAN_RTL_TCP_EXE</code>,
+<code>SDRSCAN_RTL_TCP_HOST</code>, <code>SDRSCAN_RTL_TCP_PORT</code>, <code>SDRSCAN_RTL_SAMPLE_RATE</code>,
+<code>SDRSCAN_RTL_GAIN</code>, <code>SDRSCAN_NOISE_GATE</code>,
+<code>SDRSCAN_NOISE_FLATNESS</code>, <code>SDRSCAN_DATA</code>,
+<code>SDRSCAN_CONFIG</code>, <code>SDRSCAN_STATE</code>,
+<code>SDRSCAN_MAX_RECORD_SECONDS</code>, <code>SDRSCAN_RETENTION_HOURS</code>.</p>
+
+<h2>profile.json (профіль сканування)</h2>
+<pre><code>{
+  "name": "demo",
+  "entries": [
+    {"kind": "freq",  "freq": 145500000, "mode": "nfm", "name": "VHF call", "enabled": true},
+    {"kind": "range", "start": 433050000, "end": 433550000, "step": 25000,
+     "mode": "nfm", "name": "PMR446", "enabled": true}
+  ],
+  "squelch_db": 6.0,
+  "min_signal_ms": 400,
+  "hang_ms": 1200,
+  "settle_ms": 60,
+  "measure_ms": 80,
+  "max_record_seconds": 0
+}</code></pre>
+<p>Частоти — у Гц, крок — у Гц. <code>max_record_seconds: 0</code> означає «як на сервері».
+Режими: <code>nfm</code>, <code>wfm</code>, <code>am</code>, <code>usb</code>, <code>lsb</code>.</p>
+
+<h2>Файли й теки</h2>
+<table>
+  <tr><th style="width:30%">Windows</th><th style="width:34%">Linux</th><th>Що там</th></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\config.json</code></td><td><code>sdrscan-server-linux/config.json</code></td><td>Налаштування сервера</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\server-gui.json</code></td><td>—</td><td>Налаштування вікна сервера Windows</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\state.json</code></td><td>—</td><td>Стан для вікна сервера Windows</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\data\profile.json</code></td><td><code>…/data/profile.json</code></td><td>Поточний профіль</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\data\sdrscan.sqlite3</code></td><td><code>…/data/sdrscan.sqlite3</code></td><td>Метадані записів</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\data\audio\…</code></td><td><code>…/data/audio/…</code></td><td>WAV-записи</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\recordings</code></td><td><code>~/.local/share/sdrscan/recordings</code></td><td>Локальні копії записів клієнта</td></tr>
+  <tr><td><code>%LOCALAPPDATA%\SdrScan\index.json</code></td><td><code>~/.local/share/sdrscan/index.json</code></td><td>Індекс локальних записів клієнта</td></tr>
+  <tr><td>—</td><td><code>~/.config/sdrscan/client.json</code></td><td>Налаштування Linux-клієнта</td></tr>
+</table>
+<h2>Оновлення API 0.2.4</h2>
+<h3>Додаткові REST-маршрути IQ</h3>
+<table>
+  <tr><th style="width:20%">Метод</th><th style="width:36%">Шлях</th><th>Опис</th></tr>
+  <tr><td>GET/POST</td><td><code>/api/iq/recordings_dir</code></td>
+      <td>Отримати/змінити теку IQ-записів (<code>path</code>, порожньо — типова); зберігається в <code>config.json</code> як <code>iq_recordings_dir</code>.</td></tr>
+  <tr><td>GET</td><td><code>/api/iq/recordings</code></td><td>Список збережених IQ-записів.</td></tr>
+  <tr><td>GET</td><td><code>/api/iq/record/status</code></td><td>Стан активного IQ-запису.</td></tr>
+  <tr><td>POST</td><td><code>/api/iq/record/start</code>, <code>/api/iq/record/stop</code></td><td>Почати/зупинити запис сирого IQ (одиночний RTL-SDR або SDRplay; у мульти-SDR режимі — 400).</td></tr>
+  <tr><td>DELETE</td><td><code>/api/iq/recordings/{id}</code></td><td>Видалити IQ-запис.</td></tr>
+  <tr><td>POST</td><td><code>/api/iq/open</code></td><td>Завантажити IQ-файл у тілі запиту (<code>name</code>, <code>format</code>, <code>sample_rate</code>, <code>center_freq</code>) і відкрити сесію аналізу.</td></tr>
+  <tr><td>GET/DELETE</td><td><code>/api/iq/{id}</code></td><td>Метадані IQ-сесії / закрити сесію.</td></tr>
+  <tr><td>POST</td><td><code>/api/iq/recordings/{id}/open</code></td><td>Відкрити збережений IQ-запис як сесію аналізу.</td></tr>
+  <tr><td>GET</td><td><code>/api/iq/{id}/spectrum</code>, <code>/waterfall</code>, <code>/audio</code>, <code>/scan</code></td><td>Аналіз IQ-сесії: спектр, водоспад, демодуляція, скан.</td></tr>
+</table>
+<h3>Уточнення полів</h3>
+<ul>
+  <li><code>bandwidth</code> (WS): <code>hz</code> (500…250000), <code>mode</code> — смуга
+      зберігається в <code>bandwidth_by_mode[mode]</code>; активний фільтр демодулятора й
+      <code>state.bandwidth_hz</code> змінюються лише тоді, коли <code>mode</code>
+      збігається з поточним режимом сервера.</li>
+  <li><code>state</code>: <code>bandwidth_hz</code> — ефективна смуга поточного режиму;
+      <code>bandwidth_by_mode</code> — усі збережені смуги (Гц).</li>
+  <li>Ефективний крок діапазону в плані сканера:
+      <code>max(1000, min(step, bandwidth(mode) // 2))</code>.</li>
+  <li><code>config.json</code>: додано <code>iq_recordings_dir</code>,
+      <code>bandwidth_by_mode</code> (усі 9 режимів після збереження з клієнта),
+      <code>spectrum_fft</code>, <code>sample_rate</code>, <code>spectrum_avg</code>,
+      <code>spectrum_flatten</code>, <code>noise_gate</code>, <code>dsd_trunking</code>,
+      <code>dsd_channel_map</code>, <code>dsd_group_list</code>.</li>
+  <li>Записи: після синхронізації клієнт може видаляти серверну копію; сервер
+      зберігає записи <code>retention_hours</code> (типово 72 год).</li>
+</ul>
+<h2>SDRplay API 3.x (0.2.5)</h2>
+<p>Backend сервера <code>sdrplay</code> використовує <code>sdrplay_api.dll</code> (Windows)
+або <code>libsdrplay_api.so</code> (Linux). Пошук бібліотеки: змінна
+<code>SDRSCAN_SDRPLAY_API</code> / <code>SDRPLAY_API</code>, потім
+<code>C:\Program Files\SDRplay\API\x64\sdrplay_api.dll</code>,
+<code>sdrplay/API/x64/sdrplay_api.dll</code> поруч із сервером або системні шляхи Linux.</p>
+<table>
+  <tr><th style="width:34%">Поле config.json</th><th>Опис</th></tr>
+  <tr><td><code>backend</code></td><td><code>auto</code> | <code>rtltcp</code> | <code>sdrplay</code> | <code>mock</code>. <code>auto</code> (типово) знаходить усі RTL-SDR і SDRplay RSP; якщо приймачів 2+, зшиває їхні спектри в одну широку панораму. Явні режими — одиночні.</td></tr>
+  <tr><td><code>auto_rtl_tcp</code></td><td>У <code>auto</code> запускати <code>rtl_tcp</code> для кожного RTL-SDR (типово <code>true</code>).</td></tr>
+  <tr><td><code>rtl_tcp_exe</code></td><td>Шлях до <code>rtl_tcp.exe</code>/<code>rtl_tcp</code>; порожньо — автопошук.</td></tr>
+  <tr><td><code>sdrplay_serial</code></td><td>Серійний номер RSP для явного режиму <code>sdrplay</code>; порожньо — перший валідний пристрій.</td></tr>
+  <tr><td><code>sdrplay_sample_rate</code></td><td>Частота дискретизації RSP у Гц: 2 000 000…3 200 000, типово 2 400 000.</td></tr>
+  <tr><td><code>sdrplay_ppm</code></td><td>Корекція частоти RSP у ppm (типово 0.0).</td></tr>
+</table>
+<p>Змінні середовища: <code>SDRSCAN_BACKEND</code> (<code>auto</code>/<code>sdrplay</code>/…),
+<code>SDRSCAN_AUTO_RTL</code>, <code>SDRSCAN_RTL_TCP_EXE</code>,
+<code>SDRSCAN_SDRPLAY_SERIAL</code>,
+<code>SDRSCAN_SDRPLAY_SAMPLE_RATE</code>, <code>SDRSCAN_SDRPLAY_PPM</code>,
+<code>SDRSCAN_SDRPLAY_API</code>. Смуга каналу й параметри водоспаду зберігаються в
+спільних полях <code>config.json</code> і працюють однаково для RTL-SDR і SDRplay.
+<code>/api/health</code>, <code>/api/status</code> і <code>hello</code> повертають
+<code>backend</code> (<code>sdrplay</code>, <code>multi</code>, <code>rtltcp</code> або
+<code>mock</code>), <code>device</code> і (для кількох SDR) <code>devices</code>; у
+<code>device.max_sample_rate</code> — 3200000 для одиночного RSP або сумарна ширина
+зшитої панорами для <code>multi</code>.</p>
+<h2>Мульти-SDR панорама (0.2.5)</h2>
+<p>У режимі <code>auto</code> сервер запускає один <code>rtl_tcp</code> на кожен
+знайдений RTL-SDR (<code>-d 0</code>, <code>-d 1</code>, …; порти
+<code>rtl_tcp_port</code>, <code>rtl_tcp_port + 1</code>, …) і відкриває всі SDRplay RSP
+через API. Для двох і більше приймачів формується спільна панорама:</p>
+<ul>
+  <li>кожен приймач отримує власну ділянку навколо спільного віртуального центру;</li>
+  <li>використовується 90 % смуги RTL-SDR і 92 % SDRplay; сусідні ділянки перекриваються
+      й автоматично вирівнюються за рівнем (щоб не було сходинки на шві);</li>
+  <li>VFO/Live-звук/сканер/записи обслуговує приймач, чия ділянка покриває поточний VFO,
+      решта приймачів наповнює спектр і водоспад;</li>
+  <li>кадр <code>spectrum</code> містить <code>sr</code> — сумарну ширину, <code>bins</code> —
+      FFT клієнта; <code>state.sample_rate</code> і <code>device.sample_rate</code> також
+      сумарна ширина;</li>
+  <li>ширина панорами <b>динамічна</b>: коли приймач зникає, він виключається зі зшивання і
+      панорама одразу звужується (для одного приймача — до його повної смуги, напр.
+      2.4 МГц); після повторного підключення сервер перезапускає «завислий»
+      <code>rtl_tcp</code> / перевідкриває RSP, повертає приймач і розширює панораму.
+      Якщо сервер стартував з одним приймачем, а потім підключили другий RTL-SDR або
+      SDRplay RSP, він сам знаходиться (опитування кожні 2 с) і додається в панораму без
+      перезапуску сервера (перезапуск потрібен лише якщо при старті реальних SDR не було);</li>
+  <li>перекриття двох внутрішніх ділянок налаштовується полем
+      <code>multi_overlap_percent</code> (0–50 %, типово 25): 25 % → 3.78 МГц для 2×RTL
+      2.4; 10 % → 4.10 МГц; 0 % → 4.32 МГц; 50 % → 3.24 МГц;</li>
+  <li>зайнятий іншою програмою приймач показується на вкладці «Пристрої» як «очікування»;
+      після звільнення сервер підключає його автоматично;</li>
+  <li>демо-режим (<code>mock</code>) вмикається лише галочкою «Демо-режим (емулятор)» або
+      коли реальних SDR зовсім не знайдено; якщо пристрій знайдено, але не відкрився,
+      <code>mock</code> не використовується.</li>
+</ul>
+<p>Приклади сумарної ширини: 3×RTL-SDR 2.4 MS/s ≈ 6.48 МГц; 2×RTL-SDR 2.4 MS/s ≈
+3.78 МГц; RTL-SDR 2.4 MS/s + SDRplay 2.4 MS/s ≈ 3.8 МГц (з RSP 3.2 MS/s ≈ 4.2 МГц).
+Запис сирого IQ доступний для одиночного RTL-SDR або SDRplay; у мульти-SDR режимі
+<code>/api/iq/record/start</code> повертає помилку 400.</p>
+
+      </article>
+      <nav class="pager" aria-label="Навігація між сторінками"><a class="pager-prev" href="description.html"><span class="pager-label">← Попередня</span><span class="pager-title">Опис програми</span></a><a class="pager-next" href="troubleshooting.html"><span class="pager-label">Наступна →</span><span class="pager-title">Типові проблеми</span></a></nav>
+      <footer class="site-footer">
+        <span>SDR Scan 0.2.5c · Довідка користувача · GPL-3.0-or-later</span>
+        <span><a href="https://github.com/freebsdmax/SDRScan">GitHub</a> · <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a> · <a href="https://github.com/freebsdmax/SDRScan/releases/latest">Завантаження</a></span>
+      </footer>
+    </main>
+  </div>
+</div>
+</body>
+</html>

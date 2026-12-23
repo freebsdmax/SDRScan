@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#080d13">
+<title>Режими та фільтр шуму · SDR Scan — довідка</title>
+<link rel="stylesheet" href="site.css">
+<script src="site.js" defer></script>
+</head>
+<body class="site-body">
+<div class="site-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Навігація по довідці">
+    <a class="brand" href="index.html" aria-label="SDR Scan — головна сторінка довідки">
+      <span class="brand-icon" aria-hidden="true">S</span>
+      <span class="brand-text">
+        <span class="brand-title">SDR<span>Scan</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.5c</span></span>
+      </span>
+    </a>
+    <div class="nav-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="nav-filter" type="search" placeholder="Пошук по меню…" aria-label="Пошук по меню" autocomplete="off">
+    </div>
+    <nav class="side-nav">
+<div class="nav-group"><div class="nav-title">Довідка</div><a class="nav-link" href="index.html"><span class="nav-dot" aria-hidden="true"></span><span>Головна</span></a></div>
+<div class="nav-group"><div class="nav-title">Налаштування</div><a class="nav-link" href="quickstart.html"><span class="nav-dot" aria-hidden="true"></span><span>Швидкий старт</span></a></div>
+<div class="nav-group"><div class="nav-title">Сервер</div><a class="nav-link" href="server-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Windows</span></a><a class="nav-link" href="server-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Linux</span></a><a class="nav-link" href="server-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Клієнт</div><a class="nav-link" href="client-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Windows</span></a><a class="nav-link" href="client-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Linux</span></a><a class="nav-link" href="client-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Користувачу</div><a class="nav-link" href="usage.html"><span class="nav-dot" aria-hidden="true"></span><span>Робота з програмою</span></a><a class="nav-link active" href="modes.html" aria-current="page"><span class="nav-dot" aria-hidden="true"></span><span>Режими та фільтр шуму</span></a><a class="nav-link" href="proscan.html"><span class="nav-dot" aria-hidden="true"></span><span>Списки частот ProScan</span></a><a class="nav-link" href="troubleshooting.html"><span class="nav-dot" aria-hidden="true"></span><span>Типові проблеми</span></a></div>
+<div class="nav-group"><div class="nav-title">Про програму</div><a class="nav-link" href="description.html"><span class="nav-dot" aria-hidden="true"></span><span>Опис програми</span></a><a class="nav-link" href="reference.html"><span class="nav-dot" aria-hidden="true"></span><span>Довідник</span></a></div>
+      <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
+    </nav>
+    <div class="side-foot">
+      SDR Scan 0.2.5c · GPL-3.0-or-later<br>
+      Офлайн-довідка: PDF і CHM у дистрибутиві.
+      <div class="side-foot-links">
+        <a href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+        <a href="https://freebsdmax.github.io/SDRScan/">HTML-довідка</a>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Відкрити меню" aria-controls="sidebar" aria-expanded="false">☰</button>
+      <div class="crumb">Довідка <span aria-hidden="true">/</span> Користувачу <span aria-hidden="true">/</span> <b>Режими та фільтр шуму</b></div>
+      <div class="top-actions">
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+      </div>
+    </header>
+    <main class="content-wrap">
+      <article class="doc">
+<h1>Режими та фільтр шуму</h1>
+
+<p class="lead">Демодуляція виконується на сервері (numpy). Клієнт лише вибирає режим і
+частоту; на виході — аудіо PCM16, 16 кГц, моно.</p>
+
+<h2>Режими демодуляції</h2>
+<table>
+  <tr><th style="width:12%">Режим</th><th>Що це</th><th>Де застосовувати</th></tr>
+  <tr><td><code>nfm</code></td>
+      <td>Вузькосмуговий FM (типово крок 12.5 кГц).</td>
+      <td>Рації VHF/UHF, PMR446 (433–446 МГц), dPMR, аматорські репітери, служби 150/450 МГц.</td></tr>
+  <tr><td><code>wfm</code></td>
+      <td>Широкосмуговий FM: девіація 75 кГц, деемфазис 50 мкс.</td>
+      <td>FM-мовлення 88–108 МГц. Приклад: частота <code>101.100</code>, режим <code>wfm</code>.</td></tr>
+  <tr><td><code>am</code></td>
+      <td>Амплітудна модуляція.</td>
+      <td>Авіація 118–137 МГц, 225–400 МГц; середні хвилі; сигнали з AM.</td></tr>
+  <tr><td><code>usb</code></td>
+      <td>Одна бічна смуга (верхня).</td>
+      <td>Короткі хвилі, деякі цифрові/голосові сигнали.</td></tr>
+  <tr><td><code>lsb</code></td>
+      <td>Одна бічна смуга (нижня).</td>
+      <td>Короткі хвилі, аматорський зв'язок.</td></tr>
+</table>
+
+<div class="tip"><b>Порада.</b> Якщо на FM-станції 101.1 MHz звук тихий або
+спотворений — ви вибрали <code>nfm</code>. Перемкніть режим на <code>wfm</code> і
+натисніть «Налаштувати» ще раз.</div>
+
+<h2>Ширина каналу</h2>
+<p>У Windows-клієнті на вкладці «Спектр» поле <b>«Смуга»</b> задає ширину каналу
+демодулятора (ФНЧ на IQ до детектора): для <code>nfm</code> — 6.25 / 10 / 12.5 / 15 / 25 кГц
+(типово 12.5), для <code>am</code> — 4 / 6 / 9 / 12 кГц, для <code>usb</code>/<code>lsb</code> —
+2.4 / 3 / 4 кГц, для <code>wfm</code> — 120 / 150 / 200 кГц. Межі смуги показані
+помаранчевими пунктирними лініями на спектрі й водоспаді; зміна застосовується одразу.
+Клік по водоспаду не зсуває панораму: сервер тримає апаратний центр (LO), а частоту
+приймання (VFO) зміщує програмно в межах смуги (біла лінія та смуга каналу на графіку);
+команда WebSocket <code>offset</code> задає цей зсув у Гц, <code>tune</code> скидає його й
+перебудовує центр. Під час простою сервер безперервно зчитує й відкидає IQ-потік
+донгла, щоб старі семпли не накопичувались у буфері (інакше водоспад смикався б після
+початку прослуховування).</p>
+<p>Поруч поле <b>FFT</b> — розмір перетворення для панорами (256–2048 бинів), а поле
+<b>«Огляд»</b> — ширина панорами водоспаду: 240 кГц (±120 кГц), 480 кГц, 960 кГц,
+1.2 МГц, 2.4 МГц (±1.2 МГц), 3.2 МГц (якщо тюнер підтримує). Для SDRplay — 2.0/2.4/3.2
+МГц. У мульти-SDR режимі <code>auto</code> поле показує один пункт із сумарною шириною
+зшитої панорами (напр., 3×RTL-SDR 2.4 MS/s ≈ 6.48 МГц). Сервер читає з привітання <code>rtl_tcp</code> тип тюнера
+(R820T, R828D, E4000, FC0012…), показує його та максимальну частоту дискретизації
+(<code>tuner</code>, <code>max_sample_rate</code> у <code>/api/sdrs</code> і
+<code>hello</code>) і пропонує лише підтримувані значення. Демодулятор завжди працює на
+240 кГц: при ширшому огляді IQ проходить поліфазний антиаліасинговий фільтр і
+децимацію; на 2.4 МГц/с це додає помітне навантаження на CPU сервера.</p>
+
+<h2>Фільтр шуму (noise gate)</h2>
+<p>Звичайний поріг за рівнем (squelch) відкриває запис на будь-якому сильному сигналі,
+навіть якщо це рівний шум або завада. Тому на сервері додатково працює <b>фільтр
+спектральної пласкості</b> демодульованого звуку:</p>
+<ul>
+  <li>Обчислюється спектр звукового блоку. <b>Плаский спектр</b> (енергія рівномірно
+      розподілена по частотах) — це шум; він <b>не відкриває запис навіть при сильному
+      рівні</b>.</li>
+  <li><b>Голос, музика</b> (складна спектральна структура) і <b>телеграф/тон</b> (вузький
+      пік) проходять фільтр і записуються.</li>
+  <li>Після зникнення сигналу сканер чекає <code>hang_ms</code> і продовжує обхід.</li>
+  <li>Ручний запис (<b>● Запис</b>) фільтром не обмежується.</li>
+</ul>
+
+<p>Керування — у <code>config.json</code> сервера:</p>
+<pre><code>"noise_gate": true,        // false — вимкнути фільтр
+"noise_flatness": 0.50     // поріг пласкості (більше — суворіше)</code></pre>
+<p>На Windows ці поля можна редагувати у <code>%LOCALAPPDATA%\SdrScan\config.json</code>
+після збереження налаштувань (кнопка «📂 Конфіг»), потім перезапустити сервер.</p>
+
+<h2>RSSI, SNR і підсилення</h2>
+<ul>
+  <li><b>RSSI</b> показується в <b>dBFS</b> (0 = повна шкала АЦП). З автоматичним
+      підсиленням (<code>rtl_gain: "auto"</code>) він майже завжди близький до 0 — це
+      нормально.</li>
+  <li>Для змістовної шкали задайте <b>фіксоване підсилення</b>, наприклад <code>28.0</code> дБ
+      (Windows-сервер: вкладка «Налаштування» → RTL-SDR / RTL_TCP → «Підсилення, дБ»;
+      або поле <code>"rtl_gain"</code> у <code>config.json</code>).</li>
+  <li><b>SNR</b> — перевищення піку над шумовою дорожкою в дБ; саме він визначає
+      спрацьовування порогу <code>squelch_db</code>.</li>
+</ul>
+
+<h2>Параметри очима користувача</h2>
+<table>
+  <tr><th style="width:34%">Параметр</th><th style="width:14%">Типово</th><th>Опис</th></tr>
+  <tr><td><code>squelch_db</code> — «Поріг, дБ»</td><td>6</td><td>На скільки дБ сигнал має перевищити шумову дорожку.</td></tr>
+  <tr><td><code>min_signal_ms</code> — «Мін. сигнал, мс»</td><td>400</td><td>Коротші записи видаляються.</td></tr>
+  <tr><td><code>hang_ms</code> — «Утримання, мс»</td><td>1200</td><td>Пауза після зникнення сигналу перед завершенням запису.</td></tr>
+  <tr><td><code>max_record_seconds</code> — «Макс. запис, с»</td><td>0 (сервер: 30)</td><td>Стеля тривалості одного запису.</td></tr>
+  <tr><td><code>settle_ms</code>, <code>measure_ms</code></td><td>60 / 80</td><td>Пауза після перестройки та час вимірювання рівня (у JSON профілю).</td></tr>
+</table>
+<h2>Смуги за режимами в «Налаштуваннях частот»</h2>
+<p>У Windows-клієнті на вкладці «Сканер» → <b>▸ Налаштування частот</b> є рядок
+<b>«Смуги, кГц»</b> з окремим полем для кожного режиму. Значення застосовуються кнопкою
+<b>Застосувати</b> і зберігаються на сервері в <code>bandwidth_by_mode</code>.</p>
+<table>
+  <tr><th>Режим</th><th>Типова смуга</th><th>Примітка</th></tr>
+  <tr><td><code>nfm</code></td><td>12.5 кГц</td><td>Вибір у «Спектрі»: 6.25 / 10 / 12.5 / 15 / 25</td></tr>
+  <tr><td><code>wfm</code></td><td>120 або 200 кГц</td><td>Вибір: 120 / 150 / 200</td></tr>
+  <tr><td><code>am</code></td><td>9 кГц</td><td>Вибір: 4 / 6 / 9 / 12</td></tr>
+  <tr><td><code>usb</code>, <code>lsb</code></td><td>3 кГц</td><td>Вибір: 2.4 / 3 / 4</td></tr>
+  <tr><td><code>p25</code>, <code>dmr</code>, <code>nxdn96</code></td><td>12.5 кГц</td><td>Цифрові режими</td></tr>
+  <tr><td><code>nxdn</code></td><td>8 кГц</td><td>Вибір: 5 / 6.25 / 8 / 10</td></tr>
+</table>
+<p>Зміна смуги іншого режиму не змінює активний фільтр, доки сканер не перейде на той
+режим. Смуга впливає і на автоматичне ущільнення кроку діапазону: ефективний крок =
+<code>min(крок, смуга / 2)</code> (не менше 1000 Гц).</p>
+
+<h2>Цифрові режими й DSD-FME</h2>
+<p>Режими <code>p25</code>, <code>dmr</code>, <code>nxdn</code>, <code>nxdn96</code>
+демодулюються у 48 кГц дискримінаторне аудіо й декодуються DSD-FME; клієнти отримують
+голос PCM16 16 кГц. На Android-сервері DSD-FME вбудований (arm64-v8a, x86_64), на
+Windows — у теці сервера/<code>PATH</code> (<code>SDRSCAN_DSD_FME</code>), на Linux — у
+<code>PATH</code>. У ручному режимі Live працює транкинг (RIGCTL-міст перемикає VFO на
+голосові канали).</p>
+
+      </article>
+      <nav class="pager" aria-label="Навігація між сторінками"><a class="pager-prev" href="usage.html"><span class="pager-label">← Попередня</span><span class="pager-title">Робота з програмою</span></a><a class="pager-next" href="proscan.html"><span class="pager-label">Наступна →</span><span class="pager-title">Списки частот ProScan</span></a></nav>
+      <footer class="site-footer">
+        <span>SDR Scan 0.2.5c · Довідка користувача · GPL-3.0-or-later</span>
+        <span><a href="https://github.com/freebsdmax/SDRScan">GitHub</a> · <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a> · <a href="https://github.com/freebsdmax/SDRScan/releases/latest">Завантаження</a></span>
+      </footer>
+    </main>
+  </div>
+</div>
+</body>
+</html>

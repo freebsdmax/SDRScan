@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#080d13">
+<title>Робота з програмою · SDR Scan — довідка</title>
+<link rel="stylesheet" href="site.css">
+<script src="site.js" defer></script>
+</head>
+<body class="site-body">
+<div class="site-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Навігація по довідці">
+    <a class="brand" href="index.html" aria-label="SDR Scan — головна сторінка довідки">
+      <span class="brand-icon" aria-hidden="true">S</span>
+      <span class="brand-text">
+        <span class="brand-title">SDR<span>Scan</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.5c</span></span>
+      </span>
+    </a>
+    <div class="nav-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="nav-filter" type="search" placeholder="Пошук по меню…" aria-label="Пошук по меню" autocomplete="off">
+    </div>
+    <nav class="side-nav">
+<div class="nav-group"><div class="nav-title">Довідка</div><a class="nav-link" href="index.html"><span class="nav-dot" aria-hidden="true"></span><span>Головна</span></a></div>
+<div class="nav-group"><div class="nav-title">Налаштування</div><a class="nav-link" href="quickstart.html"><span class="nav-dot" aria-hidden="true"></span><span>Швидкий старт</span></a></div>
+<div class="nav-group"><div class="nav-title">Сервер</div><a class="nav-link" href="server-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Windows</span></a><a class="nav-link" href="server-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Linux</span></a><a class="nav-link" href="server-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Клієнт</div><a class="nav-link" href="client-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Windows</span></a><a class="nav-link" href="client-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Linux</span></a><a class="nav-link" href="client-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Користувачу</div><a class="nav-link active" href="usage.html" aria-current="page"><span class="nav-dot" aria-hidden="true"></span><span>Робота з програмою</span></a><a class="nav-link" href="modes.html"><span class="nav-dot" aria-hidden="true"></span><span>Режими та фільтр шуму</span></a><a class="nav-link" href="proscan.html"><span class="nav-dot" aria-hidden="true"></span><span>Списки частот ProScan</span></a><a class="nav-link" href="troubleshooting.html"><span class="nav-dot" aria-hidden="true"></span><span>Типові проблеми</span></a></div>
+<div class="nav-group"><div class="nav-title">Про програму</div><a class="nav-link" href="description.html"><span class="nav-dot" aria-hidden="true"></span><span>Опис програми</span></a><a class="nav-link" href="reference.html"><span class="nav-dot" aria-hidden="true"></span><span>Довідник</span></a></div>
+      <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
+    </nav>
+    <div class="side-foot">
+      SDR Scan 0.2.5c · GPL-3.0-or-later<br>
+      Офлайн-довідка: PDF і CHM у дистрибутиві.
+      <div class="side-foot-links">
+        <a href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+        <a href="https://freebsdmax.github.io/SDRScan/">HTML-довідка</a>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Відкрити меню" aria-controls="sidebar" aria-expanded="false">☰</button>
+      <div class="crumb">Довідка <span aria-hidden="true">/</span> Користувачу <span aria-hidden="true">/</span> <b>Робота з програмою</b></div>
+      <div class="top-actions">
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+      </div>
+    </header>
+    <main class="content-wrap">
+      <article class="doc">
+<h1>Робота з програмою</h1>
+
+<p class="lead">Сканування виконує сервер — він єдиний, хто має доступ до донгла.
+Клієнт керує сервером (профіль, смуги, старт/стоп, ручна частота, ручний запис,
+IQ-запис) і отримує вже демодульоване аудіо.</p>
+
+<h2>Налаштування частот</h2>
+<ol class="steps">
+  <li>Відкрийте <b>«Налаштування частот»</b>: у Windows-клієнті — кнопка
+      <b>▸ Налаштування частот</b> на вкладці «Сканер»; в Android — вкладка
+      <b>«Профіль»</b>. У Windows панель розгортається на всю вільну висоту вікна,
+      а список точок прокручується всередині; кнопки й параметри завжди видимі знизу.</li>
+  <li>Додайте точки: <b>＋ Частота</b> (одна частота в MHz) або <b>＋ Діапазон</b>
+      (від — до в MHz і крок у кГц). Для кожної точки виберіть режим і, за бажанням,
+      назву. Галочка ліворуч вимикає/вмикає точку без видалення.</li>
+  <li>У рядку <b>«Смуги, кГц»</b> задайте ширину каналу для кожного режиму:
+      <b>NFM, WFM, AM, USB, LSB, P25, DMR, NXDN, NXDN96</b> (0.5…250 кГц; типово
+      NFM 12.5, WFM 120/200, AM 9, USB/LSB 3, P25/DMR/NXDN96 12.5, NXDN 8).</li>
+  <li>Задайте пороги: <b>Поріг SNR, дБ</b> (перевищення над шумовою дорожкою),
+      <b>Мін. сигнал, мс</b> (коротші записи відкидаються), <b>Утримання, мс</b>
+      (скільки стояти на частоті після зникнення сигналу), <b>Макс. запис, с</b>
+      (0 — серверне значення, типово 30 с).</li>
+  <li>Натисніть <b>Застосувати</b> (в Android — <b>Застосувати профіль</b>). Сервер
+      збереже профіль у <code>profile.json</code>, а смуги — у
+      <code>config.json</code> (<code>bandwidth_by_mode</code>).</li>
+  <li>Натисніть <b>▶ Сканувати</b>. Сервер по черзі перестроюється на кожну частоту
+      плану, вимірює рівень і, коли сигнал перевищує поріг, починає запис.</li>
+</ol>
+
+<h3>Крок і діапазони</h3>
+<ul>
+  <li>Частоти в полях — у <b>MHz</b>, крок — у <b>кГц</b>.</li>
+  <li>Якщо введений крок більший за половину смуги каналу режиму, сервер автоматично
+      зменшує ефективний крок до <code>смуга / 2</code> (але не менше 1000 Гц), щоб між
+      точками не було пропусків. Наприклад, для AM зі смугою 9 кГц крок 50/100 кГц
+      перетворюється на 4.5 кГц; для NFM 12.5 кГц — на 6.25 кГц; для WFM 120 кГц крок
+      100 кГц стає 60 кГц.</li>
+  <li>Щоб сканування було швидшим, зменшіть смугу режиму або використовуйте менший
+      діапазон/менше точок.</li>
+</ul>
+
+<h3>Як сервер вирішує, що це сигнал</h3>
+<ul>
+  <li>Після перестройки сервер чекає <code>settle_ms</code> (типово 60 мс) і
+      <b>очищає застарілий IQ</b> попередньої частоти, щоб він не впливав на вимір.</li>
+  <li>Вимірювання триває щонайменше два блоки аудіо (типово ~136 мс, не менше
+      <code>measure_ms</code>). Ведеться ковзна оцінка <b>шумової дорожки</b>; поріг —
+      це <b>перевищення над шумом</b> (<code>squelch_db</code>), тому абсолютний рівень
+      шуму не важливий.</li>
+  <li>Додатковий блок підтверджує сигнал, після чого починається оптимістичний запис із
+      <b>pre-roll</b> (~2–3 с до виявлення) — початок фрази не втрачається.</li>
+  <li>Запис триває, поки сигнал вище порогу; після останнього активного блоку сервер
+      чекає <code>hang_ms</code>. Якщо сигнал зник ще до підтвердження запису, сервер
+      також лишається на частоті на <code>hang_ms</code> і починає запис, якщо сигнал
+      повернувся.</li>
+  <li>Якщо вийшло коротше <code>min_signal_ms</code> — файл видаляється, клієнтам
+      надсилається <code>signal_discard</code>.</li>
+  <li>Запис обмежується зверху: <code>max_record_seconds</code> профілю (якщо 0 — значення
+      сервера, типово 30 с; серверна стеля — 300 с).</li>
+  <li>Додатково працює <b>фільтр шуму</b> (див. <a href="modes.html">«Режими та фільтр шуму»</a>):
+      плаский спектр не відкриває запис навіть при сильному рівні.</li>
+</ul>
+
+<h3>Стан сканера</h3>
+<table>
+  <tr><th style="width:20%">Стан</th><th>Що означає</th></tr>
+  <tr><td><code>idle</code></td><td>Сервер запущено, сканування не йде.</td></tr>
+  <tr><td><code>scanning</code></td><td>Обхід профілю.</td></tr>
+  <tr><td><code>recording</code></td><td>Йде запис сигналу.</td></tr>
+  <tr><td><code>listening</code></td><td>Ручна частота: звук іде «наживо», без запису.</td></tr>
+  <tr><td><code>error</code></td><td>Втрачено джерело (наприклад, USB-стрім) — сервер намагається перепідключитися.</td></tr>
+</table>
+
+<h2>Ручна частота й прослуховування (Live)</h2>
+<ul>
+  <li>Введіть частоту в полі <b>Ручна частота</b> (MHz), виберіть <b>Режим</b> і натисніть
+      <b>Налаштувати</b> (або Enter). Сервер перейде в стан <code>listening</code> і
+      стрімитиме звук без запису, доки не натиснути <b>▶ Сканувати</b>. Зміна <b>Режиму</b>
+      під час прослуховування одразу перемикає демодуляцію на льоту (частоту й зсув VFO
+      не змінює), тому повторно натискати «Налаштувати» не потрібно.</li>
+  <li>Кнопка <b>Live</b> вмикає або вимикає відтворення звуку на клієнті.</li>
+  <li><b>▲ / ▼</b> (у Windows також клавіші <b>↑ / ↓ / ← / →</b>) змінюють частоту на
+      величину з поля <b>Крок, кГц</b> (спільне для вкладок «Сканер» і «Спектр») і одразу
+      перестроюють приймач.</li>
+</ul>
+
+<h2>Спектр, водоспад і смуга</h2>
+<ul>
+  <li>Вкладка <b>«Спектр»</b> показує RF-панораму й водоспад навколо налаштованої
+      частоти. Поле <b>«Смуга»</b> задає ширину каналу для поточного режиму й
+      синхронізується з полями «Смуги, кГц» у налаштуваннях частот; смугу можна також
+      тягнути помаранчевими лініями на графіку.</li>
+  <li>Клік по спектру/водоспаду переводить програмний VFO (біла лінія) на цю частоту без
+      зсуву панорами; перетягування мишею зміщує панораму й VFO. Жовта пунктирна лінія —
+      поріг SNR, її можна тягнути мишею.</li>
+  <li><b>FFT</b> — 256/512/1024/2048; <b>Огляд</b> — ширина панорами. З одним
+      підключеним приймачем це звичайні значення частоти дискретизації (240 кГц…3.2 МГц,
+      обмежені можливостями приймача). З двома й більше приймачами — пункти перекриття
+      <b>0 / 10 / 25 / 50 %</b> із підсумковою шириною, напр. «3.78 МГц (мульти, 25%)»;
+      вибір одразу змінює панораму й зберігається на сервері (`multi_overlap_percent`).</li>
+  <li>Панель <b>«ВИГЛЯД»</b> праворуч (така сама за розмірами, як на вкладці «Аналіз
+      записів»): <b>Зум</b>, <b>Контраст</b>, <b>Зсув</b>, <b>RF gain</b> + <b>Авто</b>,
+      <b>Усередн.</b> (1–12), галочка <b>«Рівний шум»</b>, кнопки <b>Авто</b> і
+      <b>Скинути</b>.</li>
+  <li>Кнопка <b>⏺ Записати IQ</b> починає/зупиняє запис сирого IQ-потоку (для
+      rtltcp-бекенда). Збережені IQ-записи відкриваються й аналізуються на вкладці
+      «Аналіз записів»; теку IQ можна змінити кнопкою <b>📁 Папка IQ…</b>.</li>
+</ul>
+
+<h2>Ручний запис</h2>
+<ol class="steps">
+  <li>Перейдіть на потрібну частоту (кнопка <b>Налаштувати</b>).</li>
+  <li>Натисніть <b>● Запис</b>. Кнопка стане <b>■ Стоп запису</b> — сервер пише WAV і
+      транслює звук клієнтам.</li>
+  <li>Повторне натискання або зміна частоти зупиняє запис.</li>
+</ol>
+<p>Ручний запис не залежить від порогу <code>squelch_db</code> і фільтра шуму; тривалість
+обмежується <b>Макс. запис, с</b> профілю (0 — серверне значення). Якщо натиснути
+«● Запис» до того, як частоту налаштовано, сервер повідомить
+«manual record: tune a frequency first» — спершу натисніть «Налаштувати».</p>
+
+<h2>Записи: сервер і клієнт</h2>
+<ul>
+  <li>Сервер пише <b>завжди</b>, навіть коли клієнтів нуль (shadow-режим). Файли —
+      WAV, 16 кГц, моно, PCM16 (<code>data/audio/РІК/МІСЯЦЬ/ДЕНЬ/дата_час_назва_частота.wav</code>).</li>
+  <li>Клієнт, поки онлайн, пише власну копію в локальну теку. Після перепідключення
+      <b>⟳ Синхронізувати</b> довантажує те, чого немає локально.</li>
+  <li>Галочка <b>«Видаляти з сервера після синхронізації»</b> типово <b>вимкнена</b>.
+      Якщо її увімкнути, після успішного збереження копії запис видаляється з сервера —
+      сервер працює як буфер, а архів живе на клієнті.</li>
+  <li>Сервер сам прибирає записи, старші за <b>retention_hours</b> (типово 72 год).</li>
+  <li>У списку <b>ЗАПИСИ (СЕРВЕР)</b> можна прослухати запис (<b>▶ Відтворити</b>),
+      поставити на паузу (<b>⏸ Пауза / ▶ Продовжити</b>) або зберегти у файл
+      (<b>⬇ Зберегти як…</b>); у <b>ЛОКАЛЬНІ ЗАПИСИ</b> — відтворити, поставити на паузу,
+      відкрити теку, видалити один запис або очистити всі локальні.</li>
+  <li>Обидва списки мають фіксовану висоту й власну прокрутку — кнопки завжди видимі.</li>
+  <li>Активний запис на сервері показується як <code>● запис Xs</code> і оновлюється
+      кожні 0.5 с; після завершення — фінальна тривалість. Скасовані записи зникають зі
+      списку.</li>
+  <li>Локальні записи сортуються за реальним часом (UTC), найновіші зверху; записи з
+      частотою 0 не показуються й прибираються з індексу (аудіофайли не видаляються).</li>
+</ul>
+
+<h2>Аналіз записів</h2>
+<ul>
+  <li>Вкладка <b>«Аналіз записів»</b>: вибір локального WAV у списку або
+      <b>📂 Відкрити WAV…</b>; для IQ — <b>Відкрити IQ…</b>, список IQ-записів,
+      <b>🗂 Керувати…</b> і <b>📁 Папка IQ…</b>.</li>
+  <li>Для WAV: осцилограма, спектрограма, <b>▶ Відтворити</b>, <b>■ Стоп</b>, час,
+      FFT 256–2048; роздільник між осцилограмою й спектрограмою перетягується.</li>
+  <li>Для IQ: параметри формату/Fs/центр, <b>🔍 Сканувати файл</b>, панель
+      <b>Демодуляція</b> (режим, смуга, VFO), <b>Усередн.</b> і <b>«Рівний шум»</b>,
+      частотна лінійка.</li>
+  <li>Панель <b>«ВИГЛЯД»</b>: <b>Зум</b> (час 1×…8×), <b>Контраст</b>, <b>Зсув</b>,
+      <b>Гучність</b>, <b>Скинути</b>; значення зберігаються між запусками.</li>
+</ul>
+
+<h2>Кілька клієнтів</h2>
+<p>Сканування одне, а слухати й керувати можуть кілька клієнтів одночасно. Сервер
+показує їх у блоці «ПІДКЛЮЧЕНІ КЛІЄНТИ» (Windows-сервер). Повільний клієнт не гальмує
+сканер: застарілі аудіокадри для нього відкидаються.</p>
+<h2>SDRplay RSP (native API) і кілька SDR</h2>
+<p>Сервер підтримує SDRplay RSP напряму через SDRplay API 3.x, без <code>rtl_tcp</code>.
+У вікні Windows-сервера: вкладка <b>«Налаштування»</b> → переконайтеся, що знята галочка
+<b>«Демо-режим (емулятор)»</b>; окремих галочок SDRplay чи автозапуску <code>rtl_tcp</code>
+немає — сервер завжди автоматично знаходить усі RTL-SDR і SDRplay RSP. Демо-режим
+вмикається лише цією галочкою або коли реальних пристроїв немає. Вкладка <b>«Пристрої»</b>
+показує всі виявлені SDR, стан і що кожен робить зараз.</p>
+<ul>
+  <li>Робота з профілем, смугами за режимами, кроком, утриманням, записами WAV/IQ,
+      цифровими режимами DSD-FME та керуванням із клієнтів — така сама, як з RTL-SDR.</li>
+  <li>Повзунок/поле RF gain у клієнті працює і для SDRplay: <code>auto</code> — AGC,
+      0…50 дБ відповідає gain reduction 59…20 дБ.</li>
+  <li>Частота дискретизації для одиночного SDRplay — 2.0…3.2 MS/s (у списку «Огляд»
+      клієнта доступні 2.0, 2.4, 3.2 МГц; менші значення API не підтримує).</li>
+  <li>Опційні параметри: <code>sdrplay_serial</code> (вибір RSP за серійним номером),
+      <code>sdrplay_ppm</code>; змінні середовища <code>SDRSCAN_SDRPLAY_SERIAL</code>,
+      <code>SDRSCAN_SDRPLAY_SAMPLE_RATE</code>, <code>SDRSCAN_SDRPLAY_PPM</code>,
+      <code>SDRSCAN_SDRPLAY_API</code>.</li>
+  <li><b>Кілька SDR:</b> у режимі <code>auto</code> для кожного RTL-SDR запускається власний
+      <code>rtl_tcp</code>, а всі SDRplay RSP відкриваються через API. Два й більше
+      приймачів утворюють одну широку панораму: використовується 90 % смуги RTL-SDR і 92 %
+      SDRplay, сусідні ділянки перекриваються й вирівнюються за рівнем. VFO, Live-звук,
+      сканер і записи веде приймач, що покриває поточну частоту; решта наповнює
+      спектр/водоспад. Напр., 3×RTL-SDR 2.4 MS/s ≈ 6.48 МГц, RTL-SDR 2.4 + SDRplay 2.4
+      MS/s ≈ 3.8 МГц. Список приймачів і їхні ролі — <code>GET /api/sdrs</code>.</li>
+</ul>
+
+      </article>
+      <nav class="pager" aria-label="Навігація між сторінками"><a class="pager-prev" href="client-android.html"><span class="pager-label">← Попередня</span><span class="pager-title">Клієнт · Android</span></a><a class="pager-next" href="modes.html"><span class="pager-label">Наступна →</span><span class="pager-title">Режими та фільтр шуму</span></a></nav>
+      <footer class="site-footer">
+        <span>SDR Scan 0.2.5c · Довідка користувача · GPL-3.0-or-later</span>
+        <span><a href="https://github.com/freebsdmax/SDRScan">GitHub</a> · <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a> · <a href="https://github.com/freebsdmax/SDRScan/releases/latest">Завантаження</a></span>
+      </footer>
+    </main>
+  </div>
+</div>
+</body>
+</html>
