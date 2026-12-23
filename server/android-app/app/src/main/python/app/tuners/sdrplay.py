@@ -52,6 +52,7 @@ _BW_5_000 = 5000
 _IF_ZERO = 0
 _LO_AUTO = 1
 _AGC_50HZ = 2
+_AGC_SETPOINT_DBFS = -35
 _MIN_GR_NORMAL = 20
 
 
@@ -600,8 +601,10 @@ class SdrplayDevice(RtltcpDevice):
         gain = rx.tunerParams.gain
         if self._gain_db is None:
             rx.ctrlParams.agc.enable = _AGC_50HZ
+            rx.ctrlParams.agc.setPoint_dBfs = _AGC_SETPOINT_DBFS
             gain.gRdB = 40
             gain.LNAstate = 0
+            gain.minGr = _MIN_GR_NORMAL
         else:
             # Client gain 0…50 dB → SDRplay gain reduction 59…20 dB.
             level = max(0.0, min(50.0, float(self._gain_db)))
@@ -609,6 +612,7 @@ class SdrplayDevice(RtltcpDevice):
             gain.LNAstate = 0
             gain.minGr = _MIN_GR_NORMAL
             rx.ctrlParams.agc.enable = 0
+            rx.ctrlParams.agc.setPoint_dBfs = _AGC_SETPOINT_DBFS
         gain.syncUpdate = 0
 
     def _update(self, reason: int, *, strict: bool = False) -> bool:

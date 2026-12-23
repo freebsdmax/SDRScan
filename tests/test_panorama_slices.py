@@ -2,10 +2,14 @@
 """Panorama slice map tests: clients label which receiver owns each range."""
 from __future__ import annotations
 
+import ctypes
+import math
 import sys
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server" / "core"))
@@ -109,6 +113,82 @@ class PanoramaSliceTests(unittest.TestCase):
         slices = device.panorama_slices()
         self.assertEqual([item["id"] for item in slices], ["fobos", "rtl0"])
         self.assertNotIn("uvd", {item["id"] for item in slices})
+
+    def test_noise_density_is_independent_of_sample_rate(self) -> None:
+        psd_slow = np.full(1024, -70.0, dtype=np.float32)
+        # The same noise density in a 20 MS/s FFT has bins 8.33x wider.
+        psd_fast = np.full(
+            1024, -70.0 + 10.0 * math.log10(20_000_000 / 2_400_000), dtype=np.float32
+        )
+        slow = multi._psd_noise_density_db(psd_slow, 2_400_000.0)
+        fast = multi._psd_noise_density_db(psd_fast, 20_000_000.0)
+        self.assertIsNotNone(slow)
+        self.assertIsNotNone(fast)
+        expected = -70.0 - 10.0 * math.log10(2_400_000 / 1024)
+        self.assertAlmostEqual(slow, expected, places=4)
+        self.assertAlmostEqual(fast, expected, places=4)
+
+    def test_auto_gain_aligns_all_slice_noise_floors(self) -> None:
+        device = self._device({
+            "fobos": "both",
+            "rtl0": "both",
+            "hackrf": "both",
+            "sdrplay": "both",
+        })
+        ready = sorted(device._pano_slots(connected=True), key=lambda slot: slot.x)
+        floors = {
+            "rtl0": -65.0,
+            "fobos": -93.0,
+            "hackrf": -67.0,
+            "sdrplay": -84.0,
+        }
+        for slot in ready:
+            slot.psd_floor_db = floors[slot.device.info.id]
+            slot.psd_db = np.full(1024, slot.psd_floor_db, dtype=np.float32)
+            slot.psd_span_hz = float(slot.span_hz)
+            slot.psd_time = 1e18
+        device._gain_db = None
+        device._level_offsets = None
+        data, span = device._stitched_bytes(ready)
+        self.assertEqual(len(data), device.spectrum_bins)
+        self.assertAlmostEqual(span, 2.0 * device._half_span, places=3)
+        reference = floors[ready[0].device.info.id]
+        for slot in ready:
+            expected = reference - floors[slot.device.info.id]
+            self.assertAlmostEqual(device._level_offsets[id(slot)], expected, places=3)
+        slices = {item["id"]: item for item in device.panorama_slices()}
+        self.assertAlmostEqual(
+            slices["sdrplay"]["level_offset_db"],
+            reference - floors["sdrplay"],
+            places=1,
+        )
+        self.assertEqual(slices["sdrplay"]["noise_floor_db"], -84.0)
+
+    def test_sdrplay_auto_gain_sets_safe_agc_setpoint(self) -> None:
+        from app.tuners import sdrplay
+
+        device = sdrplay.SdrplayDevice()
+        dev_params = sdrplay._DevParamsT()
+        rx = sdrplay._RxChannelParamsT()
+        params = sdrplay._DeviceParamsT()
+        params.devParams = ctypes.pointer(dev_params)
+        params.rxChannelA = ctypes.pointer(rx)
+        device._params = ctypes.pointer(params)
+
+        device._gain_db = None
+        device._gain_fields()
+        gain = rx.tunerParams.gain
+        self.assertEqual(rx.ctrlParams.agc.enable, sdrplay._AGC_50HZ)
+        self.assertEqual(rx.ctrlParams.agc.setPoint_dBfs, sdrplay._AGC_SETPOINT_DBFS)
+        self.assertEqual(gain.minGr, sdrplay._MIN_GR_NORMAL)
+        self.assertEqual(gain.gRdB, 40)
+
+        device._gain_db = 25.0
+        device._gain_fields()
+        self.assertEqual(rx.ctrlParams.agc.enable, 0)
+        self.assertEqual(rx.ctrlParams.agc.setPoint_dBfs, sdrplay._AGC_SETPOINT_DBFS)
+        self.assertEqual(gain.minGr, sdrplay._MIN_GR_NORMAL)
+        self.assertEqual(gain.gRdB, int(round(59.0 - 25.0 * 39.0 / 50.0)))
 
 
 if __name__ == "__main__":

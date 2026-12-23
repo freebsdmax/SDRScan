@@ -234,6 +234,26 @@ def _sample_psd(psd: np.ndarray, span: float, d: np.ndarray) -> np.ndarray:
     return np.interp(pos, np.arange(n, dtype=np.float64), psd)
 
 
+def _psd_noise_density_db(psd: np.ndarray, span_hz: float) -> float | None:
+    """Robust noise power spectral density (dBFS/Hz) of a raw PSD slice.
+
+    The median ignores narrow carriers; dividing by the FFT bin width makes
+    the value independent of the receiver's sample rate so different radios
+    can be auto-levelled to the same noise density.
+    """
+    try:
+        arr = np.asarray(psd, dtype=np.float64)
+        if arr.size < 2 or span_hz <= 0:
+            return None
+        bin_hz = float(span_hz) / float(arr.size)
+        if bin_hz <= 0:
+            return None
+        value = float(np.median(arr)) - 10.0 * math.log10(bin_hz)
+    except Exception:  # noqa: BLE001
+        return None
+    return value if math.isfinite(value) else None
+
+
 def stitch_psd(
     slices: list[dict[str, Any]],
     half_span: float,
@@ -314,6 +334,9 @@ class _Slot:
     psd_db: np.ndarray | None = None
     psd_span_hz: float = 0.0
     psd_time: float = 0.0
+    level_db: float | None = None
+    noise_density_db: float | None = None
+    psd_floor_db: float | None = None
     worker: asyncio.Task | None = None
 
     @property
@@ -354,6 +377,16 @@ class MultiDevice(SdrDevice):
         self._rates_configured = False
         self._base_sample_rate = 0
         self._level_offsets: dict[int, float] | None = None
+        # None = automatic RF gain (per-receiver AGC/default plus common
+        # panorama noise-floor levelling); a number is the manual client gain.
+        self._gain_db: float | None = next(
+            (
+                float(slot.device.info.gain_db)
+                for slot in self.slots
+                if slot.device.info.gain_db is not None
+            ),
+            None,
+        )
         self._tune_gen = 0
         # Scanner works independently from the panorama/listen receiver(s):
         # set_scanning(True) routes tune/read/bandwidth to one scan slot while
@@ -507,10 +540,7 @@ class MultiDevice(SdrDevice):
         # width for both so it draws/treats the frame as one wide receiver.
         self.info.max_sample_rate = self.info.sample_rate
         self.sample_rate = self.info.sample_rate
-        self.info.gain_db = next(
-            (s.device.info.gain_db for s in self.slots if s.device.info.gain_db is not None),
-            self.slots[0].device.info.gain_db,
-        )
+        self.info.gain_db = self._gain_db
         self.info.connected = any(s.connected for s in self.slots)
 
     # -- panorama slice labels ------------------------------------------
@@ -566,6 +596,13 @@ class MultiDevice(SdrDevice):
                     "span_hz": int(round(width)),
                     "lo_hz": int(round(lo)),
                     "hi_hz": int(round(hi)),
+                    "noise_floor_db": (
+                        round(slot.psd_floor_db, 1) if slot.psd_floor_db is not None else None
+                    ),
+                    "level_offset_db": (
+                        round(self._level_offsets.get(id(slot), 0.0), 1)
+                        if self._level_offsets else None
+                    ),
                 }
             )
         return slices
@@ -1149,9 +1186,23 @@ class MultiDevice(SdrDevice):
                     continue
                 psd = _extract_psd(chunk)
                 if psd is not None:
+                    now_psd = time.monotonic()
+                    psd_span = float(chunk.psd_span_hz or chunk.spectrum_span_hz or slot.span_hz)
                     slot.psd_db = psd
-                    slot.psd_span_hz = float(chunk.psd_span_hz or chunk.spectrum_span_hz or slot.span_hz)
-                    slot.psd_time = time.monotonic()
+                    slot.psd_span_hz = psd_span
+                    slot.psd_time = now_psd
+                    density = _psd_noise_density_db(psd, psd_span)
+                    if density is not None:
+                        slot.noise_density_db = (
+                            density if slot.noise_density_db is None
+                            else slot.noise_density_db * 0.8 + density * 0.2
+                        )
+                    try:
+                        slot.psd_floor_db = float(np.percentile(psd, 25.0))
+                    except Exception:  # noqa: BLE001
+                        pass
+                if math.isfinite(float(chunk.rssi)):
+                    slot.level_db = float(chunk.rssi)
                 if slot is self._active or (
                     self._scanning
                     and (slot is self._scan_active or id(slot) in self._extra_scan_slots)
@@ -1646,28 +1697,49 @@ class MultiDevice(SdrDevice):
         return ready
 
     def _stitched_bytes(self, ready: list[_Slot]) -> tuple[bytes, float]:
-        # Align receiver levels along the overlap of adjacent slices.  Small
-        # gain/full-scale differences between RTL-SDR and SDRplay would
-        # otherwise show as a step at the seam.
-        offsets: dict[int, float] = {}
+        # Receiver levels must line up at the seams, otherwise one dongle's
+        # slice looks like a bright/dark step in the panorama.
+        #
+        # Manual gain: align along the overlap of adjacent slices (the user
+        # chose one dB value for all receivers, hardware differences remain).
+        # Auto gain: align each slice's noise floor to the first receiver.
+        # This uses the measured PSD baseline per receiver (characteristic of
+        # its tuner/ADC/gain chain), so RTL-SDR, SDRplay, Fobos and HackRF all
+        # show the same brightness even without an overlap between outer
+        # slices and even though their AGC/gain scales differ.
         first = ready[0]
-        offsets[id(first)] = 0.0
-        for prev, cur in zip(ready, ready[1:]):
-            prev_off = offsets[id(prev)]
-            diff = self._overlap_diff(prev, cur, prev_off)
-            target = prev_off + (diff if diff is not None else 0.0)
-            if self._level_offsets is not None and id(cur) in self._level_offsets:
-                old = self._level_offsets[id(cur)]
-                target = old + (target - old) * _LEVEL_EMA
-            offsets[id(cur)] = target
+        raw_offsets: dict[int, float] = {}
+        use_floor_leveling = self._gain_db is None
+        if use_floor_leveling:
+            floors: list[float] = []
+            for slot in ready:
+                floor = slot.psd_floor_db
+                if floor is None and slot.psd_db is not None:
+                    try:
+                        floor = float(np.percentile(slot.psd_db, 25.0))
+                    except Exception:  # noqa: BLE001
+                        floor = None
+                floors.append(float(floor) if floor is not None and math.isfinite(floor) else math.nan)
+            if all(math.isfinite(value) for value in floors):
+                reference = floors[0]
+                for slot, floor in zip(ready, floors):
+                    raw_offsets[id(slot)] = reference - floor
+            else:
+                use_floor_leveling = False
+        if not use_floor_leveling:
+            raw_offsets[id(first)] = 0.0
+            for prev, cur in zip(ready, ready[1:]):
+                prev_off = raw_offsets[id(prev)]
+                diff = self._overlap_diff(prev, cur, prev_off)
+                raw_offsets[id(cur)] = prev_off + (diff if diff is not None else 0.0)
         # The first slice defines the reference level; smooth each follower's
         # alignment over time so seam brightness stays stable.
         if self._level_offsets is None:
             self._level_offsets = {}
-        smoothed: dict[int, float] = {}
+        offsets: dict[int, float] = {}
         for slot in ready:
             key = id(slot)
-            target = offsets[key]
+            target = raw_offsets[key]
             if slot is first:
                 value = 0.0
             elif key in self._level_offsets:
@@ -1675,9 +1747,8 @@ class MultiDevice(SdrDevice):
                 value = old + (target - old) * _LEVEL_EMA
             else:
                 value = target
-            smoothed[key] = value
+            offsets[key] = value
             self._level_offsets[key] = value
-        offsets = smoothed
 
         slices = [
             {
@@ -1973,6 +2044,7 @@ class MultiDevice(SdrDevice):
             except Exception as exc:  # noqa: BLE001
                 log.warning("multi: set gain on %s failed: %s", slot.name, exc)
         if ok:
+            self._gain_db = value
             self.info.gain_db = value
             self._level_offsets = None
         return ok
@@ -2071,6 +2143,11 @@ class MultiDevice(SdrDevice):
                     "usable_hz": round(slot.usable_hz, 1),
                     "bandwidth_hz": slot.bandwidth_hz,
                     "psd_age_ms": int((time.monotonic() - slot.psd_time) * 1000) if slot.psd_time else None,
+                    "level_db": round(slot.level_db, 1) if slot.level_db is not None else None,
+                    "psd_floor_db": round(slot.psd_floor_db, 1) if slot.psd_floor_db is not None else None,
+                    "noise_density_db": (
+                        round(slot.noise_density_db, 1) if slot.noise_density_db is not None else None
+                    ),
                 }
             )
             out.append(item)

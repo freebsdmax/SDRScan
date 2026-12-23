@@ -267,6 +267,7 @@ static void fill_gain_fields(Bridge *b) {
         g->syncUpdate = 0;
         g->minGr = sdrplay_api_NORMAL_MIN_GR;
         rx->ctrlParams.agc.enable = sdrplay_api_AGC_50HZ;
+        rx->ctrlParams.agc.setPoint_dBfs = -35;
     } else {
         double level = b->gain_db;
         if (!(level >= 0.0)) level = 0.0;
@@ -276,6 +277,7 @@ static void fill_gain_fields(Bridge *b) {
         g->syncUpdate = 0;
         g->minGr = sdrplay_api_NORMAL_MIN_GR;
         rx->ctrlParams.agc.enable = sdrplay_api_AGC_DISABLE;
+        rx->ctrlParams.agc.setPoint_dBfs = -35;
     }
 }
 
