@@ -232,6 +232,7 @@ class SdrService : Service(), SdrClient.Listener {
         client.disconnect()
         SdrState.connected.value = false
         SdrState.manualRecord.value = false
+        SdrState.uvd.value = null
         finishRecording(null, partial = true)
         updateNotification("offline")
     }
@@ -246,6 +247,7 @@ class SdrService : Service(), SdrClient.Listener {
             lastDevice = device
             SdrState.connected.value = true
             SdrState.status.value = status
+            status.uvd?.let { SdrState.uvd.value = it }
             SdrState.message.value = "онлайн · $device"
             updateNotification("онлайн · $device")
             sync()
@@ -255,6 +257,7 @@ class SdrService : Service(), SdrClient.Listener {
     override fun onStatus(status: Status) {
         SdrState.status.value = status
         SdrState.manualRecord.value = status.manualRecord
+        status.uvd?.let { SdrState.uvd.value = it }
         if (serverError && status.state != "error") {
             serverError = false
             SdrState.message.value =
@@ -348,6 +351,10 @@ class SdrService : Service(), SdrClient.Listener {
         SdrState.spectrum.value = spec
     }
 
+    override fun onUvd(uvd: UvdState) {
+        SdrState.uvd.value = uvd
+    }
+
     override fun onError(message: String) {
         serverError = false
         SdrState.message.value = message
@@ -368,6 +375,7 @@ class SdrService : Service(), SdrClient.Listener {
     override fun onClosed() {
         SdrState.connected.value = false
         SdrState.manualRecord.value = false
+        SdrState.uvd.value = null
         finishRecording(null, partial = true)
         updateNotification("offline")
     }

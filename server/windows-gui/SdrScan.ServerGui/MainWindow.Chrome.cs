@@ -19,7 +19,8 @@ public partial class MainWindow
         if (ReferenceEquals(sender, TabServer)) MainTabs.SelectedIndex = 0;
         else if (ReferenceEquals(sender, TabScan)) MainTabs.SelectedIndex = 1;
         else if (ReferenceEquals(sender, TabDevices)) MainTabs.SelectedIndex = 2;
-        else if (ReferenceEquals(sender, TabSettings)) MainTabs.SelectedIndex = 3;
+        else if (ReferenceEquals(sender, TabUvd)) MainTabs.SelectedIndex = 3;
+        else if (ReferenceEquals(sender, TabSettings)) MainTabs.SelectedIndex = 4;
     }
 
     private void MainTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -32,7 +33,8 @@ public partial class MainWindow
         TabServer.IsChecked = MainTabs.SelectedIndex == 0;
         TabScan.IsChecked = MainTabs.SelectedIndex == 1;
         TabDevices.IsChecked = MainTabs.SelectedIndex == 2;
-        TabSettings.IsChecked = MainTabs.SelectedIndex == 3;
+        TabUvd.IsChecked = MainTabs.SelectedIndex == 3;
+        TabSettings.IsChecked = MainTabs.SelectedIndex == 4;
     }
 
     private void WindowMinimize_Click(object sender, RoutedEventArgs e) =>

@@ -21,10 +21,7 @@ os.environ.setdefault("MKL_NUM_THREADS", "1")
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
-try:  # newer Starlette (desktop builds)
-    from starlette.websockets import WebSocketDisconnected
-except ImportError:  # Starlette 0.27 used by the Android/Chaquopy build
-    from starlette.websockets import WebSocketDisconnect as WebSocketDisconnected
+from starlette.websockets import WebSocketDisconnected
 
 from . import __version__, config
 from . import iq as iq_engine
@@ -220,6 +217,12 @@ async def health() -> dict:
 async def status() -> dict:
     assert state.engine is not None
     return state.engine.snapshot()
+
+
+@app.get("/api/uvd")
+async def uvd_status() -> dict:
+    assert state.engine is not None
+    return state.engine.uvd_snapshot()
 
 
 @app.get("/api/sdrs")
@@ -640,6 +643,8 @@ async def _handle_ws(msg: dict) -> None:
         )
     elif kind == "status":
         await state.hub.publish_json({"type": "state", **engine.snapshot()})
+    elif kind == "uvd_status":
+        await state.hub.publish_json({"type": "uvd", "uvd": engine.uvd_snapshot()})
     elif kind in ("ping", "hello"):
         return
     else:

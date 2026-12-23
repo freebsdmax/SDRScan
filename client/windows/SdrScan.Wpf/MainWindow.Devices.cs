@@ -27,6 +27,7 @@ public partial class MainWindow
         new() { Value = "both", Label = "Універсальний (спектр + скан)" },
         new() { Value = "spectrum", Label = "Тільки спектр / панорама" },
         new() { Value = "scan", Label = "Тільки сканер частот" },
+        new() { Value = "uvd", Label = "UVD-декодер (740 МГц)" },
     };
 
     private readonly Dictionary<string, TextBlock> _deviceActivityLabels = new();
@@ -55,7 +56,7 @@ public partial class MainWindow
                 : $"{connected} з {devices.Count} підключено · " +
                   (multi
                       ? "мульти-SDR: ролі та смуга налаштовуються окремо для кожного приймача."
-                      : "один приймач: роль не потрібна, панорама й сканер працюють на ньому.");
+                      : "один приймач: можна призначити роль «UVD-декодер (740 МГц)» або користуватись як універсальним.");
         }
         foreach (var d in devices)
         {
@@ -164,8 +165,8 @@ public partial class MainWindow
         var roleCombo = new ComboBox
         {
             ItemsSource = DeviceRoles,
-            IsEnabled = multi && device.Connected,
-            ToolTip = "Чим займається цей приймач: панорама/спектр, сканер частот або універсальний.",
+            IsEnabled = device.Connected,
+            ToolTip = "Чим займається цей приймач: панорама/спектр, сканер частот, універсальний або UVD-декодер 740 МГц.",
         };
         var selectedRole = DeviceRoles.FirstOrDefault(r =>
             string.Equals(r.Value, device.WorkRole, StringComparison.OrdinalIgnoreCase)) ?? DeviceRoles[0];
@@ -210,11 +211,14 @@ public partial class MainWindow
                 Label = string.Format(CultureInfo.InvariantCulture, "{0:0.###} MS/s", device.DesiredRate / 1e6),
             });
         }
+        var isUvd = string.Equals(device.WorkRole, "uvd", StringComparison.OrdinalIgnoreCase);
         var rateCombo = new ComboBox
         {
             ItemsSource = rates,
-            IsEnabled = rates.Count > 1 && device.Connected,
-            ToolTip = "Ширина IQ-смуги (частота дискретизації) цього приймача в мульти-SDR.",
+            IsEnabled = rates.Count > 1 && device.Connected && !isUvd,
+            ToolTip = isUvd
+                ? "Для UVD-декодера смуга фіксована: 2 MS/s (Fobos — 8 MS/s із децимацією до 2 MS/s)."
+                : "Ширина IQ-смуги (частота дискретизації) цього приймача в мульти-SDR.",
         };
         rateCombo.SelectedItem = rates.FirstOrDefault(r => r.Hz == device.DesiredRate) ?? rates.FirstOrDefault();
         rateCombo.SelectionChanged += async (_, _) =>
@@ -247,6 +251,7 @@ public partial class MainWindow
             "recording" => "знайшов сигнал — записує",
             "listening" => "ручне прослуховування (VFO)",
             "spectrum" => "показує спектр / панораму",
+            "uvd" => "UVD-декодер: приймає 740 МГц",
             "scan_ready" => "готовий сканувати частоти",
             "standby" => "у резерві",
             _ => "підключено",
@@ -275,9 +280,17 @@ public partial class MainWindow
                 ? new { type = "device_config", id, sample_rate = sampleRate.Value }
                 : new { type = "device_config", id, role = role ?? "both" };
             await SendSafe(payload);
+            var roleText = role switch
+            {
+                "uvd" => "UVD-декодер (740 МГц)",
+                "spectrum" => "Тільки спектр / панорама",
+                "scan" => "Тільки сканер частот",
+                "both" => "Універсальний",
+                _ => role ?? "both",
+            };
             SetStatus(sampleRate.HasValue
                 ? $"Смугу приймача змінено на {sampleRate.Value / 1e6:0.###} MS/s"
-                : $"Роль приймача змінено: {role}");
+                : $"Роль приймача змінено: {roleText}");
         }
         catch (Exception ex)
         {

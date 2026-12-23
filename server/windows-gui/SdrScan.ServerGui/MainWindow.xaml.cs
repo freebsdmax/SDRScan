@@ -443,6 +443,7 @@ public partial class MainWindow : Window
         "listening" => "зараз: ручне прослуховування (VFO)",
         "spectrum" => "зараз: тримає панораму / спектр",
         "scan_ready" => "готовий сканувати частоти профілю",
+        "uvd" => "приймає 740 МГц для UVD-декодера",
         "standby" => "у резерві",
         "waiting" => "очікування підключення",
         _ => "підключено",
@@ -493,12 +494,13 @@ public partial class MainWindow : Window
                     status = "демо";
                     usage = "демо-режим: синтетичний сигнал (реальні SDR не використовуються)";
                 }
-                else if (workRole is "spectrum" or "scan" or "both")
+                else if (workRole is "spectrum" or "scan" or "both" or "uvd")
                 {
                     status = workRole switch
                     {
                         "spectrum" => "Спектр",
                         "scan" => "Сканер",
+                        "uvd" => "UVD-декодер",
                         _ => "Універсальний",
                     };
                     usage = connected
@@ -573,6 +575,7 @@ public partial class MainWindow : Window
             ServerSignalState.Text = "сервер зупинено";
             ServerSignalText.Text = "Сигнал: —";
             SetDevicesUnavailable("Сервер зупинено — запустіть сервер, щоб побачити виявлені SDR.");
+            RefreshUvdStopped();
             return;
         }
 
@@ -586,6 +589,7 @@ public partial class MainWindow : Window
                 ServerSignalState.Text = "очікування…";
                 ServerSignalText.Text = "Сигнал: —";
                 SetDevicesUnavailable("Сервер запускається — очікування списку пристроїв…");
+                RefreshUvdStopped("Сервер запускається — очікування стану UVD-декодера…");
                 return;
             }
 
@@ -611,6 +615,7 @@ public partial class MainWindow : Window
                     "Сигнал: {0:0.0} dBFS · SNR {1:0.0} дБ", rssi, Math.Max(0.0, snr));
 
             RefreshDevicesPanel(root);
+            RefreshUvdTab(root);
 
             var clients = root.TryGetProperty("clients", out var c) && c.ValueKind == JsonValueKind.Array
                 ? c
@@ -672,6 +677,7 @@ public partial class MainWindow : Window
         {
             ClientsText.Text = "—";
             ScanStateText.Text = "—";
+            RefreshUvdStopped("UVD-декодер: не вдалося прочитати стан сервера.");
         }
     }
 

@@ -141,7 +141,9 @@ jobs:
             shared/proscan.py
 
       - name: Unit-test Linux helper modules
-        run: server/linux/.venv/bin/python tests/test_linux_helpers.py
+        run: |
+          server/linux/.venv/bin/python tests/test_linux_helpers.py
+          server/linux/.venv/bin/python tests/test_uvd.py
 
       - name: Pack Linux tarballs
         run: python3 tools/make_linux_packages.py dist/linux

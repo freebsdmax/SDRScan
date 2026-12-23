@@ -16,4 +16,5 @@ object SdrState {
     val baseUrl = MutableStateFlow("")
     val update = MutableStateFlow<UpdateInfo?>(null)
     val spectrum = MutableStateFlow<SpectrumMsg?>(null)
+    val uvd = MutableStateFlow<UvdState?>(null)
 }

@@ -76,7 +76,8 @@ DEFAULTS: dict = {
     "channel_filter_order": 0,
     "filter_audio": True,
     # Per-receiver work assignment and IQ rate overrides in multi-SDR mode:
-    # {"device-id": "both"|"spectrum"|"scan"}, {"device-id": rate_hz}.
+    # {"device-id": "both"|"spectrum"|"scan"|"uvd"}, {"device-id": rate_hz}.
+    # "uvd" dedicates one receiver to the 740 MHz UVD decoder.
     "device_roles": {},
     "device_rates": {},
 }
@@ -324,7 +325,7 @@ def receiver_settings() -> dict:
     if isinstance(raw_roles, dict):
         for key, value in raw_roles.items():
             role = str(value or "").strip().lower()
-            if isinstance(key, str) and key.strip() and role in ("both", "spectrum", "scan"):
+            if isinstance(key, str) and key.strip() and role in ("both", "spectrum", "scan", "uvd"):
                 roles[key.strip()] = role
     raw_rates = _config.get("device_rates")
     rates: dict[str, int] = {}

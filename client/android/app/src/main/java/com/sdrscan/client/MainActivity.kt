@@ -51,6 +51,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -243,12 +244,12 @@ fun App(initialHost: String, initialPort: Int) {
 
         Spacer(Modifier.height(8.dp))
 
-        TabRow(selectedTabIndex = tab) {
-            listOf("Сканер", "Спектр", "Профіль", "Пристрої", "Записи").forEachIndexed { index, title ->
+        ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
+            listOf("Сканер", "Спектр", "Профіль", "Пристрої", "UVD-декодер", "Записи").forEachIndexed { index, title ->
                 Tab(
                     selected = tab == index,
                     onClick = { tab = index },
-                    text = { Text(title, fontSize = 11.sp) },
+                    text = { Text(title, fontSize = 11.sp, maxLines = 1) },
                 )
             }
         }
@@ -258,6 +259,7 @@ fun App(initialHost: String, initialPort: Int) {
             1 -> SpectrumTab(status, profile)
             2 -> ProfileTab(profile, status)
             3 -> DevicesTab(status)
+            4 -> UvdTab(status)
             else -> RecordingsTab(signals, local)
         }
     }
@@ -1344,6 +1346,7 @@ private fun deviceActivityLabel(dev: SdrDeviceInfo): String {
         "recording" -> "знайшов сигнал — записує"
         "listening" -> "ручне прослуховування (VFO)"
         "spectrum" -> "показує спектр / панораму"
+        "uvd" -> "UVD-декодер: приймає 740 МГц"
         "scan_ready" -> "готовий сканувати частоти"
         "standby" -> "у резерві"
         else -> "підключено"
@@ -1353,6 +1356,7 @@ private fun deviceActivityLabel(dev: SdrDeviceInfo): String {
 private fun deviceRoleLabel(role: String): String = when (role) {
     "spectrum" -> "Тільки спектр / панорама"
     "scan" -> "Тільки сканер частот"
+    "uvd" -> "UVD-декодер (740 МГц)"
     else -> "Універсальний (спектр + скан)"
 }
 
@@ -1371,7 +1375,8 @@ fun DevicesTab(status: Status) {
         )
         Text(
             "Роль визначає, чим займається приймач: «Спектр» тримає панораму й ручне " +
-                "прослуховування, «Сканер» ходить по частотах профілю та записує сигнали. " +
+                "прослуховування, «Сканер» ходить по частотах профілю та записує сигнали, " +
+                "«UVD-декодер» приймає 740 МГц для однойменної вкладки (без вибраного сканера декодер не працює). " +
                 "Смуга (Fs) задається окремо для кожного приймача.",
             fontSize = 11.sp,
             color = Muted,
@@ -1402,7 +1407,7 @@ private fun DeviceCard(dev: SdrDeviceInfo, multi: Boolean, context: Context) {
         mutableStateOf(if (dev.desiredRate > 0) dev.desiredRate else dev.sampleRate)
     }
     var rateMenu by remember { mutableStateOf(false) }
-    val roleOptions = listOf("both", "spectrum", "scan")
+    val roleOptions = listOf("both", "spectrum", "scan", "uvd")
     val rates = (dev.rateChoices.ifEmpty { listOf(dev.desiredRate) })
         .filter { it > 0 }.distinct().sorted()
 
@@ -1434,7 +1439,7 @@ private fun DeviceCard(dev: SdrDeviceInfo, multi: Boolean, context: Context) {
             if (parts.isNotEmpty()) {
                 Text(parts.joinToString(" · "), color = Muted, fontSize = 10.sp)
             }
-            if (multi) {
+            if (dev.connected) {
                 Spacer(Modifier.height(8.dp))
                 ExposedDropdownMenuBox(
                     expanded = roleMenu,
@@ -1470,7 +1475,7 @@ private fun DeviceCard(dev: SdrDeviceInfo, multi: Boolean, context: Context) {
                     }
                 }
             }
-            if (rates.size > 1) {
+            if (rates.size > 1 && role != "uvd") {
                 Spacer(Modifier.height(6.dp))
                 ExposedDropdownMenuBox(
                     expanded = rateMenu,
@@ -1505,6 +1510,82 @@ private fun DeviceCard(dev: SdrDeviceInfo, multi: Boolean, context: Context) {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/* ---------------------------------------------------------------------- */
+/* UVD 740 MHz decoder                                                    */
+/* ---------------------------------------------------------------------- */
+@Composable
+fun UvdTab(status: Status) {
+    val liveUvd by SdrState.uvd.collectAsState()
+    val uvd = liveUvd ?: status.uvd
+    Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
+        Text(
+            "UVD-декодер · 740 МГц",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color(0xFFE6EDF3),
+        )
+        val statusText = when {
+            uvd == null -> "UVD-декодер: немає даних від сервера."
+            !uvd.selected -> "Сканер не вибраний. Декодер не працює — у вкладці «Пристрої» виберіть роль «UVD-декодер (740 МГц)» для потрібного SDR."
+            else -> {
+                val name = uvd.scannerName.ifBlank { uvd.scannerId.ifBlank { "—" } }
+                val rate = if (uvd.sampleRate > 0) String.format(Locale.US, " · Fs %.3f MS/s", uvd.sampleRate / 1e6) else ""
+                String.format(
+                    Locale.US,
+                    "Приймач: %s · %.4f МГц%s · %s · повідомлень: %d",
+                    name, uvd.freqHz / 1e6, rate, uvd.status.ifBlank { "—" }, uvd.messagesTotal,
+                )
+            }
+        }
+        Text(
+            statusText,
+            fontSize = 12.sp,
+            color = if (uvd?.running == true) Accent else Muted,
+            modifier = Modifier.padding(top = 5.dp),
+        )
+        Text(
+            "Приймач автоматично настроюється на 740 МГц (2 MS/s; для Fobos — 8 MS/s із децимацією до 2 MS/s).",
+            fontSize = 10.sp,
+            color = Muted,
+            modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
+        )
+        val data = uvd
+        if (data != null && data.selected && data.messages.isNotEmpty()) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+                contentPadding = PaddingValues(bottom = 16.dp),
+            ) {
+                items(data.messages, key = { it.id }) { msg ->
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .background(Color(0xFF141C26), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(msg.time, color = Muted, fontSize = 10.sp, modifier = Modifier.width(86.dp))
+                            Text(msg.type, color = Accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(42.dp))
+                            Text(msg.raw, color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (msg.details.isNotBlank()) {
+                            Text(msg.details, color = Color(0xFFE6EDF3), fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+                        }
+                    }
+                }
+            }
+        } else {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                Text(
+                    if (data?.selected == true) "Повідомлень поки немає — очікування посилок на 740 МГц." else "Декодер не активний.",
+                    color = Muted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 20.dp),
+                )
             }
         }
     }

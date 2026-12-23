@@ -23,12 +23,14 @@ from typing import Any
 import numpy as np
 
 from .. import config
+from .. import uvd as uvd_engine
 from ..models import SdrInfo
 from .base import (
     SPECTRUM_HI_DB,
     SPECTRUM_LO_DB,
     AudioChunk,
     SdrDevice,
+    run_dsp_thread,
 )
 from .rtltcp import _flatten_baseline
 
@@ -296,7 +298,7 @@ def stitch_psd(
 @dataclass
 class _Slot:
     device: SdrDevice
-    role: str = "both"          # "both" | "spectrum" | "scan"
+    role: str = "both"          # "both" | "spectrum" | "scan" | "uvd"
     usable_hz: float = 0.0
     span_hz: float = 0.0
     x: float = 0.0
@@ -361,6 +363,12 @@ class MultiDevice(SdrDevice):
         self._scan_active: _Slot | None = None
         self._extra_scan_slots: set[int] = set()
         self._last_reconn_notify: dict[int, float] = {}
+        # UVD 740 MHz decoder: runs only while one connected slot has role "uvd".
+        self._uvd = uvd_engine.UvdDecoder()
+        self._uvd_publish: Any = None
+        self._uvd_last_emit = 0.0
+        self._uvd_last_total = 0
+        self._iq_cu8_recording = False
         self.spectrum_fps = "auto"
         self.channel_filter_window = config.normalize_filter_window(
             saved.get("filter_window", "blackman-harris-4")
@@ -505,6 +513,88 @@ class MultiDevice(SdrDevice):
         )
         self.info.connected = any(s.connected for s in self.slots)
 
+    # -- UVD 740 MHz decoder --------------------------------------------
+    @staticmethod
+    def _set_uvd_iq(slot: _Slot, enabled: bool) -> None:
+        """Ask a receiver backend to emit raw cu8 IQ for the UVD decoder."""
+        setter = getattr(slot.device, "set_iq_recording_enabled", None)
+        if callable(setter):
+            with contextlib.suppress(Exception):
+                setter(bool(enabled))
+
+    def set_uvd_publisher(self, callback: Any) -> None:
+        self._uvd_publish = callback
+
+    def set_iq_recording_enabled(self, enabled: bool) -> None:
+        """Keep raw IQ enabled for the UVD slot even when recording stops."""
+        self._iq_cu8_recording = bool(enabled)
+        for slot in self.slots:
+            setter = getattr(slot.device, "set_iq_recording_enabled", None)
+            if callable(setter):
+                with contextlib.suppress(Exception):
+                    setter(bool(enabled) or slot.role == "uvd")
+
+    def uvd_snapshot(self) -> dict:
+        slot = next((s for s in self.slots if s.role == "uvd"), None)
+        decoded = self._uvd.snapshot()
+        result = {
+            "selected": slot is not None,
+            "running": False,
+            "status": "Сканер не вибраний",
+            "scanner_id": None,
+            "scanner_name": None,
+            "freq_hz": uvd_engine.UVD_FREQ_HZ,
+            "sample_rate": 0,
+            "messages": decoded["messages"],
+            "messages_total": decoded["messages_total"],
+            "last_message_ts": decoded["last_message_ts"],
+        }
+        if slot is None:
+            return result
+        rate = int(
+            slot.desired_rate
+            or getattr(slot.device, "sample_rate", 0)
+            or 0
+        )
+        result.update(
+            {
+                "scanner_id": str(slot.device.info.id),
+                "scanner_name": slot.name,
+                "sample_rate": rate,
+            }
+        )
+        if not slot.connected:
+            result["status"] = "Сканер не підключений"
+            return result
+        result["running"] = True
+        last_feed = self._uvd.last_feed_ts
+        if last_feed and time.monotonic() - last_feed < 2.0:
+            result["status"] = "Декодування 740 МГц"
+        else:
+            result["status"] = "Очікування IQ на 740 МГц"
+        return result
+
+    async def _publish_uvd(self, force: bool = False) -> None:
+        callback = self._uvd_publish
+        if not callable(callback):
+            return
+        snap = self.uvd_snapshot()
+        total = int(snap.get("messages_total") or 0)
+        now = time.monotonic()
+        if not force:
+            if total == self._uvd_last_total and now - self._uvd_last_emit < 1.0:
+                return
+            if now - self._uvd_last_emit < 0.2:
+                return
+        self._uvd_last_emit = now
+        self._uvd_last_total = total
+        try:
+            result = callback({"type": "uvd", "uvd": snap})
+            if inspect.isawaitable(result):
+                await result
+        except Exception:  # noqa: BLE001 - UVD UI updates must not break the pump
+            log.debug("uvd: publish failed", exc_info=True)
+
     def _sync_call(self, slot: _Slot, method: str, *args, **kwargs) -> Any:
         fn = getattr(slot.device, method, None)
         if not callable(fn):
@@ -538,7 +628,9 @@ class MultiDevice(SdrDevice):
             slot_id = str(slot.device.info.id)
             saved_rate = int(overrides.get(slot_id) or 0)
             driver = str(getattr(slot.device.info, "driver", "") or "").lower()
-            if saved_rate > 0:
+            if slot.role == "uvd":
+                target = _device_rate_target(slot.device, uvd_engine.UVD_NOMINAL_RATE)
+            elif saved_rate > 0:
                 target = saved_rate
             elif driver == "hackrf" and desired == 2_400_000 and current >= 8_000_000:
                 # The global default panorama width (2.4 MHz) predates HackRF;
@@ -613,6 +705,8 @@ class MultiDevice(SdrDevice):
 
     @staticmethod
     def _preopen_rate(slot: _Slot) -> int:
+        if slot.role == "uvd":
+            return _device_rate_target(slot.device, uvd_engine.UVD_NOMINAL_RATE)
         saved = config.receiver_settings()
         desired = int(saved.get("sample_rate") or 0)
         overrides = saved.get("device_rates") or {}
@@ -703,6 +797,12 @@ class MultiDevice(SdrDevice):
             if self._is_pano_slot(slot):
                 slot.target_center = int(round(self._center + slot.x))
                 slot.physical_offset = 0.0
+            elif slot.role == "uvd":
+                slot.target_center = uvd_engine.UVD_FREQ_HZ
+                slot.target_mode = "nfm"
+                slot.physical_offset = 0.0
+                self._set_uvd_iq(slot, True)
+                continue
             elif not slot.target_center:
                 slot.target_center = int(round(self._center))
             slot.target_mode = self._mode
@@ -905,6 +1005,8 @@ class MultiDevice(SdrDevice):
                             phys_offset = slot.physical_offset
                         await slot.device.tune(center, mode)
                         slot.device.set_offset(phys_offset)
+                        if slot.role == "uvd":
+                            self._set_uvd_iq(slot, True)
                     slot.connected = True
                     slot.error = ""
                     slot.psd_db = None
@@ -915,6 +1017,36 @@ class MultiDevice(SdrDevice):
                     continue
 
                 gen = self._tune_gen
+                if slot.role == "uvd":
+                    # Dedicated UVD receiver: keep it on 740 MHz / 2 MS/s (or
+                    # the nearest supported rate, e.g. 8 MS/s on Fobos) and
+                    # feed raw cu8 IQ to the decoder.  It never participates in
+                    # the panorama or frequency scanner.
+                    setter = getattr(slot.device, "set_compute_mode", None)
+                    if callable(setter):
+                        with contextlib.suppress(Exception):
+                            setter("skip")
+                    self._set_uvd_iq(slot, True)
+                    async with slot.io_lock:
+                        chunk = await slot.device.read()
+                    await asyncio.sleep(0)
+                    if self._closed:
+                        break
+                    if gen != self._tune_gen or slot.role != "uvd":
+                        continue
+                    raw = chunk.iq_cu8
+                    if raw:
+                        rate = int(
+                            getattr(slot.device, "sample_rate", 0)
+                            or slot.desired_rate
+                            or uvd_engine.UVD_NOMINAL_RATE
+                        )
+                        try:
+                            await run_dsp_thread(lambda: self._uvd.feed(raw, rate))
+                        except Exception:  # noqa: BLE001 - keep receiver alive
+                            log.exception("uvd: decode failed on %s", slot.name)
+                    await self._publish_uvd()
+                    continue
                 mode = self._slot_compute_mode(slot)
                 scan_like = self._scanning and (
                     slot is self._scan_active or id(slot) in self._extra_scan_slots
@@ -981,6 +1113,8 @@ class MultiDevice(SdrDevice):
                 slot.connected = False
                 slot.error = error_text
                 slot.device.info.connected = False
+                if slot.role == "uvd":
+                    self._uvd.reset(keep_messages=True)
                 with contextlib.suppress(Exception):
                     await slot.device.close()
                 # A failed reconnect (not only a live stream failure) can
@@ -1243,9 +1377,9 @@ class MultiDevice(SdrDevice):
         new_role: str | None = None
         if role is not None:
             new_role = str(role).strip().lower()
-            if new_role not in ("both", "spectrum", "scan"):
+            if new_role not in ("both", "spectrum", "scan", "uvd"):
                 return False
-        new_rate: int | None = None
+        requested_rate: int | None = None
         if sample_rate is not None:
             try:
                 requested = int(float(sample_rate))
@@ -1253,33 +1387,90 @@ class MultiDevice(SdrDevice):
                 return False
             if requested < 240_000 or requested > 64_000_000:
                 return False
-            new_rate = _device_rate_target(slot.device, requested)
+            requested_rate = requested
 
         changed = False
         async with self._topo_lock:
-            if new_role is not None and new_role != slot.role:
+            old_role = slot.role
+            became_uvd = False
+            left_uvd = False
+            if new_role == "uvd" and old_role != "uvd":
+                # The UVD decoder uses one dedicated scanner at a time.
+                saved_roles = dict(config.receiver_settings().get("device_roles") or {})
+                for other in self.slots:
+                    if other is not slot and other.role == "uvd":
+                        other.role = "both"
+                        saved_roles[str(other.device.info.id)] = "both"
+                        changed = True
+                slot.role = "uvd"
+                saved_roles[str(slot.device.info.id)] = "uvd"
+                config.save_receiver_settings({"device_roles": saved_roles})
+                changed = True
+                became_uvd = True
+            elif new_role is not None and new_role != slot.role:
                 slot.role = new_role
                 changed = True
                 saved_roles = dict(config.receiver_settings().get("device_roles") or {})
                 saved_roles[str(slot.device.info.id)] = new_role
                 config.save_receiver_settings({"device_roles": saved_roles})
-            if new_rate is not None:
-                old_rate = int(slot.desired_rate or getattr(slot.device, "sample_rate", 0) or 0)
-                if new_rate != old_rate or new_rate != int(getattr(slot.device, "sample_rate", 0) or 0):
-                    slot.desired_rate = new_rate
+                if old_role == "uvd":
+                    left_uvd = True
+
+            if slot.role == "uvd":
+                # UVD always needs 2 MS/s (or the nearest supported rate,
+                # e.g. 8 MS/s on Fobos SDR), so ignore per-device rate edits.
+                target_rate = _device_rate_target(
+                    slot.device, uvd_engine.UVD_NOMINAL_RATE
+                )
+            elif requested_rate is not None:
+                target_rate = _device_rate_target(slot.device, requested_rate)
+            elif left_uvd:
+                target_rate = _device_rate_target(
+                    slot.device, self._preopen_rate(slot)
+                )
+            else:
+                target_rate = None
+
+            if target_rate is not None:
+                old_rate = int(
+                    slot.desired_rate or getattr(slot.device, "sample_rate", 0) or 0
+                )
+                current_rate = int(getattr(slot.device, "sample_rate", 0) or 0)
+                if target_rate != old_rate or target_rate != current_rate:
+                    slot.desired_rate = target_rate
                     changed = True
-                    saved_rates = dict(config.receiver_settings().get("device_rates") or {})
-                    saved_rates[str(slot.device.info.id)] = new_rate
-                    config.save_receiver_settings({"device_rates": saved_rates})
+                    if slot.role != "uvd" and requested_rate is not None:
+                        saved_rates = dict(
+                            config.receiver_settings().get("device_rates") or {}
+                        )
+                        saved_rates[str(slot.device.info.id)] = target_rate
+                        config.save_receiver_settings({"device_rates": saved_rates})
                     setter = getattr(slot.device, "set_sample_rate", None)
                     if slot.connected and callable(setter):
                         try:
                             async with slot.io_lock:
-                                result = setter(new_rate)
+                                result = setter(target_rate)
                                 if inspect.isawaitable(result):
                                     result = await result
                         except Exception as exc:  # noqa: BLE001
-                            log.warning("multi: cannot set %s rate %s: %s", slot.name, new_rate, exc)
+                            log.warning(
+                                "multi: cannot set %s rate %s: %s",
+                                slot.name, target_rate, exc,
+                            )
+
+            if slot.role == "uvd":
+                slot.target_center = uvd_engine.UVD_FREQ_HZ
+                slot.target_mode = "nfm"
+                slot.physical_offset = 0.0
+                self._set_uvd_iq(slot, True)
+                if became_uvd or left_uvd:
+                    self._uvd.reset()
+                    self._uvd_last_total = 0
+            elif left_uvd:
+                self._uvd.reset()
+                self._uvd_last_total = 0
+                self._set_uvd_iq(slot, bool(self._iq_cu8_recording))
+
             if not changed:
                 return True
             self._layout()
@@ -1294,6 +1485,11 @@ class MultiDevice(SdrDevice):
                 await self._retune_locked()
             else:
                 self._update_info()
+            if slot.role == "uvd" and slot.connected:
+                await self._tune_device_slot(
+                    slot, uvd_engine.UVD_FREQ_HZ, "nfm", 0.0
+                )
+                self._drain_queue(slot.queue)
         log.info(
             "multi: device %s config -> role=%s rate=%s",
             slot.name, slot.role, slot.desired_rate,
@@ -1789,13 +1985,18 @@ class MultiDevice(SdrDevice):
             item["sample_rate"] = current_rate
             if self._scanning and slot is self._scan_active and self._scan_target:
                 center_hz = int(self._scan_target[0])
+            elif slot.role == "uvd":
+                center_hz = uvd_engine.UVD_FREQ_HZ
             elif id(slot) in pano_ids:
                 center_hz = int(round(self._center + slot.x)) if self._center else int(slot.target_center or 0)
             else:
                 center_hz = int(slot.target_center or self._center or 0)
             item.update(
                 {
-                    "role": "active" if slot is self._active else "panorama",
+                    "role": (
+                        "uvd" if slot.role == "uvd"
+                        else ("active" if slot is self._active else "panorama")
+                    ),
                     "work_role": slot.role,
                     "active": bool(slot is self._active),
                     "scan_active": bool(

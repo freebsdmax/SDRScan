@@ -147,6 +147,36 @@ public sealed class DecoderInfo
     public int? Slot { get; set; }
 }
 
+public sealed class UvdMessage
+{
+    public long Id { get; set; }
+    public double Ts { get; set; }
+    public string Time { get; set; } = "";
+    public string Type { get; set; } = "";
+    public string Raw { get; set; } = "";
+    public string Details { get; set; } = "";
+    public string? Code { get; set; }
+    public int? FuelPercent { get; set; }
+    public string? AltitudeType { get; set; }
+    public int? AltitudeM { get; set; }
+    public int? SpeedKmh { get; set; }
+    public int? AngleDeg { get; set; }
+}
+
+public sealed class UvdState
+{
+    public bool Selected { get; set; }
+    public bool Running { get; set; }
+    public string Status { get; set; } = "";
+    public string? ScannerId { get; set; }
+    public string? ScannerName { get; set; }
+    public long FreqHz { get; set; } = 740_000_000;
+    public int SampleRate { get; set; }
+    public long MessagesTotal { get; set; }
+    public double? LastMessageTs { get; set; }
+    public List<UvdMessage>? Messages { get; set; }
+}
+
 public sealed class StateMsg
 {
     public string Sdr { get; set; } = "";
@@ -179,6 +209,7 @@ public sealed class StateMsg
     public double? MultiOverlapPercent { get; set; }
     public List<SpanChoice>? SpanChoices { get; set; }
     public List<SdrDevice>? Devices { get; set; }
+    public UvdState? Uvd { get; set; }
 }
 
 public sealed class HelloMsg

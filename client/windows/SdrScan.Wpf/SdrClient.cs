@@ -30,6 +30,7 @@ public sealed class SdrClient : IAsyncDisposable
     public event Action<string>? SignalDiscarded;
     public event Action<AudioMeta, byte[]>? AudioReceived;
     public event Action<SpectrumMsg>? SpectrumReceived;
+    public event Action<UvdState>? UvdReceived;
     public event Action<string>? ErrorMessage;
     public event Action<bool>? ConnectionChanged;
 
@@ -143,6 +144,11 @@ public sealed class SdrClient : IAsyncDisposable
                 case "spectrum":
                     var spectrum = doc.RootElement.Deserialize<SpectrumMsg>(Json.Options);
                     if (spectrum != null) SpectrumReceived?.Invoke(spectrum);
+                    break;
+
+                case "uvd":
+                    var uvd = doc.RootElement.GetProperty("uvd").Deserialize<UvdState>(Json.Options);
+                    if (uvd != null) UvdReceived?.Invoke(uvd);
                     break;
 
                 case "error":

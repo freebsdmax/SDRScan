@@ -219,6 +219,12 @@ async def status() -> dict:
     return state.engine.snapshot()
 
 
+@app.get("/api/uvd")
+async def uvd_status() -> dict:
+    assert state.engine is not None
+    return state.engine.uvd_snapshot()
+
+
 @app.get("/api/sdrs")
 async def sdrs() -> list[dict]:
     assert state.engine is not None
@@ -637,6 +643,8 @@ async def _handle_ws(msg: dict) -> None:
         )
     elif kind == "status":
         await state.hub.publish_json({"type": "state", **engine.snapshot()})
+    elif kind == "uvd_status":
+        await state.hub.publish_json({"type": "uvd", "uvd": engine.uvd_snapshot()})
     elif kind in ("ping", "hello"):
         return
     else:

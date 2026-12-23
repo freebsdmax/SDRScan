@@ -220,6 +220,59 @@ data class SdrDeviceInfo(
     }
 }
 
+data class UvdMessage(
+    val id: Long = 0,
+    val time: String = "",
+    val type: String = "",
+    val raw: String = "",
+    val details: String = "",
+) {
+    companion object {
+        fun fromJson(json: JSONObject) = UvdMessage(
+            id = json.optLong("id", 0),
+            time = json.optString("time", ""),
+            type = json.optString("type", ""),
+            raw = json.optString("raw", ""),
+            details = json.optString("details", ""),
+        )
+    }
+}
+
+data class UvdState(
+    val selected: Boolean = false,
+    val running: Boolean = false,
+    val status: String = "",
+    val scannerId: String = "",
+    val scannerName: String = "",
+    val freqHz: Long = 740_000_000L,
+    val sampleRate: Int = 0,
+    val messagesTotal: Long = 0,
+    val messages: List<UvdMessage> = emptyList(),
+) {
+    companion object {
+        fun fromJson(json: JSONObject?): UvdState? {
+            if (json == null) return null
+            val messages = mutableListOf<UvdMessage>()
+            json.optJSONArray("messages")?.let { array ->
+                for (index in 0 until array.length()) {
+                    array.optJSONObject(index)?.let { messages.add(UvdMessage.fromJson(it)) }
+                }
+            }
+            return UvdState(
+                selected = json.optBoolean("selected", false),
+                running = json.optBoolean("running", false),
+                status = json.optString("status", ""),
+                scannerId = json.optString("scanner_id", ""),
+                scannerName = json.optString("scanner_name", ""),
+                freqHz = json.optLong("freq_hz", 740_000_000L),
+                sampleRate = json.optInt("sample_rate", 0),
+                messagesTotal = json.optLong("messages_total", 0),
+                messages = messages,
+            )
+        }
+    }
+}
+
 data class Status(
     val state: String = "idle",
     val freq: Long = 0,
@@ -243,6 +296,7 @@ data class Status(
     val multiOverlapPercent: Double? = null,
     val spanChoices: List<SpanChoice> = emptyList(),
     val devices: List<SdrDeviceInfo> = emptyList(),
+    val uvd: UvdState? = null,
 ) {
     companion object {
         fun fromJson(json: JSONObject): Status {
@@ -294,6 +348,7 @@ data class Status(
                     json.optDouble("multi_overlap_percent") else null,
                 spanChoices = choices,
                 devices = devices,
+                uvd = UvdState.fromJson(json.optJSONObject("uvd")),
             )
         }
     }

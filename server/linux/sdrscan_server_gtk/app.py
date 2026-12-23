@@ -219,6 +219,7 @@ class Window(Gtk.ApplicationWindow):
         self._profile_text_cache = ""
         self._state_text_cache: dict[str, str] = {}
         self._devices_key = None
+        self._uvd_ui_key = ""
         self._update_info: dict | None = None
         self._loading = True
         self._tick_count = 0
@@ -376,6 +377,7 @@ class Window(Gtk.ApplicationWindow):
         self.notebook.append_page(self._build_server_tab(), Gtk.Label(label="Сервер"))
         self.notebook.append_page(self._build_scan_tab(), Gtk.Label(label="Сканування"))
         self.notebook.append_page(self._build_devices_tab(), Gtk.Label(label="Пристрої"))
+        self.notebook.append_page(self._build_uvd_tab(), Gtk.Label(label="UVD-декодер"))
         self.notebook.append_page(self._build_settings_tab(), Gtk.Label(label="Налаштування"))
         root.append(self.notebook)
 
@@ -1077,6 +1079,108 @@ class Window(Gtk.ApplicationWindow):
         self._stop_server(sync=True)
         return False
 
+    def _build_uvd_tab(self) -> Gtk.Widget:
+        box = self._page_box()
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        card.add_css_class("card")
+        card.append(_label("UVD-ДЕКОДЕР · 740 МГц", "tiny-title"))
+        self.uvd_status_label = Gtk.Label(
+            label="Сканер не вибраний. Декодер не працює.", xalign=0
+        )
+        self.uvd_status_label.set_wrap(True)
+        self.uvd_status_label.set_selectable(True)
+        card.append(self.uvd_status_label)
+        hint = Gtk.Label(
+            label=(
+                "Щоб увімкнути декодер, у клієнті відкрийте вкладку «Пристрої» і виберіть "
+                "для потрібного SDR роль «UVD-декодер (740 МГц)». Без вибраного сканера "
+                "декодер не працює. Приймач автоматично настроюється на 740 МГц "
+                "(2 MS/s; для Fobos — 8 MS/s із програмною децимацією)."
+            ),
+            xalign=0,
+        )
+        hint.add_css_class("muted")
+        hint.set_wrap(True)
+        card.append(hint)
+        box.append(card)
+
+        frame = Gtk.Frame()
+        frame.set_vexpand(True)
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_vexpand(True)
+        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        self.uvd_text = Gtk.TextView()
+        self.uvd_text.set_editable(False)
+        self.uvd_text.set_cursor_visible(False)
+        self.uvd_text.set_monospace(True)
+        self.uvd_text.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.uvd_text.set_left_margin(10)
+        self.uvd_text.set_right_margin(10)
+        self.uvd_text.set_top_margin(8)
+        self.uvd_text.set_bottom_margin(8)
+        scroller.set_child(self.uvd_text)
+        frame.set_child(scroller)
+        box.append(frame)
+        return box
+
+    def _render_uvd(self, uvd: dict | None, message: str | None = None) -> None:
+        if not hasattr(self, "uvd_status_label"):
+            return
+        if not isinstance(uvd, dict):
+            self.uvd_status_label.set_text(
+                message or "Сервер зупинено — запустіть сервер, щоб побачити стан UVD-декодера."
+            )
+            self.uvd_status_label.set_css_classes(["muted"])
+            self.uvd_text.get_buffer().set_text("")
+            self._uvd_ui_key = ""
+            return
+        selected = bool(uvd.get("selected"))
+        running = bool(uvd.get("running"))
+        status = str(uvd.get("status") or "—")
+        if not selected:
+            self.uvd_status_label.set_text(
+                "Сканер не вибраний. Декодер не працює. У клієнті на вкладці «Пристрої» "
+                "виберіть роль «UVD-декодер (740 МГц)» для потрібного SDR."
+            )
+            self.uvd_status_label.set_css_classes(["muted"])
+        else:
+            name = str(uvd.get("scanner_name") or uvd.get("scanner_id") or "—")
+            try:
+                freq = float(uvd.get("freq_hz") or 740_000_000) / 1e6
+            except (TypeError, ValueError):
+                freq = 740.0
+            try:
+                rate = int(uvd.get("sample_rate") or 0)
+            except (TypeError, ValueError):
+                rate = 0
+            rate_text = f" · Fs {rate / 1e6:.3g} MS/s" if rate > 0 else ""
+            total = int(uvd.get("messages_total") or 0)
+            self.uvd_status_label.set_text(
+                f"Приймач: {name} · {freq:.4f} МГц{rate_text} · {status} · повідомлень: {total}"
+            )
+            self.uvd_status_label.set_css_classes(["accent"] if running else ["muted"])
+        messages = uvd.get("messages") if isinstance(uvd.get("messages"), list) else []
+        first_id = messages[0].get("id") if messages and isinstance(messages[0], dict) else None
+        key = repr((int(uvd.get("messages_total") or 0), len(messages), first_id))
+        if key == self._uvd_ui_key:
+            return
+        self._uvd_ui_key = key
+        lines = ["ЧАС            ТИП   СИРИЙ КОД     ДАНІ", "-" * 78]
+        for item in messages:
+            if not isinstance(item, dict):
+                continue
+            lines.append(
+                "{:<14} {:<4} {:<13} {}".format(
+                    str(item.get("time") or "")[:12],
+                    str(item.get("type") or ""),
+                    str(item.get("raw") or ""),
+                    str(item.get("details") or ""),
+                )
+            )
+        if len(lines) == 2:
+            lines.append("Повідомлень поки немає.")
+        self.uvd_text.get_buffer().set_text("\n".join(lines))
+
     # -- state / devices refresh -----------------------------------------
     def _refresh_addresses(self) -> None:
         try:
@@ -1112,6 +1216,7 @@ class Window(Gtk.ApplicationWindow):
         self._set_label(self.clients_label, "clients", "Очікування…")
         self._set_label(self.scan_state_label, "scan_state", "Сервер запускається — очікування стану…")
         self._set_devices_text_only("Сервер запускається — очікування списку пристроїв…")
+        self._render_uvd(None, "Сервер запускається — очікування стану UVD-декодера…")
 
     def _show_stopped(self) -> None:
         self._set_label(self.server_signal_state, "sig_state", "Сервер зупинено")
@@ -1119,6 +1224,7 @@ class Window(Gtk.ApplicationWindow):
         self._set_label(self.clients_label, "clients", "Сервер зупинено")
         self._set_label(self.scan_state_label, "scan_state", "Сервер зупинено")
         self._set_devices_text_only(logic.discovery_summary({}, [], False))
+        self._render_uvd(None)
         profile = logic.read_json_file(logic.profile_path_for(self._loaded_config, SERVER_DIR, CORE_DIR))
         self._render_profile(profile if isinstance(profile, dict) else None)
 
@@ -1223,6 +1329,8 @@ class Window(Gtk.ApplicationWindow):
             self._devices_key = key
             self._rebuild_devices(rows)
         self._set_label(self.devices_summary, "dev_summary", summary)
+        uvd = root.get("uvd")
+        self._render_uvd(uvd if isinstance(uvd, dict) else None)
 
         if self.status_label.get_text() == "Сервер запускається…":
             self._set_status("Сервер працює")

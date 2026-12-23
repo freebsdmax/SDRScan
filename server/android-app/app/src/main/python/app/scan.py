@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from . import analysis, config, iq as iq_engine
+from . import analysis, config, iq as iq_engine, uvd as uvd_engine
 from .decoder import DsdFmeDecoder, find_dsd_fme
 from .models import RecordingInfo, ScanProfile, public_recording
 from .recorder import WavWriter
@@ -98,6 +98,10 @@ class ScanEngine:
         self.storage = storage
         self.publish_json = publish_json
         self.publish_audio = publish_audio
+        uvd_publisher = getattr(self.device, "set_uvd_publisher", None)
+        if callable(uvd_publisher):
+            with contextlib.suppress(Exception):
+                uvd_publisher(publish_json)
 
         self.profile = ScanProfile()
         self.state = "idle"
@@ -326,7 +330,29 @@ class ScanEngine:
             "lo_freq": self.lo_freq,
             "offset_hz": self._offset_hz,
             "decoder": self._decoder_snapshot(),
+            "uvd": self.uvd_snapshot(),
             **self.devices_snapshot(),
+        }
+
+    def uvd_snapshot(self) -> dict:
+        """Current UVD 740 MHz decoder status and recent messages."""
+        getter = getattr(self.device, "uvd_snapshot", None)
+        if callable(getter):
+            try:
+                return getter()
+            except Exception:  # noqa: BLE001
+                log.debug("cannot build UVD snapshot", exc_info=True)
+        return {
+            "selected": False,
+            "running": False,
+            "status": "Сканер не вибраний",
+            "scanner_id": None,
+            "scanner_name": None,
+            "freq_hz": uvd_engine.UVD_FREQ_HZ,
+            "sample_rate": 0,
+            "messages": [],
+            "messages_total": 0,
+            "last_message_ts": None,
         }
 
     def _decorate_snapshot(self, result: dict) -> dict:
@@ -349,6 +375,8 @@ class ScanEngine:
             item.setdefault("rate_choices", [])
             if not item.get("connected"):
                 activity = "waiting"
+            elif item.get("work_role") == "uvd":
+                activity = "uvd"
             elif self.state in ("scanning", "recording") and item.get("scan_active"):
                 activity = self.state
             elif self.state == "listening" and item.get("active"):
@@ -848,6 +876,11 @@ class ScanEngine:
 
     def _set_iq_recording_enabled(self, enabled: bool) -> None:
         """Tell the receiver whether raw cu8 IQ conversion is needed per block."""
+        multi_setter = getattr(self.device, "set_iq_recording_enabled", None)
+        if callable(multi_setter):
+            with contextlib.suppress(Exception):
+                multi_setter(bool(enabled))
+            return
         devices = [self.device]
         for slot in getattr(self.device, "slots", []) or []:
             sub = getattr(slot, "device", None)

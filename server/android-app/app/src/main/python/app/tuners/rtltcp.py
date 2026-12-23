@@ -1091,6 +1091,10 @@ class RtltcpDevice(SdrDevice):
 
     def _demod_iq(self, iq: np.ndarray) -> AudioChunk:
         sr = float(self.sample_rate)
+        if getattr(self, "_compute_mode", "full") == "skip":
+            # The receiver is only feeding raw IQ to the UVD decoder or being
+            # drained; skip audio/FFT work entirely.
+            return AudioChunk(pcm=b"", rssi=-100.0, ts=time.time())
         spectrum = b""
         noise_db: float | None = None
         psd_db: np.ndarray | None = None

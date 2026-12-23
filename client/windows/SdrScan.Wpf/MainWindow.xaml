@@ -354,7 +354,7 @@
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="FontWeight" Value="Normal"/>
             <Setter Property="Height" Value="43"/>
-            <Setter Property="Padding" Value="11,0"/>
+            <Setter Property="Padding" Value="9,0"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
@@ -486,6 +486,9 @@
                     <RadioButton x:Name="TabDevices" Content="Пристрої" Style="{StaticResource TitleTab}"
                                  GroupName="MainTabsNav" Checked="TitleTab_Checked"
                                  ToolTip="Підключені SDR, ролі та смуги в мульти-SDR"/>
+                    <RadioButton x:Name="TabUvd" Content="UVD-декодер" Style="{StaticResource TitleTab}"
+                                 GroupName="MainTabsNav" Checked="TitleTab_Checked"
+                                 ToolTip="UVD-декодер 740 МГц — виберіть сканер у «Пристроях»"/>
                     <RadioButton x:Name="TabAnalysis" Content="Аналіз записів" Style="{StaticResource TitleTab}"
                                  GroupName="MainTabsNav" Checked="TitleTab_Checked"
                                  ToolTip="Аналіз WAV та IQ-записів"/>
@@ -1343,13 +1346,84 @@
                                        Text="Підключені SDR і їхні ролі у мульти-SDR."/>
                             <TextBlock Foreground="{StaticResource Muted}" FontSize="10" Margin="0,6,0,0"
                                        TextWrapping="Wrap"
-                                       Text="Роль визначає, чим займається приймач: «Спектр» тримає панораму й ручне прослуховування, «Сканер» ходить по частотах профілю та записує сигнали, «Універсальний» може і те, і те. Смуга (Fs) задається окремо для кожного приймача."/>
+                                       Text="Роль визначає, чим займається приймач: «Спектр» — панорама й ручне прослуховування, «Сканер» — частоти профілю та запис, «Універсальний» — усе разом.&#10;«UVD-декодер» приймає 740 МГц для окремої вкладки UVD (без вибраного сканера декодер не працює). Смуга (Fs) задається окремо для кожного приймача."/>
                         </StackPanel>
                     </Border>
                     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled">
                         <StackPanel x:Name="DevicesList"/>
                     </ScrollViewer>
+                </Grid>
+            </TabItem>
+
+            <!-- ============================ UVD decoder ============================ -->
+            <TabItem x:Name="UvdTab" Header="  UVD-декодер  ">
+                <Grid Margin="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Border Grid.Row="0" Background="{StaticResource Card}" BorderBrush="{StaticResource Line}"
+                            BorderThickness="1" CornerRadius="10" Padding="14,10" Margin="0,0,0,8">
+                        <StackPanel>
+                            <TextBlock Text="UVD-декодер · 740 МГц" FontSize="15" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="UvdStatusText" Foreground="{StaticResource Muted}"
+                                       FontSize="12" Margin="0,5,0,0" TextWrapping="Wrap"
+                                       Text="Сканер не вибраний. Декодер не працює."/>
+                            <TextBlock Foreground="{StaticResource Muted}" FontSize="10" Margin="0,6,0,0"
+                                       TextWrapping="Wrap"
+                                       Text="Щоб увімкнути декодер, відкрийте вкладку «Пристрої» і виберіть для потрібного SDR роль «UVD-декодер (740 МГц)». Без вибраного сканера декодер не працює.&#10;Приймач автоматично настроюється на 740 МГц (2 MS/s; для Fobos — 8 MS/s із програмною децимацією)."/>
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Row="1" Background="{StaticResource Card2}" CornerRadius="8"
+                            Padding="10,7" Margin="0,0,0,8">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="110"/>
+                                <ColumnDefinition Width="70"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="150"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="ЧАС" Style="{StaticResource Label}" FontSize="10"/>
+                            <TextBlock Grid.Column="1" Text="ТИП" Style="{StaticResource Label}" FontSize="10"/>
+                            <TextBlock Grid.Column="2" Text="ДАНІ" Style="{StaticResource Label}" FontSize="10"/>
+                            <TextBlock Grid.Column="3" Text="СИРИЙ КОД" Style="{StaticResource Label}" FontSize="10"/>
+                        </Grid>
+                    </Border>
+                    <Border Grid.Row="2" Background="#0E151D" BorderBrush="{StaticResource Line}"
+                            BorderThickness="1" CornerRadius="10">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled">
+                            <ItemsControl x:Name="UvdList" Margin="10,6">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,3">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="110"/>
+                                                <ColumnDefinition Width="70"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="150"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="{Binding Time}"
+                                                       Foreground="{StaticResource Muted}"
+                                                       FontFamily="Consolas" FontSize="11"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding Type}"
+                                                       Foreground="{StaticResource Accent}"
+                                                       FontFamily="Consolas" FontSize="11"
+                                                       FontWeight="SemiBold"/>
+                                            <TextBlock Grid.Column="2" Text="{Binding Details}"
+                                                       Foreground="{StaticResource Text}" FontSize="12"
+                                                       TextWrapping="Wrap" Margin="0,0,10,0"/>
+                                            <TextBlock Grid.Column="3" Text="{Binding Raw}"
+                                                       Foreground="{StaticResource Muted}"
+                                                       FontFamily="Consolas" FontSize="11"/>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Border>
                 </Grid>
             </TabItem>
 

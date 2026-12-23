@@ -868,6 +868,8 @@ class Window(Gtk.ApplicationWindow):
         self._span_syncing = False
         self._hello_device: dict = {}
         self._state_devices: list[dict] = []
+        self._uvd_state: dict | None = None
+        self._uvd_ui_key = ""
         self._state_span_choices: list[dict] = []
         self._state_sample_rate = 0
         self._multi_overlap_percent = 25.0
@@ -930,10 +932,12 @@ class Window(Gtk.ApplicationWindow):
         finally:
             self._tab_syncing = False
         if hasattr(self, "analysis_tab"):
-            if page_num == 3:
+            if page_num == 4:
                 self.analysis_tab.refresh_local_combo()
                 if self.connected:
                     self.analysis_tab.iq_refresh_recordings()
+            elif page_num == 3:
+                self._apply_uvd(self._uvd_state)
             elif page_num == 2:
                 self._render_devices_tab()
             elif page_num == 0:
@@ -1016,7 +1020,7 @@ class Window(Gtk.ApplicationWindow):
 
         tabs = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         self.tab_buttons: list[Gtk.ToggleButton] = []
-        for index, title in enumerate(["Сканер", "Спектр", "Пристрої", "Аналіз записів"]):
+        for index, title in enumerate(["Сканер", "Спектр", "Пристрої", "UVD-декодер", "Аналіз записів"]):
             button = Gtk.ToggleButton(label=title)
             button.add_css_class("tab-btn")
             button.connect("toggled", self._on_tab_toggled, index)
@@ -1076,6 +1080,7 @@ class Window(Gtk.ApplicationWindow):
         self.notebook.append_page(self._build_scanner(), Gtk.Label(label="Сканер"))
         self.notebook.append_page(self._build_spectrum(), Gtk.Label(label="Спектр"))
         self.notebook.append_page(self._build_devices(), Gtk.Label(label="Пристрої"))
+        self.notebook.append_page(self._build_uvd(), Gtk.Label(label="UVD-декодер"))
         self.analysis_tab = AnalysisPanel(self)
         self.notebook.append_page(self.analysis_tab.widget, Gtk.Label(label="Аналіз записів"))
         self.notebook.connect("switch-page", self._on_switch_page)
@@ -1091,6 +1096,114 @@ class Window(Gtk.ApplicationWindow):
         root.append(self.status_label)
         self.set_titlebar(header)
         self.set_child(root)
+
+    def _build_uvd(self) -> Gtk.Widget:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        page.set_margin_top(10)
+        page.set_margin_start(10)
+        page.set_margin_end(10)
+        page.set_margin_bottom(8)
+
+        header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        title = Gtk.Label(label="UVD-декодер · 740 МГц", xalign=0)
+        title.add_css_class("section-title")
+        header.append(title)
+        self.uvd_status_label = Gtk.Label(
+            label="Сканер не вибраний. Декодер не працює.", xalign=0
+        )
+        self.uvd_status_label.add_css_class("muted")
+        self.uvd_status_label.set_wrap(True)
+        self.uvd_status_label.set_selectable(True)
+        header.append(self.uvd_status_label)
+        hint = Gtk.Label(
+            label=(
+                "Щоб увімкнути декодер, відкрийте вкладку «Пристрої» і виберіть для "
+                "потрібного SDR роль «UVD-декодер (740 МГц)». Без вибраного сканера декодер "
+                "не працює. Приймач автоматично настроюється на 740 МГц (2 MS/s; для Fobos — "
+                "8 MS/s із програмною децимацією)."
+            ),
+            xalign=0,
+        )
+        hint.add_css_class("muted")
+        hint.set_wrap(True)
+        header.append(hint)
+        page.append(header)
+
+        frame = Gtk.Frame()
+        frame.set_vexpand(True)
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_vexpand(True)
+        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        self.uvd_text = Gtk.TextView()
+        self.uvd_text.set_editable(False)
+        self.uvd_text.set_cursor_visible(False)
+        self.uvd_text.set_monospace(True)
+        self.uvd_text.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.uvd_text.set_left_margin(10)
+        self.uvd_text.set_right_margin(10)
+        self.uvd_text.set_top_margin(8)
+        self.uvd_text.set_bottom_margin(8)
+        scroller.set_child(self.uvd_text)
+        frame.set_child(scroller)
+        page.append(frame)
+        return page
+
+    def _apply_uvd(self, uvd: dict | None) -> None:
+        if not hasattr(self, "uvd_status_label"):
+            return
+        self._uvd_state = dict(uvd) if isinstance(uvd, dict) else None
+        if not isinstance(uvd, dict):
+            self.uvd_status_label.set_text("UVD-декодер: немає даних від сервера.")
+            self.uvd_status_label.set_css_classes(["muted"])
+            self.uvd_text.get_buffer().set_text("")
+            self._uvd_ui_key = ""
+            return
+        selected = bool(uvd.get("selected"))
+        running = bool(uvd.get("running"))
+        status = str(uvd.get("status") or "—")
+        if not selected:
+            self.uvd_status_label.set_text(
+                "Сканер не вибраний. Декодер не працює. У вкладці «Пристрої» виберіть "
+                "роль «UVD-декодер (740 МГц)» для потрібного SDR."
+            )
+            self.uvd_status_label.set_css_classes(["muted"])
+        else:
+            name = str(uvd.get("scanner_name") or uvd.get("scanner_id") or "—")
+            try:
+                freq = float(uvd.get("freq_hz") or 740_000_000) / 1e6
+            except (TypeError, ValueError):
+                freq = 740.0
+            try:
+                rate = int(uvd.get("sample_rate") or 0)
+            except (TypeError, ValueError):
+                rate = 0
+            rate_text = f" · Fs {rate / 1e6:.3g} MS/s" if rate > 0 else ""
+            total = int(uvd.get("messages_total") or 0)
+            self.uvd_status_label.set_text(
+                f"Приймач: {name} · {freq:.4f} МГц{rate_text} · {status} · повідомлень: {total}"
+            )
+            self.uvd_status_label.set_css_classes(["accent"] if running else ["muted"])
+        messages = uvd.get("messages") if isinstance(uvd.get("messages"), list) else []
+        first_id = messages[0].get("id") if messages and isinstance(messages[0], dict) else None
+        key = repr((int(uvd.get("messages_total") or 0), len(messages), first_id))
+        if key == self._uvd_ui_key:
+            return
+        self._uvd_ui_key = key
+        lines = ["ЧАС            ТИП   СИРИЙ КОД     ДАНІ", "-" * 78]
+        for item in messages:
+            if not isinstance(item, dict):
+                continue
+            lines.append(
+                "{:<14} {:<4} {:<13} {}".format(
+                    str(item.get("time") or "")[:12],
+                    str(item.get("type") or ""),
+                    str(item.get("raw") or ""),
+                    str(item.get("details") or ""),
+                )
+            )
+        if len(lines) == 2:
+            lines.append("Повідомлень поки немає.")
+        self.uvd_text.get_buffer().set_text("\n".join(lines))
 
     def _build_devices(self) -> Gtk.Widget:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -1142,6 +1255,7 @@ class Window(Gtk.ApplicationWindow):
             "recording": "знайшов сигнал — записує",
             "listening": "ручне прослуховування (VFO)",
             "spectrum": "показує спектр / панораму",
+            "uvd": "UVD-декодер: приймає 740 МГц",
             "scan_ready": "готовий сканувати частоти",
             "standby": "у резерві",
         }.get(activity, "підключено")
@@ -1196,7 +1310,10 @@ class Window(Gtk.ApplicationWindow):
                     "налаштовуються окремо для кожного приймача."
                 )
             else:
-                summary = "1 приймач: роль не потрібна, панорама й сканер працюють на ньому."
+                summary = (
+                    "1 приймач: можна призначити роль «UVD-декодер (740 МГц)» "
+                    "або користуватись як універсальним."
+                )
             self.devices_summary_label.set_text(summary)
         rows = getattr(self, "_devices_rows", {})
         for device in devices:
@@ -1226,11 +1343,12 @@ class Window(Gtk.ApplicationWindow):
                 empty.add_css_class("muted")
                 box.append(empty)
                 return
-            role_values = ["both", "spectrum", "scan"]
+            role_values = ["both", "spectrum", "scan", "uvd"]
             role_labels = [
                 "Універсальний (спектр + скан)",
                 "Тільки спектр / панорама",
                 "Тільки сканер частот",
+                "UVD-декодер (740 МГц)",
             ]
             for device in devices:
                 dev_id = str(device.get("id") or "")
@@ -1269,7 +1387,7 @@ class Window(Gtk.ApplicationWindow):
                 role_dd = Gtk.DropDown.new_from_strings(role_labels)
                 work_role = str(device.get("work_role") or "both").lower()
                 role_dd.set_selected(role_values.index(work_role) if work_role in role_values else 0)
-                role_dd.set_sensitive(bool(multi) and device.get("connected", True) is not False)
+                role_dd.set_sensitive(device.get("connected", True) is not False)
                 role_dd.connect(
                     "notify::selected",
                     lambda dd, _pspec, did=dev_id, old=work_role: self._on_device_role_changed(dd, did, old),
@@ -1301,7 +1419,16 @@ class Window(Gtk.ApplicationWindow):
                 rate_dd = Gtk.DropDown.new_from_strings(rate_labels or ["—"])
                 if rates and desired in rates:
                     rate_dd.set_selected(rates.index(desired))
-                rate_dd.set_sensitive(len(rates) > 1 and device.get("connected", True) is not False)
+                rate_dd.set_sensitive(
+                    len(rates) > 1
+                    and work_role != "uvd"
+                    and device.get("connected", True) is not False
+                )
+                rate_dd.set_tooltip_text(
+                    "Для UVD-декодера смуга фіксована: 2 MS/s (Fobos — 8 MS/s із децимацією до 2 MS/s)."
+                    if work_role == "uvd"
+                    else "Ширина IQ-смуги (частота дискретизації) цього приймача в мульти-SDR."
+                )
                 rate_dd.connect(
                     "notify::selected",
                     lambda dd, _pspec, did=dev_id, values=rates, old=desired: self._on_device_rate_changed(
@@ -1324,7 +1451,7 @@ class Window(Gtk.ApplicationWindow):
     def _on_device_role_changed(self, dropdown, dev_id: str, old_role: str) -> None:
         if getattr(self, "_devices_syncing", False):
             return
-        values = ["both", "spectrum", "scan"]
+        values = ["both", "spectrum", "scan", "uvd"]
         index = dropdown.get_selected()
         if not (0 <= index < len(values)):
             return
@@ -1333,7 +1460,13 @@ class Window(Gtk.ApplicationWindow):
             return
         if self.connected:
             self.backend.send({"type": "device_config", "id": dev_id, "role": role})
-            self._status(f"Роль приймача змінено: {role}")
+            label = {
+                "uvd": "UVD-декодер (740 МГц)",
+                "spectrum": "Тільки спектр / панорама",
+                "scan": "Тільки сканер частот",
+                "both": "Універсальний",
+            }.get(role, role)
+            self._status(f"Роль приймача змінено: {label}")
 
     def _on_device_rate_changed(self, dropdown, dev_id: str, rates: list[int], old_rate: int) -> None:
         if getattr(self, "_devices_syncing", False):
@@ -3267,6 +3400,8 @@ class Window(Gtk.ApplicationWindow):
             self._status("профіль застосовано")
         elif kind == "spectrum":
             self._on_spectrum(message)
+        elif kind == "uvd":
+            self._apply_uvd(message.get("uvd"))
         elif kind == "signal_start":
             self._begin_recording(message.get("recording", {}))
             self._upsert_signal(message.get("recording", {}))
@@ -3306,6 +3441,7 @@ class Window(Gtk.ApplicationWindow):
             self._update_manual_record_button()
             self._iq_recording_active = False
             self._iq_record_started = 0.0
+            self._apply_uvd(None)
         if hasattr(self, "iq_record_button"):
             try:
                 self.iq_record_button.set_sensitive(connected)
@@ -3439,6 +3575,8 @@ class Window(Gtk.ApplicationWindow):
                 self._state_devices = [
                     dict(item) for item in state["devices"] if isinstance(item, dict)
                 ]
+            if isinstance(state.get("uvd"), dict):
+                self._apply_uvd(state["uvd"])
             if state.get("connected_devices") is not None:
                 try:
                     self._connected_devices = int(state["connected_devices"])

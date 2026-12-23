@@ -77,6 +77,14 @@ public sealed class DeviceRow
     public bool Connected { get; set; }
 }
 
+public sealed class UvdRow
+{
+    public string Time { get; set; } = "";
+    public string Type { get; set; } = "";
+    public string Details { get; set; } = "";
+    public string Raw { get; set; } = "";
+}
+
 public sealed class ClientInfo
 {
     public string Address { get; set; } = "";
