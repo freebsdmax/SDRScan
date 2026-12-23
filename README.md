@@ -13,9 +13,11 @@ Linux і Android слухають ефір, керують сервером, а�
 
 ## Скріншоти
 
-### Клієнт (Windows, мульти-SDR: RTL-SDR + SDRplay RSP + Fobos SDR + HackRF One)
+Усі скріншоти оновлено у **0.2.5b** на реальному мульти-SDR стенді
+(RTL-SDR + SDRplay RSP + RigExpert Fobos SDR + HackRF One). Серійні номери
+приймачів приховано.
 
-Серійні номери приймачів на скріншотах приховано.
+### Клієнт (Windows)
 
 | Сканер | Налаштування частот (частота + діапазон, смуги за режимами) |
 |---|---|
@@ -25,9 +27,17 @@ Linux і Android слухають ефір, керують сервером, а�
 |---|---|
 | ![Спектр і водоспад](docs/screenshots/client-windows-spectrum.png) | ![Пристрої](docs/screenshots/client-windows-devices.png) |
 
-| Аналіз записів | Сервер (вкладка «Пристрої») |
+![Аналіз записів](docs/screenshots/client-windows-analysis.png)
+
+### Сервер (Windows)
+
+| Пристрої | Сканування |
 |---|---|
-| ![Аналіз записів](docs/screenshots/client-windows-analysis.png) | ![Сервер](docs/screenshots/server-windows-gui.png) |
+| ![Сервер — Пристрої](docs/screenshots/server-windows-devices.png) | ![Сервер — Сканування](docs/screenshots/server-windows-scanning.png) |
+
+| Налаштування | Вікно сервера (оновлено) |
+|---|---|
+| ![Сервер — Налаштування](docs/screenshots/server-windows-settings.png) | ![Сервер SDR Scan](docs/screenshots/server-windows-gui.png) |
 
 ### Клієнт (Android)
 
