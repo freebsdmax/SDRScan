@@ -7,8 +7,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.log10
 import kotlin.math.round
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 class AudioFilterTest {
     private val sr = 8000
@@ -112,6 +114,38 @@ class AudioFilterTest {
         var peak = 0
         for (v in processed.pcm) peak = maxOf(peak, abs(v.toInt()))
         assertTrue(peak < 16000)
+    }
+
+    @Test
+    fun autoProfileIgnoresDigitalSilence() {
+        val rng = java.util.Random(11)
+        val half = sr / 2
+        val noise = ShortArray(half) {
+            (round(0.08 * rng.nextGaussian() * 32767.0)).coerceIn(-32768.0, 32767.0).toInt().toShort()
+        }
+        val tone = ShortArray(half) {
+            (round(0.2 * sin(2.0 * PI * 1000.0 * it / sr) * 32767.0)).coerceIn(-32768.0, 32767.0).toInt().toShort()
+        }
+        val x = ShortArray(sr * 2)  // leading/trailing digital silence
+        for (i in 0 until half) {
+            x[half + i] = noise[i]
+            x[half + half + i] = (noise[i] + tone[i]).toInt().coerceIn(-32768, 32767).toShort()
+        }
+        val cfg = AudioFilterSettings(
+            highpassHz = 0.0, lowpassHz = 0.0, denoise = true, denoiseStrength = 0.6, normalize = false,
+        )
+        val out = AudioFilter.processPcm16(x, sr, cfg, null).pcm
+        var sumSq = 0.0
+        var count = 0
+        val from = (sr * 0.62).toInt()
+        val to = (sr * 0.95).toInt()
+        for (i in from until to) {
+            val v = out[i] / 32768.0
+            sumSq += v * v
+            count++
+        }
+        val rmsDb = 20.0 * kotlin.math.log10(sqrt(sumSq / count) + 1e-9)
+        assertTrue("gated noise rms=$rmsDb", rmsDb < -35.0)
     }
 
     @Test

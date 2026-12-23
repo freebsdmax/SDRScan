@@ -20,6 +20,9 @@
 > `*_filtered.wav` (оригинал защищён от перезаписи). Дефолт фильтров повторяет очистку
 > тестовых записей (HP 120 Гц, LP 3700 Гц, шумогейт 60 % = alpha 2.2 / floor 0.06,
 > нормализация −1 dBFS); добавлена кнопка «По колу» (loop) с сохранением состояния.
+> Исправлено: автопрофиль шумогейта игнорирует кадры цифровой тишины/DC (бины 0–1),
+> поэтому записи с нулями на краях (rec4) чистятся как офлайн-эталон rec4_clean:
+> тихие кадры −41.6 дБ против −42.1 дБ у эталона; C#/Python parity 3.8e-14.
 > Реализация: `client/linux/sdrscan_gtk/audio_filter.py`
 > (NumPy + чистый Python fallback), `client/windows/SdrScan.Wpf/AudioFilter.cs`,
 > `client/android/.../AudioFilter.kt`; UI: Windows/Linux Analysis tab (выделение мышью

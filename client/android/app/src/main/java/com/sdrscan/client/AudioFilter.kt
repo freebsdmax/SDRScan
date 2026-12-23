@@ -448,14 +448,35 @@ object AudioFilter {
         return profile
     }
 
+    private fun frameEnergies(mags: Array<DoubleArray>): DoubleArray = DoubleArray(mags.size) { m ->
+        var sum = 0.0
+        val row = mags[m]
+        // skip DC and Hann leakage bins: constant offset/silence must not become the noise profile
+        for (k in 2 until row.size) sum += row[k] * row[k]
+        sum
+    }
+
+    private fun activeNoiseFrames(energies: DoubleArray): List<Int> {
+        val n = energies.size
+        var maxEnergy = 0.0
+        for (e in energies) if (e > maxEnergy) maxEnergy = e
+        if (maxEnergy <= 1e-12) return (0 until n).toList()
+        val threshold = max(1e-12, maxEnergy * 1e-10)
+        val active = ArrayList<Int>()
+        for (i in 0 until n) if (energies[i] > threshold) active.add(i)
+        return if (active.isEmpty()) (0 until n).toList() else active
+    }
+
     fun estimateNoiseProfile(mags: Array<DoubleArray>, nperseg: Int): DoubleArray {
         val nframes = mags.size
         val bins = nperseg / 2 + 1
         if (nframes <= 0) return DoubleArray(bins)
-        val energies = DoubleArray(nframes) { m -> mags[m].sumOf { it * it } }
-        val order = (0 until nframes).sortedWith(compareBy<Int>({ energies[it] }, { it }))
-        var count = if (nframes >= 8) max(3, ceil(nframes * 0.25).toInt()) else max(1, nframes / 5)
-        count = min(count, nframes)
+        val energies = frameEnergies(mags)
+        val active = activeNoiseFrames(energies)
+        val order = active.sortedWith(compareBy<Int>({ energies[it] }, { it }))
+        val nActive = order.size
+        var count = if (nActive >= 8) max(3, ceil(nActive * 0.25).toInt()) else max(1, nActive / 5)
+        count = max(1, min(count, nActive))
         return medianPerBin(mags, order.subList(0, count), bins)
     }
 
@@ -481,6 +502,17 @@ object AudioFilter {
         if (frames.isEmpty()) {
             val near = round(max(0.0, startSec) * sr / hop).toInt()
             frames.add(max(0, min(nframes - 1, near)))
+        }
+        val energies = frameEnergies(mags)
+        var maxEnergy = 0.0
+        for (e in energies) if (e > maxEnergy) maxEnergy = e
+        if (maxEnergy > 1e-12) {
+            val threshold = max(1e-12, maxEnergy * 1e-10)
+            val activeSelected = frames.filter { energies[it] > threshold }
+            if (activeSelected.isNotEmpty()) {
+                frames.clear()
+                frames.addAll(activeSelected)
+            }
         }
         return medianPerBin(mags, frames, bins)
     }

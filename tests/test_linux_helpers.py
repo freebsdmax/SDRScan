@@ -1433,6 +1433,25 @@ class AudioFilterTests(unittest.TestCase):
         self.assertAlmostEqual(bin_center_hz, 1000.0, delta=80.0)
         self.assertGreater(spec[peak_idx], -12.0)
 
+    def test_auto_profile_ignores_digital_silence(self):
+        rng = __import__("random").Random(11)
+        noise = [0.08 * rng.gauss(0.0, 1.0) for _ in range(self.SR // 2)]
+        tone = self._tone(1000, 0.5, 0.2)
+        body = noise + [n + c for n, c in zip(noise, tone)]
+        silence = [0.0] * (self.SR // 2)
+        x = silence + body + silence  # leading/trailing digital silence must not become the profile
+        cfg = self._neutral()
+        cfg["denoise"] = True
+        cfg["denoise_strength"] = 0.6
+        y, _ = audio_filter.process(x, self.SR, cfg)
+        noise_part = y[int(0.62 * self.SR):int(0.95 * self.SR)]
+        noise_db = 20.0 * math.log10(
+            math.sqrt(sum(v * v for v in noise_part) / len(noise_part)) + 1e-9
+        )
+        self.assertLess(noise_db, -35.0)
+        tone_part = y[int(1.15 * self.SR):int(1.45 * self.SR)]
+        self.assertAlmostEqual(self._tone_amp(tone_part, self.SR, 1000), 0.2, delta=0.07)
+
     def test_pure_python_matches_numpy(self):
         if audio_filter._np is None:
             self.skipTest("numpy not installed")

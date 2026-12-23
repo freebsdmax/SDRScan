@@ -413,33 +413,45 @@ def _stft_magnitudes(x, sr: float):
 
 
 def _frame_energies(mags):
+    """Frame energy without DC/Hann-leakage bins (constant/silence frames are ignored)."""
     if _np is not None:
-        return _np.sum(mags * mags, axis=1)
-    return [sum(v * v for v in row) for row in mags]
+        if mags.shape[1] <= 2:
+            return _np.zeros(mags.shape[0])
+        ac = mags[:, 2:]
+        return _np.sum(ac * ac, axis=1)
+    return [sum(v * v for v in row[2:]) for row in mags]
+
+
+def _active_noise_frames(energies: list[float]) -> list[int]:
+    """Frame indices that are not digital silence (energy > -100 dB of the peak)."""
+    n = len(energies)
+    if n == 0:
+        return []
+    max_energy = max(energies)
+    if max_energy <= 1e-12:
+        return list(range(n))
+    threshold = max(1e-12, max_energy * 1e-10)
+    active = [i for i in range(n) if energies[i] > threshold]
+    return active or list(range(n))
 
 
 def estimate_noise_profile(mags, nperseg: int) -> list[float]:
-    """Automatic profile: median of the quietest quarter of frames."""
+    """Automatic profile: median of the quietest quarter of non-silent frames."""
     nframes = len(mags)
     bins = nperseg // 2 + 1
     if nframes <= 0:
         return [0.0] * bins
-    energies = _frame_energies(mags)
+    energies = [float(v) for v in _frame_energies(mags)]
+    active = _active_noise_frames(energies)
+    n_active = len(active)
+    count = max(3, int(math.ceil(n_active * 0.25))) if n_active >= 8 else max(1, n_active // 5 or 1)
+    count = max(1, min(count, n_active))
+    quiet = sorted(active, key=lambda i: (energies[i], i))[:count]
     if _np is not None:
-        order = _np.argsort(energies, kind="stable")
-        count = max(3, int(math.ceil(nframes * 0.25))) if nframes >= 8 else max(1, nframes // 5 or 1)
-        count = min(count, nframes)
-        quiet = order[:count]
         return [float(v) for v in _np.median(mags[quiet], axis=0)]
-    indexed = sorted(range(nframes), key=lambda i: (energies[i], i))
-    count = max(3, int(math.ceil(nframes * 0.25))) if nframes >= 8 else max(1, nframes // 5 or 1)
-    count = min(count, nframes)
-    quiet = indexed[:count]
     profile = []
     for b in range(bins):
-        vals = sorted(mags[m][b] for m in quiet)
-        mid = len(vals) // 2
-        profile.append(vals[mid] if len(vals) % 2 else 0.5 * (vals[mid - 1] + vals[mid]))
+        profile.append(_median([mags[m][b] for m in quiet]))
     return profile
 
 
@@ -461,6 +473,13 @@ def capture_noise_profile(samples, sr: float, start_s: float | None = None,
     frames = [m for m in range(nframes) if lo <= m * hop <= hi]
     if not frames:
         frames = [max(0, min(nframes - 1, int(round(max(0.0, start_s) * sr / hop))))]
+    energies = [float(v) for v in _frame_energies(mags)]
+    max_energy = max(energies) if energies else 0.0
+    if max_energy > 1e-12:
+        threshold = max(1e-12, max_energy * 1e-10)
+        active_selected = [m for m in frames if energies[m] > threshold]
+        if active_selected:
+            frames = active_selected
     if _np is not None:
         return [float(v) for v in _np.median(mags[frames], axis=0)]
     profile = []

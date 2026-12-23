@@ -394,7 +394,8 @@ public static class AudioFilter
         {
             double sum = 0;
             var row = mags[m];
-            for (var k = 0; k < row.Length; k++) sum += row[k] * row[k];
+            // skip DC and Hann leakage bins: constant offset/silence must not become the noise profile
+            for (var k = 2; k < row.Length; k++) sum += row[k] * row[k];
             e[m] = sum;
         }
         return e;
@@ -413,23 +414,40 @@ public static class AudioFilter
         return profile;
     }
 
+    private static List<int> ActiveNoiseFrames(double[] energies)
+    {
+        var n = energies.Length;
+        var all = new List<int>(n);
+        var maxEnergy = 0.0;
+        foreach (var e in energies) if (e > maxEnergy) maxEnergy = e;
+        if (maxEnergy <= 1e-12)
+        {
+            for (var i = 0; i < n; i++) all.Add(i);
+            return all;
+        }
+        var threshold = Math.Max(1e-12, maxEnergy * 1e-10);
+        for (var i = 0; i < n; i++) if (energies[i] > threshold) all.Add(i);
+        if (all.Count == 0) for (var i = 0; i < n; i++) all.Add(i);
+        return all;
+    }
+
     public static double[] EstimateNoiseProfile(double[][] mags, int nperseg)
     {
         var nframes = mags.Length;
         var bins = nperseg / 2 + 1;
         if (nframes <= 0) return new double[bins];
         var energies = FrameEnergies(mags);
-        var order = new int[nframes];
-        for (var i = 0; i < nframes; i++) order[i] = i;
+        var active = ActiveNoiseFrames(energies);
+        var order = active.ToArray();
         Array.Sort(order, (a, b) =>
         {
             var c = energies[a].CompareTo(energies[b]);
             return c != 0 ? c : a.CompareTo(b);
         });
-        var count = nframes >= 8 ? Math.Max(3, (int)Math.Ceiling(nframes * 0.25)) : Math.Max(1, nframes / 5);
-        count = Math.Min(count, nframes);
-        var quiet = new int[count];
-        Array.Copy(order, quiet, count);
+        var nActive = order.Length;
+        var count = nActive >= 8 ? Math.Max(3, (int)Math.Ceiling(nActive * 0.25)) : Math.Max(1, nActive / 5);
+        count = Math.Max(1, Math.Min(count, nActive));
+        var quiet = order[..count];
         return MedianPerBin(mags, quiet, bins);
     }
 
@@ -457,6 +475,16 @@ public static class AudioFilter
         {
             var near = (int)Math.Round(Math.Max(0.0, startSec.Value) * sr / hop);
             frames.Add(Math.Max(0, Math.Min(nframes - 1, near)));
+        }
+        var energies = FrameEnergies(mags);
+        var maxEnergy = 0.0;
+        foreach (var e in energies) if (e > maxEnergy) maxEnergy = e;
+        if (maxEnergy > 1e-12)
+        {
+            var threshold = Math.Max(1e-12, maxEnergy * 1e-10);
+            var activeSelected = new List<int>();
+            foreach (var m in frames) if (energies[m] > threshold) activeSelected.Add(m);
+            if (activeSelected.Count > 0) frames = activeSelected;
         }
         return MedianPerBin(mags, frames, bins);
     }

@@ -82,8 +82,10 @@ connect button, online/offline indicator and the update button.
   bypass A/B, band presets, HP/LP, 50/60 Hz + harmonics and narrow tone notch,
   de-click, noise gate with captured noise profile from a selection,
   AGC/limiter, peak normalization, 10-band EQ, clip indicator, before/after
-  spectrum and **Експорт копії…** (`*_filtered.wav`). The **🔁 По колу**
-  button repeats playback until stopped.
+  spectrum and **Експорт копії…** (`*_filtered.wav`). Auto noise profile
+  ignores digital-silence/DC frames, so leading/trailing zeros in a recording
+  do not disable the gate. The **🔁 По колу** button repeats playback until
+  stopped.
 - Desktop entry: `cp sdrscan.desktop ~/.local/share/applications/` and adjust
   `Exec=` to your install path.
 

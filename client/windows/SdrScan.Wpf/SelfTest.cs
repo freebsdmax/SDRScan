@@ -127,13 +127,18 @@ public static class SelfTest
             log.Add($"playing={audioOut != null}");
 
             var loopBtn = (Button)window.FindName("AnalysisLoopBtn");
-            type.GetMethod("AnalysisLoop_Click", flags)!.Invoke(window, new object?[] { loopBtn, new RoutedEventArgs() });
-            await Task.Delay(3000);
+            var loopField = type.GetField("_analysisLoop", flags)!;
+            var loopWasEnabled = (bool)loopField.GetValue(window)!;
+            if (!loopWasEnabled)
+                type.GetMethod("AnalysisLoop_Click", flags)!.Invoke(window, new object?[] { loopBtn, new RoutedEventArgs() });
+            var duration = (double)type.GetField("_analysisDuration", flags)!.GetValue(window)!;
+            await Task.Delay((int)(duration * 1000) + 700);
             var loopOut = type.GetField("_analysisOut", flags)!.GetValue(window) as NAudio.Wave.WaveOutEvent;
             var loopPos = (double)type.GetField("_analysisPosSeconds", flags)!.GetValue(window)!;
-            log.Add($"loop enabled={type.GetField("_analysisLoop", flags)!.GetValue(window)} playing={loopOut?.PlaybackState == NAudio.Wave.PlaybackState.Playing} pos={loopPos:F2}");
+            log.Add($"loop enabled={loopField.GetValue(window)} playing={loopOut?.PlaybackState == NAudio.Wave.PlaybackState.Playing} pos={loopPos:F2}");
             var loopStillPlaying = loopOut?.PlaybackState == NAudio.Wave.PlaybackState.Playing;
-            type.GetMethod("AnalysisLoop_Click", flags)!.Invoke(window, new object?[] { loopBtn, new RoutedEventArgs() });
+            if (!loopWasEnabled && (bool)loopField.GetValue(window)!)
+                type.GetMethod("AnalysisLoop_Click", flags)!.Invoke(window, new object?[] { loopBtn, new RoutedEventArgs() });
             type.GetMethod("AnalysisStop_Click", flags)!.Invoke(window, new object?[] { playBtn, new RoutedEventArgs() });
 
             type.GetMethod("AnalysisNoiseCapture_Click", flags)!.Invoke(window,
