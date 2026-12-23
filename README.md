@@ -6,7 +6,8 @@ Linux і Android слухають ефір, керують сервером, а�
 
 - Версія: `0.2.5c` (файл [`VERSION`](VERSION))
 - Релізи та готові інсталятори: [GitHub Releases](../../releases/latest)
-- **Повна вікі-довідка українською:** [`docs/wiki/Home.md`](docs/wiki/Home.md)
+- **Онлайн-довідка (HTML):** [freebsdmax.github.io/SDRScan](https://freebsdmax.github.io/SDRScan/)
+- Повна довідка українською (Markdown): [`docs/wiki/Home.md`](docs/wiki/Home.md)
 - Офлайн-довідник (PDF/CHM у дистрибутиві): [`docs/help/src`](docs/help/src)
 - Протокол і архітектура: [`docs/PROTOCOL.md`](docs/PROTOCOL.md),
   [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
@@ -216,7 +217,8 @@ Linux і Android слухають ефір, керують сервером, а�
    **Налаштувати** → **Live**.
 
 Детальні інструкції для кожної платформи та функції — у
-[вікі](docs/wiki/Home.md) та [`docs/help/src`](docs/help/src).
+[онлайн-довідці (HTML)](https://freebsdmax.github.io/SDRScan/),
+[Markdown-довідці](docs/wiki/Home.md) та [`docs/help/src`](docs/help/src).
 
 ## Платформи
 

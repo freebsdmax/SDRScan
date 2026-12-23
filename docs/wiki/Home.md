@@ -10,7 +10,7 @@ SDR Scan — це система автоматичного сканування
 ## Скріншоти
 
 Серійні номери приймачів на скріншотах приховано. Детальні знімки всіх вкладок
-Windows-клієнта та сервера — у [довідці](../help/src/client-windows.html) і
+Windows-клієнта та сервера — у [довідці](https://freebsdmax.github.io/SDRScan/help/src/client-windows.html) і
 [README](../../README.md).
 
 | Сканер | Налаштування частот |
@@ -39,7 +39,7 @@ Windows-клієнта та сервера — у [довідці](../help/src/c
 
 Також у репозиторії є:
 
-- [`docs/help/src`](../help/src) — повний офлайн-довідник (HTML → PDF/CHM у дистрибутиві).
+- [Онлайн-довідка (HTML)](https://freebsdmax.github.io/SDRScan/) — повний офлайн-довідник, який також збирається в PDF/CHM у дистрибутиві; вихідні сторінки — у [`docs/help/src`](../help/src).
 - [`docs/PROTOCOL.md`](../PROTOCOL.md) — формальний опис REST/WebSocket.
 - [`docs/ARCHITECTURE.md`](../ARCHITECTURE.md) — архітектура та внутрішній устрій.
 - [`README.md`](../../README.md) — короткий опис, скріншоти та посилання.
