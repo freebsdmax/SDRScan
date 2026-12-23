@@ -23,6 +23,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
 class SdrService : Service(), SdrClient.Listener {
 
@@ -85,6 +87,10 @@ class SdrService : Service(), SdrClient.Listener {
     private var recInfo: Recording? = null
     private var audioTrack: AudioTrack? = null
     private var audioFrames = 0
+    private val liveAudioQueue = LinkedBlockingQueue<ByteArray>(16)
+    @Volatile private var audioWriterRunning = true
+    private var audioThread: Thread? = null
+    @Volatile private var lastSpectrumUiMs = 0L
     @Volatile private var lastDevice = ""
     @Volatile private var serverError = false
     private val liveFilterLock = Any()
@@ -106,6 +112,10 @@ class SdrService : Service(), SdrClient.Listener {
         client = SdrClient(this)
         store = buildStore()
         SdrState.local.value = store.all()
+        audioThread = Thread({ audioWriterLoop() }, "SdrScanAudioWriter").apply {
+            isDaemon = true
+            start()
+        }
         startForeground(NOTIFICATION_ID, buildNotification("очікування"))
     }
 
@@ -135,8 +145,7 @@ class SdrService : Service(), SdrClient.Listener {
             ACTION_START -> client.send(JSONObject().put("type", "start"))
             ACTION_STOP -> {
                 SdrState.live.value = false
-                audioTrack?.pause()
-                audioTrack?.flush()
+                liveAudioQueue.clear()
                 client.send(JSONObject().put("type", "stop"))
             }
             ACTION_TUNE -> client.send(
@@ -157,15 +166,14 @@ class SdrService : Service(), SdrClient.Listener {
             }
             ACTION_LIVE_ON -> {
                 Log.i("SdrScanAudio", "ACTION_LIVE_ON")
+                liveAudioQueue.clear()
                 SdrState.live.value = true
                 synchronized(liveFilterLock) { liveFilter.setMode(liveFilterMode) }
-                ensureAudio()
             }
             ACTION_LIVE_OFF -> {
                 Log.i("SdrScanAudio", "ACTION_LIVE_OFF")
                 SdrState.live.value = false
-                audioTrack?.pause()
-                audioTrack?.flush()
+                liveAudioQueue.clear()
                 synchronized(liveFilterLock) { liveFilter.setMode(liveFilterMode) }
             }
             ACTION_LIVE_FILTER -> {
@@ -351,16 +359,50 @@ class SdrService : Service(), SdrClient.Listener {
         if (SdrState.live.value && pcm.isNotEmpty() &&
             (recId == "live" || stateText == "listening")
         ) {
-            val track = ensureAudio()
-            if (track == null) {
-                Log.w("SdrScanAudio", "no AudioTrack")
-                return
+            offerLiveAudio(pcm)
+        }
+    }
+
+    override fun onSpectrum(spec: SpectrumMsg) {
+        // The server emits panorama frames at ~15 fps; on slow 32-bit TV boxes
+        // recomposing/drawing faster than ~10 fps starves audio and makes both
+        // the waterfall and sound stutter.  Keep the UI consumer at ~10 fps.
+        val now = System.nanoTime() / 1_000_000L
+        if (now - lastSpectrumUiMs < 95L) return
+        lastSpectrumUiMs = now
+        SdrState.spectrum.value = spec
+    }
+
+    private fun offerLiveAudio(pcm: ByteArray) {
+        // Never block OkHttp's reader thread on AudioTrack/filter work: handle
+        // it on a dedicated writer thread so spectrum JSON frames keep flowing.
+        if (!liveAudioQueue.offer(pcm)) {
+            liveAudioQueue.poll()
+            liveAudioQueue.offer(pcm)
+        }
+        // If the UI/CPU stalled and the backlog grows, discard the oldest
+        // chunks instead of accumulating seconds of delayed audio.
+        while (liveAudioQueue.size > 6) liveAudioQueue.poll()
+    }
+
+    private fun audioWriterLoop() {
+        while (audioWriterRunning) {
+            val pcm = try {
+                liveAudioQueue.poll(80, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                break
             }
+            if (!SdrState.live.value) {
+                pauseAudioTrack()
+                continue
+            }
+            if (pcm == null) continue
             var livePcm = pcm
             if (liveFilterMode != "off") {
                 livePcm = synchronized(liveFilterLock) { liveFilter.processPcm16(pcm) }
             }
-            if (livePcm.isEmpty()) return
+            if (livePcm.isEmpty()) continue
+            val track = ensureAudio() ?: continue
             try {
                 var offset = 0
                 while (offset < livePcm.size) {
@@ -370,17 +412,34 @@ class SdrService : Service(), SdrClient.Listener {
                         break
                     }
                     offset += written
+                    if (!SdrState.live.value) break
                 }
             } catch (error: Exception) {
                 Log.e("SdrScanAudio", "write failed", error)
-                audioTrack?.release()
-                audioTrack = null
+                releaseAudioTrack()
             }
+        }
+        releaseAudioTrack()
+    }
+
+    private fun pauseAudioTrack() {
+        val current = audioTrack ?: return
+        try {
+            if (current.playState == AudioTrack.PLAYSTATE_PLAYING) current.pause()
+            current.flush()
+        } catch (_: Exception) {
         }
     }
 
-    override fun onSpectrum(spec: SpectrumMsg) {
-        SdrState.spectrum.value = spec
+    private fun releaseAudioTrack() {
+        val current = audioTrack ?: return
+        audioTrack = null
+        try {
+            current.pause()
+            current.flush()
+            current.release()
+        } catch (_: Exception) {
+        }
     }
 
     override fun onUvd(uvd: UvdState) {
@@ -528,13 +587,13 @@ class SdrService : Service(), SdrClient.Listener {
                         .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                         .build()
                 )
-                .setBufferSizeInBytes(maxOf(minBuffer, 32000))
+                .setBufferSizeInBytes(maxOf(minBuffer, 48000))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
 
             track.play()
             audioTrack = track
-            Log.d("SdrScanAudio", "AudioTrack created buffer=${maxOf(minBuffer, 32000)}")
+            Log.d("SdrScanAudio", "AudioTrack created buffer=${maxOf(minBuffer, 48000)}")
             return track
         } catch (error: Exception) {
             Log.e("SdrScanAudio", "AudioTrack create failed", error)
@@ -576,10 +635,14 @@ class SdrService : Service(), SdrClient.Listener {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        audioWriterRunning = false
+        liveAudioQueue.clear()
+        audioThread?.interrupt()
+        try { audioThread?.join(400) } catch (_: InterruptedException) { }
+        audioThread = null
+        releaseAudioTrack()
         client.shutdown()
         finishRecording(null, partial = true)
-        audioTrack?.release()
-        audioTrack = null
         scope.cancel()
         super.onDestroy()
     }

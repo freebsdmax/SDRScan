@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ctypes
 import logging
 import math
+import os
 import struct
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -30,6 +33,59 @@ from .base import (
 )
 
 log = logging.getLogger(__name__)
+
+_FAST_DSP: ctypes.CDLL | None = None
+_FAST_DSP_READY = False
+_DSP_POOL: ThreadPoolExecutor | None = None
+
+
+def _dsp_pool() -> ThreadPoolExecutor:
+    global _DSP_POOL
+    if _DSP_POOL is None:
+        _DSP_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="sdr-dsp")
+    return _DSP_POOL
+
+
+def _fast_dsp() -> ctypes.CDLL | None:
+    """Optional native DSP kernels (Android APK); NumPy remains the fallback."""
+    global _FAST_DSP, _FAST_DSP_READY
+    if _FAST_DSP_READY:
+        return _FAST_DSP
+    _FAST_DSP_READY = True
+    path = os.environ.get("SDRSCAN_DSP_LIB", "")
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        lib = ctypes.CDLL(path)
+        vp = ctypes.c_void_p
+        lib.sdr_cu8_to_cf32.argtypes = [ctypes.c_char_p, ctypes.c_int, vp]
+        lib.sdr_cu8_to_cf32.restype = None
+        lib.sdr_fir_cf32.argtypes = [vp, ctypes.c_int, vp, ctypes.c_int, vp, ctypes.c_int]
+        lib.sdr_fir_cf32.restype = None
+        lib.sdr_fir_decimate_cf32.argtypes = [
+            vp, ctypes.c_int, vp, ctypes.c_int, ctypes.c_int, vp, ctypes.c_int,
+        ]
+        lib.sdr_fir_decimate_cf32.restype = None
+        lib.sdr_fir_f32.argtypes = [vp, ctypes.c_int, vp, ctypes.c_int, vp, ctypes.c_int]
+        lib.sdr_fir_f32.restype = None
+        lib.sdr_fir_f32_strided.argtypes = [
+            vp, ctypes.c_int, vp, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, vp,
+        ]
+        lib.sdr_fir_f32_strided.restype = None
+        lib.sdr_deemph_f32.argtypes = [vp, ctypes.c_int, ctypes.c_float, vp]
+        lib.sdr_deemph_f32.restype = None
+        lib.sdr_morph_open_f32.argtypes = [vp, ctypes.c_int, ctypes.c_int, vp]
+        lib.sdr_morph_open_f32.restype = None
+        _FAST_DSP = lib
+    except Exception:  # noqa: BLE001
+        log.exception("fast DSP library unavailable")
+        _FAST_DSP = None
+    return _FAST_DSP
+
+
+def _dsp_ptr(arr: np.ndarray):
+    return arr.ctypes.data_as(ctypes.c_void_p)
+
 
 OUT_SR = 16000
 DEMOD_SR = 240_000            # the demodulator always works at this IQ rate
@@ -275,6 +331,12 @@ def _flatten_baseline(db: np.ndarray) -> np.ndarray:
     window = min(window, n if n % 2 == 1 else n - 1)
     if window < 3:
         return db.copy()
+    lib = _fast_dsp()
+    if lib is not None and n <= 4096:
+        src = np.ascontiguousarray(db, dtype=np.float32)
+        out = np.empty(n, dtype=np.float32)
+        lib.sdr_morph_open_f32(_dsp_ptr(src), n, window, _dsp_ptr(out))
+        return out
     low = _rolling_min(db, window)
     return _rolling_max(low, window)
 
@@ -339,6 +401,7 @@ class RtltcpDevice(SdrDevice):
         self._decim_tail = np.zeros(0, dtype=np.complex64)
         self._base_tail = np.zeros(0, dtype=np.float32)
         self._decim_cache: dict[int, list[np.ndarray]] = {}
+        self._decim_fast: dict[int, tuple[np.ndarray, int]] = {}
         self._fast_decim_stages: list[_FastDecimStage] = []
         self._fast_decim_key: tuple[float, int, float] | None = None
         self._fast_decim_tail_marker = self._decim_tail
@@ -737,7 +800,63 @@ class RtltcpDevice(SdrDevice):
             tail = np.zeros(tail_len, dtype=np.float32)
         buf = np.concatenate((tail, base.astype(np.float32, copy=False)))
         self._audio_tail = buf[-tail_len:].copy()
+        lib = _fast_dsp()
+        if lib is not None:
+            out = np.empty(len(base), dtype=np.float32)
+            taps_rev = np.ascontiguousarray(taps[::-1])
+            lib.sdr_fir_f32(
+                _dsp_ptr(buf), len(buf), _dsp_ptr(taps_rev), len(taps),
+                _dsp_ptr(out), len(out),
+            )
+            return out
         return np.convolve(buf, taps, mode="valid").astype(np.float32)
+
+    def _audio_filter_decimate_fast(
+        self, base: np.ndarray, rate: float, decim: int, lib: ctypes.CDLL
+    ) -> np.ndarray:
+        """Fused audio low-pass + downsample: evaluate the FIR only at the
+        kept 16 kHz output positions instead of all 240 kHz samples."""
+        cutoff = min(7200.0, max(2700.0, self._effective_bandwidth() * 0.45))
+        taps = self._audio_filter_taps(cutoff, rate)
+        tail_len = len(taps) - 1
+        prev_tail = self._audio_tail
+        if len(prev_tail) != tail_len:
+            prev_tail = np.zeros(tail_len, dtype=np.float32)
+        base_f = base.astype(np.float32, copy=False)
+        buf = np.concatenate((prev_tail, base_f))
+        self._audio_tail = buf[-tail_len:].copy()
+        taps_rev = np.ascontiguousarray(taps[::-1])
+        m = len(base_f)
+        prev_left = self._base_tail
+        r = len(prev_left)
+        total = r + m
+        n = total // decim
+        out = np.empty(max(0, n), dtype=np.float32)
+        if n > 0:
+            if r > 0:
+                out[0] = prev_left[0]
+                sel_count = n - 1
+                if sel_count > 0:
+                    lib.sdr_fir_f32_strided(
+                        _dsp_ptr(buf), len(buf), _dsp_ptr(taps_rev), len(taps),
+                        decim - r, decim, sel_count, _dsp_ptr(out[1:]),
+                    )
+            else:
+                lib.sdr_fir_f32_strided(
+                    _dsp_ptr(buf), len(buf), _dsp_ptr(taps_rev), len(taps),
+                    0, decim, n, _dsp_ptr(out),
+                )
+        remainder = total - n * decim
+        if remainder > 0:
+            leftover = np.empty(remainder, dtype=np.float32)
+            lib.sdr_fir_f32_strided(
+                _dsp_ptr(buf), len(buf), _dsp_ptr(taps_rev), len(taps),
+                m - remainder, 1, remainder, _dsp_ptr(leftover),
+            )
+            self._base_tail = leftover
+        else:
+            self._base_tail = np.zeros(0, dtype=np.float32)
+        return out
 
     def _filter_iq(self, iq: np.ndarray, rate: float) -> np.ndarray:
         """Channel (IF) low-pass around the tuned frequency, stateful."""
@@ -751,6 +870,28 @@ class RtltcpDevice(SdrDevice):
             tail = np.zeros(len(taps) - 1, dtype=np.complex64)
         buf = np.concatenate([tail, iq.astype(np.complex64, copy=False)])
         self._iq_tail = buf[-(len(taps) - 1):].copy()
+        lib = _fast_dsp()
+        if lib is not None:
+            out = np.empty(len(iq), dtype=np.complex64)
+            taps_rev = np.ascontiguousarray(taps[::-1])
+            if len(iq) >= 4096:
+                mid = len(iq) // 2
+                fut = _dsp_pool().submit(
+                    lib.sdr_fir_cf32,
+                    _dsp_ptr(buf), len(buf), _dsp_ptr(taps_rev), len(taps),
+                    _dsp_ptr(out), mid,
+                )
+                lib.sdr_fir_cf32(
+                    _dsp_ptr(buf[mid:]), len(buf) - mid, _dsp_ptr(taps_rev), len(taps),
+                    _dsp_ptr(out[mid:]), len(iq) - mid,
+                )
+                fut.result()
+            else:
+                lib.sdr_fir_cf32(
+                    _dsp_ptr(buf), len(buf), _dsp_ptr(taps_rev), len(taps),
+                    _dsp_ptr(out), len(out),
+                )
+            return out
         return np.convolve(buf, taps, mode="valid")
 
     def _decimate_iq(
@@ -840,6 +981,13 @@ class RtltcpDevice(SdrDevice):
             h = (h / h.sum()).astype(np.float32)
             phases = [h[p::ratio].copy() for p in range(ratio)]
             self._decim_cache[ratio] = phases
+            full = np.empty(length, dtype=np.float32)
+            for p, hp in enumerate(phases):
+                full[p::ratio] = hp
+            # np.convolve reverses each phase filter; the single combined FIR
+            # therefore has the phase order flipped inside every ratio group.
+            combined = full.reshape(-1, ratio)[:, ::-1].reshape(-1)
+            self._decim_fast[ratio] = (np.ascontiguousarray(combined[::-1]), length)
 
         taps_per_phase = max(len(p) for p in phases)
         total_taps = ratio * taps_per_phase
@@ -851,6 +999,32 @@ class RtltcpDevice(SdrDevice):
         if out_len <= 0:
             self._decim_tail = buf[-(total_taps - 1):].copy()
             return np.zeros(0, dtype=np.complex64), sr / ratio
+
+        lib = _fast_dsp()
+        fast_entry = self._decim_fast.get(ratio)
+        if lib is not None and fast_entry is not None:
+            out = np.empty(out_len, dtype=np.complex64)
+            taps_rev, h_len = fast_entry
+            if out_len >= 4096:
+                mid = out_len // 2
+                fut = _dsp_pool().submit(
+                    lib.sdr_fir_decimate_cf32,
+                    _dsp_ptr(buf), len(buf), _dsp_ptr(taps_rev), h_len, ratio,
+                    _dsp_ptr(out), mid,
+                )
+                skip = mid * ratio
+                lib.sdr_fir_decimate_cf32(
+                    _dsp_ptr(buf[skip:]), len(buf) - skip, _dsp_ptr(taps_rev), h_len, ratio,
+                    _dsp_ptr(out[mid:]), out_len - mid,
+                )
+                fut.result()
+            else:
+                lib.sdr_fir_decimate_cf32(
+                    _dsp_ptr(buf), len(buf), _dsp_ptr(taps_rev), h_len, ratio,
+                    _dsp_ptr(out), out_len,
+                )
+            self._decim_tail = buf[-(total_taps - 1):].copy()
+            return out, sr / ratio
 
         result = None
         for p, hp in enumerate(phases):
@@ -895,7 +1069,10 @@ class RtltcpDevice(SdrDevice):
         segments = len(iq) // n
         if segments < 1:
             return b"", None, None
-        segments = min(segments, _SPECTRUM_SEGMENTS)
+        # Android's native DSP path uses 4 Welch segments to keep the frame
+        # budget below the live audio cadence on slow 32-bit boxes.
+        max_segments = 4 if _fast_dsp() is not None else _SPECTRUM_SEGMENTS
+        segments = min(segments, max_segments)
         window, coherent_gain = _spectrum_window(n)
         data = iq[: segments * n].reshape(segments, n)
         if getattr(self, "_spectrum_remove_segment_dc", False):
@@ -976,9 +1153,18 @@ class RtltcpDevice(SdrDevice):
         return panorama, noise_db, psd_db
 
     def _demod(self, raw: bytes) -> AudioChunk:
-        a = np.frombuffer(raw, dtype=np.uint8).astype(np.float32)
-        a = (a - 127.5) / 127.5
-        iq = a[0::2] + 1j * a[1::2]
+        lib = _fast_dsp()
+        if lib is not None:
+            n_samples = len(raw) // 2
+            a = np.empty(n_samples * 2, dtype=np.float32)
+            lib.sdr_cu8_to_cf32(
+                ctypes.c_char_p(raw[: n_samples * 2]), n_samples, _dsp_ptr(a)
+            )
+            iq = a.view(np.complex64)
+        else:
+            a = np.frombuffer(raw, dtype=np.uint8).astype(np.float32)
+            a = (a - 127.5) / 127.5
+            iq = a[0::2] + 1j * a[1::2]
         return self._demod_iq(iq)
 
     def _downconvert_decimate(self, iq: np.ndarray, sr: float) -> tuple[np.ndarray, float]:
@@ -1196,35 +1382,58 @@ class RtltcpDevice(SdrDevice):
             d = iq[1:] * np.conj(iq[:-1])
             base = np.angle(d).astype(np.float32) / (np.pi / 2.0)
 
-        base = self._filter_audio_lowpass(base, work_rate)
-
         decim = max(1, int(round(work_rate / OUT_SR)))
-        tail = self._base_tail
-        if len(tail):
-            base = np.concatenate((tail, base))
-        n = len(base) // decim
-        self._base_tail = base[n * decim:].copy()
-        if n <= 0:
-            return AudioChunk(pcm=b"", rssi=float(rssi), ts=time.time(), spectrum=spectrum or None,
-                              spectrum_bins=len(spectrum), spectrum_span_hz=sr, noise_db=noise_db,
-                              psd_db=psd_db, psd_span_hz=sr)
-
-        # The low-pass above already suppresses aliases; decimate by picking
-        # the centre of each group instead of averaging (no box-car droop).
-        audio = base[: n * decim:decim].astype(np.float32, copy=False)
+        lib = _fast_dsp()
+        if (
+            lib is not None
+            and self.filter_audio
+            and len(base) > 0
+            and len(base) + len(self._base_tail) >= decim
+        ):
+            audio = self._audio_filter_decimate_fast(base, work_rate, decim, lib)
+            n = len(audio)
+            if n <= 0:
+                return AudioChunk(pcm=b"", rssi=float(rssi), ts=time.time(), spectrum=spectrum or None,
+                                  spectrum_bins=len(spectrum), spectrum_span_hz=sr, noise_db=noise_db,
+                                  psd_db=psd_db, psd_span_hz=sr)
+        else:
+            base = self._filter_audio_lowpass(base, work_rate)
+            tail = self._base_tail
+            if len(tail):
+                base = np.concatenate((tail, base))
+            n = len(base) // decim
+            self._base_tail = base[n * decim:].copy()
+            if n <= 0:
+                return AudioChunk(pcm=b"", rssi=float(rssi), ts=time.time(), spectrum=spectrum or None,
+                                  spectrum_bins=len(spectrum), spectrum_span_hz=sr, noise_db=noise_db,
+                                  psd_db=psd_db, psd_span_hz=sr)
+            # The low-pass above already suppresses aliases; decimate by picking
+            # the centre of each group instead of averaging (no box-car droop).
+            audio = base[: n * decim:decim].astype(np.float32, copy=False)
         audio = audio - float(np.mean(audio))          # DC block
 
         if self._mode == "wfm":
             # Broadcast FM pre-emphasis is 50 us; undo it with a one-pole
             # low-pass.  The state is kept between blocks for continuity.
             alpha = 1.0 - float(np.exp(-1.0 / (OUT_SR * DEEMPH_TAU)))
-            filtered = np.empty_like(audio)
-            state = self._deemph
-            for i in range(len(audio)):
-                state += alpha * (float(audio[i]) - state)
-                filtered[i] = state
-            self._deemph = state
-            audio = np.clip(filtered * 0.9, -1.0, 1.0)
+            lib_w = _fast_dsp()
+            if lib_w is not None and len(audio) > 0:
+                if not audio.flags.c_contiguous:
+                    audio = np.ascontiguousarray(audio)
+                state = ctypes.c_float(self._deemph)
+                lib_w.sdr_deemph_f32(
+                    _dsp_ptr(audio), len(audio), ctypes.c_float(alpha),
+                    ctypes.cast(ctypes.pointer(state), ctypes.c_void_p),
+                )
+                self._deemph = float(state.value)
+            else:
+                filtered = np.empty_like(audio)
+                state = self._deemph
+                for i in range(len(audio)):
+                    state += alpha * (float(audio[i]) - state)
+                    filtered[i] = state
+                self._deemph = state
+                audio = np.clip(filtered * 0.9, -1.0, 1.0)
         else:
             audio = np.clip(audio * 1.5, -1.0, 1.0)    # soft limiter
 

@@ -50,6 +50,7 @@ release-keystore*
 android-shots/
 android-dist/
 android-dsd/build/
+android-dsp/build/
 android-usb/build/
 android-usb/libusb/
 android-usb/*.deb

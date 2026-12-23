@@ -677,6 +677,7 @@ private val SPECTRUM_PALETTE: IntArray = IntArray(256) { v ->
 private class WaterfallBuffer {
     private val pixels = IntArray(WF_WIDTH * WF_HEIGHT) { 0xFF0A0F17.toInt() }
     private val lut = IntArray(256)
+    private var bitmap: Bitmap? = null
 
     fun buildLut(contrast: Float, offset: Float) {
         for (i in 0..255) {
@@ -701,7 +702,8 @@ private class WaterfallBuffer {
     }
 
     fun toImage(): ImageBitmap {
-        val bmp = Bitmap.createBitmap(WF_WIDTH, WF_HEIGHT, Bitmap.Config.ARGB_8888)
+        val bmp = bitmap ?: Bitmap.createBitmap(WF_WIDTH, WF_HEIGHT, Bitmap.Config.ARGB_8888)
+            .also { bitmap = it }
         bmp.setPixels(pixels, 0, WF_WIDTH, 0, 0, WF_WIDTH, WF_HEIGHT)
         return bmp.asImageBitmap()
     }
@@ -939,12 +941,23 @@ fun SpectrumTab(status: Status, profile: Profile) {
         squelch = status.squelchDb ?: profile.squelchDb
     }
     LaunchedEffect(status.gainDb) { gain = status.gainDb }
+    val displayLut = remember(contrast, offset) {
+        IntArray(256) { i ->
+            (((i / 255f - offset) * contrast).coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+        }
+    }
     LaunchedEffect(spec) {
         val current = spec ?: return@LaunchedEffect
         if (current.data.isEmpty()) return@LaunchedEffect
-        waterfall.buildLut(contrast, offset)
-        waterfall.push(current)
-        wfBitmap = waterfall.toImage()
+        // Shift/colour the waterfall bitmap off the UI thread and reuse its
+        // Bitmap; allocating/copying 256x180 pixels on the main thread caused
+        // visible jank on slow Android TV boxes.
+        val image = withContext(Dispatchers.Default) {
+            waterfall.buildLut(contrast, offset)
+            waterfall.push(current)
+            waterfall.toImage()
+        }
+        wfBitmap = image
     }
 
     fun sendSpectrumConfig() {
@@ -1068,9 +1081,6 @@ fun SpectrumTab(status: Status, profile: Profile) {
                     1f,
                 )
             }
-            val lut = IntArray(256) { i ->
-                (((i / 255f - offset) * contrast).coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
-            }
             val current = spec
             if (current != null && current.data.isNotEmpty()) {
                 val layerCenter = if (current.freq > 0) current.freq.toDouble() else status.freq.toDouble()
@@ -1115,23 +1125,27 @@ fun SpectrumTab(status: Status, profile: Profile) {
                 val path = Path()
                 val n = current.data.size
                 val widthPx = size.width.roundToInt().coerceAtLeast(1)
+                // 384 segments are indistinguishable from one per pixel on a
+                // TV/phone screen, but much cheaper for the 32-bit CPU.
+                val points = minOf(widthPx, 384).coerceAtLeast(1)
                 val w = size.width
                 val h = size.height
-                for (px in 0 until widthPx) {
-                    val pos = if (widthPx <= 1) 0.0 else px.toDouble() / (widthPx - 1) * (n - 1)
+                for (i in 0 until points) {
+                    val pos = if (points <= 1) 0.0 else i.toDouble() / (points - 1) * (n - 1)
                     val i0 = pos.toInt().coerceIn(0, n - 1)
                     val i1 = (i0 + 1).coerceAtMost(n - 1)
                     val f = pos - i0
                     val raw = (((current.data[i0].toInt() and 0xFF) * (1 - f)) +
                         ((current.data[i1].toInt() and 0xFF) * f)).roundToInt().coerceIn(0, 255)
-                    val y = (1f - lut[raw] / 255f) * h
-                    if (px == 0) path.moveTo(0f, y) else path.lineTo(px.toFloat(), y)
+                    val y = (1f - displayLut[raw] / 255f) * h
+                    val x = if (points <= 1) 0f else i.toFloat() / (points - 1) * w
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
                 drawPath(path, Accent, style = Stroke(width = 2f, cap = StrokeCap.Round))
                 if (hi > lo) {
                     val rawFrac = ((showSquelch - lo) / (hi - lo)).coerceIn(0.0, 1.0)
                     val idx = (rawFrac * 255.0).roundToInt().coerceIn(0, 255)
-                    val displayed = lut[idx] / 255f
+                    val displayed = displayLut[idx] / 255f
                     val ty = (1f - displayed) * h
                     drawLine(
                         Color(0xFFFFD166),

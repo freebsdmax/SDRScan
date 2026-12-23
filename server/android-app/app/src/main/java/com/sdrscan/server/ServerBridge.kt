@@ -42,6 +42,14 @@ object ServerBridge {
             } catch (error: Exception) {
                 UsbSdr.appendLog("HackRF lib setup: ${error.message}")
             }
+            try {
+                val lib = File(context.applicationInfo.nativeLibraryDir, "libsdrscan_dsp.so")
+                if (lib.isFile) {
+                    Os.setenv("SDRSCAN_DSP_LIB", lib.absolutePath, true)
+                }
+            } catch (error: Exception) {
+                UsbSdr.appendLog("DSP lib setup: ${error.message}")
+            }
             if (!Python.isStarted()) {
                 Python.start(AndroidPlatform(context.applicationContext))
             }
