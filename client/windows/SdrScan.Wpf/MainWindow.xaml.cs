@@ -663,8 +663,10 @@ public partial class MainWindow : Window
         _spanTopologyKey = key;
         _stateDevices = devices;
         _stateSpanChoices = state.SpanChoices ?? new List<SpanChoice>();
+        _panoramaSlices = state.PanoramaSlices ?? new List<PanoramaSlice>();
         _multiOverlapPercent = state.MultiOverlapPercent ?? _multiOverlapPercent;
         _connectedDevices = state.ConnectedDevices ?? devices.Count(d => d.Connected);
+        UpdatePanoramaSliceBar();
         return changed;
     }
 

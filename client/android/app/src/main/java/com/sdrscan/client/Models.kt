@@ -273,6 +273,28 @@ data class UvdState(
     }
 }
 
+data class PanoramaSlice(
+    val id: String = "",
+    val name: String = "",
+    val driver: String = "",
+    val centerHz: Double = 0.0,
+    val spanHz: Double = 0.0,
+    val loHz: Double = 0.0,
+    val hiHz: Double = 0.0,
+) {
+    companion object {
+        fun fromJson(json: JSONObject) = PanoramaSlice(
+            id = json.optString("id", ""),
+            name = json.optString("name", ""),
+            driver = json.optString("driver", ""),
+            centerHz = json.optDouble("center_hz", 0.0),
+            spanHz = json.optDouble("span_hz", 0.0),
+            loHz = json.optDouble("lo_hz", 0.0),
+            hiHz = json.optDouble("hi_hz", 0.0),
+        )
+    }
+}
+
 data class Status(
     val state: String = "idle",
     val freq: Long = 0,
@@ -295,6 +317,7 @@ data class Status(
     val connectedDevices: Int? = null,
     val multiOverlapPercent: Double? = null,
     val spanChoices: List<SpanChoice> = emptyList(),
+    val panoramaSlices: List<PanoramaSlice> = emptyList(),
     val devices: List<SdrDeviceInfo> = emptyList(),
     val uvd: UvdState? = null,
 ) {
@@ -315,6 +338,12 @@ data class Status(
             json.optJSONArray("span_choices")?.let { array ->
                 for (index in 0 until array.length()) {
                     array.optJSONObject(index)?.let { choices.add(SpanChoice.fromJson(it)) }
+                }
+            }
+            val panoramaSlices = mutableListOf<PanoramaSlice>()
+            json.optJSONArray("panorama_slices")?.let { array ->
+                for (index in 0 until array.length()) {
+                    array.optJSONObject(index)?.let { panoramaSlices.add(PanoramaSlice.fromJson(it)) }
                 }
             }
             val devices = mutableListOf<SdrDeviceInfo>()
@@ -347,6 +376,7 @@ data class Status(
                 multiOverlapPercent = if (json.has("multi_overlap_percent") && !json.isNull("multi_overlap_percent"))
                     json.optDouble("multi_overlap_percent") else null,
                 spanChoices = choices,
+                panoramaSlices = panoramaSlices,
                 devices = devices,
                 uvd = UvdState.fromJson(json.optJSONObject("uvd")),
             )

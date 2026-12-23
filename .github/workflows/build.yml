@@ -144,6 +144,7 @@ jobs:
         run: |
           server/linux/.venv/bin/python tests/test_linux_helpers.py
           server/linux/.venv/bin/python tests/test_uvd.py
+          server/linux/.venv/bin/python tests/test_panorama_slices.py
 
       - name: Pack Linux tarballs
         run: python3 tools/make_linux_packages.py dist/linux

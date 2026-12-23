@@ -136,6 +136,12 @@ WF_H = 160
 SPEC_MODES = ["nfm", "am", "usb", "lsb", "wfm", "p25", "dmr", "nxdn", "nxdn96"]
 FFT_OPTIONS = [256, 512, 1024, 2048]
 AVG_OPTIONS = [1, 2, 3, 4, 6, 8, 10, 12]
+# One colour per panorama receiver slice (same palette as Windows/Android).
+SPECTRUM_SLICE_COLORS = [
+    (0.224, 0.851, 0.541), (0.486, 0.769, 1.000), (1.000, 0.690, 0.125),
+    (0.780, 0.573, 0.918), (1.000, 0.420, 0.616), (0.302, 0.816, 0.882),
+    (1.000, 0.820, 0.400), (0.949, 0.427, 0.427),
+]
 DEFAULT_BANDWIDTH_KHZ = {
     "nfm": 12.5, "am": 9.0, "usb": 3.0, "lsb": 3.0, "wfm": 200.0,
     "p25": 12.5, "dmr": 12.5, "nxdn": 8.0, "nxdn96": 12.5,
@@ -162,6 +168,37 @@ def _build_palette() -> list[tuple[int, int, int]]:
 
 
 PALETTE = _build_palette()
+
+
+def _slice_color_hex(index: int) -> str:
+    r, g, b = SPECTRUM_SLICE_COLORS[index % len(SPECTRUM_SLICE_COLORS)]
+    return "#%02X%02X%02X" % (round(r * 255), round(g * 255), round(b * 255))
+
+
+def _panorama_slice_short_name(item: dict) -> str:
+    name = str(item.get("name") or "").strip()
+    at = name.find("@")
+    if at > 0:
+        name = name[:at].strip()
+    name = re.sub(r"\s+[0-9A-Fa-f]{8,}$", "", name).strip()
+    if len(name) > 24:
+        name = name[:24].rstrip() + "…"
+    if not name:
+        name = str(item.get("driver") or "SDR").strip().upper() or "SDR"
+    return name
+
+
+def _panorama_slice_label(item: dict, include_id: bool = False) -> str:
+    name = _panorama_slice_short_name(item)
+    if include_id:
+        ident = str(item.get("id") or "").strip()
+        suffix = ident if len(ident) <= 10 else ident[-8:]
+        if suffix:
+            name += f" [{suffix}]"
+    lo = min(float(item.get("lo_hz") or 0.0), float(item.get("hi_hz") or 0.0)) / 1e6
+    hi = max(float(item.get("lo_hz") or 0.0), float(item.get("hi_hz") or 0.0)) / 1e6
+    return f"{name} · {lo:.3f}–{hi:.3f} МГц"
+
 
 CSS = """
 window { background-color: #0e151d; color: #e6edf5; font-size: 13px; }
@@ -871,6 +908,8 @@ class Window(Gtk.ApplicationWindow):
         self._uvd_state: dict | None = None
         self._uvd_ui_key = ""
         self._state_span_choices: list[dict] = []
+        self._panorama_slices: list[dict] = []
+        self._slice_legend_key = ""
         self._state_sample_rate = 0
         self._multi_overlap_percent = 25.0
         self._connected_devices = 0
@@ -1705,6 +1744,15 @@ class Window(Gtk.ApplicationWindow):
         self.span_dropdown.connect("notify::selected", self._on_span_selected)
         row0.append(self.span_dropdown)
 
+        # Colour-coded legend of which receiver feeds each panorama slice.
+        self.spec_slice_legend = Gtk.FlowBox()
+        self.spec_slice_legend.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.spec_slice_legend.set_max_children_per_line(8)
+        self.spec_slice_legend.set_column_spacing(14)
+        self.spec_slice_legend.set_row_spacing(2)
+        self.spec_slice_legend.set_valign(Gtk.Align.START)
+        self.spec_slice_legend.set_visible(False)
+
         self.spec_area = Gtk.DrawingArea()
         self.spec_area.set_vexpand(True)
         self.spec_area.set_hexpand(True)
@@ -1832,6 +1880,7 @@ class Window(Gtk.ApplicationWindow):
         left.set_hexpand(True)
         left.set_vexpand(True)
         left.append(row0)
+        left.append(self.spec_slice_legend)
         left.append(self.spec_area)
         left.append(info_row)
         left.append(thr_row)
@@ -1850,6 +1899,92 @@ class Window(Gtk.ApplicationWindow):
         if span % 1_000_000 == 0:
             return f"{span // 1_000_000}М"
         return f"{span // 1000}к"
+
+    def _update_panorama_slice_legend(self) -> None:
+        if not hasattr(self, "spec_slice_legend"):
+            return
+        driver = str(getattr(self, "_hello_device", {}).get("driver", "") or "").lower()
+        slices = [
+            item for item in self._panorama_slices
+            if isinstance(item, dict)
+            and float(item.get("hi_hz") or 0.0) > float(item.get("lo_hz") or 0.0)
+        ] if driver == "multi" else []
+        if not slices:
+            if self.spec_slice_legend.get_visible():
+                self.spec_slice_legend.set_visible(False)
+            self._slice_legend_key = ""
+            return
+        key = repr((
+            driver,
+            tuple(
+                (item.get("id"), item.get("name"), item.get("lo_hz"), item.get("hi_hz"))
+                for item in slices
+            ),
+        ))
+        if key == self._slice_legend_key and self.spec_slice_legend.get_visible():
+            return
+        self._slice_legend_key = key
+        child = self.spec_slice_legend.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.spec_slice_legend.remove(child)
+            child = nxt
+        name_counts: dict[str, int] = {}
+        for item in slices:
+            short = _panorama_slice_short_name(item)
+            name_counts[short] = name_counts.get(short, 0) + 1
+        for index, item in enumerate(slices):
+            label = Gtk.Label()
+            label.set_xalign(0.0)
+            label.set_ellipsize(Pango.EllipsizeMode.END)
+            label.set_max_width_chars(34)
+            accent = _slice_color_hex(index)
+            text = _panorama_slice_label(item, name_counts[_panorama_slice_short_name(item)] > 1)
+            esc = GLib.markup_escape_text
+            label.set_markup(f'<span foreground="{accent}" weight="600">{esc(text)}</span>')
+            self.spec_slice_legend.append(label)
+        self.spec_slice_legend.set_visible(True)
+
+    def _draw_spectrum_slices(self, cr, width: float, spec_h: float,
+                              center_hz: float, visible_hz: float) -> None:
+        if not self._panorama_slices or center_hz <= 0 or visible_hz <= 0:
+            return
+        driver = str(getattr(self, "_hello_device", {}).get("driver", "") or "").lower()
+        if driver != "multi":
+            return
+        view_lo = center_hz - visible_hz / 2.0
+        view_hi = center_hz + visible_hz / 2.0
+        for index, item in enumerate(self._panorama_slices):
+            try:
+                slo = float(item.get("lo_hz") or 0.0)
+                shi = float(item.get("hi_hz") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if not (slo > 0 and shi > slo):
+                continue
+            lo = max(slo, view_lo)
+            hi = min(shi, view_hi)
+            if hi <= lo:
+                continue
+            x1 = (lo - view_lo) / visible_hz * width
+            x2 = (hi - view_lo) / visible_hz * width
+            if x2 - x1 < 2.0:
+                x2 = min(width, x1 + 2.0)
+            x1 = max(0.0, min(width, x1))
+            x2 = max(0.0, min(width, x2))
+            if x2 <= x1:
+                continue
+            r, g, b = SPECTRUM_SLICE_COLORS[index % len(SPECTRUM_SLICE_COLORS)]
+            cr.set_source_rgba(r, g, b, 0.075)
+            cr.rectangle(x1, 0, x2 - x1, spec_h)
+            cr.fill()
+            cr.set_source_rgba(r, g, b, 0.62)
+            cr.set_line_width(1.0)
+            cr.rectangle(x1 + 0.5, 0.5, max(0.5, x2 - x1 - 1.0), spec_h - 1.0)
+            cr.stroke()
+            cr.set_source_rgba(r, g, b, 0.90)
+            cr.rectangle(x1, 0, max(1.0, x2 - x1), 3.0)
+            cr.fill()
 
     def _refresh_spectrum_labels(self):
         if not hasattr(self, "spec_signal"):
@@ -2498,6 +2633,7 @@ class Window(Gtk.ApplicationWindow):
         cr.line_to(width / 2.0, spec_h)
         cr.stroke()
         cr.set_dash([])
+        self._draw_spectrum_slices(cr, width, spec_h, lo_freq, visible)
 
         # spectrum trace with horizontal zoom around centre
         points: list[tuple[float, float]] = []
@@ -3595,6 +3731,13 @@ class Window(Gtk.ApplicationWindow):
                 self._state_span_choices = [
                     dict(item) for item in state["span_choices"] if isinstance(item, dict)
                 ]
+            if isinstance(state.get("panorama_slices"), list):
+                self._panorama_slices = [
+                    dict(item) for item in state["panorama_slices"] if isinstance(item, dict)
+                ]
+                self._update_panorama_slice_legend()
+                if hasattr(self, "spec_area"):
+                    self.spec_area.queue_draw()
             if state.get("spectrum_avg"):
                 self._avg = int(state["spectrum_avg"])
             if "spectrum_flatten" in state:

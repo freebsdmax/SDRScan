@@ -81,6 +81,17 @@ public sealed class SdrDevice
     public double? SpanHz { get; set; }
 }
 
+public sealed class PanoramaSlice
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Driver { get; set; } = "";
+    public double CenterHz { get; set; }
+    public double SpanHz { get; set; }
+    public double LoHz { get; set; }
+    public double HiHz { get; set; }
+}
+
 public sealed class SpanChoice
 {
     public double Percent { get; set; }
@@ -208,6 +219,7 @@ public sealed class StateMsg
     public int? ConnectedDevices { get; set; }
     public double? MultiOverlapPercent { get; set; }
     public List<SpanChoice>? SpanChoices { get; set; }
+    public List<PanoramaSlice>? PanoramaSlices { get; set; }
     public List<SdrDevice>? Devices { get; set; }
     public UvdState? Uvd { get; set; }
 }

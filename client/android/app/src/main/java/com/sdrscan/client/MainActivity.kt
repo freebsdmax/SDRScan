@@ -67,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
@@ -813,6 +814,78 @@ private fun buildSpanMenu(
     return items to pickSpanRateIndex(items, sampleRate)
 }
 
+private val PANORAMA_SLICE_COLORS = listOf(
+    Color(0xFF39D98A), Color(0xFF7CC4FF), Color(0xFFFFB020), Color(0xFFC792EA),
+    Color(0xFFFF6B9D), Color(0xFF4DD0E1), Color(0xFFFFD166), Color(0xFFF26D6D),
+)
+
+private val PANORAMA_HEX_SUFFIX = Regex("\\s+[0-9A-Fa-f]{8,}$")
+
+private fun panoramaShortName(slice: PanoramaSlice): String {
+    var name = slice.name.trim()
+    val at = name.indexOf('@')
+    if (at > 0) name = name.substring(0, at).trim()
+    name = name.replace(PANORAMA_HEX_SUFFIX, "").trim()
+    if (name.length > 24) name = name.take(24).trimEnd() + "…"
+    if (name.isBlank()) {
+        name = slice.driver.uppercase(Locale.US).ifBlank { "SDR" }
+    }
+    return name
+}
+
+private fun panoramaSliceLabel(slice: PanoramaSlice, includeId: Boolean = false): String {
+    var name = panoramaShortName(slice)
+    if (includeId) {
+        val ident = slice.id.trim()
+        val suffix = if (ident.length <= 10) ident else ident.takeLast(8)
+        if (suffix.isNotEmpty()) name += " [$suffix]"
+    }
+    val lo = minOf(slice.loHz, slice.hiHz) / 1e6
+    val hi = maxOf(slice.loHz, slice.hiHz) / 1e6
+    return String.format(Locale.US, "%s · %.3f–%.3f МГц", name, lo, hi)
+}
+
+@Composable
+private fun PanoramaSliceLegend(slices: List<PanoramaSlice>) {
+    if (slices.isEmpty()) return
+    val counts = slices.groupingBy { panoramaShortName(it) }.eachCount()
+    Column(
+        Modifier.fillMaxWidth().padding(top = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        slices.withIndex().chunked(2).forEach { pair ->
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                pair.forEach { (index, slice) ->
+                    val color = PANORAMA_SLICE_COLORS[index % PANORAMA_SLICE_COLORS.size]
+                    Row(
+                        Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.size(7.dp).background(color, RoundedCornerShape(2.dp))
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            panoramaSliceLabel(
+                                slice,
+                                (counts[panoramaShortName(slice)] ?: 0) > 1,
+                            ),
+                            color = color,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SpectrumTab(status: Status, profile: Profile) {
@@ -869,6 +942,7 @@ fun SpectrumTab(status: Status, profile: Profile) {
     val lo = spec?.lo ?: -10.0
     val hi = spec?.hi ?: 30.0
     val showSquelch = dragSquelch ?: squelch
+    val panoSlices = status.panoramaSlices.filter { it.hiHz > it.loHz }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 6.dp),
@@ -887,6 +961,7 @@ fun SpectrumTab(status: Status, profile: Profile) {
             color = Accent,
             modifier = Modifier.padding(top = 2.dp),
         )
+        PanoramaSliceLegend(panoSlices)
 
         Canvas(
             modifier = Modifier
@@ -933,6 +1008,45 @@ fun SpectrumTab(status: Status, profile: Profile) {
             }
             val current = spec
             if (current != null && current.data.isNotEmpty()) {
+                val layerCenter = if (current.freq > 0) current.freq.toDouble() else status.freq.toDouble()
+                val layerSpan = if (current.sr > 0) current.sr else span.toDouble()
+                if (layerCenter > 0 && layerSpan > 0) {
+                    val viewLo = layerCenter - layerSpan / 2.0
+                    val viewHi = layerCenter + layerSpan / 2.0
+                    panoSlices.forEachIndexed { index, slice ->
+                        val slo = maxOf(slice.loHz, viewLo)
+                        val shi = minOf(slice.hiHz, viewHi)
+                        if (shi > slo) {
+                            val x1 = ((slo - viewLo) / layerSpan * size.width)
+                                .toFloat().coerceIn(0f, size.width)
+                            val x2 = ((shi - viewLo) / layerSpan * size.width)
+                                .toFloat().coerceIn(0f, size.width)
+                            if (x2 > x1) {
+                                val color = PANORAMA_SLICE_COLORS[index % PANORAMA_SLICE_COLORS.size]
+                                drawRect(
+                                    color.copy(alpha = 0.08f),
+                                    topLeft = Offset(x1, 0f),
+                                    size = Size(x2 - x1, size.height),
+                                )
+                                drawLine(
+                                    color.copy(alpha = 0.62f),
+                                    Offset(x1, 0f), Offset(x1, size.height),
+                                    strokeWidth = 1f,
+                                )
+                                drawLine(
+                                    color.copy(alpha = 0.62f),
+                                    Offset(x2, 0f), Offset(x2, size.height),
+                                    strokeWidth = 1f,
+                                )
+                                drawRect(
+                                    color.copy(alpha = 0.90f),
+                                    topLeft = Offset(x1, 0f),
+                                    size = Size(x2 - x1, 3.dp.toPx()),
+                                )
+                            }
+                        }
+                    }
+                }
                 val path = Path()
                 val n = current.data.size
                 val widthPx = size.width.roundToInt().coerceAtLeast(1)

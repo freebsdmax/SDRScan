@@ -364,6 +364,11 @@ class ScanEngine:
             result["span_choices"] = chooser() if callable(chooser) else []
         except Exception:  # noqa: BLE001
             result["span_choices"] = []
+        slices_fn = getattr(self.device, "panorama_slices", None)
+        try:
+            result["panorama_slices"] = slices_fn() if callable(slices_fn) else []
+        except Exception:  # noqa: BLE001
+            result["panorama_slices"] = []
         for item in devices:
             if not isinstance(item, dict):
                 continue

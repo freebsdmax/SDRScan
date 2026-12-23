@@ -513,6 +513,63 @@ class MultiDevice(SdrDevice):
         )
         self.info.connected = any(s.connected for s in self.slots)
 
+    # -- panorama slice labels ------------------------------------------
+    def panorama_slices(self) -> list[dict]:
+        """Frequency ranges of the receivers that currently feed the panorama.
+
+        Each item is one connected panorama receiver in stitched-panorama
+        coordinates: ``lo_hz..hi_hz`` is the clipped visible slice (usable
+        width for two or more receivers, full width for one receiver).
+        """
+        pano = self._pano_slots(connected=True)
+        if not pano:
+            return []
+        single = len(pano) == 1
+        center_all = int(round(self._center or 0))
+        stitch_lo = None
+        stitch_hi = None
+        if center_all and self._half_span > 0:
+            stitch_lo = center_all - self._half_span
+            stitch_hi = center_all + self._half_span
+        slices: list[dict] = []
+        for slot in pano:
+            span = float(
+                slot.span_hz
+                or slot.desired_rate
+                or getattr(slot.device, "sample_rate", 0)
+                or getattr(slot.device.info, "sample_rate", 0)
+                or 0.0
+            )
+            if span <= 0:
+                continue
+            if single:
+                center = center_all or int(round(slot.target_center or getattr(slot.device, "center_freq", 0) or 0))
+                width = span
+            else:
+                center = int(round((self._center or 0) + slot.x))
+                width = float(slot.usable_hz or span * 0.90)
+            half = width / 2.0
+            lo = center - half
+            hi = center + half
+            if stitch_lo is not None and stitch_hi is not None:
+                lo = max(lo, stitch_lo)
+                hi = min(hi, stitch_hi)
+                center = int(round((lo + hi) / 2.0))
+            if hi <= lo:
+                continue
+            slices.append(
+                {
+                    "id": str(slot.device.info.id),
+                    "name": slot.name,
+                    "driver": str(slot.device.info.driver or ""),
+                    "center_hz": center,
+                    "span_hz": int(round(width)),
+                    "lo_hz": int(round(lo)),
+                    "hi_hz": int(round(hi)),
+                }
+            )
+        return slices
+
     # -- UVD 740 MHz decoder --------------------------------------------
     @staticmethod
     def _set_uvd_iq(slot: _Slot, enabled: bool) -> None:

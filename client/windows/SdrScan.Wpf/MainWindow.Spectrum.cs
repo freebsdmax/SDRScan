@@ -94,6 +94,8 @@ public partial class MainWindow
     private long _scaleFreq = -1;
     private double _scaleSpan = -1;
     private double _scaleWidth = -1;
+    private List<PanoramaSlice> _panoramaSlices = new();
+    private string _sliceBarKey = "";
 
     // display gain controls: horizontal zoom, contrast and offset (black level)
     private double _displayZoom = 1.0;
@@ -700,9 +702,230 @@ public partial class MainWindow
 
     /* --------------------------------------------------------- frequency axis */
 
+    private static readonly (byte R, byte G, byte B)[] SliceColors =
+    {
+        (0x39, 0xD9, 0x8A), (0x7C, 0xC4, 0xFF), (0xFF, 0xB0, 0x20), (0xC7, 0x92, 0xEA),
+        (0xFF, 0x6B, 0x9D), (0x4D, 0xD0, 0xE1), (0xFF, 0xD1, 0x66), (0xF2, 0x6D, 0x6D),
+    };
+
+    private static string PanoramaSliceShortName(PanoramaSlice slice)
+    {
+        var name = (slice.Name ?? "").Trim();
+        var at = name.IndexOf('@');
+        if (at > 0) name = name[..at].Trim();
+        var parts = name.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length >= 2 && parts[^1].Length >= 8 && parts[^1].All(Uri.IsHexDigit))
+            name = string.Join(" ", parts.Take(parts.Length - 1));
+        if (name.Length > 24) name = name[..24].TrimEnd() + "…";
+        if (string.IsNullOrWhiteSpace(name))
+            name = string.IsNullOrWhiteSpace(slice.Driver) ? "SDR" : slice.Driver.ToUpperInvariant();
+        return name;
+    }
+
+    private static string PanoramaSliceIdSuffix(string? id)
+    {
+        var value = (id ?? "").Trim();
+        if (value.Length <= 10) return value;
+        return value[^8..];
+    }
+
+    private static string PanoramaSliceLabel(PanoramaSlice slice, bool includeId = false)
+    {
+        var name = PanoramaSliceShortName(slice);
+        if (includeId)
+        {
+            var id = PanoramaSliceIdSuffix(slice.Id);
+            if (id.Length > 0) name += $" [{id}]";
+        }
+        return string.Format(CultureInfo.InvariantCulture,
+            "{0} · {1:0.000}–{2:0.000} МГц", name,
+            Math.Min(slice.LoHz, slice.HiHz) / 1e6,
+            Math.Max(slice.LoHz, slice.HiHz) / 1e6);
+    }
+
+    /// <summary>Show which panorama receiver is responsible for each
+    /// frequency slice: a colour-matched label strip above the spectrum and
+    /// subtle tinted bands / edge markers over the plot itself.</summary>
+    private void UpdatePanoramaSliceBar()
+    {
+        if (!IsInitialized || SpecSliceBar == null) return;
+        var driver = (_client.Hello?.Device?.Driver ?? "").ToLowerInvariant();
+        var slices = driver == "multi"
+            ? _panoramaSlices.Where(s => s.HiHz > s.LoHz).ToList()
+            : new List<PanoramaSlice>();
+        var width = SpecSliceBar.ActualWidth > 1
+            ? SpecSliceBar.ActualWidth
+            : (SpectrumImage?.ActualWidth ?? 0);
+        var overlayWidth = SpecSliceOverlay?.ActualWidth > 1
+            ? SpecSliceOverlay.ActualWidth
+            : (SpectrumImage?.ActualWidth ?? width);
+        var overlayHeight = SpecSliceOverlay?.ActualHeight > 1
+            ? SpecSliceOverlay.ActualHeight
+            : (SpectrumImage?.ActualHeight ?? 0);
+        var visible = VisibleSpan;
+        var center = _spectrumFreq;
+        if (slices.Count == 0 || width <= 1 || visible <= 0 || center <= 0)
+        {
+            if (SpecSliceBar.Visibility != Visibility.Collapsed)
+            {
+                SpecSliceBar.Visibility = Visibility.Collapsed;
+                SpecSliceBar.Height = 0;
+                SpecSliceBar.Children.Clear();
+            }
+            if (SpecSliceOverlay != null && (SpecSliceOverlay.Visibility != Visibility.Collapsed || SpecSliceOverlay.Children.Count > 0))
+            {
+                SpecSliceOverlay.Visibility = Visibility.Collapsed;
+                SpecSliceOverlay.Children.Clear();
+            }
+            _sliceBarKey = "";
+            return;
+        }
+        var key = string.Format(CultureInfo.InvariantCulture, "{0:0.#}|{1:0.#}|{2:0.#}|{3}|{4:0.#}|{5:0.##}|{6}",
+            width, overlayWidth, overlayHeight, center, visible,
+            _displayZoom,
+            string.Join(";", slices.Select(s => $"{s.Id}:{s.Name}:{s.LoHz:0}:{s.HiHz:0}:{s.CenterHz:0}")));
+        if (key == _sliceBarKey && SpecSliceBar.Visibility == Visibility.Visible) return;
+        _sliceBarKey = key;
+
+        SpecSliceBar.Visibility = Visibility.Visible;
+        SpecSliceBar.Children.Clear();
+        if (SpecSliceOverlay != null)
+        {
+            SpecSliceOverlay.Visibility = Visibility.Visible;
+            SpecSliceOverlay.Children.Clear();
+        }
+
+        var nameCounts = slices
+            .GroupBy(PanoramaSliceShortName)
+            .ToDictionary(g => g.Key, g => g.Count());
+        var viewLo = center - visible / 2.0;
+        var viewHi = center + visible / 2.0;
+        var intervals = new List<(int Index, PanoramaSlice Slice, double X1, double X2, string Label, string Compact, string Name)>();
+        for (var i = 0; i < slices.Count; i++)
+        {
+            var slice = slices[i];
+            var lo = Math.Max(Math.Min(slice.LoHz, slice.HiHz), viewLo);
+            var hi = Math.Min(Math.Max(slice.LoHz, slice.HiHz), viewHi);
+            if (hi <= lo) continue;
+            var x1 = Math.Clamp((lo - viewLo) / visible * width, 0, width);
+            var x2 = Math.Clamp((hi - viewLo) / visible * width, 0, width);
+            if (x2 - x1 < 3) x2 = Math.Min(width, x1 + 3);
+            if (x2 <= x1) continue;
+            var duplicateName = nameCounts.TryGetValue(PanoramaSliceShortName(slice), out var count) && count > 1;
+            var name = PanoramaSliceShortName(slice);
+            if (duplicateName)
+            {
+                var id = PanoramaSliceIdSuffix(slice.Id);
+                if (id.Length > 0) name += $" [{id}]";
+            }
+            var label = PanoramaSliceLabel(slice, duplicateName);
+            var compact = string.Format(CultureInfo.InvariantCulture,
+                "{0} · {1:0.##} МГц", name, (hi - lo) / 1e6);
+            intervals.Add((i, slice, x1, x2, label, compact, name));
+        }
+        if (intervals.Count == 0)
+        {
+            SpecSliceBar.Visibility = Visibility.Collapsed;
+            SpecSliceBar.Height = 0;
+            if (SpecSliceOverlay != null)
+            {
+                SpecSliceOverlay.Visibility = Visibility.Collapsed;
+                SpecSliceOverlay.Children.Clear();
+            }
+            _sliceBarKey = "";
+            return;
+        }
+
+        // Subtle tinted ownership bands and boundary markers over the plot.
+        if (SpecSliceOverlay != null && overlayWidth > 1 && overlayHeight > 1)
+        {
+            foreach (var item in intervals)
+            {
+                var color = SliceColors[item.Index % SliceColors.Length];
+                var scale = overlayWidth / width;
+                var ox1 = item.X1 * scale;
+                var ox2 = Math.Max(ox1 + 1.5, item.X2 * scale);
+                var band = new Rectangle
+                {
+                    Width = Math.Max(1.0, ox2 - ox1),
+                    Height = overlayHeight,
+                    Fill = new SolidColorBrush(Color.FromArgb(22, color.R, color.G, color.B)),
+                    Stroke = new SolidColorBrush(Color.FromArgb(90, color.R, color.G, color.B)),
+                    StrokeThickness = 1,
+                    ToolTip = item.Label,
+                    IsHitTestVisible = false,
+                };
+                Canvas.SetLeft(band, ox1);
+                Canvas.SetTop(band, 0);
+                SpecSliceOverlay.Children.Add(band);
+                var cap = new Rectangle
+                {
+                    Width = Math.Max(1.0, ox2 - ox1),
+                    Height = 3,
+                    Fill = new SolidColorBrush(Color.FromArgb(220, color.R, color.G, color.B)),
+                    IsHitTestVisible = false,
+                };
+                Canvas.SetLeft(cap, ox1);
+                Canvas.SetTop(cap, 0);
+                SpecSliceOverlay.Children.Add(cap);
+            }
+        }
+
+        const double rowHeight = 22.0;
+        var rowEnds = new List<double>();
+        foreach (var item in intervals.OrderBy(v => v.X1))
+        {
+            var row = rowEnds.FindIndex(end => item.X1 >= end + 3);
+            if (row < 0)
+            {
+                row = rowEnds.Count;
+                rowEnds.Add(0);
+            }
+            rowEnds[row] = item.X2;
+
+            var color = SliceColors[item.Index % SliceColors.Length];
+            var accent = new SolidColorBrush(Color.FromRgb(color.R, color.G, color.B));
+            var fill = new SolidColorBrush(Color.FromArgb(36, color.R, color.G, color.B));
+            var boxWidth = Math.Max(2, item.X2 - item.X1 - 2);
+            var box = new Border
+            {
+                Width = boxWidth,
+                Height = 18,
+                Background = fill,
+                BorderBrush = accent,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(4),
+                ToolTip = item.Label,
+            };
+            if (boxWidth > 42)
+            {
+                var text = item.Label;
+                if (boxWidth - 12 < text.Length * 6.3)
+                    text = boxWidth - 12 >= item.Compact.Length * 6.3 ? item.Compact : item.Name;
+                box.Child = new TextBlock
+                {
+                    Text = text,
+                    Foreground = accent,
+                    FontSize = 10,
+                    FontWeight = FontWeights.SemiBold,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(6, 0, 4, 0),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    TextWrapping = TextWrapping.NoWrap,
+                    IsHitTestVisible = false,
+                };
+            }
+            Canvas.SetLeft(box, item.X1 + 1);
+            Canvas.SetTop(box, 2 + row * rowHeight);
+            SpecSliceBar.Children.Add(box);
+        }
+        SpecSliceBar.Height = Math.Max(1, rowEnds.Count) * rowHeight + 4;
+    }
+
     private void UpdateFrequencyScale()
     {
         if (!IsInitialized || SpecScaleCanvas == null) return;
+        UpdatePanoramaSliceBar();
         var width = SpecScaleCanvas.ActualWidth;
         if (width <= 40 || _spectrumFreq <= 0 || _spectrumSpan <= 0) return;
         var visible = VisibleSpan;
