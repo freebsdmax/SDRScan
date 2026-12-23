@@ -138,15 +138,7 @@ Linux і Android слухають ефір, керують сервером, а�
   Windows, Linux і Android (на Android — через OTG/USB-хаб; Android-сервер відкриває
   кожен RTL-SDR окремим локальним rtl_tcp-стрімом і оновлює панораму при
   підключенні/відключенні донгла без перезапуску сервера).
-- **SDRplay RSP на Android (arm64):** APK містить офіційні Linux ARM64 файли SDRplay API
-  3.15 (`libsdrplay_api.so.3.15`, `sdrplay_apiService`) і запускає їх в окремому
-  glibc-процесі (вбудований glibc 2.35 + shim для `shm_open` і USB-fd). Сервер отримує
-  16-бітний IQ через локальний TCP-місток; RSP працює паралельно з RTL-SDR у спільній
-  панорамі, а режим A/B стосується лише RTL-SDR. Якщо RSP після завантаження прошивки
-  перераховується (наприклад RSP1 `1df7:2500`), сервер автоматично перезапускає місток
-  на новому USB-fd. Потрібен 64-бітний ARM-телефон;
-  x86_64-емулятор SDRplay не підтримує. Використання файлів SDRplay регулюється EULA
-  SDRplay (див. `android-usb/sdrplay/vendor/sdrplay_linux_api_arm64/LICENSE-sdrplay.txt`).
+- **SDRplay RSP на Android (лише arm64):** основний APK `SdrScan-Server.apk` містить офіційні Linux ARM64 файли SDRplay API 3.15 (`libsdrplay_api.so.3.15`, `sdrplay_apiService`) і запускає їх в окремому glibc-процесі (вбудований glibc 2.35 + shim для `shm_open` і USB-fd). Сервер отримує 16-бітний IQ через локальний TCP-місток; RSP працює паралельно з RTL-SDR у спільній панорамі, а режим A/B стосується лише RTL-SDR. Якщо RSP після завантаження прошивки перераховується (наприклад RSP1 `1df7:2500`), сервер автоматично перезапускає місток на новому USB-fd. Потрібен 64-бітний ARM-телефон; x86_64-емулятор SDRplay не підтримує. Для 32-бітних ARM (`armeabi-v7a`) є окремий APK `SdrScan-Server-no-sdrplay.apk` **без підтримки SDRplay RSP** (RTL-SDR, Fobos SDR, HackRF One працюють); у застосунку він називається «SDR Scan Server (без SDRplay RSP)», тоді як основний — «SDR Scan Server (SDRplay RSP)». Використання файлів SDRplay регулюється EULA SDRplay (див. `android-usb/sdrplay/vendor/sdrplay_linux_api_arm64/LICENSE-sdrplay.txt`).
 - **ProScan:** імпорт/експорт CSV/HTML, дедуплікація, очищення списку.
 
 ### Спектр, IQ і аналіз
@@ -200,8 +192,9 @@ Linux і Android слухають ефір, керують сервером, а�
    Zadig); Linux — `sudo apt install rtl-sdr`; Android — OTG-перехідник. **SDRplay RSP:**
    Windows — інсталятор сервера ставить SDRplay API 3.15 + драйвер RSP (задача увімкнена
    типово), Zadig для RSP не потрібен; Linux — офіційний SDRplay API Linux 3.15; Android
-   (arm64) — офіційний Linux ARM64 API уже в APK, окремий glibc-місток стартує автоматично
-   при підключенні RSP (режим A/B не впливає на SDRplay).
+   (arm64, `SdrScan-Server.apk`) — офіційний Linux ARM64 API уже в APK, окремий glibc-місток стартує автоматично
+   при підключенні RSP (режим A/B не впливає на SDRplay). На 32-бітному Android
+   (`armeabi-v7a`) використовуйте `SdrScan-Server-no-sdrplay.apk` — без підтримки SDRplay RSP.
 2. **Сервер:** встановіть `Сервер\Windows\SDRScan-Server-Setup.exe` (або Linux tar.gz /
    Android APK) і запустіть. Windows: вкладка «Сервер» → **▶ Запустити**. Автоматичне
    виявлення всіх RTL-SDR і SDRplay RSP працює завжди; на вкладці «Налаштування» має бути

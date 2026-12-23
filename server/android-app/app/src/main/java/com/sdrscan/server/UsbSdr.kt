@@ -83,6 +83,17 @@ object UsbSdr {
     private const val SDRPLAY_WAIT_READY = 1
     private const val SDRPLAY_WAIT_DETACHED = 2
 
+    /** Build flavor flag: the armeabi-v7a build omits SDRplay RSP on purpose. */
+    val sdrplaySupported: Boolean get() = BuildConfig.SDRPLAY_SUPPORTED
+
+    private val receiverList: String
+        get() = if (BuildConfig.SDRPLAY_SUPPORTED) "RTL-SDR, SDRplay, Fobos або HackRF"
+        else "RTL-SDR, Fobos або HackRF"
+
+    private val receiverStatus: String
+        get() = if (BuildConfig.SDRPLAY_SUPPORTED) "RTL-SDR / SDRplay / Fobos / HackRF"
+        else "RTL-SDR / Fobos / HackRF"
+
     val devices = MutableStateFlow<List<UsbDeviceInfo>>(emptyList())
     val streams = MutableStateFlow<List<UsbStreamInfo>>(emptyList())
     val status = MutableStateFlow("USB не запущено")
@@ -151,7 +162,7 @@ object UsbSdr {
                     kind = when {
                         isFobos(dev) -> "fobos"
                         isHackrf(dev) -> "hackrf"
-                        isSdrplay(dev) -> "sdrplay"
+                        isSdrplay(dev) -> if (BuildConfig.SDRPLAY_SUPPORTED) "sdrplay" else "usb"
                         isRtl(dev) -> "rtl"
                         else -> "usb"
                     },
@@ -169,7 +180,8 @@ object UsbSdr {
             else -> "USB $vendor:$product"
         }
         val name = dev.productName?.takeIf { it.isNotBlank() } ?: fallback
-        return "$name ($vendor:$product)"
+        return "$name ($vendor:$product)" +
+            if (isSdrplay(dev) && !BuildConfig.SDRPLAY_SUPPORTED) " — SDRplay RSP не підтримується" else ""
     }
 
     private fun isRtl(dev: UsbDevice): Boolean {
@@ -192,6 +204,12 @@ object UsbSdr {
             .sortedWith(compareBy<UsbDevice> { it.deviceId })
 
     private fun sdrplayDevices(manager: UsbManager): List<UsbDevice> =
+        if (!BuildConfig.SDRPLAY_SUPPORTED) emptyList()
+        else manager.deviceList.values
+            .filter { isSdrplay(it) }
+            .sortedWith(compareBy<UsbDevice> { it.deviceId })
+
+    private fun rawSdrplayDevices(manager: UsbManager): List<UsbDevice> =
         manager.deviceList.values
             .filter { isSdrplay(it) }
             .sortedWith(compareBy<UsbDevice> { it.deviceId })
@@ -314,7 +332,7 @@ object UsbSdr {
         running = false
         active.value = false
         publishStreams()
-        progress.value = "Пошук RTL-SDR / SDRplay / Fobos / HackRF…"
+        progress.value = "Пошук $receiverStatus…"
 
         val manager = ctx.getSystemService(Context.USB_SERVICE) as? UsbManager
         if (manager == null) {
@@ -330,11 +348,19 @@ object UsbSdr {
         val attachedSdrplay = sdrplayDevices(manager)
         val attachedFobos = fobosDevices(manager)
         val attachedHackrf = hackrfDevices(manager)
+        val unsupportedSdrplay = if (BuildConfig.SDRPLAY_SUPPORTED) emptyList()
+        else rawSdrplayDevices(manager)
+        if (unsupportedSdrplay.isNotEmpty()) {
+            appendLog(
+                "SDRplay RSP знайдено (${unsupportedSdrplay.size}), але ця збірка armeabi-v7a " +
+                    "без підтримки SDRplay RSP"
+            )
+        }
         if (attachedRtl.isEmpty() && attachedSdrplay.isEmpty() && attachedFobos.isEmpty() &&
             attachedHackrf.isEmpty()
         ) {
-            status.value = "RTL-SDR / SDRplay / Fobos / HackRF не знайдено"
-            appendLog("RTL-SDR, SDRplay, Fobos або HackRF не знайдено. Підключіть приймач через OTG.")
+            status.value = "$receiverStatus не знайдено"
+            appendLog("$receiverList не знайдено. Підключіть приймач через OTG.")
             refreshDevices()
             if (!keepSessionOnFailure) sessionActive = false
             progress.value = null
@@ -494,7 +520,7 @@ object UsbSdr {
         if (started.isEmpty()) {
             running = false
             active.value = false
-            status.value = "RTL-SDR / SDRplay / Fobos / HackRF не запущено"
+            status.value = "$receiverStatus не запущено"
             appendLog("жоден приймач не запустився")
             if (!keepSessionOnFailure) sessionActive = false
             publishStreams()
@@ -656,6 +682,10 @@ object UsbSdr {
         port: Int,
         askPermission: Boolean,
     ): ActiveStream? {
+        if (!BuildConfig.SDRPLAY_SUPPORTED) {
+            appendLog("SDRplay RSP не підтримується цією збіркою (без SDRplay RSP)")
+            return null
+        }
         var dev = initialDev
         val triedIds = mutableSetOf<Int>()
         repeat(3) { attempt ->
@@ -973,7 +1003,7 @@ object UsbSdr {
         if (alive.isEmpty()) {
             running = false
             active.value = false
-            status.value = if (sessionActive) "очікування RTL-SDR / SDRplay / Fobos / HackRF (підключіть приймач)" else "USB не запущено"
+            status.value = if (sessionActive) "очікування $receiverStatus (підключіть приймач)" else "USB не запущено"
             appendLog("усі USB-стріми завершилися")
         } else {
             running = true

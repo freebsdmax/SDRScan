@@ -35,7 +35,8 @@ ASSETS = [
     ("SDRScan-Client-Setup.exe", "Клієнт · Windows 10/11 x64 (інсталятор)"),
     ("sdrscan-server-linux.tar.gz", "Сервер · Linux (tar.gz, Python + rtl_tcp)"),
     ("sdrscan-client-linux.tar.gz", "Клієнт · Linux (GTK4 + GStreamer)"),
-    ("SdrScan-Server.apk", "Сервер · Android 8+ (APK, донгл через OTG)"),
+    ("SdrScan-Server.apk", "Сервер · Android 8+ (APK, arm64-v8a/x86_64, з підтримкою SDRplay RSP)"),
+    ("SdrScan-Server-no-sdrplay.apk", "Сервер · Android 8+ (APK, armeabi-v7a, без підтримки SDRplay RSP)"),
     ("SdrScan-Client.apk", "Клієнт · Android 8+ (APK)"),
     ("SDRScan-Setup-Guide.pdf", "Інструкція з налаштування (PDF, українською)"),
     ("SDRScan-Program-Description.pdf", "Опис програми (PDF, українською)"),
@@ -165,7 +166,9 @@ def main() -> None:
                  "(режим `auto`: усі RTL-SDR через власний `rtl_tcp` + усі SDRplay RSP; потрібні "
                  "`python3-venv` і пакет `rtl-sdr`; для RSP — SDRplay API Linux 3.15). "
                  "Явно один RTL-SDR: `rtl_tcp -a 127.0.0.1 -p 1234 & ./run-rtl.sh`.")
-    lines.append("- **Сервер · Android:** встановіть `SdrScan-Server.apk`, підключіть донгл "
+    lines.append("- **Сервер · Android:** встановіть `SdrScan-Server.apk` (arm64-v8a/x86_64, "
+                 "з підтримкою SDRplay RSP) або `SdrScan-Server-no-sdrplay.apk` (armeabi-v7a, "
+                 "без підтримки SDRplay RSP), підключіть донгл "
                  "через OTG → вкладка «USB / RTL-SDR» → режим **B** → «Запустити USB» → "
                  "вкладка «Сервер» → «Запустити». Для автозапуску після перезавантаження "
                  "увімкніть «Автозапуск при старті системи» та «Автопідтвердження USB».")

@@ -42,10 +42,30 @@ android {
         targetSdk = 34
         versionCode = appVersionCode
         versionName = appVersionName
+    }
 
-        ndk {
-            // x86_64 for the emulator, arm64 for real phones
-            abiFilters += listOf("x86_64", "arm64-v8a")
+    // Two server builds:
+    //  - sdrplay: arm64-v8a + x86_64, includes the SDRplay RSP API bridge;
+    //  - nosdrplay: armeabi-v7a (32-bit ARM), no SDRplay RSP (its API is arm64-only).
+    flavorDimensions += "sdrplay"
+    productFlavors {
+        create("sdrplay") {
+            dimension = "sdrplay"
+            manifestPlaceholders["appLabel"] = "SDR Scan Server (SDRplay RSP)"
+            buildConfigField("boolean", "SDRPLAY_SUPPORTED", "true")
+            ndk {
+                abiFilters += listOf("x86_64", "arm64-v8a")
+            }
+        }
+        create("nosdrplay") {
+            dimension = "sdrplay"
+            applicationIdSuffix = ".nosdrplay"
+            versionNameSuffix = "-nosdrplay"
+            manifestPlaceholders["appLabel"] = "SDR Scan Server (без SDRplay RSP)"
+            buildConfigField("boolean", "SDRPLAY_SUPPORTED", "false")
+            ndk {
+                abiFilters += listOf("armeabi-v7a")
+            }
         }
     }
 
@@ -91,6 +111,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     composeOptions {

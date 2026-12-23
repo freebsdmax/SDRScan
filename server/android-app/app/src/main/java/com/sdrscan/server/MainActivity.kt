@@ -1427,8 +1427,13 @@ private fun DevicesTab(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "SDRplay RSP завжди працює через власний місток SDRplay API (glibc helper) " +
-                        "і не залежить від режиму A/B.",
+                    if (BuildConfig.SDRPLAY_SUPPORTED) {
+                        "SDRplay RSP завжди працює через власний місток SDRplay API (glibc helper) " +
+                            "і не залежить від режиму A/B."
+                    } else {
+                        "Ця 32-бітна збірка (armeabi-v7a) — без підтримки SDRplay RSP. " +
+                            "Доступні RTL-SDR, Fobos SDR і HackRF One."
+                    },
                     color = Muted,
                     fontSize = 10.sp,
                     lineHeight = 14.sp,
@@ -1472,7 +1477,9 @@ private fun DevicesTab(
             SectionCard(title = "Пристрої USB (${devices.size})") {
                 if (devices.isEmpty()) {
                     Text(
-                        "RTL-SDR, SDRplay, Fobos або HackRF не знайдено. Підключіть приймач через OTG-перехідник " +
+                        (if (BuildConfig.SDRPLAY_SUPPORTED) "RTL-SDR, SDRplay, Fobos або HackRF не знайдено. "
+                        else "RTL-SDR, Fobos або HackRF не знайдено (збірка без SDRplay RSP). ") +
+                            "Підключіть приймач через OTG-перехідник " +
                             "або USB-хаб із живленням і натисніть «Оновити».",
                         color = Muted,
                         fontSize = 11.sp,
@@ -1701,8 +1708,12 @@ private fun SettingsTab(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Реальні RTL-SDR / SDRplay / Fobos / HackRF використовуються завжди, коли підключені. Сервер більше " +
-                        "не переходить у демо-режим сам: якщо USB не запустився, він покаже " +
+                    (if (BuildConfig.SDRPLAY_SUPPORTED)
+                        "Реальні RTL-SDR / SDRplay / Fobos / HackRF використовуються завжди, коли підключені. "
+                    else
+                        "Реальні RTL-SDR / Fobos / HackRF використовуються завжди, коли підключені " +
+                            "(SDRplay RSP у цій збірці не підтримується). ") +
+                        "Сервер більше не переходить у демо-режим сам: якщо USB не запустився, він покаже " +
                         "причину і чекатиме виправлення.",
                     color = Muted,
                     fontSize = 10.sp,
@@ -1891,6 +1902,15 @@ private fun SettingsTab(
                     color = Muted,
                     fontSize = 10.sp,
                     lineHeight = 14.sp,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "SDRplay RSP: " +
+                        if (BuildConfig.SDRPLAY_SUPPORTED) "підтримується (arm64-v8a / x86_64)"
+                        else "не підтримується (32-бітна збірка armeabi-v7a)",
+                    color = if (BuildConfig.SDRPLAY_SUPPORTED) Accent else Warn,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
         }

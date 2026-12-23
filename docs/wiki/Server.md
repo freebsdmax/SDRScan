@@ -287,9 +287,16 @@ rtl_tcp -a 127.0.0.1 -p 1234 &
 
 ## Android
 
-APK `Сервер\Android\SdrScan-Server.apk` (~49 МБ) містить Python-сервер, `librtlsdr`,
-`rtl_tcp`, вбудований **libusb 1.0.27** для Fobos SDR і **DSD-FME** (arm64-v8a,
-x86_64). Termux і root не потрібні.
+APK `Сервер\Android\SdrScan-Server.apk` (~49 МБ, «SDR Scan Server (SDRplay RSP)») —
+arm64-v8a/x86_64, містить Python-сервер, `librtlsdr`, `rtl_tcp`, вбудований **libusb
+1.0.27** для Fobos SDR і **DSD-FME**; **з підтримкою SDRplay RSP** (офіційний Linux ARM64
+API SDRplay 3.15 через glibc-місток). Termux і root не потрібні.
+
+Для 32-бітних ARM (`armeabi-v7a`) призначений окремий APK
+`Сервер\Android\SdrScan-Server-no-sdrplay.apk` (~29 МБ, «SDR Scan Server (без SDRplay
+RSP)», пакет `com.sdrscan.server.nosdrplay`, версія `-nosdrplay`) — **без підтримки
+SDRplay RSP**; містить ті самі Python-сервер, `librtlsdr`, `rtl_tcp`, Fobos/HackRF libusb
+і DSD-FME. SDRplay RSP у ньому не запускається (його API існує лише для arm64).
 
 ### Підключення донглів і мульти-SDR
 

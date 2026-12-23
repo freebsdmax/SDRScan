@@ -200,14 +200,16 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --console=plain
-          APK=app/build/outputs/apk/release/app-release.apk
-          if [ ! -f "$APK" ]; then
-            echo "Signed release APK was not produced (signing secrets missing?)" >&2
-            ls -l app/build/outputs/apk/release || true
+          ./gradlew assembleSdrplayRelease assembleNosdrplayRelease --no-daemon --console=plain
+          APK=app/build/outputs/apk/sdrplay/release/app-sdrplay-release.apk
+          APK_NOSDRPLAY=app/build/outputs/apk/nosdrplay/release/app-nosdrplay-release.apk
+          if [ ! -f "$APK" ] || [ ! -f "$APK_NOSDRPLAY" ]; then
+            echo "Signed release APKs were not produced (signing secrets missing?)" >&2
+            ls -l app/build/outputs/apk/sdrplay/release app/build/outputs/apk/nosdrplay/release || true
             exit 1
           fi
           cp "$APK" "$RUNNER_TEMP/SdrScan-Server.apk"
+          cp "$APK_NOSDRPLAY" "$RUNNER_TEMP/SdrScan-Server-no-sdrplay.apk"
 
       - name: Build client APK (release)
         working-directory: client/android
@@ -231,6 +233,7 @@ jobs:
         run: |
           APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
           "$APKSIGNER" verify --print-certs "$RUNNER_TEMP/SdrScan-Server.apk"
+          "$APKSIGNER" verify --print-certs "$RUNNER_TEMP/SdrScan-Server-no-sdrplay.apk"
           "$APKSIGNER" verify --print-certs "$RUNNER_TEMP/SdrScan-Client.apk"
 
       - name: Upload Android APKs
@@ -239,6 +242,7 @@ jobs:
           name: android-apks
           path: |
             ${{ runner.temp }}/SdrScan-Server.apk
+            ${{ runner.temp }}/SdrScan-Server-no-sdrplay.apk
             ${{ runner.temp }}/SdrScan-Client.apk
           if-no-files-found: error
 
@@ -290,6 +294,7 @@ jobs:
         run: |
           python tools/make_distrib.py --skip-docs \
             --server-apk ci-apks/SdrScan-Server.apk \
+            --server-no-sdrplay-apk ci-apks/SdrScan-Server-no-sdrplay.apk \
             --client-apk ci-apks/SdrScan-Client.apk \
             --linux-server-tar ci-linux/sdrscan-server-linux.tar.gz \
             --linux-client-tar ci-linux/sdrscan-client-linux.tar.gz
@@ -304,6 +309,7 @@ jobs:
           cp "Дистрибутив/Сервер/Linux/sdrscan-server-linux.tar.gz" release/
           cp "Дистрибутив/Клієнт/Linux/sdrscan-client-linux.tar.gz" release/
           cp ci-apks/SdrScan-Server.apk release/
+          cp ci-apks/SdrScan-Server-no-sdrplay.apk release/
           cp ci-apks/SdrScan-Client.apk release/
           # GitHub replaces non-ASCII characters in release asset names with "_",
           # so the documentation is uploaded under ASCII names.

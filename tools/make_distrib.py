@@ -101,7 +101,8 @@ Linux\\sdrscan-server-linux.tar.gz
   systemd-юніт: linux/sdrscan.service
 
 Android\\SdrScan-Server.apk
-  Сервер для Android 8+ (arm64-v8a, x86_64).
+  Сервер для Android 8+ (arm64-v8a, x86_64) — З ПІДТРИМКОЮ SDRplay RSP.
+  У застосунку називається «SDR Scan Server (SDRplay RSP)».
   Python-сервер, rtl_tcp, librtlsdr, libusb 1.0.27 (libfobosusb.so) і libhackrf
   (libhackrfusb.so) уже всередині — Termux і root не потрібні.
   У APK також вбудовано нативний декодер DSD-FME + mbelib (arm64-v8a, x86_64):
@@ -120,6 +121,15 @@ Android\\SdrScan-Server.apk
   для автоматичного підтвердження USB-діалогу — «Автопідтвердження USB»
   (див. інструкцію: «Дозволити обмежені налаштування» + «Спеціальні можливості»).
   Без донгла можна натиснути «Тест стріму» (синтетичний IQ).
+
+Android\\SdrScan-Server-no-sdrplay.apk
+  Сервер для Android 8+ (armeabi-v7a, 32-бітний ARM) — БЕЗ ПІДТРИМКИ SDRplay RSP.
+  У застосунку називається «SDR Scan Server (без SDRplay RSP)», версія
+  {VERSION}-nosdrplay, окремий пакет com.sdrscan.server.nosdrplay (може стояти
+  паралельно зі звичайним сервером). Містить Python-сервер, rtl_tcp, librtlsdr,
+  libusb (Fobos) і libhackrf (HackRF One), DSD-FME. Працюють RTL-SDR, Fobos SDR
+  і HackRF One через OTG; SDRplay RSP у цій збірці не підтримується (його API
+  існує лише для arm64) і не запускається.
 
 Списки частот ProScan (сервер Linux/Windows, клієнт Linux/Windows)
   «Імпорт ProScan…» читає CSV або HTML, експортовані ProScan, і ДОДАЄ нові
@@ -208,9 +218,12 @@ RigExpert Fobos SDR і HackRF One: сервер із приймачами шук
        Сервер\\Windows\\SDRScan-Server-Setup.exe
        Сервер\\Linux\\sdrscan-server-linux.tar.gz
        Сервер\\Android\\SdrScan-Server.apk
+         — Android 8+ arm64-v8a / x86_64, З підтримкою SDRplay RSP
+       Сервер\\Android\\SdrScan-Server-no-sdrplay.apk
+         — Android 8+ armeabi-v7a (32-біт), БЕЗ підтримки SDRplay RSP
      Windows/Linux-сервер у типовому режимі auto сам знаходить усі RTL-SDR, SDRplay RSP,
      Fobos SDR і HackRF One; кілька приймачів зшиваються в одну ширшу панораму. Android-сервер
-     так само відкриває RTL-SDR, SDRplay RSP, Fobos SDR і HackRF One через OTG.
+     так само відкриває RTL-SDR, SDRplay RSP (у збірці з SDRplay RSP), Fobos SDR і HackRF One через OTG.
   3. Встановіть клієнт на будь-який пристрій у тій самій мережі:
        Клієнт\\Windows\\SDRScan-Client-Setup.exe
        Клієнт\\Linux\\sdrscan-client-linux.tar.gz
@@ -368,7 +381,12 @@ def copy(src: Path, dst: Path) -> None:
     print(f"  {shown}  ({dst.stat().st_size / 1e6:.1f} MB)")
 
 
-def find_apk(project_dir: Path, env_name: str, explicit: str | None) -> Path:
+def find_apk(
+    project_dir: Path,
+    env_name: str,
+    explicit: str | None,
+    candidates: tuple[str, ...] = (),
+) -> Path:
     if explicit:
         path = Path(explicit)
         if not path.exists():
@@ -378,7 +396,8 @@ def find_apk(project_dir: Path, env_name: str, explicit: str | None) -> Path:
     if env_value and Path(env_value).exists():
         return Path(env_value)
     base = project_dir / "app" / "build" / "outputs" / "apk"
-    for candidate in (base / "release" / "app-release.apk", base / "debug" / "app-debug.apk"):
+    for relative in (*candidates, "release/app-release.apk", "debug/app-debug.apk"):
+        candidate = base / relative
         if candidate.exists():
             return candidate
     raise SystemExit(f"APK not found under {base}; build the Android app first")
@@ -388,6 +407,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--skip-docs", action="store_true", help="use existing docs/help/out")
     parser.add_argument("--server-apk")
+    parser.add_argument("--server-no-sdrplay-apk", help="armeabi-v7a server APK without SDRplay RSP")
     parser.add_argument("--client-apk")
     parser.add_argument("--linux-server-tar", help="use this prebuilt Linux server tarball")
     parser.add_argument("--linux-client-tar", help="use this prebuilt Linux client tarball")
@@ -400,9 +420,21 @@ def main() -> None:
         if not (DOCS_OUT / name).exists():
             raise SystemExit(f"documentation file missing: {DOCS_OUT / name} (run tools/build_docs.py)")
 
-    server_apk = find_apk(ROOT / "server" / "android-app", "SERVER_APK", args.server_apk)
+    server_apk = find_apk(
+        ROOT / "server" / "android-app",
+        "SERVER_APK",
+        args.server_apk,
+        ("sdrplay/release/app-sdrplay-release.apk", "sdrplay/debug/app-sdrplay-debug.apk"),
+    )
+    server_no_sdrplay_apk = find_apk(
+        ROOT / "server" / "android-app",
+        "SERVER_NOSDRPLAY_APK",
+        args.server_no_sdrplay_apk,
+        ("nosdrplay/release/app-nosdrplay-release.apk", "nosdrplay/debug/app-nosdrplay-debug.apk"),
+    )
     client_apk = find_apk(ROOT / "client" / "android", "CLIENT_APK", args.client_apk)
-    print(f"server APK: {server_apk}")
+    print(f"server APK (SDRplay RSP): {server_apk}")
+    print(f"server APK (no SDRplay RSP): {server_no_sdrplay_apk}")
     print(f"client APK: {client_apk}")
 
     print("== assembling Дистрибутив ==")
@@ -427,6 +459,7 @@ def main() -> None:
         fresh_linux_server_tarball(linux_server_tar)
         print(f"  Сервер/Linux/sdrscan-server-linux.tar.gz  ({linux_server_tar.stat().st_size / 1e6:.2f} MB)")
     copy(server_apk, server / "Android" / "SdrScan-Server.apk")
+    copy(server_no_sdrplay_apk, server / "Android" / "SdrScan-Server-no-sdrplay.apk")
     write_text(server / "README.txt", SERVER_README)
     write_checksums(server)
 

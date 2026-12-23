@@ -22,9 +22,12 @@
 - **HackRF One:** драйвер WinUSB (Zadig); Linux — `libhackrf0` + `99-hackrf.rules`;
   сервер знаходить його автоматично, у меню «Огляд» доступні 2–20 МГц.
 - **Android:** підключіть приймач через OTG-перехідник (дані, не лише зарядка). Для
-  RTL-SDR драйвери не потрібні — `librtlsdr` вбудований в APK. Для **SDRplay RSP** (arm64)
-  APK містить офіційний Linux ARM64 SDRplay API 3.15 і запускає його через окремий
-  glibc-місток; на x86_64-емуляторі SDRplay недоступний. **Fobos SDR** відкривається
+  RTL-SDR драйвери не потрібні — `librtlsdr` вбудований в APK. Для **SDRplay RSP** (лише
+  arm64, APK `SdrScan-Server.apk`, застосунок «SDR Scan Server (SDRplay RSP)») APK містить
+  офіційний Linux ARM64 SDRplay API 3.15 і запускає його через окремий glibc-місток; на
+  x86_64-емуляторі SDRplay недоступний. Для 32-бітних ARM (`armeabi-v7a`) є окремий APK
+  `SdrScan-Server-no-sdrplay.apk` **без підтримки SDRplay RSP** (застосунок «SDR Scan
+  Server (без SDRplay RSP)»). **Fobos SDR** відкривається
   через OTG вбудованим `libfobosusb.so` (libusb 1.0.27) — потрібна agile-прошивка
   (`bcdDevice 0x0101`); одночасно підтримується один Fobos. **HackRF One** відкривається
   через OTG вбудованим `libhackrfusb.so` (libhackrf + libusb 1.0.27); одночасно один HackRF.
@@ -35,7 +38,7 @@
 |---|---|---|
 | Windows | `Сервер\Windows\SDRScan-Server-Setup.exe` | Пуск → SDR Scan Server → вкладка «Сервер» → **▶ Запустити**. Автоматичне виявлення SDR працює завжди; переконайтеся, що на вкладці «Налаштування» знято галочку «Демо-режим (емулятор)» |
 | Linux | `Сервер\Linux\sdrscan-server-linux.tar.gz` | `tar xzf … && cd sdrscan-server-linux/linux && ./install.sh && ./run.sh` (режим `auto`); вікно сервера: `./install-gui.sh && ./run-gui.sh` |
-| Android | `Сервер\Android\SdrScan-Server.apk` | Вкладка «Пристрої» → режим **B** (для RTL-SDR) → **▶ Запустити USB** → вкладка «Сервер» → **Запустити**; SDRplay RSP, Fobos SDR і HackRF One стартують автоматично |
+| Android | `Сервер\Android\SdrScan-Server.apk` (arm64-v8a/x86_64, з SDRplay RSP) або `Сервер\Android\SdrScan-Server-no-sdrplay.apk` (armeabi-v7a, без SDRplay RSP) | Вкладка «Пристрої» → режим **B** (для RTL-SDR) → **▶ Запустити USB** → вкладка «Сервер» → **Запустити**; SDRplay RSP (у відповідному APK), Fobos SDR і HackRF One стартують автоматично |
 
 Сервер покаже адресу для клієнтів у вигляді `192.168.x.x:47391`. На Android адреса
 видна у вкладці «Сервер» у блоці «Адреси для клієнтів». Перевірка в браузері з іншого
