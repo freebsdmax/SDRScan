@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 $name = "SDR Scan Client"
 $dest = Split-Path -Parent $MyInvocation.MyCommand.Path
 

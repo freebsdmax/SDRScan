@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Build the Android SDRplay bridge (glibc helper, shim, patched libusb).
 
 The SDRplay Linux ARM64 API is glibc-only, so the helper is cross-linked with

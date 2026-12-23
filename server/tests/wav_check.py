@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Verify that every stored recording is a valid WAV with sane duration."""
 from __future__ import annotations
 

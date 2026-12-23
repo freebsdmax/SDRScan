@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """SQLite metadata storage plus the recording file layout."""
 from __future__ import annotations
 

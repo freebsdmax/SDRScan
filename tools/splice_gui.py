@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 from pathlib import Path
 
 path = Path(r"D:\sdrscan\server\windows-gui\SdrScan.ServerGui\MainWindow.xaml.cs")

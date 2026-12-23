@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """End-to-end smoke test: REST + WebSocket + audio streaming.
 
 Run against a live server:

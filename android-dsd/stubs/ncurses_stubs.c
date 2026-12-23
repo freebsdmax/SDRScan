@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "dsd.h"
 
 /* The ncurses UI is not compiled for Android (see stubs/include/ncurses.h). */

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Assembles the user-facing distribution folder <repo>/Дистрибутив.
 
 Layout:
@@ -276,6 +277,8 @@ def fresh_linux_server_tarball(dest: Path) -> None:
     top = "sdrscan-server-linux"
     with tarfile.open(dest, "w:gz") as tar:
         _add_dir_entry(tar, top)
+        _add_tar_entry(tar, ROOT / "LICENSE", f"{top}/LICENSE", 0o644)
+        _add_tar_entry(tar, ROOT / "THIRD-PARTY-NOTICES.md", f"{top}/THIRD-PARTY-NOTICES.md", 0o644)
         _add_tar_entry(tar, ROOT / "server" / "requirements.txt", f"{top}/requirements.txt", 0o644)
         _add_tar_entry(tar, ROOT / "server" / "config.json", f"{top}/config.json", 0o644)
         _add_dir_entry(tar, f"{top}/core")
@@ -317,6 +320,8 @@ def fresh_linux_client_tarball(dest: Path) -> None:
     src = ROOT / "client" / "linux" / "sdrscan_gtk"
     with tarfile.open(dest, "w:gz") as tar:
         _add_dir_entry(tar, top)
+        _add_tar_entry(tar, ROOT / "LICENSE", f"{top}/LICENSE", 0o644)
+        _add_tar_entry(tar, ROOT / "THIRD-PARTY-NOTICES.md", f"{top}/THIRD-PARTY-NOTICES.md", 0o644)
         _add_dir_entry(tar, f"{top}/sdrscan_gtk")
         for item in sorted(src.rglob("*")):
             if not item.is_file() or "__pycache__" in item.parts or item.suffix == ".pyc":
@@ -409,6 +414,8 @@ def main() -> None:
     for name in ("Інструкція_з_налаштування.pdf", "Опис_програми.pdf", "SDRScan-Довідка.chm"):
         copy(DOCS_OUT / name, DISTRIB / name)
     write_text(DISTRIB / "ПОЧНІТЬ ЗВІДСИ.txt", START_HERE)
+    copy(ROOT / "LICENSE", DISTRIB / "LICENSE")
+    copy(ROOT / "THIRD-PARTY-NOTICES.md", DISTRIB / "THIRD-PARTY-NOTICES.md")
 
     # ---- server
     server = DISTRIB / "Сервер"

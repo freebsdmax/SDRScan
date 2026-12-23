@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Minimal pthread compatibility layer for building libhackrf with MSVC.
  * Implements only the primitives used by hackrf.c (mutex, condition
  * variable, thread create/join) on top of the Win32 API. */

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Minimal streaming WAV writer (PCM16, mono)."""
 from __future__ import annotations
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Sets the project version in VERSION and all places that cannot read it.
 
 Usage: python tools/set_version.py 0.2.0

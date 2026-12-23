@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Entry point called from the Kotlin foreground service."""
 from __future__ import annotations
 

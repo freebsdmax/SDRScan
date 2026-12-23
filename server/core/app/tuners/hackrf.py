@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """HackRF One SDR backend through libhackrf (ctypes + libusb).
 
 The receiver streams interleaved signed 8-bit I/Q samples from libhackrf's

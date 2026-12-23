@@ -1,4 +1,5 @@
-﻿"""FastAPI application: REST API and the WebSocket stream."""
+﻿# SPDX-License-Identifier: GPL-3.0-or-later
+"""FastAPI application: REST API and the WebSocket stream."""
 from __future__ import annotations
 
 import asyncio

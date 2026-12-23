@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * Minimal glibc preload shim for the SDRplay API on Android.
  *

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Calibrate the noise/voice/tone thresholds on real WAV files."""
 from __future__ import annotations
 

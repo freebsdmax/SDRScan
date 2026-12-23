@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 
 # Native RigExpert Fobos SDR backend (requires libusb-1.0 and the agile

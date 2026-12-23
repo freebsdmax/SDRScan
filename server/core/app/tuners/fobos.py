@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """RigExpert Fobos SDR backend through libusb (agile firmware / rev 2-4).
 
 The Fobos SDR stream is a vendor-specific bulk endpoint on USB

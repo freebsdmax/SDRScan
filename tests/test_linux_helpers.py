@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Unit tests for shared Python helpers used by the Linux client/server GUI.
 
 Run from the repository root:

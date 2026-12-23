@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 package com.sdrscan.server
 
 /** Thin wrapper over the native USB bridge (libsdrusb.so). */

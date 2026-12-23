@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Generate SDR Scan icons for Windows, Android and Linux."""
 from __future__ import annotations
 

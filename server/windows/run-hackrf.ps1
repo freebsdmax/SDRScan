@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 param(
     [string]$HackrfSerial = "",
     [int]$SampleRate = 8000000

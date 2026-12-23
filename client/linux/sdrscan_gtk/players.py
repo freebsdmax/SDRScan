@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """GStreamer playback helpers used by the Linux GTK client.
 
 Kept free of GTK so they can be imported by the analysis panel and the main

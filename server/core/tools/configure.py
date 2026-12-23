@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Interactive local configuration for the SDR Scan server.
 
 Edits server/config.json. Run it on the machine that hosts the server:

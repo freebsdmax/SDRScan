@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Automatic SDR discovery and rtl_tcp process management.
 
 In ``auto`` (the default) the server finds every connected RTL-SDR dongle,

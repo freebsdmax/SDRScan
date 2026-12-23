@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * Minimal OSS soundcard constants for the SDR Scan Android DSD-FME build.
  *

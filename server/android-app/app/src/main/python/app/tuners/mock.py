@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Synthetic SDR used for development without hardware.
 
 It simulates a squelch-opened carrier on roughly every fourth frequency

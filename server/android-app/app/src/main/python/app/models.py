@@ -1,4 +1,5 @@
-﻿"""Data models shared by the API, scanner engine and client (pydantic v1)."""
+﻿# SPDX-License-Identifier: GPL-3.0-or-later
+"""Data models shared by the API, scanner engine and client (pydantic v1)."""
 from __future__ import annotations
 
 from datetime import datetime

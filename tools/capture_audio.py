@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Capture live audio from a running SDR Scan server to a WAV file."""
 from __future__ import annotations
 

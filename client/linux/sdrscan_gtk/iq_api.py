@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Blocking REST client for the SDR Scan IQ endpoints (no GTK imports).
 
 The GTK client calls these methods from worker threads; the server core

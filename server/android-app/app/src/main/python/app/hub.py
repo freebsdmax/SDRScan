@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """WebSocket fan-out with per-client buffering.
 
 Audio must never block the scan loop, so every client owns a bounded queue

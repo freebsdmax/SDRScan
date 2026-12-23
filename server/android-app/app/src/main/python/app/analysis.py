@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Signal classification for the scanner: voice/tonе vs noise.
 
 The demodulated audio is 16-bit mono PCM at 16 kHz.  White noise has a flat

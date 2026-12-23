@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Offline IQ file analysis: spectrum frames, demodulation and scanning.
 
 IQ files uploaded from a client are stored under ``DATA_DIR/iq`` and opened as

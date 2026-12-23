@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """ProScan frequency list import/export (Python port of shared/ProScanList.cs).
 
 Understood layout (CSV and HTML "export list" produced by ProScan):

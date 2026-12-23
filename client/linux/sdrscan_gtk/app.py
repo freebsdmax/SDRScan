@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """SDR Scan - native GTK4 client for Linux.
 
 Networking runs in a background asyncio thread; every message is marshalled

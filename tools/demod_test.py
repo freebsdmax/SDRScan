@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Offline check of the wideband-FM demodulator (no radio needed)."""
 from __future__ import annotations
 

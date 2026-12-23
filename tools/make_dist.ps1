@@ -1,4 +1,5 @@
-﻿$ErrorActionPreference = "Stop"
+﻿# SPDX-License-Identifier: GPL-3.0-or-later
+$ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $root "dist"

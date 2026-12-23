@@ -30,6 +30,8 @@ Source: "..\..\vendor\windows-sdrplay\SDRplay_RSP_API-Windows-3.15.exe"; DestDir
 Source: "..\..\vendor\windows-rtlsdr\*"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\vendor\windows-hackrf\*"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\vendor\windows-dsd-fme\*"; DestDir: "{app}\dsd-fme"; Flags: ignoreversion
+Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "server\README.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

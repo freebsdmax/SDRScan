@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Android SDRplay RSP receiver backed by the glibc bridge helper.
 
 ``sdrplay_apiService`` and ``libsdrplay_api.so`` are glibc ARM64 binaries and

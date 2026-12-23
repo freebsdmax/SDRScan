@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Packs the Linux distribution tarballs into the given output directory.
 
 Usage: python tools/make_linux_packages.py [output-dir]

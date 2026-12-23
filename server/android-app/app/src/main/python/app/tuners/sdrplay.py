@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Native SDRplay RSP backend through the SDRplay API 3.x.
 
 The SDRplay API is loaded with ``ctypes`` so the same server code runs on

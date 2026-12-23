@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * Minimal ncurses header for the SDR Scan Android DSD-FME build.
  *

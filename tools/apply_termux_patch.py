@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 from pathlib import Path
 
 path = Path(r"D:\sdrscan\android-usb\src\libusb-1.0.27\libusb\os\linux_usbfs.c")

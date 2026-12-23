@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef SDRSCAN_NATIVE_STREAM_H
 #define SDRSCAN_NATIVE_STREAM_H
 

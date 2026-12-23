@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Panorama span choices shared by the native Linux client.
 
 Kept free of GTK imports so the menu rules can be unit-tested on any OS.

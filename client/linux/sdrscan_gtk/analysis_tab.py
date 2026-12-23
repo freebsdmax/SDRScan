@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Offline analysis tab: local WAV files (waveform/spectrogram/playback) and
 server-backed IQ files/recordings (panorama/waterfall/demod/scan).
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 param(
     [string]$SdrplaySerial = "",
     [int]$SampleRate = 2400000

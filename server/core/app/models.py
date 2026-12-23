@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Data models shared by the API, scanner engine and client."""
 from __future__ import annotations
 

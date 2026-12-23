@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Minimal libusb configuration for Android / bionic.
  *
  * This replaces the config.h that autotools would generate.  Only the POSIX /

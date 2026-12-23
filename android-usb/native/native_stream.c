@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* rtl_tcp-compatible IQ streamer on top of librtlsdr (Android variant B).
  *
  * The Android app hands us the file descriptor of an opened USB device.  The

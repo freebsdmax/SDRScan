@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Digital voice decoder child process (DSD-FME) and its RIGCTL bridge.
 
 The tuner demodulates IQ into 48 kHz discriminator PCM (``AudioChunk.digital_pcm``);

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Multi-receiver panorama: run several SDRs as one wider receiver.
 
 Every receiver is tuned to its own slice around the common virtual centre.  A

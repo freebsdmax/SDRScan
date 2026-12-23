@@ -25,6 +25,8 @@ UninstallDisplayIcon={app}\{#MyAppExe}
 
 [Files]
 Source: "..\..\dist\windows\client-build\SdrScan.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "client\README.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

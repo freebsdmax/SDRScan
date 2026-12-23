@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 param(
     [string]$RtlHost = "127.0.0.1",
     [int]$RtlPort = 1234,

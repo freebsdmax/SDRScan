@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Wire protocol between the glibc SDRplay helper process and the Android
  * server's Python client.  All integers are little-endian (aarch64). */
 #ifndef SDRSCAN_SDRPLAY_BRIDGE_PROTOCOL_H

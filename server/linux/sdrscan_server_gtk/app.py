@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """SDR Scan Server - native GTK4 control window for Linux.
 
 Starts and stops the Python server core (core/app/main.py) as a child

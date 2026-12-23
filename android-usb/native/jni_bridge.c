@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* JNI bridge for the Android USB SDR backends.
  *
  * Variant A: fork/exec a bundled rtl_tcp binary with TERMUX_USB_FD pointing at

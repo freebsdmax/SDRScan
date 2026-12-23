@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Packs a directory into a CHM file with chmkit (supports languageId,
 // which the stock chmkit CLI does not expose).
 // Usage: node chm_pack.js <inputDir> <output.chm> <title> <defaultTopic> <languageId>

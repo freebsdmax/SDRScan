@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Pure-Python helpers for the GTK4 server window (no gi/GTK imports)."""
 from __future__ import annotations
 

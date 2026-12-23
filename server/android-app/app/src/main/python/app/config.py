@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Configuration for the SDR Scan server.
 
 Priority: environment variable > server/config.json > built-in default.

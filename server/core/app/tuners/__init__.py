@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """SDR device backends and the factory that picks them at startup."""
 from __future__ import annotations
 

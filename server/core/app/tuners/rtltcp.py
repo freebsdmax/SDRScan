@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """RTL-SDR backend speaking the rtl_tcp protocol.
 
 rtl_tcp streams raw 8-bit IQ over TCP; demodulation happens here with numpy,

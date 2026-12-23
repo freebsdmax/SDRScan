@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 using SdrScan.Shared;
 
 var csv = args.Length > 0 ? args[0] : @"D:\Downloads\частоти.csv";

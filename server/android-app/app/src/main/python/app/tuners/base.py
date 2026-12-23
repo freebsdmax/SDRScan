@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Abstract SDR device interface."""
 from __future__ import annotations
 

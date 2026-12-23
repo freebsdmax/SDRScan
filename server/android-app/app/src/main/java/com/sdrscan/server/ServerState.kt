@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 package com.sdrscan.server
 
 import kotlinx.coroutines.flow.MutableStateFlow

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Local audio (WAV) analysis helpers for the GTK4 client.
 
 Everything here is independent of GTK so it can be unit-tested on any

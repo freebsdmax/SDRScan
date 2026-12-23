@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * Minimal PulseAudio header for the SDR Scan Android DSD-FME build.
  *

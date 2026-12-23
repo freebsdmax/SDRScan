@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """The scanning engine.
 
 One engine owns one SDR.  It walks the frequency plan, measures the noise
