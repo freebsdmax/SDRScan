@@ -283,6 +283,7 @@ public partial class MainWindow : Window
                 ? savedFilter.Sanitized()
                 : new AudioFilterSettings();
             _analysisLoop = settings.AnalysisLoop;
+            ApplyLiveFilterMode(settings.LiveFilter);
             ApplyFilterSettingsToControls();
             UpdateFilterLabels();
             UpdateAnalysisLoopButton();
@@ -363,6 +364,7 @@ public partial class MainWindow : Window
                     ChannelFilterOrder = _channelFilterOrder,
                     FilterAudio = _filterAudio,
                     AnalysisLoop = _analysisLoop,
+                    LiveFilter = _liveFilterMode,
                     AudioFilter = _audioFilter.Sanitized(),
                 }, Json.Options));
         }
@@ -706,7 +708,10 @@ public partial class MainWindow : Window
         // During frequency scanning only the dedicated VFO stream ("live")
         // belongs on the speakers; scanner recordings must not leak into it.
         if (_live && (meta.RecId == "live" || _serverState == "listening"))
-            _audio.AddLive(pcm);
+        {
+            var livePcm = FilterLivePcm(pcm);
+            if (livePcm.Length > 0) _audio.AddLive(livePcm);
+        }
     }
 
     private void OnSignalStarted(RecordingInfo rec)

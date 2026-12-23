@@ -74,8 +74,13 @@ connect button, online/offline indicator and the update button.
 - `~/.local/share/sdrscan/recordings/` - local WAV recordings (default).
 - `~/.local/share/sdrscan/index.json` - local recordings index.
 - `~/.config/sdrscan/client.json` - client settings: `host`, `port`,
-  `recordings_dir`, `delete_after_sync`, `step_khz`, `analysis_loop` and
-  `audio_filter` (analysis playback filters). Defaults match the offline
+  `recordings_dir`, `delete_after_sync`, `step_khz`, `analysis_loop`,
+  `live_filter` and `audio_filter` (analysis playback filters).
+- The Spectrum tab has a **Фільтр звуку** dropdown for live playback (default
+  **Вимкнено**): **Очищення мовлення (як в аналізі)** (HP 120 Hz, LP 3700 Hz,
+  adaptive STFT gate 60 %, soft limiter) plus voice/air/FM/wide band presets.
+  Filtering runs in `live_filter.py` only on live client playback; server
+  recordings and scanning are unaffected. Defaults match the offline
   cleaning of test recordings: HP 120 Hz, LP 3700 Hz, STFT noise gate 60 %
   (alpha 2.2, gain floor 0.06) and peak normalization to -1 dBFS; de-click,
   notches, AGC and 10-band EQ are off. The **ФІЛЬТРИ ЗВУКУ** panel offers

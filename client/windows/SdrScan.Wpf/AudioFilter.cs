@@ -139,7 +139,7 @@ public static class AudioFilter
 
     private readonly record struct Stage(char Kind, double F0, double Q, double GainDb);
 
-    private static (double b0, double b1, double b2, double a1, double a2) Coeffs(
+    internal static (double b0, double b1, double b2, double a1, double a2) Coeffs(
         char kind, double f0, double sr, double q, double gainDb)
     {
         var w0 = 2.0 * Math.PI * f0 / sr;
@@ -335,7 +335,7 @@ public static class AudioFilter
         return (nperseg, Math.Max(1, nperseg / 4));
     }
 
-    private static double[] Hann(int n)
+    internal static double[] Hann(int n)
     {
         var w = new double[n];
         var denom = Math.Max(1, n - 1);

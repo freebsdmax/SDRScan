@@ -52,6 +52,7 @@ for _helper_dir in (
 
 import analysis  # noqa: E402
 import iq_api  # noqa: E402
+import live_filter as live_audio_filter  # noqa: E402
 import proscan  # noqa: E402
 from analysis_tab import AnalysisPanel  # noqa: E402
 from players import FilePlayer  # noqa: E402
@@ -920,6 +921,10 @@ class Window(Gtk.ApplicationWindow):
         self._spec_drag_start: tuple[float, float] | None = None
         self._spec_mode = "wfm"
         self._syncing = False
+        self.live_filter_mode = live_audio_filter.normalize_live_mode(settings.get("live_filter", "off"))
+        self.live_filter = live_audio_filter.create_live_filter(self.live_filter_mode)
+        self._live_filter_lock = threading.Lock()
+        self._spec_filter_syncing = False
         self._syncing_records = False
         self._iq_recording_active = False
         self._iq_record_started = 0.0
@@ -1724,6 +1729,23 @@ class Window(Gtk.ApplicationWindow):
         self.spec_live_button = Gtk.Button(label="🔇 Live")
         self.spec_live_button.connect("clicked", lambda *_: self._toggle_live())
         row0.append(self.spec_live_button)
+        row0.append(Gtk.Label(label="Фільтр звуку"))
+        self.spec_filter_dd = Gtk.DropDown.new_from_strings(live_audio_filter.LIVE_MODE_LABELS)
+        self.spec_filter_dd.set_size_request(210, -1)
+        self.spec_filter_dd.set_tooltip_text(
+            "Обробка живого звуку на клієнті (типово вимкнено): очищення мовлення як в аналізі, "
+            "смуги голос/авіа/FM/широкий. Записи на сервері не змінюються."
+        )
+        self._spec_filter_syncing = True
+        try:
+            if self.live_filter_mode in live_audio_filter.LIVE_MODE_KEYS:
+                self.spec_filter_dd.set_selected(
+                    live_audio_filter.LIVE_MODE_KEYS.index(self.live_filter_mode)
+                )
+        finally:
+            self._spec_filter_syncing = False
+        self.spec_filter_dd.connect("notify::selected", self._on_live_filter_changed)
+        row0.append(self.spec_filter_dd)
         self.iq_record_button = Gtk.Button(label="● Записати IQ")
         self.iq_record_button.set_tooltip_text("Записати сирий потік IQ з приймача на сервері")
         self.iq_record_button.connect("clicked", lambda *_: self._toggle_iq_record())
@@ -3817,12 +3839,35 @@ class Window(Gtk.ApplicationWindow):
                 self.writer_path = None
                 self._status(f"запис: {exc}")
 
+    def _on_live_filter_changed(self, dropdown, _pspec) -> None:
+        if getattr(self, "_spec_filter_syncing", False):
+            return
+        index = dropdown.get_selected()
+        keys = live_audio_filter.LIVE_MODE_KEYS
+        mode = keys[index] if 0 <= index < len(keys) else "off"
+        if mode == self.live_filter_mode:
+            return
+        self.live_filter_mode = mode
+        with self._live_filter_lock:
+            self.live_filter.set_mode(mode)
+        client_settings = load_client_settings()
+        client_settings["live_filter"] = mode
+        save_client_settings(client_settings)
+        labels = live_audio_filter.LIVE_MODE_LABELS
+        label = labels[index] if 0 <= index < len(labels) else mode
+        self._status(f"Фільтр звуку (Спектр): {label}")
+
     def _on_audio(self, rec_id: str, pcm: bytes) -> None:
         with self.writer_lock:
             if self.writer is not None and self.writer_info and self.writer_info.get("id") == rec_id:
                 self.writer.write(pcm)
         if self.live:
-            self.player.push(pcm)
+            out_pcm = pcm
+            if self.live_filter_mode != "off" and pcm:
+                with self._live_filter_lock:
+                    out_pcm = self.live_filter.process_pcm16(pcm)
+            if out_pcm:
+                self.player.push(out_pcm)
 
     def _finish_recording(self, info: dict | None, partial: bool) -> None:
         entry = None

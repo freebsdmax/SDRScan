@@ -84,6 +84,10 @@ public partial class MainWindow
     private bool _spectrumReady;
     private bool _syncingMode;
     private bool _syncingSpan;
+    private string _liveFilterMode = "off";
+    private readonly LiveAudioFilter _liveFilter = new("off");
+    private readonly object _liveFilterLock = new();
+    private bool _syncingLiveFilter;
     private int _bandwidthHz = 12_500;
     private int _spanHz = 240_000;
     private readonly List<SpanOption> _spanChoices = new();
@@ -256,7 +260,68 @@ public partial class MainWindow
         ApplyModeBandwidth(mode);
         UpdateSpanChoices(_preferredSpanHz);
         ApplySpectrumHeight(_savedSpectrumHeight);
+        if (SpecAudioFilterBox != null)
+        {
+            _syncingLiveFilter = true;
+            try
+            {
+                SpecAudioFilterBox.ItemsSource = LiveAudioFilter.ModeLabels;
+                SpecAudioFilterBox.SelectedIndex = Math.Max(0, Array.IndexOf(LiveAudioFilter.ModeKeys, _liveFilterMode));
+            }
+            finally
+            {
+                _syncingLiveFilter = false;
+            }
+        }
         _client.SpectrumReceived += OnSpectrumReceived;
+    }
+
+    private void ApplyLiveFilterMode(string? mode)
+    {
+        var normalized = LiveAudioFilter.NormalizeMode(mode);
+        _liveFilterMode = normalized;
+        lock (_liveFilterLock)
+        {
+            _liveFilter.SetMode(normalized);
+        }
+        if (SpecAudioFilterBox != null)
+        {
+            _syncingLiveFilter = true;
+            try
+            {
+                var index = Array.IndexOf(LiveAudioFilter.ModeKeys, normalized);
+                if (index >= 0 && SpecAudioFilterBox.SelectedIndex != index)
+                    SpecAudioFilterBox.SelectedIndex = index;
+            }
+            finally
+            {
+                _syncingLiveFilter = false;
+            }
+        }
+    }
+
+    private void SpecAudioFilter_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingLiveFilter || !_spectrumReady) return;
+        var index = SpecAudioFilterBox?.SelectedIndex ?? 0;
+        var mode = index >= 0 && index < LiveAudioFilter.ModeKeys.Length
+            ? LiveAudioFilter.ModeKeys[index]
+            : "off";
+        if (mode == _liveFilterMode) return;
+        ApplyLiveFilterMode(mode);
+        SaveSettings();
+        var labelIndex = Array.IndexOf(LiveAudioFilter.ModeKeys, mode);
+        var label = labelIndex >= 0 ? LiveAudioFilter.ModeLabels[labelIndex] : mode;
+        SetStatus("Фільтр звуку (Спектр): " + label);
+    }
+
+    private byte[] FilterLivePcm(byte[] pcm)
+    {
+        if (_liveFilterMode == "off" || pcm.Length < 2) return pcm;
+        lock (_liveFilterLock)
+        {
+            return _liveFilter.ProcessPcm16(pcm);
+        }
     }
 
     private void ApplySpectrumHeight(double height)

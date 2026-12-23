@@ -49,6 +49,7 @@ class SdrService : Service(), SdrClient.Listener {
         const val ACTION_MULTI_OVERLAP = "com.sdrscan.MULTI_OVERLAP"
         const val ACTION_BANDWIDTH = "com.sdrscan.BANDWIDTH"
         const val ACTION_OFFSET = "com.sdrscan.OFFSET"
+        const val ACTION_LIVE_FILTER = "com.sdrscan.LIVE_FILTER"
 
         const val EXTRA_URL = "url"
         const val EXTRA_FREQ = "freq"
@@ -86,10 +87,18 @@ class SdrService : Service(), SdrClient.Listener {
     private var audioFrames = 0
     @Volatile private var lastDevice = ""
     @Volatile private var serverError = false
+    private val liveFilterLock = Any()
+    @Volatile private var liveFilterMode = "off"
+    private val liveFilter = LiveAudioFilter("off")
 
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        val savedMode = normalizeLiveMode(
+            getSharedPreferences("sdrscan", MODE_PRIVATE).getString("live_filter", "off")
+        )
+        liveFilterMode = savedMode
+        synchronized(liveFilterLock) { liveFilter.setMode(savedMode) }
         client = SdrClient(this)
         store = buildStore()
         SdrState.local.value = store.all()
@@ -145,6 +154,7 @@ class SdrService : Service(), SdrClient.Listener {
             ACTION_LIVE_ON -> {
                 Log.i("SdrScanAudio", "ACTION_LIVE_ON")
                 SdrState.live.value = true
+                synchronized(liveFilterLock) { liveFilter.setMode(liveFilterMode) }
                 ensureAudio()
             }
             ACTION_LIVE_OFF -> {
@@ -152,6 +162,12 @@ class SdrService : Service(), SdrClient.Listener {
                 SdrState.live.value = false
                 audioTrack?.pause()
                 audioTrack?.flush()
+                synchronized(liveFilterLock) { liveFilter.setMode(liveFilterMode) }
+            }
+            ACTION_LIVE_FILTER -> {
+                val mode = normalizeLiveMode(intent.getStringExtra(EXTRA_MODE))
+                liveFilterMode = mode
+                synchronized(liveFilterLock) { liveFilter.setMode(mode) }
             }
             ACTION_RECORD -> {
                 val on = intent.getBooleanExtra(EXTRA_RECORD_ON, true)
@@ -329,10 +345,15 @@ class SdrService : Service(), SdrClient.Listener {
                 Log.w("SdrScanAudio", "no AudioTrack")
                 return
             }
+            var livePcm = pcm
+            if (liveFilterMode != "off") {
+                livePcm = synchronized(liveFilterLock) { liveFilter.processPcm16(pcm) }
+            }
+            if (livePcm.isEmpty()) return
             try {
                 var offset = 0
-                while (offset < pcm.size) {
-                    val written = track.write(pcm, offset, pcm.size - offset)
+                while (offset < livePcm.size) {
+                    val written = track.write(livePcm, offset, livePcm.size - offset)
                     if (written <= 0) {
                         Log.w("SdrScanAudio", "write=$written state=${track.state}")
                         break

@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "server" / "linux" / "sdrscan_server_gtk"))
 
 import analysis  # noqa: E402
 import audio_filter  # noqa: E402
+import live_filter  # noqa: E402
 import iq_api  # noqa: E402
 import local_iq  # noqa: E402
 import logic as server_logic  # noqa: E402
@@ -1476,6 +1477,72 @@ class AudioFilterTests(unittest.TestCase):
         self.assertEqual(m_fast["clicks"], m_slow["clicks"])
         self.assertLess(max(abs(a - b) for a, b in zip(fast, slow)), 1e-6)
         self.assertLess(max(abs(a - b) for a, b in zip(prof_fast, prof_slow)), 1e-6)
+
+
+class LiveFilterTests(unittest.TestCase):
+    SR = live_filter.LIVE_SAMPLE_RATE
+
+    @staticmethod
+    def _stream(mode: str, signal) -> list[float]:
+        f = live_filter.LiveAudioFilter(mode)
+        out = bytearray()
+        for i in range(0, len(signal), 640):
+            chunk = array("h", signal[i:i + 640])
+            out.extend(f.process_pcm16(chunk.tobytes()))
+        samples = array("h")
+        samples.frombytes(bytes(out))
+        return [v / 32768.0 for v in samples]
+
+    def test_modes_default_off_and_normalization(self):
+        self.assertEqual(live_filter.normalize_live_mode(None), "off")
+        self.assertEqual(live_filter.normalize_live_mode("bogus"), "off")
+        self.assertEqual(live_filter.LIVE_MODES[0][0], "off")
+        self.assertEqual(live_filter.LIVE_MODES[0][1], "Вимкнено")
+        pcm = array("h", [100, -200, 300, -400]).tobytes()
+        f = live_filter.LiveAudioFilter()
+        self.assertEqual(f.mode, "off")
+        self.assertEqual(f.process_pcm16(pcm), pcm)
+
+    def test_speech_gate_suppresses_stationary_noise(self):
+        import random
+        rng = random.Random(5)
+        n = self.SR * 2
+        pcm = [max(-32768, min(32767, int(round(0.05 * rng.gauss(0.0, 1.0) * 32768)))) for _ in range(n)]
+        y = self._stream("speech", pcm)
+        tail = y[self.SR:]  # after adaptive profile warm-up
+        rms_db = 20.0 * math.log10(math.sqrt(sum(v * v for v in tail) / len(tail)) + 1e-9)
+        self.assertLess(rms_db, -45.0)
+        self.assertEqual(len(y), n)
+
+    def test_band_modes_filter_live_stream(self):
+        n = self.SR
+        def tone(freq):
+            w = 2.0 * math.pi * freq / self.SR
+            return [int(round(0.3 * math.sin(w * i) * 32767)) for i in range(n)]
+        def rms_db(y, start=0.3):
+            seg = y[int(start * self.SR):]
+            return 20.0 * math.log10(math.sqrt(sum(v * v for v in seg) / len(seg)) + 1e-9)
+        low = rms_db(self._stream("voice", tone(100)))
+        mid = rms_db(self._stream("voice", tone(1000)))
+        self.assertLess(low, mid - 15.0)
+        # speech-like bursts survive the gate while pauses are cleaned
+        import random
+        rng = random.Random(9)
+        n = self.SR * 3
+        pcm = []
+        for i in range(n):
+            t = i / self.SR
+            tone_part = 0.3 * math.sin(2.0 * math.pi * 1000.0 * t) if (t % 0.6) < 0.3 else 0.0
+            v = 0.05 * rng.gauss(0.0, 1.0) + tone_part
+            pcm.append(max(-32768, min(32767, int(round(v * 32767)))))
+        speech = self._stream("speech", pcm)
+        self.assertEqual(len(speech), n)
+        on = speech[int(1.9 * self.SR):int(2.0 * self.SR)]
+        off = speech[int(2.2 * self.SR):int(2.3 * self.SR)]
+        on_db = 20.0 * math.log10(math.sqrt(sum(v * v for v in on) / len(on)) + 1e-9)
+        off_db = 20.0 * math.log10(math.sqrt(sum(v * v for v in off) / len(off)) + 1e-9)
+        self.assertGreater(on_db, -22.0)
+        self.assertLess(off_db, -38.0)
 
 
 if __name__ == "__main__":

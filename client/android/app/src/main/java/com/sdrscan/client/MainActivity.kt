@@ -892,6 +892,11 @@ private fun PanoramaSliceLegend(slices: List<PanoramaSlice>) {
 fun SpectrumTab(status: Status, profile: Profile) {
     val context = LocalContext.current
     val spec by SdrState.spectrum.collectAsState()
+    val specPrefs = remember { context.getSharedPreferences("sdrscan", Context.MODE_PRIVATE) }
+    var liveAudioFilter by remember {
+        mutableStateOf(normalizeLiveMode(specPrefs.getString("live_filter", "off")))
+    }
+    var liveFilterMenu by remember { mutableStateOf(false) }
 
     var fft by remember { mutableStateOf(status.fft ?: 1024) }
     var span by remember { mutableStateOf(status.sampleRate ?: 2400000) }
@@ -962,6 +967,46 @@ fun SpectrumTab(status: Status, profile: Profile) {
             color = Accent,
             modifier = Modifier.padding(top = 2.dp),
         )
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Фільтр звуку", color = Muted, fontSize = 11.sp)
+            Spacer(Modifier.width(6.dp))
+            ExposedDropdownMenuBox(
+                expanded = liveFilterMenu,
+                onExpandedChange = { liveFilterMenu = !liveFilterMenu },
+                modifier = Modifier.weight(1f),
+            ) {
+                OutlinedTextField(
+                    value = LIVE_MODES.firstOrNull { it.key == liveAudioFilter }?.label ?: "Вимкнено",
+                    onValueChange = {},
+                    readOnly = true,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = liveFilterMenu) },
+                    modifier = Modifier.fillMaxWidth().menuAnchor(),
+                )
+                ExposedDropdownMenu(
+                    expanded = liveFilterMenu,
+                    onDismissRequest = { liveFilterMenu = false },
+                ) {
+                    LIVE_MODES.forEach { mode ->
+                        DropdownMenuItem(
+                            text = { Text(mode.label, fontSize = 12.sp) },
+                            onClick = {
+                                liveFilterMenu = false
+                                liveAudioFilter = mode.key
+                                specPrefs.edit().putString("live_filter", mode.key).apply()
+                                SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
+                                    putExtra(SdrService.EXTRA_MODE, mode.key)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
         PanoramaSliceLegend(panoSlices)
 
         Canvas(

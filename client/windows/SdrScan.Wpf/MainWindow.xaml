@@ -1113,6 +1113,12 @@
                         <Button x:Name="SpecLiveBtn" Content="🔇  Live" Click="Live_Click" Height="28" Padding="6,3"
                                 VerticalAlignment="Bottom" Margin="0,0,6,0"
                                 ToolTip="Увімкнути / вимкнути прослуховування звуку"/>
+                        <StackPanel Orientation="Vertical" Margin="0,0,6,0">
+                            <TextBlock Text="Фільтр звуку" Style="{StaticResource Label}" Margin="0,0,0,3"/>
+                            <ComboBox x:Name="SpecAudioFilterBox" Width="196" Height="28"
+                                      SelectionChanged="SpecAudioFilter_Changed"
+                                      ToolTip="Обробка живого звуку на клієнті (типово вимкнено): очищення мовлення як в аналізі, смуги голос/авіа/FM/широкий. Записи на сервері не змінюються."/>
+                        </StackPanel>
                         <Button x:Name="IqRecordBtn" Content="⏺  IQ" Click="IqRecord_Click" Height="28" Padding="6,3"
                                 VerticalAlignment="Bottom" Margin="0,0,6,0"
                                 ToolTip="Записати сирий IQ-потік із донгла (cu8) для аналізу"/>

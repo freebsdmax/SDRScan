@@ -91,6 +91,28 @@ public static class SelfTest
             await (Task)type.GetMethod("LoadAnalysisFileAsync", flags)!.Invoke(window, new object[] { wavPath })!;
             await Task.Delay(300);
 
+            // live Spectrum audio filter dropdown: default off, can be switched on
+            var liveBox = (ComboBox)window.FindName("SpecAudioFilterBox");
+            var liveModeField = type.GetField("_liveFilterMode", flags)!;
+            var liveInitial = (string)liveModeField.GetValue(window)!;
+            var liveOriginalIndex = liveBox.SelectedIndex;
+            var speechIndex = Array.IndexOf(LiveAudioFilter.ModeKeys, "speech");
+            liveBox.SelectedIndex = speechIndex;
+            await Task.Delay(80);
+            var liveSelected = (string)liveModeField.GetValue(window)!;
+            var liveTone = new byte[1280];
+            for (var i = 0; i < 640; i++)
+            {
+                var s = (short)Math.Round(12000.0 * Math.Sin(2.0 * Math.PI * 1000.0 * i / 16000.0));
+                liveTone[2 * i] = (byte)(s & 0xff);
+                liveTone[2 * i + 1] = (byte)((s >> 8) & 0xff);
+            }
+            var filteredLive = (byte[])type.GetMethod("FilterLivePcm", flags)!
+                .Invoke(window, new object[] { liveTone })!;
+            log.Add($"live filter default={liveInitial} selected={liveSelected} modes={liveBox.Items.Count} out={filteredLive.Length}");
+            liveBox.SelectedIndex = liveOriginalIndex;
+            await Task.Delay(80);
+
             short[]? Filtered() => type.GetField("_analysisFilteredPcm", flags)!.GetValue(window) as short[];
             FilterMetrics? Metrics() => type.GetField("_analysisFilterMetrics", flags)!.GetValue(window) as FilterMetrics;
 
@@ -160,6 +182,7 @@ public static class SelfTest
 
             exitCode = processed is { Active: true } && bypassed is { Active: false }
                        && profile is { Length: > 0 } && audioOut != null && loopStillPlaying
+                       && liveInitial == "off" && liveSelected == "speech" && filteredLive.Length > 0
                        ? 0 : 2;
             window.Close();
         }
