@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "server" / "core"))
 
 from app import config, wideband  # noqa: E402
-from app.models import ScanProfile  # noqa: E402
+from app.models import ScanProfile, default_profile  # noqa: E402
 from app.tuners.base import AudioChunk  # noqa: E402
 from app.tuners.rtltcp import RtltcpDevice, parse_cu8_iq  # noqa: E402
 
@@ -159,6 +159,11 @@ class _FakeEngine:
 
 
 class WidebandGroupingTests(unittest.TestCase):
+    def test_fresh_install_profile_is_empty(self):
+        profile = default_profile()
+        self.assertEqual(profile.name, "default")
+        self.assertEqual(profile.entries, [])
+
     def test_groups_close_frequencies_and_honours_limit(self):
         plan = [
             (102_500_000, "wfm", "a"),
