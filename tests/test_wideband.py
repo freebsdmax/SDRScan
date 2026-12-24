@@ -207,7 +207,7 @@ class WidebandGroupingTests(unittest.TestCase):
 
 
 class DecimatorTests(unittest.TestCase):
-    def test_rtl_auto_gain_uses_fixed_safe_gain_not_broken_agc(self):
+    def test_rtl_auto_gain_keeps_tuner_agc_enabled(self):
         async def run():
             dev = RtltcpDevice("127.0.0.1", 1, dev_id="gain", sample_rate=SR)
             dev._writer = object()  # pretend connected
@@ -218,16 +218,31 @@ class DecimatorTests(unittest.TestCase):
 
             dev._cmd = fake_cmd
             await dev.set_gain(None)
+            self.assertEqual(commands, [(RtltcpDevice.CMD_SET_GAIN_MODE, 0)])
+            commands.clear()
+            await dev.set_gain(28.0)
             self.assertEqual(
                 commands,
-                [
-                    (RtltcpDevice.CMD_SET_GAIN_MODE, 1),
-                    (RtltcpDevice.CMD_SET_GAIN, RtltcpDevice.SAFE_DEFAULT_GAIN_TENTHS),
-                ],
+                [(RtltcpDevice.CMD_SET_GAIN_MODE, 1), (RtltcpDevice.CMD_SET_GAIN, 280)],
             )
-            self.assertNotEqual(RtltcpDevice.SAFE_DEFAULT_GAIN_TENTHS, 0)
 
         asyncio.run(run())
+
+    def test_wideband_source_only_accepts_real_rtltcp_devices(self):
+        class _NotRtl(RtltcpDevice):
+            def __init__(self, driver: str):
+                super().__init__("127.0.0.1", 1, dev_id="other", sample_rate=SR)
+                self.info.driver = driver
+
+        class _Engine:
+            def __init__(self, device):
+                self.device = device
+
+        rtl = RtltcpDevice("127.0.0.1", 1, dev_id="rtl", sample_rate=SR)
+        self.assertIs(wideband.wideband_source(_Engine(rtl)), rtl)
+        for driver in ("hackrf", "fobos", "sdrplay", "mock"):
+            other = _NotRtl(driver)
+            self.assertIsNone(wideband.wideband_source(_Engine(other)))
 
     """The shared decimator must really suppress neighbouring channels.
 

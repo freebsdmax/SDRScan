@@ -32,6 +32,21 @@ from .tuners.rtltcp import RtltcpDevice, parse_cu8_iq
 log = logging.getLogger("sdrscan.wideband")
 
 
+def _wideband_rtltcp(device: object) -> RtltcpDevice | None:
+    """Only a real rtl_tcp endpoint stream feeds the wideband prototype.
+
+    HackRF/Fobos/SDRplay also subclass RtltcpDevice to reuse the DSP, but
+    their read() paths do not provide cu8 blocks for the virtual channels
+    (and have different rates/gain).  Keep them on the normal sequential
+    scanner.
+    """
+    if not isinstance(device, RtltcpDevice):
+        return None
+    info = getattr(device, "info", None)
+    driver = str(getattr(info, "driver", "") or "").strip().lower()
+    return device if driver == "rtltcp" else None
+
+
 def wideband_source(engine) -> RtltcpDevice | None:
     """Return the RtltcpDevice feeding raw IQ if wideband scan can run."""
     dev = engine.device
@@ -42,11 +57,8 @@ def wideband_source(engine) -> RtltcpDevice | None:
         slot = connected[0]
         if slot.role not in ("both", "spectrum", "scan"):
             return None
-        inner = slot.device
-        return inner if isinstance(inner, RtltcpDevice) else None
-    if isinstance(dev, RtltcpDevice):
-        return dev
-    return None
+        return _wideband_rtltcp(slot.device)
+    return _wideband_rtltcp(dev)
 
 
 def wideband_span_hz(source: RtltcpDevice, engine) -> int:

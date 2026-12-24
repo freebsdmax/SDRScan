@@ -364,12 +364,6 @@ class RtltcpDevice(SdrDevice):
     CMD_SET_GAIN = 0x04
     CMD_SET_PPM = 0x05
     CMD_SET_AGC_MODE = 0x08
-    # rtl_tcp's automatic tuner gain (gain mode 0) drives the R820T to
-    # maximum gain and clips on strong FM stations/transmitters.  The
-    # resulting overload products show up as phantom copies of the station
-    # across the band; SDR# uses a fixed tuner gain instead.  Treat "auto"
-    # as this safe manual default (15.0 dB) and still send gain mode 1.
-    SAFE_DEFAULT_GAIN_TENTHS = 150
 
     def __init__(
         self,
@@ -485,9 +479,11 @@ class RtltcpDevice(SdrDevice):
             self.info.tuner = name
             self.info.max_sample_rate = self.max_sample_rate
             await self._cmd(self.CMD_SET_SAMPLE_RATE, self.sample_rate)
-            gain_tenths = self.gain if self.gain is not None else self.SAFE_DEFAULT_GAIN_TENTHS
-            await self._cmd(self.CMD_SET_GAIN_MODE, 1)
-            await self._cmd(self.CMD_SET_GAIN, gain_tenths)
+            if self.gain is not None:
+                await self._cmd(self.CMD_SET_GAIN_MODE, 1)
+                await self._cmd(self.CMD_SET_GAIN, self.gain)
+            else:
+                await self._cmd(self.CMD_SET_GAIN_MODE, 0)
             if self.ppm:
                 await self._cmd(self.CMD_SET_PPM, self.ppm)
             await asyncio.sleep(0.05)
@@ -623,11 +619,7 @@ class RtltcpDevice(SdrDevice):
         if self._writer is None:
             return True
         if tenths is None:
-            # "auto" must not enable the R820T tuner AGC: with strong FM
-            # signals it clips and creates phantom stations.  Use the same
-            # fixed safety gain as fresh connections.
-            await self._cmd(self.CMD_SET_GAIN_MODE, 1)
-            await self._cmd(self.CMD_SET_GAIN, self.SAFE_DEFAULT_GAIN_TENTHS)
+            await self._cmd(self.CMD_SET_GAIN_MODE, 0)
         else:
             await self._cmd(self.CMD_SET_GAIN_MODE, 1)
             await self._cmd(self.CMD_SET_GAIN, tenths)

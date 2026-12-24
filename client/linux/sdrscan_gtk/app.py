@@ -60,7 +60,7 @@ from live_filter_dialog import open_live_filter_dialog  # noqa: E402
 from players import FilePlayer  # noqa: E402
 
 APP_ID = "org.sdrscan.Client"
-APP_VERSION = "0.2.5g"
+APP_VERSION = "0.2.5e"
 UPDATE_REPO = "freebsdmax/SDRScan"
 UPDATE_ASSET = "sdrscan-client-linux.tar.gz"
 
