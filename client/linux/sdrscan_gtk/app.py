@@ -60,7 +60,7 @@ from live_filter_dialog import open_live_filter_dialog  # noqa: E402
 from players import FilePlayer  # noqa: E402
 
 APP_ID = "org.sdrscan.Client"
-APP_VERSION = "0.2.5e"
+APP_VERSION = "0.2.5f"
 UPDATE_REPO = "freebsdmax/SDRScan"
 UPDATE_ASSET = "sdrscan-client-linux.tar.gz"
 
@@ -946,6 +946,8 @@ class Window(Gtk.ApplicationWindow):
         self.writer_path: Path | None = None
         self.writer_info: dict | None = None
         self.writer_lock = threading.Lock()
+        self._auto_downloading: set[str] = set()
+        self._auto_download_lock = threading.Lock()
 
         self._update_info: dict | None = None
         self._build()
@@ -3578,6 +3580,7 @@ class Window(Gtk.ApplicationWindow):
             if not rec.get("wideband"):
                 self._finish_recording(rec, partial=False)
             self._upsert_signal(rec)
+            self._auto_download(rec)
         elif kind == "signal_discard":
             self._discard_recording(message.get("rec_id", ""))
         elif kind == "_audio":
@@ -4143,6 +4146,53 @@ class Window(Gtk.ApplicationWindow):
 
         dialog.connect("response", on_response)
         dialog.present()
+
+    def _auto_download(self, rec: dict) -> None:
+        """Fetch a finished server recording that was not mirrored live."""
+        if not isinstance(rec, dict):
+            return
+        rec_id = str(rec.get("id") or "")
+        if not rec_id or not self.connected or self.store.has(rec_id):
+            return
+        with self._auto_download_lock:
+            if rec_id in self._auto_downloading or self.store.has(rec_id):
+                return
+            self._auto_downloading.add(rec_id)
+        threading.Thread(
+            target=self._auto_download_worker, args=(dict(rec),), daemon=True
+        ).start()
+
+    def _auto_download_worker(self, rec: dict) -> None:
+        rec_id = str(rec.get("id") or "")
+        try:
+            if self.store.has(rec_id):
+                return
+            data = self.backend.download(rec_id)
+            if not data or len(data) <= 44 or self.store.has(rec_id):
+                return
+            path = self.store.new_path(
+                str(rec.get("started_at") or ""),
+                int(rec.get("freq") or 0),
+                rec.get("name"),
+            )
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            self.store.add({
+                "id": rec_id,
+                "freq": rec.get("freq", 0),
+                "mode": rec.get("mode", "nfm"),
+                "name": rec.get("name"),
+                "started_at": rec.get("started_at", ""),
+                "duration_ms": rec.get("duration_ms", 0),
+                "source": "server",
+                "path": str(path),
+            })
+            GLib.idle_add(self._refresh_local)
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            with self._auto_download_lock:
+                self._auto_downloading.discard(rec_id)
 
     def _start_sync(self) -> None:
         if not self.connected:

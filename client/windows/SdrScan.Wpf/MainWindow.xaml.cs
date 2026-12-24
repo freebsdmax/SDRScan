@@ -37,6 +37,7 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<LocalRow> _local = new();
 
     private readonly object _recLock = new();
+    private readonly HashSet<string> _autoDownloading = new();
     private WaveFileWriter? _writer;
     private string? _recId;
     private string? _recPath;
@@ -769,6 +770,7 @@ public partial class MainWindow : Window
     private void OnSignalEnded(RecordingInfo rec)
     {
         FinishRecording(rec, partial: false);
+        _ = AutoDownloadAsync(rec);
         Dispatcher.BeginInvoke(new Action(() =>
         {
             var row = _signals.FirstOrDefault(item => item.Rec.Id == rec.Id);
@@ -882,6 +884,51 @@ public partial class MainWindow : Window
         {
             _store.Add(entry);
             Dispatcher.BeginInvoke(new Action(RefreshLocal));
+        }
+    }
+
+    // A finished server-side recording (wideband channels never stream live
+    // audio, and a client may have joined late) is pulled into the local
+    // archive automatically instead of waiting for the manual Sync button.
+    private async Task AutoDownloadAsync(RecordingInfo rec)
+    {
+        if (string.IsNullOrWhiteSpace(rec.Id) || !_client.Connected) return;
+        lock (_recLock)
+        {
+            if (_store.Has(rec.Id) || !_autoDownloading.Add(rec.Id)) return;
+        }
+        try
+        {
+            var data = await _client.DownloadAsync(rec.Id);
+            if (data == null || data.Length <= 1024) return;
+            lock (_recLock)
+            {
+                if (_store.Has(rec.Id)) return;
+                var path = _store.NewPath(rec.StartedAt, rec.Freq, rec.Name);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllBytes(path, data);
+                _store.Add(new LocalRecording
+                {
+                    Id = rec.Id,
+                    Freq = rec.Freq,
+                    Mode = rec.Mode,
+                    Name = rec.Name,
+                    StartedAt = rec.StartedAt,
+                    DurationMs = rec.DurationMs,
+                    Path = path,
+                    Source = "server",
+                });
+            }
+            _ = Dispatcher.BeginInvoke(new Action(RefreshLocal));
+        }
+        catch
+        {
+            // The manual Sync button remains available as a fallback.
+        }
+        finally
+        {
+            lock (_recLock)
+                _autoDownloading.Remove(rec.Id);
         }
     }
 

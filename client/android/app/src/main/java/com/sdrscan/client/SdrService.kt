@@ -87,6 +87,9 @@ class SdrService : Service(), SdrClient.Listener {
     private var recInfo: Recording? = null
     private var audioTrack: AudioTrack? = null
     private var audioFrames = 0
+    // ids currently being pulled after signal_end so concurrent events or a
+    // manual sync cannot download the same finished recording twice
+    private val autoDownloading = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val liveAudioQueue = LinkedBlockingQueue<ByteArray>(16)
     @Volatile private var audioWriterRunning = true
     private var audioThread: Thread? = null
@@ -325,6 +328,7 @@ class SdrService : Service(), SdrClient.Listener {
         finishRecording(rec, partial = false)
         if (SdrState.recordingId.value == rec.id) SdrState.recordingId.value = null
         SdrState.signals.value = SdrState.signals.value.map { if (it.id == rec.id) rec else it }
+        autoDownload(rec)
     }
 
     override fun onSignalDiscard(id: String) {
@@ -514,6 +518,41 @@ class SdrService : Service(), SdrClient.Listener {
         entry?.let {
             store.add(it)
             SdrState.local.value = store.all()
+        }
+    }
+
+    // A finished server-side recording (wideband channels never stream live
+    // audio, and a client may have joined late) is pulled into the local
+    // archive automatically instead of waiting for the manual Sync button.
+    private fun autoDownload(rec: Recording) {
+        if (rec.id.isBlank() || store.has(rec.id)) return
+        if (!autoDownloading.add(rec.id)) return
+        scope.launch {
+            try {
+                if (store.has(rec.id)) return@launch
+                val bytes = client.download(rec.id) ?: return@launch
+                if (bytes.size <= 44 || store.has(rec.id)) return@launch
+                val file = store.newPath(rec.startedAt, rec.freq, rec.name)
+                file.parentFile?.mkdirs()
+                file.writeBytes(bytes)
+                store.add(
+                    LocalRecording(
+                        id = rec.id,
+                        freq = rec.freq,
+                        mode = rec.mode,
+                        name = rec.name,
+                        startedAt = rec.startedAt,
+                        durationMs = rec.durationMs,
+                        source = "server",
+                        path = file.absolutePath,
+                    )
+                )
+                SdrState.local.value = store.all()
+            } catch (_: Exception) {
+                // The manual Sync button remains available as a fallback.
+            } finally {
+                autoDownloading.remove(rec.id)
+            }
         }
     }
 
