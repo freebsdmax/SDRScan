@@ -42,7 +42,7 @@ _DSP_POOL: ThreadPoolExecutor | None = None
 def _dsp_pool() -> ThreadPoolExecutor:
     global _DSP_POOL
     if _DSP_POOL is None:
-        _DSP_POOL = ThreadPoolExecutor(max_workers=3, thread_name_prefix="sdr-dsp")
+        _DSP_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="sdr-dsp")
     return _DSP_POOL
 
 
@@ -85,6 +85,21 @@ def _fast_dsp() -> ctypes.CDLL | None:
 
 def _dsp_ptr(arr: np.ndarray):
     return arr.ctypes.data_as(ctypes.c_void_p)
+
+
+def parse_cu8_iq(raw: bytes) -> np.ndarray:
+    """Convert interleaved cu8 IQ bytes to complex64 (native C when present)."""
+    n_samples = len(raw) // 2
+    lib = _fast_dsp()
+    if lib is not None:
+        a = np.empty(n_samples * 2, dtype=np.float32)
+        lib.sdr_cu8_to_cf32(
+            ctypes.c_char_p(raw[: n_samples * 2]), n_samples, _dsp_ptr(a)
+        )
+        return a.view(np.complex64)
+    a = np.frombuffer(raw, dtype=np.uint8).astype(np.float32)
+    a = (a - 127.5) / 127.5
+    return a[0::2] + 1j * a[1::2]
 
 
 OUT_SR = 16000
@@ -984,10 +999,9 @@ class RtltcpDevice(SdrDevice):
             full = np.empty(length, dtype=np.float32)
             for p, hp in enumerate(phases):
                 full[p::ratio] = hp
-            # np.convolve reverses each phase filter; the single combined FIR
-            # therefore has the phase order flipped inside every ratio group.
-            combined = full.reshape(-1, ratio)[:, ::-1].reshape(-1)
-            self._decim_fast[ratio] = (np.ascontiguousarray(combined[::-1]), length)
+            # Sum over phases of buf[ratio*n + p + ratio*k] * h[p + ratio*k]
+            # is the ordinary prototype FIR response centred at baseband.
+            self._decim_fast[ratio] = (np.ascontiguousarray(full), length)
 
         taps_per_phase = max(len(p) for p in phases)
         total_taps = ratio * taps_per_phase
@@ -1004,23 +1018,23 @@ class RtltcpDevice(SdrDevice):
         fast_entry = self._decim_fast.get(ratio)
         if lib is not None and fast_entry is not None:
             out = np.empty(out_len, dtype=np.complex64)
-            taps_rev, h_len = fast_entry
+            taps_combined, h_len = fast_entry
             if out_len >= 4096:
                 mid = out_len // 2
                 fut = _dsp_pool().submit(
                     lib.sdr_fir_decimate_cf32,
-                    _dsp_ptr(buf), len(buf), _dsp_ptr(taps_rev), h_len, ratio,
+                    _dsp_ptr(buf), len(buf), _dsp_ptr(taps_combined), h_len, ratio,
                     _dsp_ptr(out), mid,
                 )
                 skip = mid * ratio
                 lib.sdr_fir_decimate_cf32(
-                    _dsp_ptr(buf[skip:]), len(buf) - skip, _dsp_ptr(taps_rev), h_len, ratio,
+                    _dsp_ptr(buf[skip:]), len(buf) - skip, _dsp_ptr(taps_combined), h_len, ratio,
                     _dsp_ptr(out[mid:]), out_len - mid,
                 )
                 fut.result()
             else:
                 lib.sdr_fir_decimate_cf32(
-                    _dsp_ptr(buf), len(buf), _dsp_ptr(taps_rev), h_len, ratio,
+                    _dsp_ptr(buf), len(buf), _dsp_ptr(taps_combined), h_len, ratio,
                     _dsp_ptr(out), out_len,
                 )
             self._decim_tail = buf[-(total_taps - 1):].copy()
@@ -1032,7 +1046,10 @@ class RtltcpDevice(SdrDevice):
             need = out_len + len(hp) - 1
             if len(phase) < need:
                 phase = np.concatenate([phase, np.zeros(need - len(phase), dtype=phase.dtype)])
-            part = np.convolve(phase, hp, mode="valid")[:out_len]
+            # Correlation (not convolution): phase hp[k] = h[p + ratio*k] must
+            # line up with buf[ratio*n + p + ratio*k] so the combined response
+            # is the real anti-alias prototype instead of a phase-swapped one.
+            part = np.correlate(phase, hp, mode="valid")[:out_len]
             result = part if result is None else result + part
         self._decim_tail = buf[-(total_taps - 1):].copy()
         return result, sr / ratio
@@ -1153,19 +1170,7 @@ class RtltcpDevice(SdrDevice):
         return panorama, noise_db, psd_db
 
     def _demod(self, raw: bytes) -> AudioChunk:
-        lib = _fast_dsp()
-        if lib is not None:
-            n_samples = len(raw) // 2
-            a = np.empty(n_samples * 2, dtype=np.float32)
-            lib.sdr_cu8_to_cf32(
-                ctypes.c_char_p(raw[: n_samples * 2]), n_samples, _dsp_ptr(a)
-            )
-            iq = a.view(np.complex64)
-        else:
-            a = np.frombuffer(raw, dtype=np.uint8).astype(np.float32)
-            a = (a - 127.5) / 127.5
-            iq = a[0::2] + 1j * a[1::2]
-        return self._demod_iq(iq)
+        return self._demod_iq(parse_cu8_iq(raw))
 
     def _downconvert_decimate(self, iq: np.ndarray, sr: float) -> tuple[np.ndarray, float]:
         """Apply the software VFO and decimate to the demodulator rate.
@@ -1275,7 +1280,7 @@ class RtltcpDevice(SdrDevice):
         self._mix_rot_age = age + 1
         return out
 
-    def _demod_iq(self, iq: np.ndarray) -> AudioChunk:
+    def _demod_iq(self, iq: np.ndarray, compute_spectrum: bool = True) -> AudioChunk:
         sr = float(self.sample_rate)
         if getattr(self, "_compute_mode", "full") == "skip":
             # The receiver is only feeding raw IQ to the UVD decoder or being
@@ -1284,33 +1289,34 @@ class RtltcpDevice(SdrDevice):
         spectrum = b""
         noise_db: float | None = None
         psd_db: np.ndarray | None = None
-        interval = max(1, int(getattr(self, "_spectrum_emit_every", 1) or 1))
-        spectrum_due = True
-        if interval > 1:
-            idx = int(getattr(self, "_spectrum_chunk_index", 0))
-            spectrum_due = (idx % interval) == 0
-            self._spectrum_chunk_index = (idx + 1) % interval
-        time_gate = float(getattr(self, "_spectrum_min_interval", 0.0) or 0.0)
-        if spectrum_due and time_gate > 0.0:
-            # USB transfers arrive in bursts; pace waterfall rows by wall time
-            # instead of chunk count so the waterfall cadence stays smooth.
-            now_ts = time.monotonic()
-            last_ts = float(getattr(self, "_last_spectrum_emit_ts", 0.0) or 0.0)
-            if last_ts > 0.0 and now_ts - last_ts < time_gate:
-                spectrum_due = False
+        if compute_spectrum:
+            interval = max(1, int(getattr(self, "_spectrum_emit_every", 1) or 1))
+            spectrum_due = True
+            if interval > 1:
+                idx = int(getattr(self, "_spectrum_chunk_index", 0))
+                spectrum_due = (idx % interval) == 0
+                self._spectrum_chunk_index = (idx + 1) % interval
+            time_gate = float(getattr(self, "_spectrum_min_interval", 0.0) or 0.0)
+            if spectrum_due and time_gate > 0.0:
+                # USB transfers arrive in bursts; pace waterfall rows by wall time
+                # instead of chunk count so the waterfall cadence stays smooth.
+                now_ts = time.monotonic()
+                last_ts = float(getattr(self, "_last_spectrum_emit_ts", 0.0) or 0.0)
+                if last_ts > 0.0 and now_ts - last_ts < time_gate:
+                    spectrum_due = False
+                else:
+                    self._last_spectrum_emit_ts = now_ts
+            if spectrum_due:
+                try:
+                    spectrum, noise_db, psd_db = self._spectrum(iq)
+                    self._last_noise_db = noise_db
+                except Exception:  # noqa: BLE001 - the waterfall must never break audio
+                    spectrum = b""
+                    noise_db = None
+                    psd_db = None
             else:
-                self._last_spectrum_emit_ts = now_ts
-        if spectrum_due:
-            try:
-                spectrum, noise_db, psd_db = self._spectrum(iq)
-                self._last_noise_db = noise_db
-            except Exception:  # noqa: BLE001 - the waterfall must never break audio
-                spectrum = b""
-                noise_db = None
-                psd_db = None
-        else:
-            noise_db = getattr(self, "_last_noise_db", None)
-        if getattr(self, "_compute_mode", "full") == "spectrum":
+                noise_db = getattr(self, "_last_noise_db", None)
+        if compute_spectrum and getattr(self, "_compute_mode", "full") == "spectrum":
             power = float(np.mean(np.abs(iq) ** 2)) if len(iq) else 0.0
             rssi = 10.0 * math.log10(power + 1e-12)
             return AudioChunk(

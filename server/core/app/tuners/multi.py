@@ -394,6 +394,7 @@ class MultiDevice(SdrDevice):
         # set_scanning(True) routes tune/read/bandwidth to one scan slot while
         # the panorama keeps its own centre, mode and stitched spectrum.
         self._scanning = False
+        self._scan_spectrum_only = False
         self._scan_target: tuple[int, str] | None = None
         self._scan_active: _Slot | None = None
         self._extra_scan_slots: set[int] = set()
@@ -792,6 +793,15 @@ class MultiDevice(SdrDevice):
         """
         if not slot.connected:
             return "skip"
+        if (
+            self._scan_spectrum_only
+            and self._scanning
+            and (slot is self._scan_active or id(slot) in self._extra_scan_slots)
+        ):
+            # Wideband prototype: the scanner demodulates the individual
+            # channels itself, so the scanning receiver only needs spectrum
+            # frames and raw IQ blocks.
+            return "spectrum"
         if self._scanning and (slot is self._scan_active or id(slot) in self._extra_scan_slots):
             return "full"
         pano = self._pano_slots(connected=True)
@@ -1152,7 +1162,9 @@ class MultiDevice(SdrDevice):
                 # drain raw samples instead of demodulating blocks the scanner
                 # would discard anyway; this keeps multi-dongle scans light.
                 if mode == "skip" or (
-                    mode == "full" and scan_like and slot.queue.qsize() >= 2
+                    mode in ("full", "spectrum")
+                    and scan_like
+                    and slot.queue.qsize() >= 2
                 ):
                     # Scan-only receiver while idle: keep its stream drained
                     # without running demodulation/FFT on every block.  This
@@ -1323,6 +1335,11 @@ class MultiDevice(SdrDevice):
         self._tune_gen += 1
         await self._tune_device_slot(slot, center, mode, 0.0)
         self._drain_queue(slot.queue)
+
+    def set_scan_spectrum_only(self, active: bool) -> None:
+        """Let the scanner use raw wideband IQ while the scan receiver only
+        computes its panorama spectrum (no single-VFO demodulation)."""
+        self._scan_spectrum_only = bool(active)
 
     def set_scanning(self, active: bool) -> None:
         """Route tune/read/bandwidth to a scan receiver while panorama keeps running."""

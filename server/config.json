@@ -15,6 +15,8 @@
   "fobos_serial": "",
   "fobos_sample_rate": 8000000,
   "noise_gate": true,
+  "wideband_scan_channels": 3,
+  "wideband_scan_dwell_ms": 1200,
   "data_dir": "",
   "retention_hours": 72,
   "max_record_seconds": 300,

@@ -58,6 +58,10 @@ DEFAULTS: dict = {
     "hackrf_sample_rate": 8000000,
     "noise_gate": True,
     "noise_flatness": 0.50,
+    # Prototype wideband scanner: monitor up to N profile frequencies inside
+    # the current receiver span at once (0/1 disables the parallel path).
+    "wideband_scan_channels": 3,
+    "wideband_scan_dwell_ms": 1200,
     "data_dir": "",
     "iq_recordings_dir": "",
     "retention_hours": 72,
@@ -216,6 +220,20 @@ try:
     NOISE_FLATNESS = float(_get("SDRSCAN_NOISE_FLATNESS", "noise_flatness"))
 except (TypeError, ValueError):
     NOISE_FLATNESS = 0.50
+try:
+    WIDEBAND_SCAN_CHANNELS = int(
+        float(str(_get("SDRSCAN_WIDEBAND_SCAN_CHANNELS", "wideband_scan_channels") or 3))
+    )
+except (TypeError, ValueError):
+    WIDEBAND_SCAN_CHANNELS = 3
+WIDEBAND_SCAN_CHANNELS = max(0, min(16, WIDEBAND_SCAN_CHANNELS))
+try:
+    WIDEBAND_SCAN_DWELL_MS = int(
+        float(str(_get("SDRSCAN_WIDEBAND_SCAN_DWELL_MS", "wideband_scan_dwell_ms") or 1200))
+    )
+except (TypeError, ValueError):
+    WIDEBAND_SCAN_DWELL_MS = 1200
+WIDEBAND_SCAN_DWELL_MS = max(300, min(10_000, WIDEBAND_SCAN_DWELL_MS))
 
 # Digital voice decoder (DSD-FME) / trunking options.
 DSD_TRUNKING = _parse_bool(_get("SDRSCAN_DSD_TRUNKING", "dsd_trunking"), True)

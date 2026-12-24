@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from . import analysis, config, iq as iq_engine, uvd as uvd_engine
+from . import analysis, config, iq as iq_engine, uvd as uvd_engine, wideband
 from .decoder import DsdFmeDecoder, find_dsd_fme
 from .models import RecordingInfo, ScanProfile, public_recording
 from .recorder import WavWriter
@@ -1153,12 +1153,42 @@ class ScanEngine:
                                         extra_workers.append(
                                             await self._start_scan_worker(view, shard)
                                         )
-                        for freq, mode, name in plan:
-                            # A manual tune (or the waterfall click) must interrupt
-                            # the sweep right away, not after the whole plan.
-                            if self._stop.is_set() or self._reload or self._manual is not None:
-                                break
-                            await self._channel(freq, mode, name)
+                        wideband_groups: list[list[tuple[int, str, str | None]]] | None = None
+                        if (
+                            not extra_workers
+                            and config.WIDEBAND_SCAN_CHANNELS >= 2
+                        ):
+                            wb_source = wideband.wideband_source(self)
+                            if wb_source is not None:
+                                wb_span = wideband.wideband_span_hz(wb_source, self)
+                                wideband_groups = wideband.group_plan(
+                                    plan, config.WIDEBAND_SCAN_CHANNELS, wb_span
+                                )
+                                log.info(
+                                    "wideband scan: %d receiver(s), %d group(s) in %.2f MHz span",
+                                    config.WIDEBAND_SCAN_CHANNELS,
+                                    len(wideband_groups),
+                                    wb_span / 1e6,
+                                )
+                        if wideband_groups is not None:
+                            for group in wideband_groups:
+                                if (
+                                    self._stop.is_set()
+                                    or self._reload
+                                    or self._manual is not None
+                                ):
+                                    break
+                                if len(group) <= 1:
+                                    await self._channel(*group[0])
+                                else:
+                                    await wideband.scan_group(self, group)
+                        else:
+                            for freq, mode, name in plan:
+                                # A manual tune (or the waterfall click) must interrupt
+                                # the sweep right away, not after the whole plan.
+                                if self._stop.is_set() or self._reload or self._manual is not None:
+                                    break
+                                await self._channel(freq, mode, name)
                     finally:
                         if pano_task is not None:
                             pano_task.cancel()
