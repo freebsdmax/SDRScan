@@ -81,14 +81,8 @@ def public_recording(rec: RecordingInfo) -> dict:
 
 
 def default_profile() -> ScanProfile:
-    """A small demo profile so a fresh install has something to scan."""
+    """Fresh installs start with an empty scan list."""
     return ScanProfile(
-        name="demo",
-        entries=[
-            ScanEntry(kind="freq", freq=145_500_000, mode="nfm", name="VHF call"),
-            ScanEntry(kind="range", start=433_050_000, end=433_550_000, step=25_000,
-                      mode="nfm", name="PMR446"),
-            ScanEntry(kind="range", start=446_006_250, end=446_193_750, step=12_500,
-                      mode="nfm", name="dPMR"),
-        ],
+        name="default",
+        entries=[],
     )
