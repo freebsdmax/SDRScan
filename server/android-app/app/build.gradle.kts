@@ -6,7 +6,7 @@ plugins {
 }
 
 val appVersionName: String = rootProject.file("../../VERSION")
-    .takeIf { it.exists() }?.readText()?.trim().orEmpty().ifEmpty { "0.2.5c" }
+    .takeIf { it.exists() }?.readText()?.trim().orEmpty().ifEmpty { "0.2.5d" }
 val appVersionCode: Int = run {
     // 0.2.5a -> 20501, 0.2.6 -> 20600: beta suffixes sort above their base
     // release but below the next patch (and above the old 205 scheme).

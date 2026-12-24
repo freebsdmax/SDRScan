@@ -21,7 +21,7 @@ ws://<host>:<port>/ws
 {
   "type": "hello",
   "server": "sdrscan",
-  "version": "0.2.5c",
+  "version": "0.2.5d",
   "device": {
     "id": "multi", "name": "2 SDR: RTL-SDR @ 127.0.0.1:1234 + SDRplay RSP 0000000001",
     "driver": "multi", "min_freq": 24000000, "max_freq": 1766000000,
@@ -142,7 +142,7 @@ ws://<host>:<port>/ws
 ### `GET /api/health`
 
 ```json
-{"ok": true, "version": "0.2.5c", "uptime_s": 120, "backend": "multi",
+{"ok": true, "version": "0.2.5d", "uptime_s": 120, "backend": "multi",
  "device": {...}, "devices": [...], "clients": 2, "recordings": 42, "engine": "scanning"}
 ```
 
