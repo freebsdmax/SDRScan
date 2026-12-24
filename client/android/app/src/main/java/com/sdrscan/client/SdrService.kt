@@ -301,8 +301,11 @@ class SdrService : Service(), SdrClient.Listener {
     }
 
     override fun onSignalStart(rec: Recording) {
-        SdrState.recordingId.value = rec.id
         SdrState.signals.value = (listOf(rec) + SdrState.signals.value).take(100)
+        // Wideband channels are recorded on the server without a per-channel
+        // live audio stream, so do not create a local mirror that stays empty.
+        if (rec.wideband) return
+        SdrState.recordingId.value = rec.id
 
         synchronized(recLock) {
             try {
@@ -320,7 +323,7 @@ class SdrService : Service(), SdrClient.Listener {
 
     override fun onSignalEnd(rec: Recording) {
         finishRecording(rec, partial = false)
-        SdrState.recordingId.value = null
+        if (SdrState.recordingId.value == rec.id) SdrState.recordingId.value = null
         SdrState.signals.value = SdrState.signals.value.map { if (it.id == rec.id) rec else it }
     }
 
@@ -338,7 +341,7 @@ class SdrService : Service(), SdrClient.Listener {
         if (path != null) {
             try { File(path).delete() } catch (_: Exception) { }
         }
-        SdrState.recordingId.value = null
+        if (SdrState.recordingId.value == id) SdrState.recordingId.value = null
         SdrState.signals.value = SdrState.signals.value.filterNot { it.id == id }
     }
 
@@ -477,6 +480,9 @@ class SdrService : Service(), SdrClient.Listener {
 
         synchronized(recLock) {
             val writer = wav ?: return
+            // A late signal_end for another (wideband) channel must not close
+            // the locally mirrored recording that is still active.
+            if (rec != null && recInfo?.id != rec.id) return
             val info = rec ?: recInfo
             val file = wavPath
                 ?: info?.let { store.find(it.id)?.path?.let(::File) }

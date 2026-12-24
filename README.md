@@ -4,7 +4,7 @@
 **сервер** із приймачами шукає, демодулює й записує сигнали, а **нативні клієнти** для Windows,
 Linux і Android слухають ефір, керують сервером, аналізують записи й зберігають архів.
 
-- Версія: `0.2.5d` (файл [`VERSION`](VERSION))
+- Версія: `0.2.5e` (файл [`VERSION`](VERSION))
 - Релізи та готові інсталятори: [GitHub Releases](../../releases/latest)
 - **Вікі-довідка (Markdown):** [GitHub Wiki](https://github.com/freebsdmax/SDRScan/wiki)
 - **Онлайн-довідка (HTML):** [freebsdmax.github.io/SDRScan](https://freebsdmax.github.io/SDRScan/)
@@ -251,7 +251,7 @@ JDK 17 + Android SDK (API 34) для APK, Edge для PDF, PyMuPDF для build_
 
 ```powershell
 # версія в усіх файлах
-python tools\set_version.py 0.2.5d
+python tools\set_version.py 0.2.5e
 
 # Windows: клієнт, сервер GUI, PyInstaller-сервер, інсталятори
 powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1

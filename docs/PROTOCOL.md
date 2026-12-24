@@ -21,7 +21,7 @@ ws://<host>:<port>/ws
 {
   "type": "hello",
   "server": "sdrscan",
-  "version": "0.2.5d",
+  "version": "0.2.5e",
   "device": {
     "id": "multi", "name": "2 SDR: RTL-SDR @ 127.0.0.1:1234 + SDRplay RSP 0000000001",
     "driver": "multi", "min_freq": 24000000, "max_freq": 1766000000,
@@ -112,9 +112,12 @@ ws://<host>:<port>/ws
   "codec": "pcm_s16le",
   "sample_rate": 16000,
   "channels": 1,
-  "size_bytes": 140844
+  "size_bytes": 140844,
+  "wideband": false
 }
 ```
+
+`wideband: true` позначає запис каналу багатоканального («широкосмугового») сканера: сервер сам пише WAV і не транслює для нього окремий потік `audio`, а клієнти не створюють локальне дзеркало такого запису. Кілька каналів можуть одночасно надсилати `signal_start` / `signal_end` з однаковою смугою приймача.
 
 ### Аудіокадри
 
@@ -142,7 +145,7 @@ ws://<host>:<port>/ws
 ### `GET /api/health`
 
 ```json
-{"ok": true, "version": "0.2.5d", "uptime_s": 120, "backend": "multi",
+{"ok": true, "version": "0.2.5e", "uptime_s": 120, "backend": "multi",
  "device": {...}, "devices": [...], "clients": 2, "recordings": 42, "engine": "scanning"}
 ```
 

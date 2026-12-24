@@ -81,6 +81,8 @@
 | `rtl_gain` | `"auto"` | `auto` або число дБ |
 | `noise_gate` | `true` | Фільтр спектральної пласкості |
 | `noise_flatness` | `0.50` | Поріг пласкості |
+| `wideband_scan_channels` | `3` | Прототип багатоканального сканера: скільки частот профілю одночасно слухати в поточній смузі RTL-SDR (0/1 — вимкнути) |
+| `wideband_scan_dwell_ms` | `1200` | Скільки мс стояти на смузі, якщо жоден канал не активний |
 | `data_dir` | `""` | Тека даних (порожньо — типова) |
 | `iq_recordings_dir` | `""` | Тека IQ-записів (порожньо — `data/iq_recordings`) |
 | `retention_hours` | `72` | Годин зберігання записів |
@@ -98,7 +100,8 @@
 `SDRSCAN_SDRPLAY_SERIAL`, `SDRSCAN_SDRPLAY_SAMPLE_RATE`, `SDRSCAN_SDRPLAY_PPM`,
 `SDRSCAN_SDRPLAY_API`,
 `SDRSCAN_RTL_SAMPLE_RATE`, `SDRSCAN_RTL_GAIN`, `SDRSCAN_NOISE_GATE`,
-`SDRSCAN_NOISE_FLATNESS`, `SDRSCAN_DATA`, `SDRSCAN_CONFIG`, `SDRSCAN_STATE`,
+`SDRSCAN_NOISE_FLATNESS`, `SDRSCAN_WIDEBAND_SCAN_CHANNELS`,
+`SDRSCAN_WIDEBAND_SCAN_DWELL_MS`, `SDRSCAN_DATA`, `SDRSCAN_CONFIG`, `SDRSCAN_STATE`,
 `SDRSCAN_HOME`, `SDRSCAN_MAX_RECORD_SECONDS`, `SDRSCAN_RETENTION_HOURS`,
 `SDRSCAN_DSD_TRUNKING`, `SDRSCAN_DSD_CHANNEL_MAP`, `SDRSCAN_DSD_GROUP_LIST`,
 `SDRSCAN_IQ_RECORDINGS_DIR`.

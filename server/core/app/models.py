@@ -78,6 +78,9 @@ class RecordingInfo(BaseModel):
     channels: int = 1
     size_bytes: int = 0
     path: str = ""
+    # Wideband multi-channel recordings are written entirely by the server;
+    # clients must not expect per-recording live audio or mirror them locally.
+    wideband: bool = False
 
 
 def public_recording(rec: RecordingInfo) -> dict:

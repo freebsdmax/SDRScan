@@ -293,6 +293,11 @@ class WidebandSyntheticTests(unittest.IsolatedAsyncioTestCase):
                 }
                 self.assertEqual(started, {102_100_000, 102_500_000, 102_900_000})
                 self.assertEqual(ended, {102_100_000, 102_500_000, 102_900_000})
+                start_events = [
+                    event for event in engine.events
+                    if event.get("type") == "signal_start"
+                ]
+                self.assertTrue(all(event["recording"].get("wideband") for event in start_events))
                 self.assertEqual(
                     {rec.freq for rec in engine.storage.records},
                     {102_100_000, 102_500_000, 102_900_000},

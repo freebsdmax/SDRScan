@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from . import _pydantic_compat  # noqa: F401  (pydantic v1 shim on Android)
 from pydantic import BaseModel, Field, model_validator
 
 Mode = Literal["nfm", "am", "usb", "lsb", "wfm", "p25", "dmr", "nxdn", "nxdn96"]
@@ -79,6 +78,9 @@ class RecordingInfo(BaseModel):
     channels: int = 1
     size_bytes: int = 0
     path: str = ""
+    # Wideband multi-channel recordings are written entirely by the server;
+    # clients must not expect per-recording live audio or mirror them locally.
+    wideband: bool = False
 
 
 def public_recording(rec: RecordingInfo) -> dict:

@@ -738,6 +738,10 @@ public partial class MainWindow : Window
             UpdateActiveSignalRows();
         }));
 
+        // Wideband channels have no per-channel live audio stream: the server
+        // records them itself, so never create an empty local mirror file.
+        if (rec.Wideband) return;
+
         lock (_recLock)
         {
             if (_writer != null)

@@ -392,6 +392,7 @@ data class Recording(
     val startedAt: String,
     val durationMs: Int,
     val sizeBytes: Long,
+    val wideband: Boolean = false,
 ) {
     fun display(): String {
         val mhz = String.format("%.4f MHz", freq / 1e6)
@@ -409,6 +410,7 @@ data class Recording(
             startedAt = json.optString("started_at"),
             durationMs = json.optInt("duration_ms"),
             sizeBytes = json.optLong("size_bytes"),
+            wideband = json.optBoolean("wideband", false),
         )
     }
 }

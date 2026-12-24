@@ -292,6 +292,7 @@ class WidebandChannel:
                 rssi=round(self.peak, 1),
                 sample_rate=config.AUDIO_SR,
                 path=str(path),
+                wideband=True,
             )
             wav.write(pcm)
             self.wav = wav

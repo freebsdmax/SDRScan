@@ -60,7 +60,7 @@ from live_filter_dialog import open_live_filter_dialog  # noqa: E402
 from players import FilePlayer  # noqa: E402
 
 APP_ID = "org.sdrscan.Client"
-APP_VERSION = "0.2.5d"
+APP_VERSION = "0.2.5e"
 UPDATE_REPO = "freebsdmax/SDRScan"
 UPDATE_ASSET = "sdrscan-client-linux.tar.gz"
 
@@ -3569,11 +3569,15 @@ class Window(Gtk.ApplicationWindow):
         elif kind == "uvd":
             self._apply_uvd(message.get("uvd"))
         elif kind == "signal_start":
-            self._begin_recording(message.get("recording", {}))
-            self._upsert_signal(message.get("recording", {}))
+            rec = message.get("recording", {})
+            if not rec.get("wideband"):
+                self._begin_recording(rec)
+            self._upsert_signal(rec)
         elif kind == "signal_end":
-            self._finish_recording(message.get("recording", {}), partial=False)
-            self._upsert_signal(message.get("recording", {}))
+            rec = message.get("recording", {})
+            if not rec.get("wideband"):
+                self._finish_recording(rec, partial=False)
+            self._upsert_signal(rec)
         elif kind == "signal_discard":
             self._discard_recording(message.get("rec_id", ""))
         elif kind == "_audio":
@@ -3940,6 +3944,12 @@ class Window(Gtk.ApplicationWindow):
         with self.writer_lock:
             writer = self.writer
             if writer is None:
+                return
+            # A late signal_end for another channel (for example a wideband
+            # channel that is not mirrored locally) must not close the active
+            # local recording.
+            if (info is not None and self.writer_info is not None
+                    and self.writer_info.get("id") != info.get("id")):
                 return
             current = info or self.writer_info
             path = self.writer_path

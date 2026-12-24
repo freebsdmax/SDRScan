@@ -138,6 +138,7 @@ public sealed class RecordingInfo
     public int SampleRate { get; set; } = 16000;
     public int Channels { get; set; } = 1;
     public long SizeBytes { get; set; }
+    public bool Wideband { get; set; }
 
     public string Display =>
         Names.Display(StartedAt, Freq, Name, Mode, DurationMs, active: EndedAt == null);
