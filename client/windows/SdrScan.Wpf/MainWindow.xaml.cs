@@ -504,7 +504,13 @@ public partial class MainWindow : Window
                 try
                 {
                     SetStatus("Сервер недоступний — спроба перепідключення…");
-                    await Dispatcher.InvokeAsync(() => ToggleConnectionAsync(false));
+                    // InvokeAsync returns Task<Task> because the lambda
+                    // returns the async Task. Await the inner task too,
+                    // otherwise reconnect attempts overlap and can stall
+                    // after the server comes back.
+                    var connectTask = await Dispatcher.InvokeAsync(
+                        () => ToggleConnectionAsync(false));
+                    if (connectTask != null) await connectTask;
                 }
                 catch { /* keep trying */ }
             }

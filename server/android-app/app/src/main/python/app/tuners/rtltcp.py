@@ -117,7 +117,7 @@ _TUNERS: dict[int, tuple[str, int]] = {
     6: ("R828D", 3_200_000),
 }
 _MAX_SAMPLE_RATE = 3_200_000
-_DECIM_TAPS_PER_PHASE = 48    # anti-alias decimator: R * 48 taps total
+_DECIM_TAPS_PER_PHASE = 56    # anti-alias decimator: R * 56 taps total
 
 _SPECTRUM_SEGMENTS = 8        # Welch averaging: up to 8 segments per block
 _SPECTRUM_WINDOWS: dict[int, tuple[np.ndarray, float]] = {}
@@ -364,6 +364,12 @@ class RtltcpDevice(SdrDevice):
     CMD_SET_GAIN = 0x04
     CMD_SET_PPM = 0x05
     CMD_SET_AGC_MODE = 0x08
+    # rtl_tcp's automatic tuner gain (gain mode 0) drives the R820T to
+    # maximum gain and clips on strong FM stations/transmitters.  The
+    # resulting overload products show up as phantom copies of the station
+    # across the band; SDR# uses a fixed tuner gain instead.  Treat "auto"
+    # as this safe manual default (15.0 dB) and still send gain mode 1.
+    SAFE_DEFAULT_GAIN_TENTHS = 150
 
     def __init__(
         self,
@@ -479,11 +485,9 @@ class RtltcpDevice(SdrDevice):
             self.info.tuner = name
             self.info.max_sample_rate = self.max_sample_rate
             await self._cmd(self.CMD_SET_SAMPLE_RATE, self.sample_rate)
-            if self.gain is not None:
-                await self._cmd(self.CMD_SET_GAIN_MODE, 1)
-                await self._cmd(self.CMD_SET_GAIN, self.gain)
-            else:
-                await self._cmd(self.CMD_SET_GAIN_MODE, 0)
+            gain_tenths = self.gain if self.gain is not None else self.SAFE_DEFAULT_GAIN_TENTHS
+            await self._cmd(self.CMD_SET_GAIN_MODE, 1)
+            await self._cmd(self.CMD_SET_GAIN, gain_tenths)
             if self.ppm:
                 await self._cmd(self.CMD_SET_PPM, self.ppm)
             await asyncio.sleep(0.05)
@@ -619,7 +623,11 @@ class RtltcpDevice(SdrDevice):
         if self._writer is None:
             return True
         if tenths is None:
-            await self._cmd(self.CMD_SET_GAIN_MODE, 0)
+            # "auto" must not enable the R820T tuner AGC: with strong FM
+            # signals it clips and creates phantom stations.  Use the same
+            # fixed safety gain as fresh connections.
+            await self._cmd(self.CMD_SET_GAIN_MODE, 1)
+            await self._cmd(self.CMD_SET_GAIN, self.SAFE_DEFAULT_GAIN_TENTHS)
         else:
             await self._cmd(self.CMD_SET_GAIN_MODE, 1)
             await self._cmd(self.CMD_SET_GAIN, tenths)
@@ -992,7 +1000,13 @@ class RtltcpDevice(SdrDevice):
             fc = cutoff / sr
             length = ratio * _DECIM_TAPS_PER_PHASE
             n = np.arange(length) - (length - 1) / 2.0
-            h = 2.0 * fc * np.sinc(2.0 * fc * n) * np.hamming(length)
+            # Kaiser beta=9 with 56 taps/phase gives >95 dB stopband
+            # attenuation from ~130 kHz (and ~-91 dB at 120 kHz) while
+            # staying flat to 90 kHz and only -1 dB at the 100 kHz WFM edge.
+            # Hamming (used before) stopped at only ~-60 dB, so a strong
+            # local FM transmitter stayed audible under the noise floor on
+            # every other VFO frequency after FM demodulation.
+            h = 2.0 * fc * np.sinc(2.0 * fc * n) * np.kaiser(length, 9.0)
             h = (h / h.sum()).astype(np.float32)
             phases = [h[p::ratio].copy() for p in range(ratio)]
             self._decim_cache[ratio] = phases

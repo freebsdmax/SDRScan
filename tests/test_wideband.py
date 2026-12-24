@@ -207,6 +207,28 @@ class WidebandGroupingTests(unittest.TestCase):
 
 
 class DecimatorTests(unittest.TestCase):
+    def test_rtl_auto_gain_uses_fixed_safe_gain_not_broken_agc(self):
+        async def run():
+            dev = RtltcpDevice("127.0.0.1", 1, dev_id="gain", sample_rate=SR)
+            dev._writer = object()  # pretend connected
+            commands = []
+
+            async def fake_cmd(cmd, param):
+                commands.append((cmd, param))
+
+            dev._cmd = fake_cmd
+            await dev.set_gain(None)
+            self.assertEqual(
+                commands,
+                [
+                    (RtltcpDevice.CMD_SET_GAIN_MODE, 1),
+                    (RtltcpDevice.CMD_SET_GAIN, RtltcpDevice.SAFE_DEFAULT_GAIN_TENTHS),
+                ],
+            )
+            self.assertNotEqual(RtltcpDevice.SAFE_DEFAULT_GAIN_TENTHS, 0)
+
+        asyncio.run(run())
+
     """The shared decimator must really suppress neighbouring channels.
 
     The wideband scanner keeps several software VFOs inside one span, so an
