@@ -649,6 +649,29 @@ class AutoDiscovery:
         self._extra_rsp = 0
         self._extra_fobos = 0
         self._extra_hackrf = 0
+        self._missing: dict[str, int] = {}
+        self._scan_tick = 0
+
+    async def _prune_stale(self, driver: str, keep_ids: set[str]) -> None:
+        """Remove slots of *driver* whose id vanished on two scans in a row."""
+        to_remove: list[tuple[str, str]] = []
+        for slot in list(self.device.slots):
+            info = slot.device.info
+            if str(getattr(info, "driver", "") or "").lower() != driver:
+                continue
+            dev_id = str(info.id)
+            if dev_id in keep_ids:
+                self._missing.pop(dev_id, None)
+                continue
+            misses = self._missing.get(dev_id, 0) + 1
+            if misses >= 2:
+                self._missing.pop(dev_id, None)
+                to_remove.append((dev_id, str(getattr(info, "name", dev_id))))
+            else:
+                self._missing[dev_id] = misses
+        for dev_id, name in to_remove:
+            if await self.device.remove_device(dev_id):
+                log.info("auto: removed stale %s (%s)", name, driver)
 
     def start(self) -> None:
         if self._task is None:
@@ -683,28 +706,31 @@ class AutoDiscovery:
 
     async def _scan_once(self) -> None:
         rtl_usb, rsp_usb, fobos_usb, hackrf_usb = await asyncio.to_thread(_enumerate_usb_counts)
-        # --- new RTL-SDR dongles ------------------------------------------
+        tick = self._scan_tick
+        self._scan_tick += 1
+        # --- RTL-SDR dongles: add new indices, remove missing ones --------
         if self._direct_rtl:
-            existing_rtl = [
+            rtl_slots = [
                 s for s in self.device.slots
                 if str(getattr(s.device.info, "driver", "") or "") == "rtlsdr"
             ]
-            if int(rtl_usb) > len(existing_rtl):
-                used = {
-                    int(getattr(s.device, "_index", -1)) for s in existing_rtl
-                }
-                for index in range(min(int(rtl_usb), MAX_RTL_DEVICES)):
-                    if index in used:
-                        continue
-                    dev = RtlSdrDevice(
-                        dev_id=f"rtlsdr{index}",
-                        index=index,
-                        sample_rate=config.RTL_SAMPLE_RATE,
-                        gain=config.RTL_GAIN,
-                    )
-                    if await self.device.add_device(dev):
-                        used.add(index)
-                        log.info("auto: hot-added %s", dev.info.name)
+            wanted = min(int(rtl_usb or 0), MAX_RTL_DEVICES)
+            used = {
+                int(getattr(s.device, "_index", -1)) for s in rtl_slots
+            }
+            for index in range(wanted):
+                if index in used:
+                    continue
+                dev = RtlSdrDevice(
+                    dev_id=f"rtlsdr{index}",
+                    index=index,
+                    sample_rate=config.RTL_SAMPLE_RATE,
+                    gain=config.RTL_GAIN,
+                )
+                if await self.device.add_device(dev):
+                    used.add(index)
+                    log.info("auto: hot-added %s", dev.info.name)
+            await self._prune_stale("rtlsdr", {f"rtlsdr{i}" for i in range(wanted)})
         else:
             new_rtl = await self.manager.sync_new(rtl_count=rtl_usb)
             for host, port, index in new_rtl:
@@ -718,119 +744,175 @@ class AutoDiscovery:
                     with contextlib.suppress(Exception):
                         await rtl.close()
 
-        # --- new SDRplay RSP receivers ------------------------------------
+        await self._scan_sdrplay_once(rsp_usb, tick)
+        await self._scan_fobos_once(fobos_usb, tick)
+        await self._scan_hackrf_once(hackrf_usb)
+
+    async def _scan_sdrplay_once(self, usb_count: int, tick: int) -> None:
+        """Reconcile SDRplay slots with the API list and USB PnP count."""
         rsp_slots = [s for s in self.device.slots if s.device.info.driver == "sdrplay"]
-        if rsp_usb <= len(rsp_slots):
-            await self._scan_fobos_once(fobos_usb)
-            await self._scan_hackrf_once(hackrf_usb)
+        if int(usb_count) == 0:
+            await self._prune_stale("sdrplay", set())
+            return
+        changed = len(rsp_slots) != int(usb_count) or any(
+            not bool(getattr(s, "connected", True)) for s in rsp_slots
+        )
+        if not changed and tick % 5 != 0:
+            # API calls every 2 s can destabilise the SDRplay service; keep
+            # current slots between periodic reconciliations.
+            for s in rsp_slots:
+                self._missing.pop(str(s.device.info.id), None)
             return
         api_items = await asyncio.to_thread(list_sdrplay_devices)
         existing_ids = {s.device.info.id for s in self.device.slots}
+        real_ids: set[str] = set()
         for item in api_items:
             serial = str(item.get("serial") or "").strip()
             if not serial:
                 continue
             dev_id = f"sdrplay-{serial}"
+            real_ids.add(dev_id)
             if dev_id in existing_ids:
                 continue
             dev = _make_sdrplay(serial=serial, dev_id=dev_id)
             if await self.device.add_device(dev):
                 existing_ids.add(dev_id)
                 log.info("auto: hot-added %s", dev.info.name)
-        rsp_slots = [s for s in self.device.slots if s.device.info.driver == "sdrplay"]
-        missing = int(rsp_usb) - len(rsp_slots)
-        for _ in range(max(0, min(missing, 8))):
-            self._extra_rsp += 1
-            dev_id = f"sdrplay-extra{self._extra_rsp}"
-            while dev_id in existing_ids:
+        keep = set(real_ids)
+        need_wait = max(0, int(usb_count) - len(api_items))
+        if not api_items:
+            # API list unavailable/busy: never prune live slots blindly.
+            keep.update(s.device.info.id for s in rsp_slots)
+        elif need_wait > 0:
+            wait_ids = {
+                s.device.info.id for s in rsp_slots
+                if str(s.device.info.id).startswith("sdrplay-extra")
+            }
+            keep.update(wait_ids)
+            present = len([
+                s for s in self.device.slots
+                if s.device.info.driver == "sdrplay"
+            ])
+            for _ in range(max(0, min(int(usb_count) - present, 8))):
                 self._extra_rsp += 1
                 dev_id = f"sdrplay-extra{self._extra_rsp}"
-            dev = _make_sdrplay(serial="", dev_id=dev_id)
-            if await self.device.add_device(dev):
-                existing_ids.add(dev_id)
-                log.info("auto: hot-added %s (waiting for free RSP)", dev.info.name)
-        await self._scan_fobos_once(fobos_usb)
-        await self._scan_hackrf_once(hackrf_usb)
+                while dev_id in existing_ids:
+                    self._extra_rsp += 1
+                    dev_id = f"sdrplay-extra{self._extra_rsp}"
+                dev = _make_sdrplay(serial="", dev_id=dev_id)
+                if await self.device.add_device(dev):
+                    existing_ids.add(dev_id)
+                    keep.add(dev_id)
+                    log.info("auto: hot-added %s (waiting for free RSP)", dev.info.name)
+        await self._prune_stale("sdrplay", keep)
 
-    async def _scan_fobos_once(self, usb_count: int) -> None:
-        """Hot-add newly attached Fobos SDR receivers (rev 2.x/3.x/4.x).
-
-        Only enumerate with libusb when the cheap USB PnP/sysfs count shows
-        more devices than we already track: opening libusb handles for every
-        receiver while one is actively streaming is unnecessary and unstable
-        with older Windows libusb builds.
-        """
-        existing_slots = [
+    async def _scan_fobos_once(self, usb_count: int, tick: int = 0) -> None:
+        """Reconcile Fobos SDR slots with the devices actually attached."""
+        slots = [
             s for s in self.device.slots
             if str(s.device.info.driver or "").lower() == "fobos"
         ]
-        if usb_count <= len(existing_slots):
+        if int(usb_count) == 0:
+            await self._prune_stale("fobos", set())
+            return
+        if len(slots) == int(usb_count) and tick % 5 != 0:
+            # libusb enumeration while Fobos is streaming may be unstable on
+            # older Windows libusb builds; check every ~10 s when stable.
+            for s in slots:
+                self._missing.pop(str(s.device.info.id), None)
             return
         items = await asyncio.to_thread(list_fobos_devices)
         existing = {s.device.info.id for s in self.device.slots}
+        real_ids: set[str] = set()
         for item in items:
             serial = str(item.get("serial") or "").strip()
             if not serial:
                 continue
             dev_id = f"fobos-{serial}"
+            real_ids.add(dev_id)
             if dev_id in existing:
                 continue
             dev = _make_fobos(serial=serial, dev_id=dev_id)
             if await self.device.add_device(dev):
                 existing.add(dev_id)
                 log.info("auto: hot-added %s", dev.info.name)
-        present = len([
-            s for s in self.device.slots
-            if str(s.device.info.driver or "").lower() == "fobos"
-        ])
-        missing = int(usb_count) - len(items)
-        if missing > 0 and present < int(usb_count):
-            for _ in range(max(0, min(missing, 8))):
-                self._extra_fobos += 1
-                dev_id = f"fobos-wait{self._extra_fobos}"
-                while dev_id in existing:
+        keep = set(real_ids)
+        need_wait = max(0, int(usb_count) - len(items))
+        if not items or need_wait > 0:
+            # Enumeration unavailable or busy: keep existing slots and add
+            # placeholders for receivers that are not accessible yet.
+            keep.update(s.device.info.id for s in slots)
+            present = len([
+                s for s in self.device.slots
+                if str(s.device.info.driver or "").lower() == "fobos"
+            ])
+            missing_wait = max(0, min(int(usb_count) - present, 8))
+            if missing_wait > 0:
+                keep.update(
+                    s.device.info.id for s in slots
+                    if str(s.device.info.id).startswith("fobos-wait")
+                )
+                for _ in range(missing_wait):
                     self._extra_fobos += 1
                     dev_id = f"fobos-wait{self._extra_fobos}"
-                dev = _make_fobos(serial="", dev_id=dev_id)
-                if await self.device.add_device(dev):
-                    existing.add(dev_id)
-                    log.info("auto: hot-added %s (waiting for USB access)", dev.info.name)
+                    while dev_id in existing:
+                        self._extra_fobos += 1
+                        dev_id = f"fobos-wait{self._extra_fobos}"
+                    dev = _make_fobos(serial="", dev_id=dev_id)
+                    if await self.device.add_device(dev):
+                        existing.add(dev_id)
+                        keep.add(dev_id)
+                        log.info("auto: hot-added %s (waiting for USB access)", dev.info.name)
+        await self._prune_stale("fobos", keep)
 
     async def _scan_hackrf_once(self, usb_count: int) -> None:
-        """Hot-add newly attached HackRF receivers (USB 1d50:6089)."""
-        existing_slots = [
+        """Reconcile HackRF slots with the devices actually attached."""
+        slots = [
             s for s in self.device.slots
             if str(s.device.info.driver or "").lower() == "hackrf"
         ]
-        if usb_count <= len(existing_slots):
+        if int(usb_count) == 0:
+            await self._prune_stale("hackrf", set())
             return
         items = await asyncio.to_thread(list_hackrf_devices)
         existing = {s.device.info.id for s in self.device.slots}
+        real_ids: set[str] = set()
         for item in items:
             serial = str(item.get("serial") or "").strip()
             dev_id = f"hackrf-{serial}" if serial else f"hackrf-{item.get('index', 0)}"
+            real_ids.add(dev_id)
             if dev_id in existing:
                 continue
             dev = _make_hackrf(serial=serial, dev_id=dev_id)
             if await self.device.add_device(dev):
                 existing.add(dev_id)
                 log.info("auto: hot-added %s", dev.info.name)
-        present = len([
-            s for s in self.device.slots
-            if str(s.device.info.driver or "").lower() == "hackrf"
-        ])
-        missing = int(usb_count) - len(items)
-        if missing > 0 and present < int(usb_count):
-            for _ in range(max(0, min(missing, 8))):
-                self._extra_hackrf += 1
-                dev_id = f"hackrf-wait{self._extra_hackrf}"
-                while dev_id in existing:
+        keep = set(real_ids)
+        need_wait = max(0, int(usb_count) - len(items))
+        if not items or need_wait > 0:
+            keep.update(s.device.info.id for s in slots)
+            present = len([
+                s for s in self.device.slots
+                if str(s.device.info.driver or "").lower() == "hackrf"
+            ])
+            missing_wait = max(0, min(int(usb_count) - present, 8))
+            if missing_wait > 0:
+                keep.update(
+                    s.device.info.id for s in slots
+                    if str(s.device.info.id).startswith("hackrf-wait")
+                )
+                for _ in range(missing_wait):
                     self._extra_hackrf += 1
                     dev_id = f"hackrf-wait{self._extra_hackrf}"
-                dev = _make_hackrf(serial="", dev_id=dev_id)
-                if await self.device.add_device(dev):
-                    existing.add(dev_id)
-                    log.info("auto: hot-added %s (waiting for USB access)", dev.info.name)
+                    while dev_id in existing:
+                        self._extra_hackrf += 1
+                        dev_id = f"hackrf-wait{self._extra_hackrf}"
+                    dev = _make_hackrf(serial="", dev_id=dev_id)
+                    if await self.device.add_device(dev):
+                        existing.add(dev_id)
+                        keep.add(dev_id)
+                        log.info("auto: hot-added %s (waiting for USB access)", dev.info.name)
+        await self._prune_stale("hackrf", keep)
 
 
 # ---------------------------------------------------------------------------

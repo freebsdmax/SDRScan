@@ -74,7 +74,11 @@ WEAK_MIN_MOD_SHARE = 0.40
 # rhythm counts as music/voice too; static/buzzing interference has a flat
 # spectrum (flatness > 0.2) and remains rejected.
 VOICE_HARMONIC_MAX_FLATNESS = 0.10
-VOICE_HARMONIC_MIN_STD_DB = 1.0
+# 1.0 dB let band-limited WFM static/hiss on HackRF pass the "processed
+# music" rule in short bursts (false voice -> noise recordings).  Real
+# compressed music sits around 1.4-2 dB, strong voice/music 3-6 dB, while
+# hiss is ~1.2-1.3 dB; the candidate check also requires a sustained share.
+VOICE_HARMONIC_MIN_STD_DB = 1.3
 VOICE_HARMONIC_MIN_JITTER_DB = 0.6
 VOICE_HARMONIC_MIN_MOD_SHARE = 0.35
 # Music has distinct harmonic/formant lines (the strongest FFT line holds a

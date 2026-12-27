@@ -789,6 +789,9 @@ pub struct AutoDiscovery {
     extra_rsp: AtomicUsize,
     extra_fobos: AtomicUsize,
     extra_hackrf: AtomicUsize,
+    /// Consecutive scans in which a slot id was not enumerated (2 = remove).
+    missing: Mutex<HashMap<String, u32>>,
+    scan_tick: AtomicUsize,
 }
 
 impl AutoDiscovery {
@@ -809,7 +812,44 @@ impl AutoDiscovery {
             extra_rsp: AtomicUsize::new(0),
             extra_fobos: AtomicUsize::new(0),
             extra_hackrf: AtomicUsize::new(0),
+            missing: Mutex::new(HashMap::new()),
+            scan_tick: AtomicUsize::new(0),
         })
+    }
+
+    /// Record which slots of `driver` are still expected this scan and
+    /// return the ids absent on two consecutive scans (hot-unplugged or
+    /// replaced devices) so they can be removed from the MultiDevice pool.
+    fn stale_ids(&self, driver: &str, keep: &HashSet<String>) -> Vec<String> {
+        let mut missing = self.missing.lock().unwrap_or_else(|e| e.into_inner());
+        let mut remove = Vec::new();
+        let slots = self.device.slot_infos();
+        for info in &slots {
+            if !info.driver.eq_ignore_ascii_case(driver) {
+                continue;
+            }
+            if keep.contains(&info.id) {
+                missing.remove(&info.id);
+                continue;
+            }
+            let count = missing.entry(info.id.clone()).or_insert(0);
+            *count += 1;
+            if *count >= 2 {
+                remove.push(info.id.clone());
+            }
+        }
+        for id in &remove {
+            missing.remove(id);
+        }
+        remove
+    }
+
+    async fn remove_stale(&self, ids: Vec<String>) {
+        for id in ids {
+            if self.device.remove_device(&id).await {
+                eprintln!("[discovery] removed stale SDR slot {id}");
+            }
+        }
     }
 
     pub fn direct_rtl(&self) -> bool {
@@ -860,7 +900,8 @@ impl AutoDiscovery {
                 .unwrap_or((0, 0, 0, 0));
         let cfg = config::global();
 
-        // --- new RTL-SDR dongles -------------------------------------------
+        let tick = self.scan_tick.fetch_add(1, Ordering::SeqCst);
+        // --- RTL-SDR dongles: add new indices, remove missing ones --------
         if self.direct_rtl {
             let rtl_slots: Vec<crate::models::SdrInfo> = self
                 .device
@@ -868,33 +909,35 @@ impl AutoDiscovery {
                 .into_iter()
                 .filter(|i| i.driver.eq_ignore_ascii_case("rtlsdr"))
                 .collect();
-            if rtl_usb > rtl_slots.len() {
-                let mut used: HashSet<usize> = HashSet::new();
-                for info in &rtl_slots {
-                    if let Some(rest) = info.id.strip_prefix("rtlsdr") {
-                        if let Ok(idx) = rest.parse::<usize>() {
-                            used.insert(idx);
-                        }
-                    }
-                }
-                for index in 0..rtl_usb.min(MAX_RTL_DEVICES) {
-                    if used.contains(&index) {
-                        continue;
-                    }
-                    let dev_id = format!("rtlsdr{index}");
-                    let dev = rtlsdr::RtlsdrDevice::new_with_options(
-                        &dev_id,
-                        index,
-                        cfg.rtl_sample_rate,
-                        super::rtl_gain_tenths(cfg),
-                        super::rtl_ppm(),
-                    );
-                    if self.device.add_device(Arc::new(dev)).await {
-                        used.insert(index);
-                        eprintln!("[discovery] hot-added RTL-SDR (librtlsdr) #{index}");
+            let wanted = rtl_usb.min(MAX_RTL_DEVICES);
+            let mut used: HashSet<usize> = HashSet::new();
+            for info in &rtl_slots {
+                if let Some(rest) = info.id.strip_prefix("rtlsdr") {
+                    if let Ok(idx) = rest.parse::<usize>() {
+                        used.insert(idx);
                     }
                 }
             }
+            let keep: HashSet<String> = (0..wanted).map(|i| format!("rtlsdr{i}")).collect();
+            for index in 0..wanted {
+                if used.contains(&index) {
+                    continue;
+                }
+                let dev_id = format!("rtlsdr{index}");
+                let dev = rtlsdr::RtlsdrDevice::new_with_options(
+                    &dev_id,
+                    index,
+                    cfg.rtl_sample_rate,
+                    super::rtl_gain_tenths(cfg),
+                    super::rtl_ppm(),
+                );
+                if self.device.add_device(Arc::new(dev)).await {
+                    used.insert(index);
+                    eprintln!("[discovery] hot-added RTL-SDR (librtlsdr) #{index}");
+                }
+            }
+            let stale = self.stale_ids("rtlsdr", &keep);
+            self.remove_stale(stale).await;
         } else {
             let new_rtl = self.manager.sync_new(Some(rtl_usb)).await;
             for (host, port, index) in new_rtl {
@@ -919,34 +962,51 @@ impl AutoDiscovery {
             }
         }
 
-        // --- new SDRplay RSP receivers ------------------------------------
-        let rsp_slots = self
+        self.scan_sdrplay_once(rsp_usb, tick).await;
+        self.scan_fobos_once(fobos_usb, tick).await;
+        self.scan_hackrf_once(hackrf_usb).await;
+        Ok(())
+    }
+
+    async fn scan_sdrplay_once(self: &Arc<Self>, usb_count: usize, tick: usize) {
+        let cfg = config::global();
+        let slots: Vec<crate::models::SdrInfo> = self
             .device
             .slot_infos()
-            .iter()
+            .into_iter()
             .filter(|i| i.driver.eq_ignore_ascii_case("sdrplay"))
-            .count();
-        if rsp_usb <= rsp_slots {
-            self.scan_fobos_once(fobos_usb).await;
-            self.scan_hackrf_once(hackrf_usb).await;
-            return Ok(());
+            .collect();
+        if usb_count == 0 {
+            let stale = self.stale_ids("sdrplay", &HashSet::new());
+            self.remove_stale(stale).await;
+            return;
+        }
+        let any_disconnected = slots.len() != usb_count;
+        // The SDRplay API is service-based; enumerate when something changed,
+        // or every ~10 s.  In between keep the current slots (do not flag).
+        if !any_disconnected && tick % 5 != 0 {
+            let keep: HashSet<String> = slots.iter().map(|i| i.id.clone()).collect();
+            self.missing.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| !keep.contains(k));
+            return;
         }
         let api_items = tokio::task::spawn_blocking(sdrplay::list_devices)
             .await
             .unwrap_or_default();
-        let mut existing_ids: HashSet<String> = self
-            .device
-            .slot_infos()
-            .into_iter()
-            .map(|i| i.id)
+        let existing: HashSet<String> = slots.iter().map(|i| i.id.clone()).collect();
+        let wait_ids: HashSet<String> = slots
+            .iter()
+            .filter(|i| i.id.starts_with("sdrplay-extra"))
+            .map(|i| i.id.clone())
             .collect();
+        let mut real_ids: HashSet<String> = HashSet::new();
         for item in &api_items {
             let serial = item.serial.trim().to_string();
             if serial.is_empty() {
                 continue;
             }
             let dev_id = format!("sdrplay-{serial}");
-            if existing_ids.contains(&dev_id) {
+            real_ids.insert(dev_id.clone());
+            if existing.contains(&dev_id) {
                 continue;
             }
             let dev = sdrplay::SdrplayDevice::new_with_options(
@@ -957,124 +1017,157 @@ impl AutoDiscovery {
                 cfg.sdrplay_ppm,
             );
             if self.device.add_device(Arc::new(dev)).await {
-                existing_ids.insert(dev_id);
                 eprintln!("[discovery] hot-added SDRplay RSP ({serial})");
             }
         }
-        let rsp_slots = self
-            .device
-            .slot_infos()
-            .iter()
-            .filter(|i| i.driver.eq_ignore_ascii_case("sdrplay"))
-            .count();
-        let missing = (rsp_usb as i64) - (rsp_slots as i64);
-        for _ in 0..missing.clamp(0, 8) {
-            let mut dev_id = String::new();
-            loop {
-                let n = self.extra_rsp.fetch_add(1, Ordering::SeqCst) + 1;
-                dev_id = format!("sdrplay-extra{n}");
-                if !existing_ids.contains(&dev_id) {
-                    break;
+        let need_wait = usb_count.saturating_sub(api_items.len());
+        let mut keep = real_ids.clone();
+        if api_items.is_empty() {
+            // API list unavailable/busy: keep existing slots, do not prune.
+            keep.extend(existing.iter().cloned());
+        } else if need_wait > 0 {
+            // Keep existing wait placeholders and create more if needed.
+            keep.extend(wait_ids.iter().cloned());
+            let present = self
+                .device
+                .slot_infos()
+                .iter()
+                .filter(|i| i.driver.eq_ignore_ascii_case("sdrplay"))
+                .count();
+            let mut all_ids = existing.clone();
+            for _ in present..usb_count.min(present + need_wait) {
+                let mut dev_id;
+                loop {
+                    let n = self.extra_rsp.fetch_add(1, Ordering::SeqCst) + 1;
+                    dev_id = format!("sdrplay-extra{n}");
+                    if !all_ids.contains(&dev_id) {
+                        break;
+                    }
+                }
+                let dev = sdrplay::SdrplayDevice::new_with_options(
+                    &dev_id,
+                    "",
+                    cfg.sdrplay_sample_rate,
+                    cfg.rtl_gain,
+                    cfg.sdrplay_ppm,
+                );
+                if self.device.add_device(Arc::new(dev)).await {
+                    all_ids.insert(dev_id.clone());
+                    keep.insert(dev_id);
+                    eprintln!("[discovery] hot-added SDRplay RSP (waiting for free RSP)");
                 }
             }
-            let dev = sdrplay::SdrplayDevice::new_with_options(
-                &dev_id,
-                "",
-                cfg.sdrplay_sample_rate,
-                cfg.rtl_gain,
-                cfg.sdrplay_ppm,
-            );
-            if self.device.add_device(Arc::new(dev)).await {
-                existing_ids.insert(dev_id);
-                eprintln!("[discovery] hot-added SDRplay RSP (waiting for free RSP)");
-            }
         }
-        self.scan_fobos_once(fobos_usb).await;
-        self.scan_hackrf_once(hackrf_usb).await;
-        Ok(())
+        let stale = self.stale_ids("sdrplay", &keep);
+        self.remove_stale(stale).await;
     }
 
-    async fn scan_fobos_once(self: &Arc<Self>, usb_count: usize) {
-        let existing_slots = self
+    async fn scan_fobos_once(self: &Arc<Self>, usb_count: usize, tick: usize) {
+        let slots: Vec<crate::models::SdrInfo> = self
             .device
             .slot_infos()
-            .iter()
+            .into_iter()
             .filter(|i| i.driver.eq_ignore_ascii_case("fobos"))
-            .count();
-        if usb_count <= existing_slots {
+            .collect();
+        if usb_count == 0 {
+            let stale = self.stale_ids("fobos", &HashSet::new());
+            self.remove_stale(stale).await;
+            return;
+        }
+        if slots.len() == usb_count && tick % 5 != 0 {
+            let keep: HashSet<String> = slots.iter().map(|i| i.id.clone()).collect();
+            self.missing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|k, _| !keep.contains(k));
             return;
         }
         let cfg = config::global();
         let items = tokio::task::spawn_blocking(fobos::list_devices)
             .await
             .unwrap_or_default();
-        let mut existing: HashSet<String> = self
-            .device
-            .slot_infos()
-            .into_iter()
-            .map(|i| i.id)
+        let existing: HashSet<String> = slots.iter().map(|i| i.id.clone()).collect();
+        let wait_ids: HashSet<String> = slots
+            .iter()
+            .filter(|i| i.id.starts_with("fobos-wait"))
+            .map(|i| i.id.clone())
             .collect();
+        let mut real_ids: HashSet<String> = HashSet::new();
         for item in &items {
             let serial = item.serial.trim().to_string();
             if serial.is_empty() {
                 continue;
             }
             let dev_id = format!("fobos-{serial}");
+            real_ids.insert(dev_id.clone());
             if existing.contains(&dev_id) {
                 continue;
             }
             let dev = fobos::FobosDevice::new_with_id(&dev_id, &serial, cfg.fobos_sample_rate);
             if self.device.add_device(Arc::new(dev)).await {
-                existing.insert(dev_id);
                 eprintln!("[discovery] hot-added Fobos SDR ({serial})");
             }
         }
-        let present = self
-            .device
-            .slot_infos()
-            .iter()
-            .filter(|i| i.driver.eq_ignore_ascii_case("fobos"))
-            .count();
-        let missing = (usb_count as i64) - (items.len() as i64);
-        if missing > 0 && present < usb_count {
-            for _ in 0..missing.clamp(0, 8) {
-                let mut dev_id = String::new();
-                loop {
-                    let n = self.extra_fobos.fetch_add(1, Ordering::SeqCst) + 1;
-                    dev_id = format!("fobos-wait{n}");
-                    if !existing.contains(&dev_id) {
-                        break;
+        let mut keep = real_ids;
+        let need_wait = usb_count.saturating_sub(items.len());
+        if items.is_empty() || need_wait > 0 {
+            // Keep existing slots while enumeration is unavailable or busy.
+            keep.extend(existing.iter().cloned());
+            let mut ids = existing.clone();
+            let present = self
+                .device
+                .slot_infos()
+                .iter()
+                .filter(|i| i.driver.eq_ignore_ascii_case("fobos"))
+                .count();
+            let missing_wait = usb_count.saturating_sub(present).min(8);
+            if missing_wait > 0 {
+                keep.extend(wait_ids);
+                for _ in 0..missing_wait {
+                    let mut dev_id;
+                    loop {
+                        let n = self.extra_fobos.fetch_add(1, Ordering::SeqCst) + 1;
+                        dev_id = format!("fobos-wait{n}");
+                        if !ids.contains(&dev_id) {
+                            break;
+                        }
                     }
-                }
-                let dev = fobos::FobosDevice::new_with_id(&dev_id, "", cfg.fobos_sample_rate);
-                if self.device.add_device(Arc::new(dev)).await {
-                    existing.insert(dev_id);
-                    eprintln!("[discovery] hot-added Fobos SDR (waiting for USB access)");
+                    let dev = fobos::FobosDevice::new_with_id(&dev_id, "", cfg.fobos_sample_rate);
+                    if self.device.add_device(Arc::new(dev)).await {
+                        ids.insert(dev_id.clone());
+                        keep.insert(dev_id);
+                        eprintln!("[discovery] hot-added Fobos SDR (waiting for USB access)");
+                    }
                 }
             }
         }
+        let stale = self.stale_ids("fobos", &keep);
+        self.remove_stale(stale).await;
     }
 
     async fn scan_hackrf_once(self: &Arc<Self>, usb_count: usize) {
-        let existing_slots = self
+        let slots: Vec<crate::models::SdrInfo> = self
             .device
             .slot_infos()
-            .iter()
+            .into_iter()
             .filter(|i| i.driver.eq_ignore_ascii_case("hackrf"))
-            .count();
-        if usb_count <= existing_slots {
+            .collect();
+        if usb_count == 0 {
+            let stale = self.stale_ids("hackrf", &HashSet::new());
+            self.remove_stale(stale).await;
             return;
         }
         let cfg = config::global();
         let items = tokio::task::spawn_blocking(hackrf::list_devices)
             .await
             .unwrap_or_default();
-        let mut existing: HashSet<String> = self
-            .device
-            .slot_infos()
-            .into_iter()
-            .map(|i| i.id)
+        let existing: HashSet<String> = slots.iter().map(|i| i.id.clone()).collect();
+        let wait_ids: HashSet<String> = slots
+            .iter()
+            .filter(|i| i.id.starts_with("hackrf-wait"))
+            .map(|i| i.id.clone())
             .collect();
+        let mut real_ids: HashSet<String> = HashSet::new();
         for item in &items {
             let serial = item.serial.trim().to_string();
             let dev_id = if !serial.is_empty() {
@@ -1082,6 +1175,7 @@ impl AutoDiscovery {
             } else {
                 format!("hackrf-{}", item.index)
             };
+            real_ids.insert(dev_id.clone());
             if existing.contains(&dev_id) {
                 continue;
             }
@@ -1092,39 +1186,48 @@ impl AutoDiscovery {
                 cfg.rtl_gain,
             );
             if self.device.add_device(Arc::new(dev)).await {
-                existing.insert(dev_id);
                 eprintln!("[discovery] hot-added HackRF One");
             }
         }
-        let present = self
-            .device
-            .slot_infos()
-            .iter()
-            .filter(|i| i.driver.eq_ignore_ascii_case("hackrf"))
-            .count();
-        let missing = (usb_count as i64) - (items.len() as i64);
-        if missing > 0 && present < usb_count {
-            for _ in 0..missing.clamp(0, 8) {
-                let mut dev_id = String::new();
-                loop {
-                    let n = self.extra_hackrf.fetch_add(1, Ordering::SeqCst) + 1;
-                    dev_id = format!("hackrf-wait{n}");
-                    if !existing.contains(&dev_id) {
-                        break;
+        let mut keep = real_ids;
+        let need_wait = usb_count.saturating_sub(items.len());
+        if items.is_empty() || need_wait > 0 {
+            keep.extend(existing.iter().cloned());
+            let mut ids = existing.clone();
+            let present = self
+                .device
+                .slot_infos()
+                .iter()
+                .filter(|i| i.driver.eq_ignore_ascii_case("hackrf"))
+                .count();
+            let missing_wait = usb_count.saturating_sub(present).min(8);
+            if missing_wait > 0 {
+                keep.extend(wait_ids);
+                for _ in 0..missing_wait {
+                    let mut dev_id;
+                    loop {
+                        let n = self.extra_hackrf.fetch_add(1, Ordering::SeqCst) + 1;
+                        dev_id = format!("hackrf-wait{n}");
+                        if !ids.contains(&dev_id) {
+                            break;
+                        }
                     }
-                }
-                let dev = hackrf::HackrfDevice::with_options(
-                    "",
-                    cfg.hackrf_sample_rate,
-                    &dev_id,
-                    cfg.rtl_gain,
-                );
-                if self.device.add_device(Arc::new(dev)).await {
-                    existing.insert(dev_id);
-                    eprintln!("[discovery] hot-added HackRF One (waiting for USB access)");
+                    let dev = hackrf::HackrfDevice::with_options(
+                        "",
+                        cfg.hackrf_sample_rate,
+                        &dev_id,
+                        cfg.rtl_gain,
+                    );
+                    if self.device.add_device(Arc::new(dev)).await {
+                        ids.insert(dev_id.clone());
+                        keep.insert(dev_id);
+                        eprintln!("[discovery] hot-added HackRF One (waiting for USB access)");
+                    }
                 }
             }
         }
+        let stale = self.stale_ids("hackrf", &keep);
+        self.remove_stale(stale).await;
     }
 }
 

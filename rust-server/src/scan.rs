@@ -36,6 +36,9 @@ pub(crate) const ACTIVITY_EMIT_MIN_INTERVAL: Duration = Duration::from_millis(15
 /// open (the audio classifier only gates STARTING a channel; `hang_ms` still
 /// closes the file after the signal really disappears).
 const RECORD_HOLD_HYSTERESIS_DB: f64 = 2.0;
+/// Minimum gate-evaluated audio before trusting the signal share in the
+/// sequential measurement window (guards against a short false voice burst).
+const SEQUENTIAL_EVIDENCE_S: f64 = 0.25;
 
 /// Which tuning tile / pass the scanner is currently working on.
 #[derive(Clone, Debug, PartialEq)]
@@ -2542,15 +2545,15 @@ impl Engine {
         let mut chunks = 0u32;
         let mut eval_chunks = 0u32;
         let mut signal_chunks = 0u32;
-        let mut eval_recent: VecDeque<bool> = VecDeque::with_capacity(16);
+        let mut eval_time_s = 0.0f64;
+        let mut signal_time_s = 0.0f64;
         let mut noise_values: Vec<f64> = Vec::new();
         let mut last_signal_at: Option<Instant> = None;
 
-        let recent_ok = |recent: &VecDeque<bool>| -> bool {
-            !recent.is_empty() && recent.len() >= 2 && {
-                let ones = recent.iter().filter(|b| **b).count() as i64;
-                ones * 100 >= recent.len() as i64 * confirm_pct
-            }
+        let recent_ok = |eval_s: f64, sig_s: f64| -> bool {
+            eval_s >= SEQUENTIAL_EVIDENCE_S
+                && sig_s > 0.0
+                && sig_s * 100.0 >= eval_s * confirm_pct as f64
         };
 
         self.flush_stale_iq().await;
@@ -2565,7 +2568,7 @@ impl Engine {
             }
             let now = Instant::now();
             if chunks >= 2 && eval_chunks >= 2 && now >= deadline {
-                if gate_wait <= 0.0 || recent_ok(&eval_recent) || now >= weak_deadline {
+                if gate_wait <= 0.0 || recent_ok(eval_time_s, signal_time_s) || now >= weak_deadline {
                     break;
                 }
             }
@@ -2603,22 +2606,17 @@ impl Engine {
                         continue;
                     }
                     eval_chunks += 1;
+                    let block_s = chunk.pcm.len() as f64 / 2.0 / AUDIO_SR as f64;
                     let ok = snr_chunk >= self.profile.read().unwrap().squelch_db && analysis::is_signal(kind);
-                    if eval_recent.len() >= 16 {
-                        eval_recent.pop_front();
-                    }
-                    eval_recent.push_back(ok);
+                    eval_time_s += block_s;
                     if ok {
                         signal_chunks += 1;
+                        signal_time_s += block_s;
                         last_signal_at = Some(Instant::now());
                     }
                 } else {
                     eval_chunks += 1;
                     let ok = snr_chunk >= self.profile.read().unwrap().squelch_db;
-                    if eval_recent.len() >= 16 {
-                        eval_recent.pop_front();
-                    }
-                    eval_recent.push_back(ok);
                     if ok {
                         signal_chunks += 1;
                         last_signal_at = Some(Instant::now());
@@ -2646,7 +2644,7 @@ impl Engine {
             inner.snr >= profile.squelch_db
         };
         if wanted && noise_gate {
-            wanted = recent_ok(&eval_recent);
+            wanted = recent_ok(eval_time_s, signal_time_s);
         }
         if wanted && last_signal_at.is_none() {
             last_signal_at = Some(Instant::now());

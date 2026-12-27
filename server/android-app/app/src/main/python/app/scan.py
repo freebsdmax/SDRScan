@@ -50,6 +50,10 @@ PublishAudio = Callable[[dict, bytes], Awaitable[None]]
 # music briefly looked noise-like.  hang_ms closes the file when the signal
 # really disappears.
 RECORD_HOLD_HYSTERESIS_DB = 2.0
+# Minimum gate-evaluated audio before trusting the signal share in the
+# sequential measurement window (prevents one short false "voice" burst in
+# static noise from confirming a candidate).
+SEQUENTIAL_EVIDENCE_S = 0.25
 
 
 def _allocate_scan_shards(
@@ -1878,14 +1882,16 @@ class ScanEngine:
         chunks = 0
         eval_chunks = 0
         signal_chunks = 0
-        eval_recent: deque[bool] = deque(maxlen=16)
+        eval_time_s = 0.0
+        signal_time_s = 0.0
         noise_values: list[float] = []
         last_signal_at: float | None = None
 
         def _recent_ok() -> bool:
             return (
-                len(eval_recent) >= 2
-                and sum(eval_recent) * 100 >= len(eval_recent) * confirm_pct
+                eval_time_s >= SEQUENTIAL_EVIDENCE_S
+                and signal_time_s > 0.0
+                and signal_time_s * 100.0 >= eval_time_s * confirm_pct
             )
         # Flush IQ buffered for the previous frequency before measuring and
         # reset the stable classification window (short Fobos blocks must be
@@ -1923,15 +1929,16 @@ class ScanEngine:
                 if not self._gate.ready:
                     continue
                 eval_chunks += 1
+                block_s = (len(chunk.pcm) / 2.0) / float(config.AUDIO_SR)
                 ok = snr_chunk >= self.profile.squelch_db and analysis.is_signal(kind)
-                eval_recent.append(ok)
+                eval_time_s += block_s
                 if ok:
                     signal_chunks += 1
+                    signal_time_s += block_s
                     last_signal_at = time.monotonic()
             else:
                 eval_chunks += 1
                 ok = snr_chunk >= self.profile.squelch_db
-                eval_recent.append(ok)
                 if ok:
                     signal_chunks += 1
                     last_signal_at = time.monotonic()

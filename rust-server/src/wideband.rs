@@ -40,6 +40,12 @@ pub const CANDIDATE_WEAK_TIMEOUT_S: f64 = 1.30;
 /// a station that keeps playing stays one file until `hang_ms` after the SNR
 /// really drops (mirrors Python `RECORD_HOLD_HYSTERESIS_DB`).
 const RECORD_HOLD_HYSTERESIS_DB: f64 = 2.0;
+/// Minimum gate-evaluated audio (seconds) before a candidate may confirm;
+/// the signal share is measured by audio duration over the whole candidate
+/// window rather than a short sliding window of blocks.
+pub const CANDIDATE_EVIDENCE_S: f64 = 0.60;
+/// A pure tone (CW/beacon/test-tone) is unambiguous and may confirm earlier.
+pub const CANDIDATE_TONE_EVIDENCE_S: f64 = 0.08;
 /// Extra hold of a tile visit while a confirmed recording is still active.
 /// Pending candidates never extend a visit (see [`visit_expired`]).
 pub const TILE_BUSY_EXTRA_S: f64 = 20.0;
@@ -411,7 +417,10 @@ pub fn candidate_hold_s(rf: Option<&RecordFilter>) -> f64 {
     } else {
         0.0
     };
-    CANDIDATE_CONFIRM_S.max(wait_s).max(voice_wait_s)
+    CANDIDATE_CONFIRM_S
+        .max(wait_s)
+        .max(voice_wait_s)
+        .max(CANDIDATE_EVIDENCE_S + 0.15)
 }
 
 enum ReadOutcome {
@@ -587,6 +596,9 @@ pub struct WidebandChannel {
     candidate_eval: u32,
     candidate_signal: u32,
     candidate_noise: u32,
+    candidate_eval_s: f64,
+    candidate_signal_s: f64,
+    candidate_tone_s: f64,
     initial_tone: bool,
     gate: AudioWindow,
     recent: VecDeque<bool>,
@@ -650,6 +662,9 @@ impl WidebandChannel {
             candidate_eval: 0,
             candidate_signal: 0,
             candidate_noise: 0,
+            candidate_eval_s: 0.0,
+            candidate_signal_s: 0.0,
+            candidate_tone_s: 0.0,
             initial_tone: false,
             gate: AudioWindow::new(AUDIO_SR),
             recent: VecDeque::with_capacity(16),
@@ -854,8 +869,13 @@ impl WidebandChannel {
                 self.state = "candidate";
                 self.started_candidate_at = now;
                 self.candidate_total = 1;
-                self.candidate_eval = if !noise_gate || self.gate.ready { 1 } else { 0 };
+                let block_s = pcm.len() as f64 / 2.0 / AUDIO_SR as f64;
+                let gate_counted = !noise_gate || self.gate.ready;
+                self.candidate_eval = if gate_counted { 1 } else { 0 };
                 self.candidate_signal = if signal_ok { 1 } else { 0 };
+                self.candidate_eval_s = if gate_counted { block_s } else { 0.0 };
+                self.candidate_signal_s = if gate_counted && signal_ok { block_s } else { 0.0 };
+                self.candidate_tone_s = if gate_counted && kind == "tone" { block_s } else { 0.0 };
                 self.candidate_noise = if kind == "noise" { 1 } else { 0 };
                 self.initial_tone = kind == "tone";
                 self.last_signal_at = if signal_ok { Some(now) } else { None };
@@ -872,8 +892,16 @@ impl WidebandChannel {
                     wav.write(&pcm);
                 }
                 self.candidate_total += 1;
+                let block_s = pcm.len() as f64 / 2.0 / AUDIO_SR as f64;
                 if !noise_gate || self.gate.ready {
                     self.candidate_eval += 1;
+                    self.candidate_eval_s += block_s;
+                    if signal_ok {
+                        self.candidate_signal_s += block_s;
+                    }
+                    if kind == "tone" {
+                        self.candidate_tone_s += block_s;
+                    }
                     self.push_recent(signal_ok);
                 }
                 if signal_ok {
@@ -891,12 +919,17 @@ impl WidebandChannel {
                 }
                 let mut accept = true;
                 if let Some(rf) = rf.as_ref() {
-                    let pct = rf.confirm_percent;
-                    let recent_len = self.recent.len();
-                    let recent_signal = self.recent.iter().filter(|b| **b).count();
-                    let recent_ok = recent_len >= 6
-                        && recent_signal >= 1
-                        && (recent_signal as i64) * 100 >= (recent_len as i64) * pct;
+                    // Require enough evaluated audio and a sustained signal
+                    // share over the whole candidate window (audio-duration
+                    // weighted), so a brief false "voice" burst in WFM static
+                    // cannot confirm a noise channel.
+                    let pct = rf.confirm_percent as f64;
+                    let share_ok = (self.candidate_eval_s >= CANDIDATE_EVIDENCE_S
+                        || self.candidate_tone_s >= CANDIDATE_TONE_EVIDENCE_S)
+                        && self.candidate_signal_s > 0.0
+                        && self.candidate_signal_s * 100.0
+                            >= self.candidate_eval_s * pct;
+                    accept = share_ok;
                     let wait_s = if rf.weak_enabled {
                         rf.weak_wait_ms / 1000.0
                     } else {
@@ -907,9 +940,10 @@ impl WidebandChannel {
                     } else {
                         0.0
                     };
-                    let late_accept = wait_s > 0.0 && recent_ok;
-                    accept = recent_ok || late_accept;
-                    let hold_s = CANDIDATE_CONFIRM_S.max(wait_s).max(voice_wait_s);
+                    let hold_s = CANDIDATE_CONFIRM_S
+                        .max(wait_s)
+                        .max(voice_wait_s)
+                        .max(CANDIDATE_EVIDENCE_S + 0.15);
                     if !accept && elapsed < hold_s {
                         return Ok(());
                     }

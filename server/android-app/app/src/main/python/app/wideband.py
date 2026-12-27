@@ -45,6 +45,14 @@ log = logging.getLogger("sdrscan.wideband")
 CANDIDATE_CONFIRM_S = 0.30
 CANDIDATE_WEAK_MIN_S = 0.78
 CANDIDATE_WEAK_TIMEOUT_S = 1.30
+# Minimum gate-evaluated audio (seconds) before a candidate may be confirmed
+# and the signal-classified share is measured over that whole window.  A
+# short sliding window of 6 blocks was far too easy to fool with band-limited
+# WFM static on HackRF (one stale false "voice" evaluation fills several
+# tiny blocks and reaches 33 %).
+CANDIDATE_EVIDENCE_S = 0.60
+# A pure tone (CW/beacon/test-tone) is unambiguous and may confirm earlier.
+CANDIDATE_TONE_EVIDENCE_S = 0.08
 # Multi-tile plans normally rotate to the next tile after ~1-2 s.  While a
 # candidate is being decided or a recording is actually running, the current
 # tile is kept so one transmission becomes one continuous file instead of
@@ -425,6 +433,9 @@ class WidebandChannel:
         self.candidate_eval = 0
         self.candidate_signal = 0
         self.candidate_noise = 0
+        self.candidate_eval_s = 0.0
+        self.candidate_signal_s = 0.0
+        self.candidate_tone_s = 0.0
         self.initial_tone = False
         self._gate = analysis.AudioWindow(filter_getter=config.record_filter)
         self.recent: deque[bool] = deque(maxlen=16)
@@ -620,8 +631,13 @@ class WidebandChannel:
             self.state = "candidate"
             self.started_candidate_at = now
             self.candidate_total = 1
-            self.candidate_eval = 1 if (not config.NOISE_GATE or self._gate.ready) else 0
+            block_s = (len(pcm) / 2.0) / float(config.AUDIO_SR)
+            gate_counted = (not config.NOISE_GATE) or self._gate.ready
+            self.candidate_eval = 1 if gate_counted else 0
             self.candidate_signal = 1 if signal_ok else 0
+            self.candidate_eval_s = block_s if gate_counted else 0.0
+            self.candidate_signal_s = block_s if (gate_counted and signal_ok) else 0.0
+            self.candidate_tone_s = block_s if (gate_counted and kind == "tone") else 0.0
             self.candidate_noise = 1 if kind == "noise" else 0
             self.initial_tone = kind == "tone"
             self.last_signal_at = now if signal_ok else None
@@ -634,8 +650,14 @@ class WidebandChannel:
                 return
             self.wav.write(pcm)
             self.candidate_total += 1
+            block_s = (len(pcm) / 2.0) / float(config.AUDIO_SR)
             if not config.NOISE_GATE or self._gate.ready:
                 self.candidate_eval += 1
+                self.candidate_eval_s += block_s
+                if signal_ok:
+                    self.candidate_signal_s += block_s
+                if kind == "tone":
+                    self.candidate_tone_s += block_s
                 self.recent.append(signal_ok)
             if signal_ok:
                 self.candidate_signal += 1
@@ -647,44 +669,36 @@ class WidebandChannel:
                 return
             accept = True
             if rf is not None:
-                # Thresholds come from the client's "Фільтр запису…" settings.
-                pct = int(rf.get("confirm_percent", 33))
-                # Fast path: a meaningful share of the last ~16 classified
-                # blocks (sliding, ~0.2 s) must be real voice/tone.  A
-                # sliding window avoids diluting a late voice onset with the
-                # first noise/silence blocks of the candidate, while a single
-                # lucky window inside a static burst still cannot open a
-                # recording.
-                recent = list(self.recent)
-                recent_signal = sum(recent)
-                recent_ok = (
-                    len(recent) >= 6
-                    and recent_signal >= 1
-                    and recent_signal * 100 >= len(recent) * pct
+                # Confirm only after enough gate-evaluated audio and judge the
+                # signal share over the WHOLE candidate window (time-weighted,
+                # not a short sliding window of tiny blocks).  This rejects
+                # WFM static/hiss whose occasional false "voice" bursts would
+                # otherwise pass a 6-block/33 % check.
+                pct = float(rf.get("confirm_percent", 33))
+                share_ok = (
+                    (
+                        self.candidate_eval_s >= CANDIDATE_EVIDENCE_S
+                        or self.candidate_tone_s >= CANDIDATE_TONE_EVIDENCE_S
+                    )
+                    and self.candidate_signal_s > 0.0
+                    and self.candidate_signal_s * 100.0
+                    >= self.candidate_eval_s * pct
                 )
-                fast_accept = recent_ok
-                # Slow path: faint voice buried in loud static only shows up
-                # through the (configurable) cross-band co-modulation window.
-                # Keep the candidate open for weak_wait_ms before giving up.
+                accept = share_ok
                 wait_s = (
                     float(rf.get("weak_wait_ms", 1300.0)) / 1000.0
                     if rf.get("weak_enabled", True) else 0.0
                 )
-                # The clear-voice detector needs the configured loudness
-                # window (plus the 100 ms spectral buffer and block rounding)
-                # before its first verdict, even when the weak-voice detector
-                # is switched off (strict preset).  Keep the candidate open
-                # that long instead of rejecting it at 0.3 s.
-                voice_wait_s = 0.0
-                if rf.get("voice_enabled", True):
-                    # Extra margin covers a keyed carrier whose speech starts
-                    # a little after the squelch opened the candidate.
-                    voice_wait_s = (
-                        float(rf.get("voice_window_ms", 320.0)) / 1000.0 + 0.5
-                    )
-                late_accept = wait_s > 0.0 and recent_ok
-                accept = fast_accept or late_accept
-                hold_s = max(CANDIDATE_CONFIRM_S, wait_s, voice_wait_s)
+                voice_wait_s = (
+                    float(rf.get("voice_window_ms", 320.0)) / 1000.0 + 0.5
+                    if rf.get("voice_enabled", True) else 0.0
+                )
+                hold_s = max(
+                    CANDIDATE_CONFIRM_S,
+                    wait_s,
+                    voice_wait_s,
+                    CANDIDATE_EVIDENCE_S + 0.15,
+                )
                 if not accept and elapsed < hold_s:
                     return
             if not accept:
@@ -1303,7 +1317,7 @@ def _candidate_hold_s(rf: dict | None) -> float:
         float(rf.get("voice_window_ms", 320.0)) / 1000.0 + 0.5
         if rf.get("voice_enabled", True) else 0.0
     )
-    return max(CANDIDATE_CONFIRM_S, wait_s, voice_wait_s)
+    return max(CANDIDATE_CONFIRM_S, wait_s, voice_wait_s, CANDIDATE_EVIDENCE_S + 0.15)
 
 
 async def _feed_active_channels(

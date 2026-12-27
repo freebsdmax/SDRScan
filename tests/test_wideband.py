@@ -1809,20 +1809,20 @@ class WidebandSyntheticTests(unittest.IsolatedAsyncioTestCase):
             pcm = b"\x00\x01" * 960  # 60 ms audio blocks
             start = time.monotonic()
             with mock.patch.object(channel._gate, "push", side_effect=fake_push):
-                # 1) Candidate opens and is confirmed after ~0.36 s.
-                for i in range(7):
+                # 1) Candidate opens and is confirmed after >=0.6 s evaluated.
+                for i in range(11):
                     result = AudioChunk(pcm=pcm, rssi=-70.0, ts=time.time())
                     await channel.process(main, result, start + i * 0.06)
                 self.assertEqual(channel.state, "recording")
                 # 2) 0.9 s of gate=noise blocks with high SNR must NOT close it.
                 for k in range(1, 16):
                     result = AudioChunk(pcm=pcm, rssi=-70.0, ts=time.time())
-                    await channel.process(main, result, start + 0.36 + k * 0.06)
+                    await channel.process(main, result, start + 0.60 + k * 0.06)
                 self.assertEqual(channel.state, "recording")
                 # 3) Now the signal really disappears: hang_ms closes the file.
                 low = AudioChunk(pcm=pcm, rssi=-95.0, ts=time.time())
                 for k in range(1, 8):
-                    await channel.process(main, low, start + 1.35 + k * 0.06)
+                    await channel.process(main, low, start + 1.56 + k * 0.06)
                 self.assertEqual(channel.state, "idle")
             self.assertEqual(len(engine.storage.records), 1)
             rec = engine.storage.records[0]
@@ -1832,6 +1832,44 @@ class WidebandSyntheticTests(unittest.IsolatedAsyncioTestCase):
                  if ev.get("type") in ("signal_start", "signal_end")],
                 ["signal_start", "signal_end"],
             )
+
+    async def test_noise_candidate_rejected_despite_voice_burst(self):
+        """A short false 'voice' burst inside static must not confirm noise."""
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = _FakeEngine(_FakeDevice([]), Path(tmp))
+            engine.profile.squelch_db = 6.0
+            engine.profile.hang_ms = 300
+            engine.profile.min_signal_ms = 100
+            engine.profile.max_record_seconds = 10
+            channel = wideband.WidebandChannel(
+                engine, 90_400_000, "wfm", None,
+                center=90_000_000, sample_rate=SR, iq_scale=1.0,
+            )
+            calls = {"n": 0}
+
+            def fake_push(_pcm):
+                calls["n"] += 1
+                # Static first, then a short false voice cluster (like WFM
+                # hiss on HackRF), then static again.
+                return "voice" if 10 < calls["n"] <= 13 else "noise"
+
+            channel._gate.ready = True
+            main = AudioChunk(pcm=b"", rssi=-50.0, ts=time.time(), noise_db=-80.0)
+            pcm = b"\x00\x01" * 960  # 60 ms audio blocks
+            result = AudioChunk(pcm=pcm, rssi=-70.0, ts=time.time())
+            start = time.monotonic()
+            with mock.patch.object(channel._gate, "push", side_effect=fake_push):
+                for i in range(30):
+                    await channel.process(main, result, start + i * 0.06)
+            self.assertEqual(channel.state, "idle")
+            self.assertTrue(channel._visit_done)
+            self.assertEqual(engine.storage.records, [])
+            self.assertEqual(
+                [ev for ev in engine.events
+                 if ev.get("type") in ("signal_start", "signal_end")],
+                [],
+            )
+            self.assertEqual(list(Path(tmp).glob("*.wav")), [])
 
     async def test_fobos_raw_iq_path_records_wideband_channels(self):
         """Fobos feeds 16-bit complex IQ + scale instead of cu8 bytes."""
