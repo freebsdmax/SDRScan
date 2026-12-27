@@ -555,7 +555,7 @@ kbd {
 /* ---------------------------------------------------- interface guide */
 .ui-params { font-size: 13px; }
 .ui-params th.num, .ui-params td.num { width: 54px; text-align: center; white-space: nowrap; }
-.ui-params td:nth-child(2) { width: 23%; min-width: 150px; }
+.ui-params td:nth-child(2):not(:last-child) { width: 23%; min-width: 150px; }
 .ui-params td b { color: var(--heading); }
 .callout-num {
   display: inline-grid;

@@ -27,7 +27,7 @@ Linux і Android слухають ефір, керують сервером, а�
 [огляді інтерфейсу](docs/wiki/Interface-Guide.md),
 [інтерфейсі клієнта](docs/wiki/Interface-Client.md),
 [інтерфейсі сервера](docs/wiki/Interface-Server.md) та
-[онлайн-довідці](https://freebsdmax.github.io/SDRScan/help/src/interface.html).
+[онлайн-довідці](https://freebsdmax.github.io/SDRScan/help/site/interface.html).
 Генератор анотацій — [`tools/ui_docs`](tools/ui_docs/README.md).
 Серійні номери приймачів на скріншотах приховано.
 

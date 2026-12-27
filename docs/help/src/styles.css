@@ -262,7 +262,7 @@ li > ul, li > ol { margin-top: 2px; }
 .ui-params th { background: var(--card); color: #24313f; font-weight: 600; }
 .ui-params th.num, .ui-params td.num { width: 24px; text-align: center; white-space: nowrap; }
 .ui-params td.num { color: var(--accent-dark); font-weight: 700; }
-.ui-params td:nth-child(2) { width: 23%; }
+.ui-params td:nth-child(2):not(:last-child) { width: 23%; }
 .ui-params tr { page-break-inside: avoid; break-inside: avoid; }
 .ui-params code { font-size: 8.3pt; }
 .shot-note {

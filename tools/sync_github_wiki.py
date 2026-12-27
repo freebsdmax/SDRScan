@@ -52,9 +52,9 @@ def rewrite_target(target: str) -> str:
             rest = "/index.html"
         elif rest.startswith("/"):
             rest = rest if rest.endswith(".html") else rest + ".html"
-        return f"{SITE}/help/src{rest}"
+        return f"{SITE}/help/site{rest}"
     if value.startswith("../help/out/"):
-        return f"{SITE}/help/src/"
+        return f"{SITE}/help/site/"
     if value == "../PROTOCOL.md":
         return f"{BLOB}/docs/PROTOCOL.md"
     if value == "../ARCHITECTURE.md":

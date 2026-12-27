@@ -370,5 +370,5 @@
     `wideband_tile_percent` (більше дрібних плиток) або увімкнути `band_search` для
     повносмугового пошуку.
 
-Пов'язані сторінки: [Сканер і частоти](Scanner), [Режими, смуги та фільтри](https://freebsdmax.github.io/SDRScan/help/src/modes.html),
+Пов'язані сторінки: [Сканер і частоти](Scanner) · [Режими, смуги та фільтри](https://freebsdmax.github.io/SDRScan/help/site/modes.html) ·
 [Записи й аналіз](Recordings-and-Analysis), [Довідник і типові проблеми](Reference-and-Troubleshooting).

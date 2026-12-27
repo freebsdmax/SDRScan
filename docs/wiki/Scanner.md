@@ -147,4 +147,4 @@
   вибирається `am`, інакше `nfm`.
 - **Експорт ProScan…** зберігає поточний профіль у CSV/HTML, розгортаючи діапазони за
   кроком.
-- Детальніше — [онлайн-довідка: ProScan](https://freebsdmax.github.io/SDRScan/help/src/proscan.html).
+- Детальніше — [онлайн-довідка: ProScan](https://freebsdmax.github.io/SDRScan/help/site/proscan.html).
