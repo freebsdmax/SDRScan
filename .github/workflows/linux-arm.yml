@@ -1,0 +1,76 @@
+name: Linux ARM server packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/linux-arm.yml"
+      - "rust-server/**"
+      - "server/core/**"
+      - "server/linux/**"
+      - "tools/make_distrib.py"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Linux ARM server (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-unknown-linux-gnu
+            apt: gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          - arch: armhf
+            target: armv7-unknown-linux-gnueabihf
+            apt: gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cross toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ${{ matrix.apt }}
+
+      - name: Add Rust target
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Build Rust server
+        run: |
+          export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
+          export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-ar
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+          export CC_armv7_unknown_linux_gnueabihf=arm-linux-gnueabihf-gcc
+          export AR_armv7_unknown_linux_gnueabihf=arm-linux-gnueabihf-ar
+          export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc
+          cargo build --release --locked --manifest-path rust-server/Cargo.toml --target ${{ matrix.target }}
+          mkdir -p dist/linux/rust "dist/linux-${{ matrix.arch }}"
+          cp "rust-server/target/${{ matrix.target }}/release/sdrscan-server" dist/linux/rust/sdrscan-server-rust
+          chmod +x dist/linux/rust/sdrscan-server-rust
+          ARCH="${{ matrix.arch }}" python3 - <<'PY'
+          import hashlib, os, sys
+          from pathlib import Path
+          sys.path.insert(0, "tools")
+          import make_distrib
+          arch = os.environ["ARCH"]
+          out = Path(f"dist/linux-{arch}")
+          out.mkdir(parents=True, exist_ok=True)
+          tar = out / f"sdrscan-server-linux-{arch}.tar.gz"
+          make_distrib.fresh_linux_server_tarball(tar)
+          digest = hashlib.sha256(tar.read_bytes()).hexdigest()
+          (out / f"sdrscan-server-linux-{arch}.tar.gz.sha256").write_text(
+              f"{digest}  {tar.name}\n", encoding="utf-8"
+          )
+          print(tar, tar.stat().st_size, digest)
+          PY
+
+      - name: Upload ARM server package
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdrscan-server-linux-${{ matrix.arch }}
+          path: dist/linux-${{ matrix.arch }}/sdrscan-server-linux-${{ matrix.arch }}.tar.gz*
+          if-no-files-found: error
