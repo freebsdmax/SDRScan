@@ -149,6 +149,7 @@ jobs:
       - name: Test and build Rust server
         run: |
           cargo test --release --locked --manifest-path rust-server/Cargo.toml
+          cargo build --release --locked --manifest-path rust-server/Cargo.toml
           mkdir -p dist/linux/rust
           cp rust-server/target/release/sdrscan-server dist/linux/rust/sdrscan-server-rust
           chmod +x dist/linux/rust/sdrscan-server-rust
