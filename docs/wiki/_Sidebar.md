@@ -8,6 +8,7 @@
 - [Оновлення та перевстановлення](Updates)
 - [Сервер](Server)
 - [Сканер і частоти](Scanner)
+- [Виявлення й запис сигналів](Detection)
 - [Спектр та IQ](Spectrum-and-IQ)
 - [Записи й аналіз](Recordings-and-Analysis)
 - [Клієнти](Clients)

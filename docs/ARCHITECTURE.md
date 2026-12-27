@@ -100,7 +100,7 @@ Windows-інсталятор кладе поруч обидва ядра — `sd
    не було). Це стосується і втрати сигналу до підтвердження, і відмови кандидата.
 10. **Завершення.** `duration_ms < min_signal_ms` → файл видаляється, клієнтам
     `signal_discard`. Інакше `storage.add(info)` і `signal_end`. Стеля тривалості —
-    `profile.max_record_seconds` (0 → `config.MAX_RECORD_SECONDS`, типово 30 с).
+    `profile.max_record_seconds` (0 → `config.MAX_RECORD_SECONDS`, типово 300 с).
 
 Ручний режим (`tune`, `_listen`) стрімить аудіо без запису; ручний запис
 (`set_manual_record`) пише WAV незалежно від порогу й фільтра шуму, доки не буде

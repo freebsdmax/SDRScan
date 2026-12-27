@@ -67,6 +67,7 @@ PAGES = [
     ("client-android.html", "Клієнт · Android", "Клієнт"),
     ("usage.html", "Робота з програмою", "Робота"),
     ("updates.html", "Оновлення та перевстановлення", "Робота"),
+    ("detection.html", "Виявлення й запис сигналів", "Робота"),
     ("modes.html", "Режими та фільтр шуму", "Робота"),
     ("proscan.html", "Списки частот ProScan", "Робота"),
     ("description.html", "Опис програми", "Про програму"),
@@ -95,6 +96,7 @@ TOC = [
     ]),
     ("Робота з програмою", "usage.html", []),
     ("Оновлення та перевстановлення", "updates.html", []),
+    ("Виявлення й запис сигналів", "detection.html", []),
     ("Режими та фільтр шуму", "modes.html", []),
     ("Списки частот ProScan", "proscan.html", []),
     ("Опис програми", "description.html", []),
@@ -119,6 +121,8 @@ INDEX = [
     ("Windows-клієнт", "client-windows.html"),
     ("Windows-сервер", "server-windows.html"),
     ("Zadig, WinUSB", "server-windows.html"),
+    ("виявлення сигналу, методика", "detection.html"),
+    ("детектори голосу й тону", "detection.html"),
     ("запис ручний", "usage.html"),
     ("інтерфейс, огляд", "interface.html"),
     ("інтерфейс клієнта", "interface-client.html"),
@@ -126,7 +130,9 @@ INDEX = [
     ("записи, синхронізація", "usage.html"),
     ("оновлення, перевстановлення", "updates.html"),
     ("профіль сканування", "usage.html"),
+    ("фільтр запису", "detection.html"),
     ("фільтр шуму", "modes.html"),
+    ("широкосмуговий скан", "detection.html"),
 ]
 
 INSTRUCTION_SECTIONS = [
@@ -142,6 +148,7 @@ INSTRUCTION_SECTIONS = [
     "client-android.html",
     "usage.html",
     "updates.html",
+    "detection.html",
     "modes.html",
     "proscan.html",
     "troubleshooting.html",

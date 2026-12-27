@@ -12,6 +12,7 @@ Linux і Android слухають ефір, керують сервером, а�
   [інтерфейс клієнта](docs/wiki/Interface-Client.md) ·
   [інтерфейс сервера](docs/wiki/Interface-Server.md) ·
   [оновлення та перевстановлення](docs/wiki/Updates.md)
+- **Методика виявлення й запису каналів:** [Виявлення й запис сигналів](docs/wiki/Detection.md)
 - **Онлайн-довідка (HTML):** [freebsdmax.github.io/SDRScan](https://freebsdmax.github.io/SDRScan/)
 - Вихідні сторінки вікі: [`docs/wiki`](docs/wiki)
 - Офлайн-довідник (PDF/CHM у дистрибутиві): [`docs/help/src`](docs/help/src)

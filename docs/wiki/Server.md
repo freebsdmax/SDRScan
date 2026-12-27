@@ -225,7 +225,7 @@ ec_id: "live"); неактивні scan-приймачі не виконують
   - **RTL-SDR / RTL_TCP:** підсилення RTL-SDR (`auto` — AGC або число, напр. `28.0` дБ) і
     базовий порт `1234` для legacy-фолбеку `rtl_tcp` (у звичайному `auto` з `librtlsdr`
     не використовується). Окремих галочок SDRplay/автозапуску немає;
-  - **ЗБЕРІГАННЯ:** `retention_hours` (типово 72), `max_record_seconds` (типово 30),
+  - **ЗБЕРІГАННЯ:** `retention_hours` (типово 72), `max_record_seconds` (типово 300),
     тека даних (`%LOCALAPPDATA%\SdrScan\data`), **тека IQ-записів**;
   - **АВТОЗАПУСК:** запускати сервер при відкритті вікна / при старті Windows.
   Кнопка **📂 Конфіг** відкриває `%LOCALAPPDATA%\SdrScan\config.json`.
