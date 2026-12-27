@@ -26,6 +26,8 @@ public sealed class UpdateChannelInfo
 {
     public string Channel { get; init; } = "";
     public bool Available { get; init; }
+    /// <summary>True when the newest release equals the current version and can be reinstalled over it.</summary>
+    public bool Reinstall { get; init; }
     public string Version { get; init; } = "";
     public string Tag { get; init; } = "";
     public bool Prerelease { get; init; }
@@ -304,9 +306,18 @@ public static class UpdateChecker
 
         string reason;
         var available = false;
-        if (CompareVersions(best.Version, currentVersion) <= 0)
+        var reinstall = false;
+        var cmp = CompareVersions(best.Version, currentVersion);
+        if (cmp < 0)
         {
             reason = "up_to_date";
+        }
+        else if (cmp == 0)
+        {
+            // Same version as the installed one: allow reinstalling it on top
+            // when the release has the asset.
+            reason = "up_to_date";
+            reinstall = download.Length > 0;
         }
         else if (download.Length == 0)
         {
@@ -322,6 +333,7 @@ public static class UpdateChecker
         {
             Channel = channel,
             Available = available,
+            Reinstall = reinstall,
             Version = best.Version,
             Tag = GetString(best.Release, "tag_name"),
             Prerelease = best.Beta,

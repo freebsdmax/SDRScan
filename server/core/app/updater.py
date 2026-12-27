@@ -190,6 +190,7 @@ def _channel_entry(
         return {
             "channel": channel,
             "available": False,
+            "reinstall": False,
             "reason": "no_releases",
             "version": None,
         }
@@ -219,9 +220,18 @@ def _channel_entry(
         "download": download,
         "asset_size": int((asset or {}).get("size") or 0),
         "checksum_url": str((checksum_asset or {}).get("browser_download_url") or ""),
+        "reason": "",
+        "reinstall": False,
     }
-    if compare_versions(version, current_version) <= 0:
+    cmp = compare_versions(version, current_version)
+    if cmp < 0:
         info["reason"] = "up_to_date"
+        return info
+    if cmp == 0:
+        # Same version as the installed server: allow reinstalling it on top
+        # when the release has the asset.
+        info["reason"] = "up_to_date"
+        info["reinstall"] = bool(download)
         return info
     if not download:
         info["reason"] = "no_asset"
@@ -237,7 +247,11 @@ def select_channel(
     current_version: str,
     asset_name: str,
 ) -> dict:
-    """Pick the newest release of *channel* newer than *current_version*."""
+    """Pick the newest release of *channel* for *current_version*.
+
+    Newer releases are marked ``available``; the same version with an asset
+    is marked ``reinstall`` so it can be installed over the current one.
+    """
     if channel not in CHANNELS:
         raise ValueError(f"unknown update channel: {channel!r}")
     return _channel_entry(releases, channel, current_version, asset_name)
@@ -786,8 +800,8 @@ def _worker_update(channel: str, expected_version: str | None) -> None:
         if not info["can_update"]:
             raise UpdateError(info["reason"] or "Оновлення сервера недоступне")
         release = info["channels"].get(channel)
-        if not release or not release.get("available"):
-            raise UpdateError("Немає новішої версії для вибраного каналу")
+        if not release or not (release.get("available") or release.get("reinstall")):
+            raise UpdateError("Немає новішої або поточної версії для вибраного каналу")
         version = str(release["version"])
         if expected_version and expected_version not in (version, release.get("tag")):
             raise UpdateError(

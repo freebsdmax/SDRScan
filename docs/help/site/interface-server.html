@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#080d13">
+<title>Інтерфейс сервера · SDR Scan — довідка</title>
+<link rel="stylesheet" href="site.css">
+<script src="site.js" defer></script>
+</head>
+<body class="site-body">
+<div class="site-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Навігація по довідці">
+    <a class="brand" href="index.html" aria-label="SDR Scan — головна сторінка довідки">
+      <span class="brand-icon" aria-hidden="true">S</span>
+      <span class="brand-text">
+        <span class="brand-title">SDR<span>Scan</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.6b</span></span>
+      </span>
+    </a>
+    <div class="nav-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="nav-filter" type="search" placeholder="Пошук по меню…" aria-label="Пошук по меню" autocomplete="off">
+    </div>
+    <nav class="side-nav">
+<div class="nav-group"><div class="nav-title">Старт</div><a class="nav-link" href="index.html"><span class="nav-dot" aria-hidden="true"></span><span>Головна</span></a><a class="nav-link" href="quickstart.html"><span class="nav-dot" aria-hidden="true"></span><span>Швидкий старт</span></a></div>
+<div class="nav-group"><div class="nav-title">Інтерфейс</div><a class="nav-link" href="interface.html"><span class="nav-dot" aria-hidden="true"></span><span>Інтерфейс: огляд</span></a><a class="nav-link" href="interface-client.html"><span class="nav-dot" aria-hidden="true"></span><span>Інтерфейс клієнта</span></a><a class="nav-link active" href="interface-server.html" aria-current="page"><span class="nav-dot" aria-hidden="true"></span><span>Інтерфейс сервера</span></a></div>
+<div class="nav-group"><div class="nav-title">Сервер</div><a class="nav-link" href="server-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Windows</span></a><a class="nav-link" href="server-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Linux</span></a><a class="nav-link" href="server-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Клієнт</div><a class="nav-link" href="client-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Windows</span></a><a class="nav-link" href="client-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Linux</span></a><a class="nav-link" href="client-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Робота</div><a class="nav-link" href="usage.html"><span class="nav-dot" aria-hidden="true"></span><span>Робота з програмою</span></a><a class="nav-link" href="updates.html"><span class="nav-dot" aria-hidden="true"></span><span>Оновлення та перевстановлення</span></a><a class="nav-link" href="modes.html"><span class="nav-dot" aria-hidden="true"></span><span>Режими та фільтр шуму</span></a><a class="nav-link" href="proscan.html"><span class="nav-dot" aria-hidden="true"></span><span>Списки частот ProScan</span></a><a class="nav-link" href="troubleshooting.html"><span class="nav-dot" aria-hidden="true"></span><span>Типові проблеми</span></a></div>
+<div class="nav-group"><div class="nav-title">Про програму</div><a class="nav-link" href="description.html"><span class="nav-dot" aria-hidden="true"></span><span>Опис програми</span></a><a class="nav-link" href="reference.html"><span class="nav-dot" aria-hidden="true"></span><span>Довідник</span></a></div>
+      <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
+    </nav>
+    <div class="side-foot">
+      SDR Scan 0.2.6b · GPL-3.0-or-later<br>
+      Офлайн-довідка: PDF і CHM у дистрибутиві.
+      <div class="side-foot-links">
+        <a href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+        <a href="https://freebsdmax.github.io/SDRScan/">HTML-довідка</a>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Відкрити меню" aria-controls="sidebar" aria-expanded="false">☰</button>
+      <div class="crumb">Довідка <span aria-hidden="true">/</span> Інтерфейс <span aria-hidden="true">/</span> <b>Інтерфейс сервера</b></div>
+      <div class="top-actions">
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+      </div>
+    </header>
+    <main class="content-wrap">
+      <article class="doc">
+<h1>Інтерфейс сервера: усі вкладки та діалоги</h1>
+<p class="lead">Вікно сервера (Windows WPF / Linux Qt): стан, журнал, профіль сканування, пристрої, UVD-декодер і налаштування.</p>
+<div class="tip"><b>Уніфіковані скріншоти.</b> Показано Windows-версію (WPF); Linux Qt має ті самі вкладки, поля, кнопки й діалоги, тому нумерація спільна для обох платформ. <a href="interface.html">Огляд інтерфейсу й відмінності платформ</a>.</div>
+<div class="guide-toc"><a href="#ws_server">Сервер — вкладка «Сервер»</a><a href="#ws_scan">Сервер — вкладка «Сканування»</a><a href="#ws_devices">Сервер — вкладка «Пристрої»</a><a href="#ws_uvd">Сервер — вкладка «UVD-декодер»</a><a href="#ws_settings">Сервер — вкладка «Налаштування»</a></div>
+<h2>Вкладки й налаштування</h2>
+<h3 id="ws_server">Сервер — вкладка «Сервер»</h3>
+<div class="shot">
+<img src="img/server-windows-server.png" alt="Сервер — вкладка «Сервер»">
+<div class="cap"><b>Сервер — вкладка «Сервер».</b> Номери на скріншоті розшифровано в таблиці нижче.</div>
+</div>
+<table class="ui-params"><thead><tr><th class="num">№</th><th>Елемент</th><th>Що це і за що відповідає</th></tr></thead><tbody>
+<tr><td class="num"><span class="callout-num">1</span></td><td><b>Заголовок сервера</b></td><td>Логотип <code>SDR Scan SERVER</code>, вкладки <b>Сервер/Сканування/Пристрої/UVD-декодер/Налаштування</b>, центральний індикатор стану (<code>працює</code>/<code>зупинено</code>), кнопка <b>Оновлення</b> (браузер) і кнопки вікна.</td></tr>
+<tr><td class="num"><span class="callout-num">2</span></td><td><b>Запустити / Зупинити</b></td><td><b>▶ Запустити</b> запускає обране ядро сервера (Python <code>sdrscan-server.exe</code> або Rust <code>sdrscan-server-rust.exe</code>); <b>■ Зупинити</b> зупиняє процес ядра (разом із legacy-процесами <code>rtl_tcp</code>, якщо вони використовуються).</td></tr>
+<tr><td class="num"><span class="callout-num">3</span></td><td><b>СИГНАЛ ЗАРАЗ</b></td><td>Живий стан ядра: <code>listening</code>/<code>scanning</code>/<code>recording</code>, поточна частота й режим, рівень (<b>dBFS</b>) і <b>SNR</b> у дБ.</td></tr>
+<tr><td class="num"><span class="callout-num">4</span></td><td><b>ПІДКЛЮЧЕНІ КЛІЄНТИ</b></td><td>Список адрес <code>IP:порт</code> клієнтів, які зараз підключені до сервера (TCP/WebSocket).</td></tr>
+<tr><td class="num"><span class="callout-num">5</span></td><td><b>АДРЕСИ ДЛЯ КЛІЄНТІВ</b></td><td>Порт сервера й локальні/LAN IP-адреси, які можна вводити в клієнті (хост і порт — окремими полями).</td></tr>
+<tr><td class="num"><span class="callout-num">6</span></td><td><b>Підказка</b></td><td>Нагадує, що параметри сервера, драйверів і автозапуску — на вкладці «Налаштування».</td></tr>
+<tr><td class="num"><span class="callout-num">7</span></td><td><b>ЖУРНАЛ</b></td><td>Живий вивід stdout/stderr ядра: конфіг, знайдені SDR, драйвери, помилки, стан сервера; прокручується вниз автоматично.</td></tr>
+<tr><td class="num"><span class="callout-num">8</span></td><td><b>Очистити</b></td><td>Очищає вікно журналу (не впливає на роботу сервера).</td></tr>
+<tr><td class="num"><span class="callout-num">9</span></td><td><b>Рядок стану</b></td><td>Короткий стан: «сервер працює» / «сервер зупинено».</td></tr>
+</tbody></table>
+<h3 id="ws_scan">Сервер — вкладка «Сканування»</h3>
+<div class="shot">
+<img src="img/server-windows-scanning.png" alt="Сервер — вкладка «Сканування»">
+<div class="cap"><b>Сервер — вкладка «Сканування».</b> Номери на скріншоті розшифровано в таблиці нижче.</div>
+</div>
+<table class="ui-params"><thead><tr><th class="num">№</th><th>Елемент</th><th>Що це і за що відповідає</th></tr></thead><tbody>
+<tr><td class="num"><span class="callout-num">1</span></td><td><b>Рядок стану сканування</b></td><td>Показує стан ядра, поточну частоту сканування й SNR.</td></tr>
+<tr><td class="num"><span class="callout-num">2</span></td><td><b>Імпорт ProScan…</b></td><td>Додає частоти з CSV/HTML ProScan у профіль сервера (без дублікатів; <code>Avoid</code> — вимкнені).</td></tr>
+<tr><td class="num"><span class="callout-num">3</span></td><td><b>Експорт ProScan…</b></td><td>Експортує поточний профіль сервера в CSV/HTML ProScan.</td></tr>
+<tr><td class="num"><span class="callout-num">4</span></td><td><b>Очистити список</b></td><td>Очищає профіль сканування на сервері (після підтвердження).</td></tr>
+<tr><td class="num"><span class="callout-num">5</span></td><td><b>Профіль</b></td><td>Текстовий перегляд активного профілю: назва, кількість точок і рядки <code>галочка/хрестик  частоти  режим  назва</code>; тут лише перегляд, редагування — у клієнті.</td></tr>
+</tbody></table>
+<h3 id="ws_devices">Сервер — вкладка «Пристрої»</h3>
+<div class="shot">
+<img src="img/server-windows-devices.png" alt="Сервер — вкладка «Пристрої»">
+<div class="cap"><b>Сервер — вкладка «Пристрої».</b> Номери на скріншоті розшифровано в таблиці нижче.</div>
+</div>
+<table class="ui-params"><thead><tr><th class="num">№</th><th>Елемент</th><th>Що це і за що відповідає</th></tr></thead><tbody>
+<tr><td class="num"><span class="callout-num">1</span></td><td><b>ВИЯВЛЕННЯ ПРИСТРОЇВ</b></td><td>Автоматичне виявлення SDR (RTL-SDR напряму через <code>librtlsdr</code>, SDRplay RSP через native API, Fobos SDR через libusb, HackRF One через libhackrf); таблиця оновлюється щосекунди.</td></tr>
+<tr><td class="num"><span class="callout-num">2</span></td><td><b>Підказка про демо-режим</b></td><td>Якщо увімкнено галочку «Демо-режим» або (у Rust-ядрі) реальних пристроїв не знайдено, показується <code>Mock SDR (demo)</code> із синтетичним сигналом. Python-ядро без пристроїв чекає гарячого підключення.</td></tr>
+<tr><td class="num"><span class="callout-num">3</span></td><td><b>Колонки таблиці</b></td><td><b>ПРИСТРІЙ</b> (назва й id), <b>ДРАЙВЕР</b>, <b>РОЛЬ</b> (активний/панорама/сканер/демо), <b>ЩО РОБИТЬ ЗАРАЗ</b>, <b>ЦЕНТР</b> і <b>СМУГА</b> поточного прийому.</td></tr>
+<tr><td class="num"><span class="callout-num">4</span></td><td><b>Рядки пристроїв</b></td><td>Кожен виявлений приймач із поточною діяльністю, центральною частотою та смугою; помилки підключення показуються в рядку.</td></tr>
+</tbody></table>
+<h3 id="ws_uvd">Сервер — вкладка «UVD-декодер»</h3>
+<div class="shot">
+<img src="img/server-windows-uvd.png" alt="Сервер — вкладка «UVD-декодер»">
+<div class="cap"><b>Сервер — вкладка «UVD-декодер».</b> Номери на скріншоті розшифровано в таблиці нижче.</div>
+</div>
+<table class="ui-params"><thead><tr><th class="num">№</th><th>Елемент</th><th>Що це і за що відповідає</th></tr></thead><tbody>
+<tr><td class="num"><span class="callout-num">1</span></td><td><b>UVD-ДЕКОДЕР · 740 МГЦ</b></td><td>Стан UVD-декодера: чи вибрано приймач, його частота, Fs, кількість повідомлень; підказка, що для ввімкнення треба призначити роль «UVD-декодер (740 МГц)» у клієнті.</td></tr>
+<tr><td class="num"><span class="callout-num">2</span></td><td><b>Таблиця повідомлень</b></td><td>Колонки <b>ЧАС</b>, <b>ТИП</b>, <b>ДАНІ</b>, <b>СИРИЙ КОД</b>; порожньо, поки декодер не приймає повідомлення.</td></tr>
+</tbody></table>
+<h3 id="ws_settings">Сервер — вкладка «Налаштування»</h3>
+<div class="shot">
+<img src="img/server-windows-settings.png" alt="Сервер — вкладка «Налаштування»">
+<div class="cap"><b>Сервер — вкладка «Налаштування».</b> Номери на скріншоті розшифровано в таблиці нижче.</div>
+</div>
+<p class="shot-note">Значення зберігаються в <code>%LOCALAPPDATA%\SdrScan\config.json</code> (Windows) або <code>~/.config/sdrscan</code> / теці сервера (Linux). Після зміни полів натисніть <b>Зберегти налаштування</b> й перезапустіть сервер (кнопки на вкладці «Сервер»).</p>
+<table class="ui-params"><thead><tr><th class="num">№</th><th>Елемент</th><th>Що це і за що відповідає</th></tr></thead><tbody>
+<tr><td class="num"><span class="callout-num">1</span></td><td><b>Налаштування сервера</b></td><td>Заголовок, версія GUI та підказка «Зміни застосовуються після збереження та перезапуску сервера».</td></tr>
+<tr><td class="num"><span class="callout-num">2</span></td><td><b>Адреса</b></td><td>IP-адреса, на якій слухає сервер: <code>0.0.0.0</code> — усі інтерфейси, <code>127.0.0.1</code> — лише локально.</td></tr>
+<tr><td class="num"><span class="callout-num">3</span></td><td><b>Порт</b></td><td>TCP-порт сервера (типово <code>47391</code>); клієнти вказують його окремим полем.</td></tr>
+<tr><td class="num"><span class="callout-num">4</span></td><td><b>Ядро сервера: Rust</b></td><td>Вибір ядра: знято — Python <code>sdrscan-server.exe</code> (типово), увімкнено — Rust <code>sdrscan-server-rust.exe</code> (експериментальне, швидше, менше RAM). Обидва ядра входять до інсталятора; зміна діє після перезапуску.</td></tr>
+<tr><td class="num"><span class="callout-num">5</span></td><td><b>Демо-режим (емулятор)</b></td><td>Примусово використовувати <code>mock</code>-приймач без реальних SDR (синтетичний сигнал для тестів/демо). Без галочки — авто-виявлення реальних пристроїв.</td></tr>
+<tr><td class="num"><span class="callout-num">6</span></td><td><b>RTL-SDR / RTL_TCP: Базовий порт</b></td><td>Базовий TCP-порт (типово <code>1234</code>) для legacy-фолбеку <code>rtl_tcp</code> або явного бекенду <code>rtltcp</code>; кожен наступний донгл отримує порт +1. У звичайному режимі <code>auto</code> RTL-SDR відкриваються напряму через <code>librtlsdr</code>, і це поле не використовується.</td></tr>
+<tr><td class="num"><span class="callout-num">7</span></td><td><b>RTL-SDR: Підсилення, дБ</b></td><td><code>auto</code> — автоматичне підсилення (AGC тюнера через <code>librtlsdr</code>), або число (напр. <code>28.0</code>) — фіксоване RF-підсилення RTL-SDR (застосовується і до прямого <code>librtlsdr</code>, і до <code>rtl_tcp</code>-фолбеку). Для SDRplay/Fobos/HackRF використовуються власні налаштування.</td></tr>
+<tr><td class="num"><span class="callout-num">8</span></td><td><b>Перекриття панорами, %</b></td><td>Для двох і більше приймачів: перекриття сусідніх смуг 0–50 % (типово 25). Менше значення — ширша панорама; 0 % — максимум (2×RTL 2.4 МГц = 4.32 МГц).</td></tr>
+<tr><td class="num"><span class="callout-num">9</span></td><td><b>Зберігати записи, год</b></td><td>Скільки годин сервер зберігає WAV-записи (<code>retention_hours</code>); старіші автоматично видаляються.</td></tr>
+<tr><td class="num"><span class="callout-num">10</span></td><td><b>Макс. запис, с</b></td><td>Глобальний ліміт тривалості одного запису (<code>max_record_seconds</code>, типово 300; профіль може задати свій, напр. 30).</td></tr>
+<tr><td class="num"><span class="callout-num">11</span></td><td><b>Тека даних</b></td><td>Де зберігаються база записів, <code>profile.json</code> і дані (<code>data_dir</code>). Порожньо — типова <code>data</code> у теці встановлення (або <code>%LOCALAPPDATA%\SdrScan\data</code>). Кнопка <b>Огляд…</b> вибирає теку.</td></tr>
+<tr><td class="num"><span class="callout-num">12</span></td><td><b>Тека IQ-записів</b></td><td>Де зберігаються сирі IQ-записи (<code>iq_recordings_dir</code>); порожньо — <code>data/iq_recordings</code>. Кнопка <b>Огляд…</b> вибирає теку.</td></tr>
+<tr><td class="num"><span class="callout-num">13</span></td><td><b>Запускати сервер при відкритті вікна</b></td><td>Автоматично запускати ядро сервера одразу після відкриття GUI-вікна (якщо галочку зняти — треба натискати «Запустити»).</td></tr>
+<tr><td class="num"><span class="callout-num">14</span></td><td><b>Запускати сервер при вході в систему</b></td><td>Додає/прибирає автозапуск GUI у <code>~/.config/autostart</code> (Linux) або в реєстрі Windows (<code>HKCU\...\Run</code>).</td></tr>
+<tr><td class="num"><span class="callout-num">15</span></td><td><b>Зберегти налаштування</b></td><td>Записує зміни в <code>config.json</code>; для застосування змін ядра перезапустіть сервер кнопками на вкладці «Сервер».</td></tr>
+<tr><td class="num"><span class="callout-num">16</span></td><td><b>📂 Конфіг</b></td><td>Відкриває теку/файл <code>config.json</code> у файловому менеджері (Windows — Проводник, Linux — <code>xdg-open</code>).</td></tr>
+</tbody></table>
+<h2>Див. також</h2>
+<ul>
+<li><a href="interface.html">Огляд інтерфейсу й відмінності платформ</a></li>
+<li><a href="interface-client.html">Інтерфейс клієнта</a></li>
+<li><a href="interface-server.html">Інтерфейс сервера</a></li>
+<li><a href="updates.html">Оновлення та перевстановлення</a></li>
+</ul>
+
+      </article>
+      <nav class="pager" aria-label="Навігація між сторінками"><a class="pager-prev" href="interface-client.html"><span class="pager-label">← Попередня</span><span class="pager-title">Інтерфейс клієнта</span></a><a class="pager-next" href="server-windows.html"><span class="pager-label">Наступна →</span><span class="pager-title">Сервер · Windows</span></a></nav>
+      <footer class="site-footer">
+        <span>SDR Scan 0.2.6b · Довідка користувача · GPL-3.0-or-later</span>
+        <span><a href="https://github.com/freebsdmax/SDRScan">GitHub</a> · <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a> · <a href="https://github.com/freebsdmax/SDRScan/releases/latest">Завантаження</a></span>
+      </footer>
+    </main>
+  </div>
+</div>
+</body>
+</html>

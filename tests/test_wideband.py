@@ -777,6 +777,19 @@ class RustPortParityTests(unittest.TestCase):
         self.assertFalse(wideband.visit_expired(20.9, 1.0, 20.0, True))
         self.assertTrue(wideband.visit_expired(21.0, 1.0, 20.0, True))
 
+    def test_wfm_guard_blocks_edge_duplicates_and_keeps_narrow_spacing(self):
+        wfm = wideband.channel_guard_hz(200_000.0)
+        self.assertGreater(wfm, 112_500.0)
+        self.assertLess(wfm, 200_000.0)
+        nfm = wideband.channel_guard_hz(12_500.0)
+        self.assertGreater(nfm, 0.0)
+        self.assertLess(nfm, 12_500.0)
+
+    def test_late_candidates_do_not_fit_time_limited_tile_visit(self):
+        self.assertTrue(wideband.recording_fits_visit(0.5, 1.0, 35.0, 0.82, 30.0))
+        self.assertFalse(wideband.recording_fits_visit(6.0, 1.0, 35.0, 0.82, 30.0))
+        self.assertFalse(wideband.recording_fits_visit(1.0, 5.0, 0.0, 0.3, 30.0))
+
     def test_active_channel_infos_gate_and_expose_spectral_snr(self):
         with tempfile.TemporaryDirectory() as tmp:
             engine = _FakeEngine(_FakeDevice([]), Path(tmp))

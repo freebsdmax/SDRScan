@@ -29,6 +29,7 @@ public sealed class UpdateDialog : Window
     {
         public string Version { get; init; } = "";
         public bool Available { get; init; }
+        public bool Reinstall { get; init; }
         public string Reason { get; init; } = "";
         public string Page { get; init; } = "";
         public string Notes { get; init; } = "";
@@ -841,6 +842,7 @@ public sealed class UpdateDialog : Window
             {
                 Version = entry.Version ?? "",
                 Available = entry.Available,
+                Reinstall = entry.Reinstall,
                 Reason = entry.Reason ?? "",
                 Page = entry.Page ?? "",
                 Notes = entry.Notes ?? "",
@@ -857,6 +859,7 @@ public sealed class UpdateDialog : Window
         {
             Version = clientEntry.Version ?? "",
             Available = clientEntry.Available,
+            Reinstall = clientEntry.Reinstall,
             Reason = clientEntry.Reason ?? "",
             Page = clientEntry.PageUrl ?? "",
             Notes = clientEntry.Notes ?? "",
@@ -978,10 +981,16 @@ public sealed class UpdateDialog : Window
                 radio.IsEnabled = true;
                 SetChannelLabel(label, channelEntry.Version, Accent, true);
             }
+            else if (channelEntry.Reinstall)
+            {
+                radio.IsEnabled = true;
+                SetChannelLabel(label, $"{channelEntry.Version}  ·  встановлено", Accent, false);
+            }
             else
             {
                 radio.IsEnabled = true;
-                SetChannelLabel(label, $"{channelEntry.Version}  ·  актуально", Muted, false);
+                var older = UpdateChecker.CompareVersions(channelEntry.Version, CurrentTargetVersion()) < 0;
+                SetChannelLabel(label, $"{channelEntry.Version}  ·  {(older ? "старіше" : "актуально")}", Muted, false);
             }
         }
 
@@ -989,6 +998,7 @@ public sealed class UpdateDialog : Window
         var current = CurrentTargetVersion();
         if (current.Length == 0) current = "—";
         var available = selected.Available;
+        var reinstall = selected.Reinstall && !available;
 
         _pageButton.Visibility = !loading && error.Length == 0 && selected.Page.Length > 0
             ? Visibility.Visible
@@ -1010,6 +1020,26 @@ public sealed class UpdateDialog : Window
             details = selected.Reason == "no_releases" || !AnyChannels(isServer)
                 ? "У цьому каналі ще немає релізів."
                 : $"У вас остання версія ({current}).";
+        }
+        else if (!available && reinstall)
+        {
+            showNotes = true;
+            var bits = new List<string>
+            {
+                $"У вас остання версія ({current}). Версію {selected.Version} можна перевстановити поверх поточної установки.",
+            };
+            if (isServer && _serverInfo != null && !_serverInfo.CanUpdate)
+            {
+                bits.Add(string.IsNullOrWhiteSpace(_serverInfo.Reason)
+                    ? "Оновлення сервера недоступне."
+                    : _serverInfo.Reason);
+            }
+            if (!isServer && !_selfUpdateOk)
+                bits.Add(_selfUpdateReason);
+            var notes = selected.Notes.Trim();
+            if (notes.Length > 700) notes = notes[..700].TrimEnd() + "…";
+            bits.Add(notes.Length > 0 ? notes : "Опис змін не вказано.");
+            details = string.Join("\n\n", bits);
         }
         else if (!available)
         {
@@ -1051,7 +1081,7 @@ public sealed class UpdateDialog : Window
 
         var canApply = false;
         var tip = "";
-        if (!loading && error.Length == 0 && available)
+        if (!loading && error.Length == 0 && (available || reinstall))
         {
             if (isServer)
             {
@@ -1075,6 +1105,7 @@ public sealed class UpdateDialog : Window
                 canApply = true;
             }
         }
+        _updateButton.Content = reinstall ? "Перевстановити" : "Оновити";
         _updateButton.IsEnabled = canApply;
         _updateButton.ToolTip = tip.Length > 0 ? tip : null;
         _closeButton.Content = "Скасувати";
@@ -1139,17 +1170,18 @@ public sealed class UpdateDialog : Window
         var isServer = Target() == "server";
         var channel = SelectedChannel();
         var entry = GetEntry(isServer, channel);
-        if (!entry.Available) return;
+        var reinstall = entry.Reinstall && !entry.Available;
+        if (!entry.Available && !reinstall) return;
         var version = entry.Version;
         if (isServer)
         {
             if (_serverInfo == null || !_serverInfo.CanUpdate) return;
-            await RunServerUpdateAsync(channel, version);
+            await RunServerUpdateAsync(channel, version, reinstall);
         }
         else
         {
             if (!_selfUpdateOk) return;
-            await RunClientUpdateAsync(version, entry);
+            await RunClientUpdateAsync(version, entry, reinstall);
         }
     }
 
@@ -1194,10 +1226,12 @@ public sealed class UpdateDialog : Window
     /* server update (remote over HTTP)                                    */
     /* ------------------------------------------------------------------ */
 
-    private async Task RunServerUpdateAsync(string channel, string version)
+    private async Task RunServerUpdateAsync(string channel, string version, bool reinstall)
     {
         SetBusy(true);
-        SetProgress(0, $"Запуск оновлення сервера до {version}…", ProgressKind.Normal);
+        SetProgress(0, reinstall
+            ? $"Запуск перевстановлення сервера ({version})…"
+            : $"Запуск оновлення сервера до {version}…", ProgressKind.Normal);
         var ct = BeginBusy();
         try
         {
@@ -1205,6 +1239,7 @@ public sealed class UpdateDialog : Window
             var target = !string.IsNullOrWhiteSpace(version) ? version : (status.Version ?? "");
             var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(240);
             var restarted = false;
+            var sawGap = false;
             var lastError = "";
             ServerUpdateStatus? current = status;
 
@@ -1223,11 +1258,18 @@ public sealed class UpdateDialog : Window
                     if (current.State == "restarting")
                     {
                         restarted = true;
-                        var health = await _client.GetHealthAsync(ct);
-                        if (health != null && VersionMatches(target, health.Version))
+                        // On a same-version reinstall the old server still
+                        // reports the target version until it exits, so wait
+                        // for the restarted process ("done"/"idle" after a
+                        // gap) instead of trusting the first health response.
+                        if (!reinstall)
                         {
-                            FinishServerUpdate(target, health.Version);
-                            return;
+                            var health = await _client.GetHealthAsync(ct);
+                            if (health != null && VersionMatches(target, health.Version))
+                            {
+                                FinishServerUpdate(reinstall, target, health.Version);
+                                return;
+                            }
                         }
                     }
                     else if (current.State == "done")
@@ -1237,7 +1279,7 @@ public sealed class UpdateDialog : Window
                             VersionMatches(target, current.Version) ||
                             (health != null && VersionMatches(target, health.Version)))
                         {
-                            FinishServerUpdate(target, health?.Version, current.Version);
+                            FinishServerUpdate(reinstall, target, health?.Version, current.Version);
                             return;
                         }
                     }
@@ -1253,9 +1295,10 @@ public sealed class UpdateDialog : Window
                     lastError = ex.Message;
                     current = null;
                     var health = await _client.GetHealthAsync(ct);
-                    if (health != null && VersionMatches(target, health.Version))
+                    if (health == null) sawGap = true;
+                    if (health != null && VersionMatches(target, health.Version) && (!reinstall || sawGap))
                     {
-                        FinishServerUpdate(target, health.Version);
+                        FinishServerUpdate(reinstall, target, health.Version);
                         return;
                     }
                     SetProgress(100, "Очікування перезапуску сервера…", ProgressKind.Normal);
@@ -1263,8 +1306,9 @@ public sealed class UpdateDialog : Window
             }
 
             var detail = lastError.Length > 0 ? $" ({lastError})" : "";
+            var action = reinstall ? "перевстановлення" : "оновлення";
             ShowServerError(restarted
-                ? $"Сервер не повернувся після оновлення{detail}"
+                ? $"Сервер не повернувся після {action}{detail}"
                 : $"Оновлення сервера не завершилося вчасно{detail}");
         }
         catch (OperationCanceledException)
@@ -1278,7 +1322,7 @@ public sealed class UpdateDialog : Window
         }
     }
 
-    private void FinishServerUpdate(params string?[] versionCandidates)
+    private void FinishServerUpdate(bool reinstall, params string?[] versionCandidates)
     {
         var version = FirstNonEmpty(versionCandidates);
         _updating = false;
@@ -1286,8 +1330,10 @@ public sealed class UpdateDialog : Window
         UpdateApplied = true;
         if (version.Length > 0) _serverVersionHint = version;
         _serverRadio.Content = ServerRadioText();
-        _introText.Text = $"Клієнт {_clientCurrent} · сервер {(version.Length > 0 ? version : "—")} (оновлено).";
-        SetProgress(100, $"Сервер оновлено до {version}. Сервер перезапущено.", ProgressKind.Success);
+        _introText.Text = $"Клієнт {_clientCurrent} · сервер {(version.Length > 0 ? version : "—")} ({(reinstall ? "перевстановлено" : "оновлено")}).";
+        SetProgress(100, reinstall
+            ? $"Сервер перевстановлено (версія {(version.Length > 0 ? version : "—")}). Сервер перезапущено."
+            : $"Сервер оновлено до {(version.Length > 0 ? version : "—")}. Сервер перезапущено.", ProgressKind.Success);
         _updateButton.IsEnabled = false;
         _pageButton.IsEnabled = false;
         _closeButton.Content = "Закрити";
@@ -1309,7 +1355,7 @@ public sealed class UpdateDialog : Window
     /* client update (silent Windows installer)                            */
     /* ------------------------------------------------------------------ */
 
-    private async Task RunClientUpdateAsync(string version, EntryView entry)
+    private async Task RunClientUpdateAsync(string version, EntryView entry, bool reinstall)
     {
         if (!_selfUpdateOk)
         {
@@ -1318,7 +1364,9 @@ public sealed class UpdateDialog : Window
         }
 
         SetBusy(true);
-        SetProgress(0, $"Підготовка оновлення клієнта до {version}…", ProgressKind.Normal);
+        SetProgress(0, reinstall
+            ? $"Підготовка перевстановлення клієнта ({version})…"
+            : $"Підготовка оновлення клієнта до {version}…", ProgressKind.Normal);
         var ct = BeginBusy();
         string? tempDir = null;
         var launched = false;
@@ -1380,7 +1428,9 @@ public sealed class UpdateDialog : Window
             ClientUpdateStarted = true;
             _updating = false;
             _doneState = "client";
-            SetProgress(100, $"Інсталятор оновлення до {version} запущено. Клієнт перезапуститься…",
+            SetProgress(100, reinstall
+                ? $"Інсталятор перевстановлення версії {version} запущено. Клієнт перезапуститься…"
+                : $"Інсталятор оновлення до {version} запущено. Клієнт перезапуститься…",
                 ProgressKind.Success);
             _closeButton.Content = "Закрити";
             _closeButton.IsEnabled = true;

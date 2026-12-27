@@ -550,6 +550,7 @@ public sealed class ServerUpdateChannel
     public string Channel { get; set; } = "";
     public bool Available { get; set; }
     public string? Version { get; set; }
+    public bool Reinstall { get; set; }
     public string Tag { get; set; } = "";
     public bool Prerelease { get; set; }
     public string Page { get; set; } = "";

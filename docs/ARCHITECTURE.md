@@ -1,14 +1,14 @@
-# Архітектура SDR Scan 0.2.5
+# Архітектура SDR Scan 0.2.6b
 
 ## Компоненти
 
 ```
 ┌─────────────────────────── СЕРВЕР (ПК / Raspberry Pi / Android) ───────────────────────────┐
 │                                                                                            │
-│  rtl_tcp  ──IQ──►  tuners/rtltcp.py  ──PCM16──►  ScanEngine  ──►  WavWriter ──►  data/     │
-│  (або mock, JNI)   демодуляція numpy            │   │   ▲                    (WAV + SQLite) │
-│                                                 │   │   └── pre-roll 2 с                    │
-│                                                 │   └── noise floor, squelch, hang         │
+│  librtlsdr / API / libusb / libhackrf ──IQ──► tuners/rtlsdr.py + rtltcp.py (DSP) ──PCM16──► ScanEngine ──► WavWriter ──► data/
+│  (або mock, JNI, legacy rtl_tcp)              демодуляція numpy                          │   │   ▲        (WAV + SQLite) │
+│                                                                                          │   │   └── pre-roll 2 с        │
+│                                                                                          │   └── noise floor, squelch, hang │
 │                                                 ▼                                          │
 │                                            Hub (WebSocket)  ◄── REST /api/*                 │
 │                                                 │                                          │
@@ -36,10 +36,11 @@
 | `config.py` | шляхи, порти, бекенд, retention, `bandwidth_by_mode`, `iq_recordings_dir`, збереження налаштувань |
 | `models.py` | Pydantic-моделі профілю (`ScanProfile`, `ScanEntry`) і записів (`RecordingInfo`) |
 | `tuners/base.py` | інтерфейс `SdrDevice`, типові смуги, `AudioChunk`, спектральні константи |
-| `tuners/rtltcp.py` | протокол `rtl_tcp`, демодуляція FM/AM/SSB на numpy, спектр, VFO-зсув, `drain` |
+| `tuners/rtlsdr.py` | прямий RTL-SDR через `librtlsdr` (ctypes/libloading, async callback → cu8 IQ); використовує DSP-конвеєр `RtltcpDevice`, без `rtl_tcp.exe` |
+| `tuners/rtltcp.py` | DSP-конвеєр cu8 IQ (демодуляція FM/AM/SSB на numpy, спектр, VFO-зсув, `drain`) і legacy/віддалений протокол `rtl_tcp` |
 | `tuners/mock.py` | синтетичний сигнал для розробки й перевірки без донгла |
 | `tuners/sdrplay.py` | native SDRplay API 3.x backend (RSP1/1A/1B/2/duo/dx/dxR2; Windows `sdrplay_api.dll`, Linux `libsdrplay_api.so`), перелік RSP через API |
-| `tuners/discovery.py` | режим `auto`: пошук RTL-SDR (PnP/VID або перебір індексів), автозапуск і нагляд `rtl_tcp` на кожен донгл, пошук SDRplay, вибір single/multi; `AutoDiscovery` кожні 2 с додає нові приймачі в працюючий `MultiDevice` |
+| `tuners/discovery.py` | режим `auto`: пошук RTL-SDR напряму через `librtlsdr` (фолбек `rtl_tcp`, якщо бібліотека недоступна), пошук SDRplay/Fobos/HackRF, вибір single/multi; `AutoDiscovery` кожні 2 с додає нові приймачі в працюючий `MultiDevice` |
 | `tuners/multi.py` | `MultiDevice`: планування ділянок приймачів, фонові pump-задачі, перемикання активного приймача за VFO, зшивання PSD з перекриттям і вирівнюванням рівня |
 | `scan.py` | планування, очищення IQ, вимірювання, squelch, фільтр шуму, утримання, запис, ручний прийом, IQ-запис; активність сканера (`scan_tile`, `active_channels`), `band_search`-плитки |
 | `wideband.py` | багатоканальний широкосмуговий сканер: плитки (`tile_width_for`/`wideband_tile_percent`), піковий пошук по відображуваній панорамі (`spectrum_channel_scores`, `band_search_peaks` з уточненням частоти по IQ), віртуальні VFO на спільному IQ-потоці, запис кандидатів, `spectral_snr` |
@@ -51,14 +52,14 @@
 | `main.py` | FastAPI: REST `/api/*`, WebSocket `/ws`, запуск/зупинка сервісів |
 
 Android-сервер використовує копію цього ж Python-ядра (`server/android-app/app/src/main/python/app`)
-і додає Kotlin-обгортку для USB/rtl_tcp, foreground service та автозапуску.
+і додає Kotlin-обгортку для USB/`librtlsdr` (локальні потоки, сумісні з `rtl_tcp`), foreground service та автозапуску.
 
 ### Rust-сервер (`rust-server/`)
 
 Автономний порт серверного ядра на Rust (crate `sdrscan-server`, бінарник
 `sdrscan-server.exe` у Windows / `sdrscan-server` у Linux), сумісний із тим самим
 REST/WebSocket-протоколом, `config.json`, `profile.json` і `state.json`. Реалізує ті самі
-бекенди (`mock`, `rtl_tcp`, прямий `librtlsdr`, Fobos через libusb, HackRF, SDRplay 3.x),
+бекенди (`mock`, прямий `librtlsdr`, legacy `rtl_tcp`, Fobos через libusb, HackRF, SDRplay 3.x),
 wideband-сканер (`wideband_tile_percent`, `band_search`, піковий режим) і ті самі поля стану
 (`scan_tile`, `active_channels`). Швидший за Python-ядро (DSP на AVX2 + кеш FFT-планів,
 менше RAM), але Python-ядро лишається типовим і спільним для Android (Chaquopy).
@@ -162,10 +163,13 @@ data/
 
 - **Серверне ядро** — спільний Python-код; папки ОС містять інсталятори, запускалки,
   systemd, Android-обгортку й нативні бібліотеки.
-- **SDR-доступ** — `rtl_tcp` (Windows/Linux/Android), native SDRplay API 3.x
-  (Windows/Linux; RSP1/RSP1A/RSP1B/RSP2/RSPduo/RSPdx/RSPdxR2), `mock` або JNI
-  `librtlsdr` на Android. Windows/Linux у режимі `auto` самі запускають `rtl_tcp` для
-  кожного RTL-SDR і зшивають кілька приймачів (RTL-SDR і/або SDRplay) в одну панораму.
+- **SDR-доступ** — RTL-SDR напряму через `librtlsdr` (`librtlsdr.dll` на Windows,
+  `librtlsdr.so` на Linux; на Android — JNI `librtlsdr` із локальними потоками,
+  сумісними з `rtl_tcp`), native SDRplay API 3.x (Windows/Linux; RSP1/RSP1A/RSP1B/RSP2/
+  RSPduo/RSPdx/RSPdxR2), Fobos SDR через libusb, HackRF One через libhackrf, `mock`;
+  legacy `rtl_tcp` — лише явний бекенд `rtltcp` (віддалений) або фолбек, якщо
+  `librtlsdr` недоступна. Windows/Linux у режимі `auto` самі відкривають RTL-SDR напряму
+  й зшивають кілька приймачів (RTL-SDR і/або SDRplay) в одну панораму.
 - **Windows-інсталятор сервера** містить офіційний `SDRplay_RSP_API-Windows-3.15.exe`
   і виконує його приховано (задача «SDRplay API 3.15 + RSP driver»): служба
   `SDRplayAPIService`, `sdrplay_api.dll` та підписані драйвери RSP; WinUSB через

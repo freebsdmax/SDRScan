@@ -54,6 +54,50 @@ TILE_BUSY_EXTRA_S = 20.0
 TILE_BUSY_MARGIN_S = 5.0
 
 
+def channel_guard_hz(bw_hz: float) -> float:
+    """Frequency separation that still belongs to the same wideband signal.
+
+    Narrow channels keep the legacy 0.55x guard so adjacent 12.5 kHz NFM
+    channels stay distinct.  Wide WFM channels (200 kHz) use 0.75x: profile
+    grid points offset +/-112.5 kHz from one WFM station are still inside its
+    channel and previously slipped past the 110 kHz guard, causing the same
+    station to be recorded twice.
+    """
+    bw = max(1000.0, float(bw_hz))
+    return bw * 0.75 if bw >= 100_000.0 else bw * 0.55
+
+
+def _effective_max_record_s(engine) -> float:
+    """Effective recording limit in seconds (profile -> config -> 300 s)."""
+    try:
+        value = int(getattr(engine.profile, "max_record_seconds", 0) or 0)
+    except Exception:  # noqa: BLE001
+        value = 0
+    if value <= 0:
+        try:
+            value = int(getattr(config, "MAX_RECORD_SECONDS", 300) or 300)
+        except Exception:  # noqa: BLE001
+            value = 300
+    return float(value)
+
+
+def recording_fits_visit(
+    elapsed_s: float,
+    visit_s: float,
+    busy_extra_s: float,
+    hold_s: float,
+    max_record_s: float,
+) -> bool:
+    """Whether a candidate started now can finish a full recording in a tile.
+
+    A time-limited tile has an absolute deadline visit_s + busy_extra_s.  A
+    candidate started too late would only record a few seconds before that
+    deadline aborts it (3-14 s clips of a station that should run 30 s).
+    """
+    remaining = float(visit_s) + max(0.0, float(busy_extra_s)) - float(elapsed_s)
+    return remaining + 1e-9 >= max(0.0, float(hold_s)) + max(0.0, float(max_record_s)) + 0.5
+
+
 def _tile_busy_extra_s(engine) -> float:
     """Extra time a multi-tile visit may stay while candidates/recordings run."""
     try:
@@ -803,7 +847,11 @@ def spectrum_channel_scores(
     if n < 8 or not (span_hz > 0.0) or not items:
         return []
     if bool(getattr(config, "WIDEBAND_NEAREST_PEAK", False)):
-        by_peak: dict[int, tuple[float, float, tuple[int, str, str | None]]] = {}
+        # Cluster profile points by the visible peak they see instead of by
+        # the exact quantized peak bin: shifted channel windows can report
+        # neighbouring centre bins of the same wide WFM hump, which used to
+        # create duplicate candidates (e.g. 90.3 and 90.5 for a 90.4 station).
+        clusters: list[tuple[float, float, float, tuple[int, str, str | None]]] = []
         for freq, mode, name, bw_hz in items:
             info = _displayed_channel_peak_info(
                 spectrum, center_hz, span_hz, float(freq), float(bw_hz)
@@ -818,14 +866,19 @@ def spectrum_channel_scores(
                 + (centre_bin - float(n // 2)) * float(span_hz) / float(n)
             )
             dist = abs(float(freq) - peak_hz)
-            key = int(round(centre_bin * 2.0))
             item = (int(freq), str(mode), name)
-            entry = by_peak.get(key)
-            if entry is None or dist < entry[0] - 1e-9 or (
-                abs(dist - entry[0]) <= 1e-9 and int(freq) < entry[2][0]
-            ):
-                by_peak[key] = (dist, float(height), item)
-        scored = [(height, item) for _dist, height, item in by_peak.values()]
+            tol = channel_guard_hz(float(bw_hz))
+            for index, entry in enumerate(clusters):
+                if abs(entry[0] - peak_hz) <= tol:
+                    better = dist < entry[1] - 1e-9 or (
+                        abs(dist - entry[1]) <= 1e-9 and int(freq) < entry[3][0]
+                    )
+                    if better:
+                        clusters[index] = (entry[0], dist, float(height), item)
+                    break
+            else:
+                clusters.append((peak_hz, dist, float(height), item))
+        scored = [(height, item) for _peak, _dist, height, item in clusters]
         scored.sort(key=lambda pair: int(pair[1][0]))
         return scored
     scored: list[tuple[float, tuple[int, str, str | None]]] = []
@@ -861,7 +914,7 @@ def _rank_peak_candidates(
     count = len(scored)
     for i, (snr, item) in enumerate(scored):
         freq = int(item[0])
-        radius = _bw(item) * 0.55
+        radius = channel_guard_hz(_bw(item))
         is_peak = True
         j = i - 1
         while j >= 0 and freq - int(scored[j][1][0]) <= radius:
@@ -1063,7 +1116,7 @@ def band_search_peaks(
         return []
     disp_bin_hz = disp_span / n
     bw = max(bw_arg, 500.0)
-    guard_hz = max(bw * 0.55, disp_bin_hz)
+    guard_hz = max(channel_guard_hz(bw), disp_bin_hz)
     dc = n // 2
     edge = 2 if n >= 16 else 1
     # 1. Local maxima on the displayed relative-dB bins.
@@ -1578,18 +1631,20 @@ async def _scan_tile_peak_mode(
                     continue
                 spectrum, span_hz = last_spectrum
                 elapsed = now - started
-                recording_any = any(
-                    channel.state == "recording" for channel in active
-                )
-                if (
-                    not persistent
-                    and not recording_any
-                    and visit_seconds is not None
-                    and visit_seconds - elapsed < CANDIDATE_CONFIRM_S
-                ):
-                    # Never start a candidate that cannot even reach its
-                    # minimum confirmation window before the visit ends.
-                    continue
+                if not persistent and visit_seconds is not None:
+                    # Only start a candidate when a full recording (plus the
+                    # confirmation hold) still fits before the tile deadline;
+                    # otherwise the tile end would cut it down to a few seconds.
+                    hold_s = _candidate_hold_s(rf)
+                    max_record_s = _effective_max_record_s(engine)
+                    if not recording_fits_visit(
+                        elapsed,
+                        visit_seconds,
+                        busy_extra_s,
+                        hold_s,
+                        max_record_s,
+                    ):
+                        continue
                 last_observe = now
                 free = max_channels - len(active)
                 if free <= 0:
@@ -1613,7 +1668,7 @@ async def _scan_tile_peak_mode(
                             1000.0,
                             float(bw_by_mode.get(str(mode or "").lower(), 12_500.0)),
                         )
-                        guard = bw * 0.55
+                        guard = channel_guard_hz(bw)
                         if record_cooldown.get(int(freq), 0.0) > now:
                             continue
                         if any(
@@ -1675,7 +1730,7 @@ async def _scan_band_search_mode(
     except Exception:  # noqa: BLE001
         bw = 12_500.0
     bw = max(1000.0, bw)
-    guard_hz = bw * 0.55
+    guard_hz = channel_guard_hz(bw)
     observe_s = max(0.05, float(
         getattr(config, "WIDEBAND_PEAK_OBSERVE_MS", 500) or 500
     ) / 1000.0)
@@ -1802,16 +1857,15 @@ async def _scan_band_search_mode(
                     continue
                 spectrum, span_hz = last_spectrum
                 elapsed = now - started
-                recording_any = any(
-                    channel.state == "recording" for channel in active
-                )
-                if (
-                    not persistent
-                    and not recording_any
-                    and visit_seconds is not None
-                    and visit_seconds - elapsed < CANDIDATE_CONFIRM_S
-                ):
-                    continue
+                if not persistent and visit_seconds is not None:
+                    if not recording_fits_visit(
+                        elapsed,
+                        visit_seconds,
+                        busy_extra_s,
+                        _candidate_hold_s(rf),
+                        _effective_max_record_s(engine),
+                    ):
+                        continue
                 last_observe = now
                 free = max_channels - len(active)
                 if free <= 0:

@@ -1,92 +1,83 @@
 <h1>Сервер · Linux</h1>
 
-<p class="lead">Для Linux сервер постачається як архів <code>sdrscan-server-linux.tar.gz</code>
-зі скриптами встановлення й запуску та systemd-юнітом. Підходить для ПК, міні-ПК
-і Raspberry Pi (arm64).</p>
+<p class="lead">Для Linux сервер постачається архівом <code>sdrscan-server-linux.tar.gz</code>
+(скрипти встановлення/запуску, Python-ядро, Rust-бінарник, Qt-вікно сервера та
+systemd-юніт). Підходить для ПК, міні-ПК і Raspberry Pi (arm64).</p>
+
+<div class="shot">
+  <img src="img/server-linux-qt.png" alt="Linux Qt-сервер — вкладка «Сервер»">
+  <div class="cap"><b>Вікно сервера Qt 6.</b> Ті самі п’ять вкладок, що й у Windows-версії
+  («Сервер», «Сканування», «Пристрої», «UVD-декодер», «Налаштування») — розбір елементів
+  спільний: <a href="interface-server.html">«Інтерфейс сервера»</a>.</div>
+</div>
 
 <h2>Що потрібно</h2>
 <ul>
-  <li>Python 3.10+ (на Ubuntu 22.04+/Debian 12+ — штатний), пакет <code>python3-venv</code> і <code>python3-pip</code>.</li>
-  <li>Пакет <code>rtl-sdr</code> — містить <code>rtl_tcp</code> і правила udev для донгла;
-      для Fobos SDR — <code>libusb-1.0-0</code> і правило <code>99-fobos-sdr.rules</code>;
-      для HackRF One — <code>libhackrf0</code> і правило <code>99-hackrf.rules</code>.</li>
-  <li>Для вікна сервера (необов'язково): <code>python3-gi</code> і
-      <code>gir1.2-gtk-4.0</code> — ставить <code>./install-gui.sh</code>.</li>
-  <li>Доступ до інтернету під час <code>./install.sh</code> (створюється venv і ставляться залежності).</li>
+  <li>Python 3.10+ (на Ubuntu 22.04+/Debian 12+ — штатний), <code>python3-venv</code>,
+      <code>python3-pip</code>.</li>
+  <li><code>librtlsdr0</code> (для RTL-SDR напряму, без <code>rtl_tcp</code>; пакет
+      <code>rtl-sdr</code> додає <code>rtl_test</code> для діагностики й legacy
+      <code>rtl_tcp</code>); для Fobos SDR — <code>libusb-1.0-0</code> + правило
+      <code>99-fobos-sdr.rules</code>; для HackRF One — <code>libhackrf0</code> +
+      <code>99-hackrf.rules</code>; для SDRplay RSP — офіційний SDRplay API Linux 3.15
+      (<code>libsdrplay_api.so</code>).</li>
+  <li>Для вікна сервера (необов’язково): Qt 6 / PySide6 — ставить <code>install-gui.sh</code>
+      (є також резервне GTK4-вікно). Без графіки сервер працює через <code>run.sh</code>
+      або systemd.</li>
+  <li>Доступ до інтернету під час <code>install.sh</code> (створюється <code>.venv</code> і
+      ставляться залежності).</li>
 </ul>
 
 <h2>Встановлення</h2>
-<pre><code>sudo apt install rtl-sdr libusb-1.0-0 libhackrf0 python3-venv python3-pip
+<pre><code>sudo apt install librtlsdr0 rtl-sdr libusb-1.0-0 libhackrf0 python3-venv python3-pip
 tar xzf sdrscan-server-linux.tar.gz
 cd sdrscan-server-linux/linux
 chmod +x install.sh run.sh run-rtl.sh run-sdrplay.sh run-fobos.sh run-hackrf.sh run-mock.sh configure.sh
 ./install.sh
-./install-gui.sh    # необов'язково: GTK4-вікно сервера, значок і .desktop</code></pre>
-<p>Для Fobos SDR скопіюйте <code>99-fobos-sdr.rules</code>, для HackRF One —
-<code>99-hackrf.rules</code> у <code>/etc/udev/rules.d/</code> і перезавантажте правила udev (або додайте користувача до
-<code>plugdev</code>).</p>
-<p>Скрипт <code>install.sh</code> створює <code>sdrscan-server-linux/linux/.venv</code>
-і встановлює залежності з <code>requirements.txt</code> (FastAPI, uvicorn, numpy та ін.).
-<code>install-gui.sh</code> ставить GTK4/PyGObject для вікна сервера (серверне ядро
-лишається тим самим; можна працювати й без графіки через <code>run.sh</code> або systemd).</p>
-
-<h2>Вікно сервера (GTK4)</h2>
-<pre><code>./run-gui.sh          # відкрити вікно; сервер стартує автоматично
-./run-gui.sh --start  # одразу запустити сервер (для автозапуску)</code></pre>
-<p>Вікно має чотири вкладки, як у Windows/Android-сервері: <b>Сервер</b>
-(запуск/зупинка, стан сигналу, підключені клієнти, адреси, журнал),
-<b>Сканування</b> (перегляд профілю, імпорт/експорт ProScan CSV/HTML, очищення
-профілю), <b>Пристрої</b> (автовиявлені RTL-SDR/SDRplay RSP: драйвер, статус,
-роль, центр, смуга), <b>Налаштування</b> (хост/порт, демо-режим, порт/підсилення
-rtl_tcp, перекриття панорами, зберігання записів, макс. запис, тека даних, тека
-IQ-записів, автозапуск застосунку й при вході в систему). Вікно запускає те саме
-ядро з <code>config.json</code>; не запускайте його одночасно зі службою systemd на
-тому самому порту. Налаштування вікна: <code>~/.config/sdrscan/server-gui.json</code>,
-автозапуск при вході: <code>~/.config/autostart/sdrscan-server-gui.desktop</code>.</p>
+./install-gui.sh    # необов’язково: Qt-вікно сервера та ярлик .desktop</code></pre>
+<p>Для Fobos/HackRF скопіюйте відповідні <code>99-*.rules</code> у
+<code>/etc/udev/rules.d/</code> і перезавантажте правила udev (або додайте користувача до
+групи <code>plugdev</code>).</p>
+<p><code>install.sh</code> створює <code>sdrscan-server-linux/linux/.venv</code> і ставить
+залежності з <code>requirements.txt</code> (FastAPI, uvicorn, numpy та ін.).
+<code>install-gui.sh</code> ставить PySide6 (Qt 6) для вікна сервера; ядро лишається тим
+самим.</p>
 
 <h2>Запуск із реальними SDR</h2>
 <ol class="steps">
-  <li>Перевірте, що донгли бачаться: <code>rtl_test -t</code>; для SDRplay RSP
-      встановіть офіційний SDRplay API Linux 3.15 (файл <code>libsdrplay_api.so</code>).</li>
-  <li>У типовому режимі <code>auto</code> просто запустіть сервер:
+  <li>Перевірте приймачі: <code>rtl_test -t</code> (RTL-SDR); для SDRplay переконайтеся,
+      що встановлено API 3.15.</li>
+  <li>Запустіть у типовому режимі <code>auto</code>:
 <pre><code>./run.sh</code></pre>
-      Сервер сам знаходить усі RTL-SDR, запускає для кожного власний
-      <code>rtl_tcp -a 127.0.0.1 -p &lt;базовий+індекс&gt; -d &lt;індекс&gt;</code>
-      (бінарник <code>rtl_tcp</code> має бути в <code>PATH</code>), відкриває всі
-      SDRplay RSP через API, усі Fobos SDR напряму через libusb і HackRF One через libhackrf. Якщо приймачів два або більше, їхні смуги зшиваються в одну
-      широку панораму; VFO/звук/сканер обслуговує приймач, що покриває поточну частоту.</li>
-  <li>Для явного одиночного <code>rtl_tcp</code> (наприклад, віддаленого) запустіть
-      <code>rtl_tcp -a 127.0.0.1 -p 1234 &amp;</code> і <code>./run-rtl.sh</code>.
-      Для явного лише SDRplay — <code>./run-sdrplay.sh</code>; лише Fobos —
-      <code>./run-fobos.sh</code>; лише HackRF One — <code>./run-hackrf.sh</code>.</li>
+      Сервер сам знаходить усі RTL-SDR напряму через <code>librtlsdr</code> (без
+      <code>rtl_tcp</code>), відкриває SDRplay RSP через API, Fobos SDR через libusb і
+      HackRF One через libhackrf. Якщо приймачів два або більше, їхні смуги зшиваються в
+      спільну широку панораму; VFO/звук/сканер обслуговує приймач, що покриває поточну
+      частоту.</li>
+  <li>Явний вибір: <code>./run-rtl.sh</code> (legacy/віддалений <code>rtl_tcp</code> на
+      127.0.0.1:1234), <code>./run-sdrplay.sh</code>, <code>./run-fobos.sh</code>,
+      <code>./run-hackrf.sh</code>, <code>./run-mock.sh</code> (емулятор без донгла).</li>
+  <li>Віддалений <code>rtl_tcp</code> (лише legacy-сумісність):
+      <code>SDRSCAN_BACKEND=rtltcp SDRSCAN_RTL_TCP_HOST=192.168.1.50 ./run-rtl.sh</code>.
+      Якщо <code>librtlsdr</code> не встановлена, режим <code>auto</code> також
+      автоматично використовує <code>rtl_tcp</code> як фолбек.</li>
 </ol>
 
-<p>Якщо <code>rtl_tcp</code> запущено на іншій машині:</p>
-<pre><code>SDRSCAN_BACKEND=rtltcp SDRSCAN_RTL_TCP_HOST=192.168.1.50 ./run-rtl.sh</code></pre>
-<p>Вимкнути автозапуск <code>rtl_tcp</code> у режимі <code>auto</code> (наприклад, щоб
-використовувати лише SDRplay): <code>SDRSCAN_AUTO_RTL=0 ./run.sh</code>.</p>
-
-<h2>Запуск без донгла (емулятор)</h2>
-<pre><code>./run-mock.sh</code></pre>
-<p>Сервер працюватиме з синтетичним сигналом — зручно для перевірки клієнтів і мережі.</p>
-
-<h2>Права доступу до донгла</h2>
-<p>Пакет <code>rtl-sdr</code> ставить правила udev; щоб <code>rtl_tcp</code> працював
-без root, користувач має входити до групи <code>plugdev</code>. Перевірка:</p>
-<pre><code>groups | grep plugdev
-sudo usermod -aG plugdev $USER      # після цього — вийти і зайти знову</code></pre>
-<p>Якщо правила для вашої системи відсутні, створіть
-<code>/etc/udev/rules.d/60-rtl-sdr.rules</code> з рядком
-<code>SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2838", MODE="0666"</code>
-і виконайте <code>sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code>.</p>
-
-<h2>Налаштування</h2>
-<pre><code>./configure.sh</code></pre>
-<p>Редагує <code>sdrscan-server-linux/config.json</code> (host, port, backend,
-rtl_tcp, retention). Після зміни перезапустіть сервер. Ті самі та додаткові
-параметри (демо-режим, перекриття, теки даних/IQ, макс. запис, автозапуск) можна
-змінити у вкладці <b>Налаштування</b> вікна <code>./run-gui.sh</code>. Можна також
-редагувати файл вручну — формат описаний у розділі <a href="reference.html">«Довідник»</a>.</p>
+<h2>Вікно сервера (Qt 6)</h2>
+<pre><code>./run-gui.sh          # відкрити вікно; сервер стартує автоматично
+./run-gui.sh --start  # одразу запустити сервер (для автозапуску)</code></pre>
+<p>Вікно має п’ять вкладок, як і Windows-версія: <b>Сервер</b> (запуск/зупинка, стан
+сигналу, підключені клієнти, адреси, журнал), <b>Сканування</b> (перегляд профілю,
+імпорт/експорт ProScan, очищення), <b>Пристрої</b> (SDR, драйвер, роль, центр, смуга),
+<b>UVD-декодер</b> і <b>Налаштування</b> (адреса/порт, ядро Python/Rust, демо-режим,
+порт legacy-фолбеку <code>rtl_tcp</code> і підсилення RTL-SDR, перекриття, збереження,
+макс. запис, теки даних/IQ, автозапуск).</p>
+<p>Вікно запускає те саме ядро з <code>config.json</code>; не запускайте його одночасно зі
+службою systemd на тому самому порту. Налаштування вікна:
+<code>~/.config/sdrscan/server-gui.json</code>, автозапуск при вході:
+<code>~/.config/autostart/sdrscan-server-gui.desktop</code>. Ядро можна перемкнути на
+<b>Rust</b> (<code>sdrscan-server-rust</code>) у вкладці «Налаштування» або запуском
+<code>./run-rust.sh</code>.</p>
 
 <h2>Автозапуск через systemd</h2>
 <pre><code>sudo cp sdrscan.service /etc/systemd/system/
@@ -94,51 +85,56 @@ sudo nano /etc/systemd/system/sdrscan.service   # виправте User= і шл
 sudo systemctl daemon-reload
 sudo systemctl enable --now sdrscan
 journalctl -u sdrscan -f</code></pre>
-<p>Типовий юніт розрахований на теку <code>/opt/sdrscan/server</code> і користувача
-<code>pi</code>; якщо сервер лежить в іншому місці, змініть <code>User</code>,
-<code>WorkingDirectory</code>, <code>PYTHONPATH</code> і <code>ExecStart</code>.
-У режимі <code>auto</code> сервер сам запускає <code>rtl_tcp</code> для кожного RTL-SDR
-(переконайтеся, що <code>rtl_tcp</code> є в <code>PATH</code> служби). Для явного
-<code>rtltcp</code> <code>rtl_tcp</code> має бути запущений окремо (окремим сервісом або
-рядком <code>ExecStartPre</code>).</p>
+<p>Типовий юніт розрахований на <code>/opt/sdrscan/server</code> і користувача
+<code>pi</code>; змініть <code>User</code>, <code>WorkingDirectory</code>,
+<code>PYTHONPATH</code>, <code>ExecStart</code> під своє встановлення. У режимі
+<code>auto</code> має бути встановлена <code>librtlsdr0</code> (типово в системі);
+<code>rtl_tcp</code> у <code>PATH</code> потрібен лише для legacy-фолбеку.
+Тихе оновлення сервера працює і з systemd (<code>Restart=on-failure</code>).</p>
 
-<h2>Мережа й дані</h2>
+<h2>Права доступу до донгла</h2>
+<pre><code>groups | grep plugdev
+sudo usermod -aG plugdev $USER      # після цього — вийти і зайти знову</code></pre>
+<p>Якщо правил для RTL-SDR немає, створіть <code>/etc/udev/rules.d/60-rtl-sdr.rules</code> з
+рядком <code>SUBSYSTEM=="usb", ATTRS{idVendor}=="0bda", ATTRS{idProduct}=="2838", MODE="0666"</code>
+і виконайте <code>sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code>.</p>
+
+<h2>Мережа, дані й налаштування</h2>
 <ul>
-  <li>Сервер слухає <code>0.0.0.0:47391</code>. Відкрийте порт у файрволі:
+  <li>Сервер слухає <code>0.0.0.0:47391</code>; відкрийте порт:
       <code>sudo ufw allow 47391/tcp</code> (або відповідно у firewalld).</li>
-  <li>Дані: <code>sdrscan-server-linux/data/</code> (<code>profile.json</code>,
-      <code>sdrscan.sqlite3</code>, <code>audio/РІК/МІСЯЦЬ/ДЕНЬ/*.wav</code>).</li>
-  <li>Налаштування: <code>sdrscan-server-linux/config.json</code>.</li>
-  <li>Змінні середовища: <code>SDRSCAN_BACKEND</code>, <code>SDRSCAN_AUTO_RTL</code>,
-      <code>SDRSCAN_RTL_TCP_EXE</code>, <code>SDRSCAN_PORT</code>,
-      <code>SDRSCAN_RTL_TCP_HOST</code>, <code>SDRSCAN_RTL_TCP_PORT</code>,
-      <code>SDRSCAN_DATA</code>, <code>SDRSCAN_SDRPLAY_API</code>.</li>
+  <li>Налаштування: <code>sdrscan-server-linux/config.json</code> (редагується вручну,
+      <code>./configure.sh</code> або у вікні сервера на вкладці «Налаштування»).</li>
+  <li>Дані: <code>sdrscan-server-linux/data/</code> — <code>profile.json</code>,
+      <code>sdrscan.sqlite3</code>, <code>audio/РІК/МІСЯЦЬ/ДЕНЬ/*.wav</code>,
+      <code>iq_recordings/</code>; стан — <code>state.json</code>, статус оновлення —
+      <code>update-status.json</code>.</li>
+  <li>Змінні середовища: <code>SDRSCAN_BACKEND</code>, <code>SDRSCAN_RTL_DLL</code> (шлях
+      до <code>librtlsdr.so</code>, якщо потрібно), <code>SDRSCAN_RTL_GAIN</code>,
+      <code>SDRSCAN_PORT</code>, <code>SDRSCAN_DATA</code>, <code>SDRSCAN_CONFIG</code>,
+      <code>SDRSCAN_SDRPLAY_API</code>, <code>SDRSCAN_DSD_FME</code>; для legacy-фолбеку —
+      <code>SDRSCAN_AUTO_RTL</code>, <code>SDRSCAN_RTL_TCP_EXE</code>,
+      <code>SDRSCAN_RTL_TCP_HOST</code>, <code>SDRSCAN_RTL_TCP_PORT</code>.</li>
 </ul>
 
-<div class="tip"><b>Перевірка.</b> <code>curl http://127.0.0.1:47391/api/health</code>
-має повернути JSON із <code>"ok": true</code> і полем <code>"backend"</code>.</div>
-<h2>Оновлення 0.2.5a: вікно сервера GTK4</h2>
+<h2>Тихе оновлення й перевстановлення</h2>
+<p>Python- і Rust-ядро підтримують віддалене оновлення з клієнта: сервер завантажує
+<code>sdrscan-server-linux.tar.gz</code>, перевіряє SHA-256, розпаковує поверх теки
+сервера (зберігаючи <code>config.json</code>, <code>.venv</code>, записи й дані) і
+перезапускається. Якщо версія збігається з останнім релізом каналу, клієнт пропонує
+<b>«Перевстановити»</b>. Перезапуск виконує GUI сервера, systemd або відокремлений
+helper для звичайного <code>run.sh</code>. Детально:
+<a href="updates.html">Оновлення та перевстановлення</a>.</p>
+
+<div class="tip"><b>Перевірка.</b> <code>curl http://127.0.0.1:47391/api/health</code> має
+повернути JSON із <code>"ok": true</code> і полем <code>"backend"</code>. Якщо SDR не
+знайдено: Python-ядро чекає гарячого підключення (порожня панорама), Rust-ядро переходить
+на <code>Mock SDR</code> — перевірте <code>librtlsdr0</code>/<code>rtl_test -t</code>,
+правила udev і чи не увімкнено демо-режим.</div>
+
+<h2>Див. також</h2>
 <ul>
-  <li>Додано нативне вікно сервера <code>./run-gui.sh</code> з вкладками
-      «Сервер», «Сканування», «Пристрої», «Налаштування»: запуск/зупинка ядра,
-      стан сигналу й журнал, підключені клієнти та адреси, список виявлених SDR,
-      редагування <code>config.json</code>, імпорт/експорт ProScan і очищення
-      профілю, автозапуск застосунку й при вході в систему, перевірка оновлень.</li>
-  <li>ProScan імпорт/експорт спільний із Linux-клієнтом модуль
-      (<code>shared/proscan.py</code>): CSV/HTML, дублікати пропускаються, діапазони
-      розгортаються за кроком.</li>
-</ul>
-<h2>Оновлення 0.2.4</h2>
-<ul>
-  <li>Спільне ядро сканера: автоматичне ущільнення кроку діапазону до половини смуги
-      режиму, очищення застарілого IQ після перестройки, вимірювання щонайменше двох
-      блоків, утримання <code>hang_ms</code> після зникнення сигналу (в т.ч. до
-      підтвердження запису).</li>
-  <li>Смуги за режимами: <code>bandwidth_by_mode</code> у <code>config.json</code>
-      (задаються з клієнта й застосовуються до активного режиму).</li>
-  <li>IQ-записи: <code>iq_recordings_dir</code> у <code>config.json</code> (порожньо —
-      <code>data/iq_recordings</code>), запис сирого IQ через кнопку «⏺ Записати IQ» у
-      клієнті, список/керування IQ, аналіз IQ-файлів.</li>
-  <li>Цифрові режими P25/DMR/NXDN: встановіть <code>dsd-fme</code> у <code>PATH</code>
-      (або задайте <code>SDRSCAN_DSD_FME</code>); у ручному режимі Live доступний транкинг.</li>
+  <li><a href="interface-server.html">Інтерфейс сервера: усі вкладки</a></li>
+  <li><a href="server-windows.html">Сервер · Windows</a> · <a href="server-android.html">Сервер · Android</a></li>
+  <li><a href="reference.html">Довідник (config.json, profile.json, API)</a></li>
 </ul>

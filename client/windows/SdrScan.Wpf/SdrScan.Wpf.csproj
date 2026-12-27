@@ -10,8 +10,8 @@
     <AssemblyName>SdrScan</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>0.2.6-a</Version>
-    <InformationalVersion>0.2.6a</InformationalVersion>
+    <Version>0.2.6-b</Version>
+    <InformationalVersion>0.2.6b</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

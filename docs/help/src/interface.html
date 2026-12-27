@@ -1,0 +1,35 @@
+<h1>Інтерфейс: путівник по вікнах і параметрах</h1>
+<p class="lead">Це повний візуальний довідник інтерфейсу SDR Scan. Кожне вікно, вкладка й діалог показані на скріншоті з <b>нумерованими позначками</b>, а таблиця під скріншотом пояснює кожен номер: що це за елемент, для чого він потрібен і як впливає на роботу клієнта чи сервера.</p>
+<p class="lead">Скріншоти зроблено у <b>Windows-версії</b> на демонстраційному сервері (<code>Mock SDR</code>), тому замість реальних станцій може бути тестовий сигнал. <b>Linux-клієнт і Linux-сервер на Qt 6 мають ті самі вікна, вкладки, поля й діалоги</b>, тому для них діє та сама нумерація; відмінності — лише в оформленні та системних шляхах (див. нижче).</p>
+<div class="guide-cards">
+<a class="guide-card" href="interface-client.html"><span class="gc-kicker">Клієнт · 12 екранів</span><b>Інтерфейс клієнта</b><span class="gc-desc">Усі вкладки, налаштування та діалоги клієнта: сканер і профіль частот, спектр, пристрої, UVD, аналіз записів, оновлення й сервісні вікна.</span><span class="gc-more">Відкрити розділ →</span></a>
+<a class="guide-card" href="interface-server.html"><span class="gc-kicker">Сервер · 5 екранів</span><b>Інтерфейс сервера</b><span class="gc-desc">Вікно сервера (Windows WPF / Linux Qt): стан, журнал, профіль сканування, пристрої, UVD-декодер і налаштування.</span><span class="gc-more">Відкрити розділ →</span></a>
+<a class="guide-card" href="updates.html"><span class="gc-kicker">Оновлення</span><b>Оновлення та перевстановлення</b><span class="gc-desc">Канали стабільний/бета, оновлення клієнта й сервера, кнопка «Перевстановити» для тієї самої версії.</span><span class="gc-more">Відкрити розділ →</span></a>
+</div>
+<h2>Як читати позначки</h2>
+<p>Зелені кружечки з номерами на скріншотах відповідають першій колонці таблиці. Номер стоїть поруч із елементом і з’єднаний з ним короткою лінією, щоб не перекривати підписи. Якщо елементів багато (наприклад, 35 на вкладці «Аналіз записів»), таблиця йде в тому самому порядку, що й номери.</p>
+<h2>Один інтерфейс для Windows і Linux Qt</h2>
+<div class="tip"><b>Уніфіковані скріншоти.</b> Скріншоти зроблено у Windows-версії (WPF). Linux-клієнт і Linux-сервер на Qt 6 (PySide6) мають <b>ті самі вкладки, поля, кнопки й діалоги</b> з тією ж логікою — нумерація нижче дійсна для обох платформ.</div>
+<table class="ui-params"><thead><tr><th>Що</th><th>Як у Windows і Linux Qt</th></tr></thead><tbody>
+<tr><td><b>Оформлення вікон</b></td><td>Windows використовує власну рамку WPF, Linux Qt — власну рамку Qt; кольори, шрифти й системні кнопки можуть трохи відрізнятися.</td></tr>
+<tr><td><b>Системні діалоги</b></td><td>Вибір файлів (WAV, IQ, теки) відкривається у системному файловому менеджері: «Проводник» у Windows або діалог Qt/XDG у Linux.</td></tr>
+<tr><td><b>Теки даних</b></td><td>Windows: <code>%LOCALAPPDATA%\SdrScan</code> (записи — <code>recordings</code>, налаштування — <code>config.json</code>). Linux: <code>~/.config/sdrscan</code> і <code>~/.local/share/sdrscan</code>; шляхи також видно в полях інтерфейсу.</td></tr>
+<tr><td><b>Оновлення клієнта</b></td><td>Windows завантажує <code>SDRScan-Client-Setup.exe</code> і запускає тихий інсталятор; Linux Qt розпаковує <code>sdrscan-client-linux-qt.tar.gz</code> поверх теки релізу. Вигляд діалогу й кнопки «Оновити» / «Перевстановити» однакові.</td></tr>
+<tr><td><b>Серверне вікно</b></td><td>Windows GUI — WPF-застосунок <code>SdrScanServerGui.exe</code>; Linux — Qt-застосунок <code>SdrScanServerGui</code> (<code>sdrscan-server-gui</code>). Вкладки «Сервер», «Сканування», «Пристрої», «UVD-декодер», «Налаштування» збігаються.</td></tr>
+<tr><td><b>Кнопка «📂 Конфіг»</b></td><td>Windows відкриває теку <code>config.json</code> у Проводнику, Linux — через <code>xdg-open</code>.</td></tr>
+<tr><td><b>Клавіші</b></td><td>Стандартні сполучення Windows (Enter, Esc, Alt+F4) і Qt (Enter, Esc, Ctrl+W) працюють у своїх системах; логіка полів однакова.</td></tr>
+</tbody></table>
+<h2>Швидкий погляд</h2>
+<div class="shot-grid">
+<div><div class="shot"><img src="img/client-windows-scanner.png" alt="Клієнт — Сканер"><div class="cap"><b>Клієнт.</b> Вкладка «Сканер».</div></div></div>
+<div><div class="shot"><img src="img/client-windows-spectrum.png" alt="Клієнт — Спектр"><div class="cap"><b>Клієнт.</b> Вкладка «Спектр».</div></div></div>
+<div><div class="shot"><img src="img/server-windows-server.png" alt="Сервер — Сервер"><div class="cap"><b>Сервер.</b> Вкладка «Сервер».</div></div></div>
+<div><div class="shot"><img src="img/server-windows-settings.png" alt="Сервер — Налаштування"><div class="cap"><b>Сервер.</b> Вкладка «Налаштування».</div></div></div>
+</div>
+<h2>Див. також</h2>
+<ul>
+<li><a href="updates.html">Оновлення та перевстановлення</a></li>
+<li><a href="usage.html">Робота з програмою</a></li>
+<li><a href="server-windows.html">Сервер · Windows</a>, <a href="server-linux.html">Linux</a>, <a href="server-android.html">Android</a></li>
+<li><a href="client-windows.html">Клієнт · Windows</a>, <a href="client-linux.html">Linux</a>, <a href="client-android.html">Android</a></li>
+</ul>

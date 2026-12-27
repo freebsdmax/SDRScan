@@ -85,9 +85,11 @@ class UpdateSelectionTests(unittest.TestCase):
         stable = updater.select_channel(releases, "stable", "0.2.6", updater.LINUX_ASSET)
         self.assertFalse(stable["available"])
         self.assertEqual(stable["reason"], "up_to_date")
+        self.assertTrue(stable["reinstall"])
         beta = updater.select_channel(releases, "beta", "0.2.8a", updater.LINUX_ASSET)
         self.assertFalse(beta["available"])
         self.assertEqual(beta["reason"], "up_to_date")
+        self.assertTrue(beta["reinstall"])
         missing = updater.select_channel(
             [self.release("0.3.0", asset="other.bin")],
             "stable",
@@ -96,9 +98,29 @@ class UpdateSelectionTests(unittest.TestCase):
         )
         self.assertFalse(missing["available"])
         self.assertEqual(missing["reason"], "no_asset")
+        self.assertFalse(missing["reinstall"])
+        # The newest release is the same version but has no asset: no reinstall.
+        same_missing = updater.select_channel(
+            [self.release("0.2.6", asset="other.bin")],
+            "stable",
+            "0.2.6",
+            updater.LINUX_ASSET,
+        )
+        self.assertEqual(same_missing["reason"], "up_to_date")
+        self.assertFalse(same_missing["reinstall"])
+        # The newest release is older than the installed version: not reinstallable.
+        older = updater.select_channel(
+            [self.release("0.2.5")],
+            "stable",
+            "0.2.6",
+            updater.LINUX_ASSET,
+        )
+        self.assertEqual(older["reason"], "up_to_date")
+        self.assertFalse(older["reinstall"])
         empty = updater.select_channel([], "stable", "0.2.6", updater.LINUX_ASSET)
         self.assertFalse(empty["available"])
         self.assertEqual(empty["reason"], "no_releases")
+        self.assertFalse(empty["reinstall"])
 
 
 class TarballApplyTests(unittest.TestCase):
@@ -276,6 +298,31 @@ class UpdateJobTests(unittest.TestCase):
         self.assertFalse(info["channels"]["stable"]["available"])
         self.assertEqual(info["channels"]["stable"]["reason"], "no_releases")
 
+    def test_same_version_reinstall_job(self) -> None:
+        self.start_http()
+        with mock.patch.dict(os.environ, self.env(), clear=False):
+            updater.init(
+                install_root=self.root,
+                core_dir=self.root / "core",
+                state_dir=self.state,
+                current_version="0.2.7a",
+                frozen=False,
+            )
+            info = updater.check_releases()
+            self.assertFalse(info["channels"]["beta"]["available"])
+            self.assertTrue(info["channels"]["beta"]["reinstall"])
+            self.assertEqual(info["channels"]["beta"]["reason"], "up_to_date")
+            # Simulate a damaged/outdated file in the current install.
+            (self.root / "core" / "app" / "main.py").write_text("damaged", "utf-8")
+            status = updater.start_update("beta", "0.2.7a")
+            self.assertEqual(status["state"], "checking")
+            final = self.wait_terminal()
+        self.assertEqual(final["state"], "done", final)
+        self.assertEqual(final["version"], "0.2.7a")
+        self.assertEqual((self.root / "core" / "app" / "main.py").read_text("utf-8"), "new core v0.2.7a")
+        self.assertEqual((self.root / "config.json").read_text("utf-8"), '{"user": true}')
+        self.assertEqual((self.root / "core" / "app" / "updater.py").read_text("utf-8"), "# updater")
+
     def test_silent_tarball_update_job(self) -> None:
         self.start_http()
         with mock.patch.dict(os.environ, self.env(), clear=False):
@@ -381,6 +428,22 @@ class ClientChannelTests(unittest.TestCase):
         latest = backend.select_release_channel(releases, "beta", "0.2.7a", asset)
         self.assertFalse(latest["available"])
         self.assertEqual(latest["reason"], "up_to_date")
+        self.assertTrue(latest["reinstall"])
+        # Stable channel is older than the installed beta: not reinstallable.
+        older = backend.select_release_channel(releases, "stable", "0.2.7a", asset)
+        self.assertFalse(older["available"])
+        self.assertFalse(older["reinstall"])
+        self.assertEqual(older["reason"], "up_to_date")
+        # Same version without the asset: not reinstallable.
+        no_asset = [rel("0.2.7a", True)]
+        no_asset[0]["assets"] = []
+        missing = backend.select_release_channel(no_asset, "beta", "0.2.7a", asset)
+        self.assertFalse(missing["available"])
+        self.assertFalse(missing["reinstall"])
+        self.assertEqual(missing["reason"], "up_to_date")
+        # The auto-check helper only reports genuine newer versions.
+        with mock.patch.object(backend, "check_updates", return_value={"channels": {"beta": latest}}):
+            self.assertIsNone(backend.check_for_update(asset, "beta"))
 
 
 if __name__ == "__main__":

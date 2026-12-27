@@ -293,17 +293,19 @@ def wait_for_server_update(
     channel: str,
     version: str | None,
     *,
+    reinstall: bool = False,
     on_status: Callable[[dict], None] | None = None,
     timeout: float = 240.0,
     poll_interval: float = 0.35,
 ) -> dict:
-    """Trigger the server update and follow its progress until it restarts."""
+    """Trigger the server update (or reinstall) and follow it until it restarts."""
     status = B.start_server_update(base_url, channel, version)
     target = str(version or status.get("version") or "")
     if on_status:
         on_status(status)
     deadline = time.monotonic() + timeout
     restarted = False
+    saw_gap = False
     last_error = ""
     while time.monotonic() < deadline:
         try:
@@ -311,13 +313,19 @@ def wait_for_server_update(
         except B.UpdateApiError as exc:
             last_error = str(exc)
             health = B.fetch_server_health(base_url)
+            if health is None:
+                saw_gap = True
             if health and (not target or _same_version(health.get("version"), target)):
-                return {
-                    "state": "done",
-                    "version": str(health.get("version") or target),
-                    "progress": 100,
-                    "message": "Сервер оновлено",
-                }
+                # On a same-version reinstall the old process keeps reporting
+                # the target version until it exits.  Trust health only for a
+                # normal update or after an observed downtime gap.
+                if not reinstall or saw_gap:
+                    return {
+                        "state": "done",
+                        "version": str(health.get("version") or target),
+                        "progress": 100,
+                        "message": "Сервер перевстановлено" if reinstall else "Сервер оновлено",
+                    }
             if on_status:
                 on_status(
                     {
@@ -337,21 +345,24 @@ def wait_for_server_update(
             )
         if state == "restarting":
             restarted = True
-            health = B.fetch_server_health(base_url)
-            if health and (not target or _same_version(health.get("version"), target)):
-                return {
-                    "state": "done",
-                    "version": str(health.get("version") or target),
-                    "progress": 100,
-                    "message": "Сервер оновлено",
-                }
+            if not reinstall:
+                health = B.fetch_server_health(base_url)
+                if health and (not target or _same_version(health.get("version"), target)):
+                    return {
+                        "state": "done",
+                        "version": str(health.get("version") or target),
+                        "progress": 100,
+                        "message": "Сервер оновлено",
+                    }
+            # On a same-version reinstall do not finish here: the restarted
+            # process reports "done" (its updater init sees the persisted
+            # "restarting" status), while the old process may still answer
+            # for a moment with the same version.
         elif state == "done":
             health = B.fetch_server_health(base_url)
             if not target or _same_version(status.get("version"), target) or (
                 health and _same_version(health.get("version"), target)
             ):
-                return status
-            if health and _same_version(health.get("version"), target):
                 return status
         time.sleep(poll_interval)
     detail = f" ({last_error})" if last_error else ""
@@ -425,6 +436,7 @@ class UpdateDialog(QDialog):
         self.server_loading = self.server_connected
         self._updating = False
         self._done_state = ""
+        self._pending_reinstall = False
         self.update_applied = False
         self.self_update_ok, self.self_update_reason = can_self_update()
         self._client_worker: threading.Thread | None = None
@@ -738,6 +750,9 @@ class UpdateDialog(QDialog):
             elif entry.get("available"):
                 label.setText(f"{entry['version']}")
                 label.setStyleSheet(f"color: {ACCENT}; font-size: 12px; font-weight: 600;")
+            elif entry.get("reinstall"):
+                label.setText(f"{entry['version']}  ·  встановлено")
+                label.setStyleSheet(f"color: {ACCENT}; font-size: 12px;")
             else:
                 version = str(entry.get("version") or "")
                 same = B.parse_version(version) == B.parse_version(current)
@@ -747,6 +762,7 @@ class UpdateDialog(QDialog):
         entry = self._selected_entry()
         current = self._current_target_version() or "—"
         available = bool(entry.get("available"))
+        reinstall = bool(entry.get("reinstall")) and not available
         reason = str(entry.get("reason") or "")
         self.page_btn.setVisible(bool(entry.get("page")))
         details = ""
@@ -759,6 +775,22 @@ class UpdateDialog(QDialog):
                 details = "У цьому каналі ще немає релізів."
             else:
                 details = f"У вас остання версія ({current})."
+        elif reinstall:
+            bits = [
+                f"У вас остання версія ({current}). Версію {entry.get('version')} можна перевстановити поверх поточної установки."
+            ]
+            if target == "server" and self.server_info and not self.server_info.get("can_update", True):
+                bits.append(str(self.server_info.get("reason") or "Оновлення сервера недоступне."))
+            if target == "client" and not self.self_update_ok:
+                bits.append(self.self_update_reason)
+            notes = str(entry.get("notes") or "").strip()
+            if notes:
+                if len(notes) > 700:
+                    notes = notes[:700].rstrip() + "…"
+                bits.append(notes)
+            else:
+                bits.append("Опис змін не вказано.")
+            details = "\n\n".join(bits)
         elif not available:
             if reason == "up_to_date":
                 details = (
@@ -787,9 +819,12 @@ class UpdateDialog(QDialog):
                 bits.append("Опис змін не вказано.")
             details = "\n\n".join(bits)
         self.details_label.setText(details)
-        self.details_label.setStyleSheet(f"color: {TEXT if available else MUTED}; font-size: 12px;")
+        self.details_label.setStyleSheet(
+            f"color: {TEXT if (available or reinstall) else MUTED}; font-size: 12px;"
+        )
 
-        if not loading and not error and entry.get("available"):
+        self.update_btn.setText("Перевстановити" if reinstall else "Оновити")
+        if not loading and not error and (available or reinstall):
             if target == "client" and not self.self_update_ok:
                 self.update_btn.setEnabled(False)
                 self.update_btn.setToolTip(self.self_update_reason)
@@ -850,7 +885,9 @@ class UpdateDialog(QDialog):
         target = self._target()
         channel = self._selected_channel()
         entry = self._selected_entry()
-        if not entry.get("available"):
+        available = bool(entry.get("available"))
+        reinstall = bool(entry.get("reinstall")) and not available
+        if not available and not reinstall:
             return
         version = str(entry.get("version") or "")
         if target == "server":
@@ -859,8 +896,15 @@ class UpdateDialog(QDialog):
             self._start_client_update(entry)
 
     def _start_server_update(self, channel: str, version: str, entry: dict) -> None:
+        reinstall = bool(entry.get("reinstall")) and not bool(entry.get("available"))
+        self._pending_reinstall = reinstall
         self._set_busy(True)
-        self._set_progress(0, f"Запуск оновлення сервера до {version}…")
+        self._set_progress(
+            0,
+            f"Запуск перевстановлення сервера ({version})…"
+            if reinstall
+            else f"Запуск оновлення сервера до {version}…",
+        )
         self.page_btn.setEnabled(False)
         url = self.server_url
 
@@ -870,6 +914,7 @@ class UpdateDialog(QDialog):
                     url,
                     channel,
                     version,
+                    reinstall=reinstall,
                     on_status=lambda status: self.server_status_signal.emit(status),
                 )
                 self.server_done_signal.emit(result)
@@ -899,15 +944,20 @@ class UpdateDialog(QDialog):
         version = version or self._selected_entry().get("version") or ""
         self._updating = False
         self._done_state = "server"
-        self._set_progress(100, f"Сервер оновлено до {version}. Сервер перезапущено.")
+        if self._pending_reinstall:
+            self._set_progress(
+                100, f"Сервер перевстановлено (версія {version}). Сервер перезапущено."
+            )
+            intro = f"Клієнт {self.client_current} · сервер {version} (перевстановлено)."
+        else:
+            self._set_progress(100, f"Сервер оновлено до {version}. Сервер перезапущено.")
+            intro = f"Клієнт {self.client_current} · сервер {version} (оновлено)."
         self.status_label.setStyleSheet(f"color: {ACCENT}; font-size: 12px;")
         self.update_btn.setEnabled(False)
         self.close_btn.setText("Закрити")
         self.close_btn.setEnabled(True)
         self.page_btn.setEnabled(False)
-        self.intro_label.setText(
-            f"Клієнт {self.client_current} · сервер {version} (оновлено)."
-        )
+        self.intro_label.setText(intro)
 
     def _on_server_error(self, message: str) -> None:
         self._updating = False
@@ -924,8 +974,15 @@ class UpdateDialog(QDialog):
 
     def _start_client_update(self, entry: dict) -> None:
         version = str(entry.get("version") or "")
+        reinstall = bool(entry.get("reinstall")) and not bool(entry.get("available"))
+        self._pending_reinstall = reinstall
         self._set_busy(True)
-        self._set_progress(0, f"Підготовка оновлення клієнта до {version}…")
+        self._set_progress(
+            0,
+            f"Підготовка перевстановлення клієнта ({version})…"
+            if reinstall
+            else f"Підготовка оновлення клієнта до {version}…",
+        )
         self.page_btn.setEnabled(False)
         release = dict(entry)
 
@@ -953,23 +1010,26 @@ class UpdateDialog(QDialog):
         self.update_applied = True
         self._done_state = "client"
         self._updating = False
-        self._set_progress(100, f"Клієнт оновлено до {version}. Перезапуск…")
+        done_msg = (
+            f"Клієнт перевстановлено (версія {version})"
+            if self._pending_reinstall
+            else f"Клієнт оновлено до {version}"
+        )
+        self._set_progress(100, f"{done_msg}. Перезапуск…")
         self.status_label.setStyleSheet(f"color: {ACCENT}; font-size: 12px;")
         self.update_btn.setEnabled(False)
         self.close_btn.setText("Закрити")
         self.close_btn.setEnabled(True)
         self.page_btn.setEnabled(False)
         if os.environ.get("SDRSCAN_CLIENT_UPDATE_SKIP_RESTART", "") == "1":
-            self.status_label.setText(
-                f"Клієнт оновлено до {version}. Перезапуск вимкнено (тест)."
-            )
+            self.status_label.setText(f"{done_msg}. Перезапуск вимкнено (тест).")
             return
         if restart_client_process():
-            self.status_label.setText(f"Клієнт оновлено до {version}. Новий екземпляр запускається…")
+            self.status_label.setText(f"{done_msg}. Новий екземпляр запускається…")
         else:
             self.status_label.setStyleSheet(f"color: {D.DANGER}; font-size: 12px;")
             self.status_label.setText(
-                f"Клієнт оновлено до {version}, але не вдалося перезапустити його автоматично — "
+                f"{done_msg}, але не вдалося перезапустити його автоматично — "
                 "запустіть клієнт вручну."
             )
 

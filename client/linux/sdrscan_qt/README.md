@@ -70,4 +70,11 @@ release notes for each channel.
   server is needed. On Linux the server replaces its files while preserving
   `config.json`, `.venv` and data; on Windows it runs the server installer with
   `/VERYSILENT` and restarts the server GUI. The server dialog requires a
-  server version that supports `/api/update/*` (0.2.6a+).
+  server version that supports `/api/update/*` (0.2.6b+; Python or Rust core).
+- **Reinstall**: when the newest release of the selected channel equals the
+  installed version, the dialog button changes from **Оновити** to
+  **Перевстановити** and installs that same version over the current one
+  (client tarball or server update request with the current version). User
+  configuration, recordings and data are preserved; the server request is
+  accepted only by an updated core that reports `reinstall: true` in
+  `/api/update/check`.

@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#080d13">
+<title>Інтерфейс клієнта · SDR Scan — довідка</title>
+<link rel="stylesheet" href="site.css">
+<script src="site.js" defer></script>
+</head>
+<body class="site-body">
+<div class="site-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Навігація по довідці">
+    <a class="brand" href="index.html" aria-label="SDR Scan — головна сторінка довідки">
+      <span class="brand-icon" aria-hidden="true">S</span>
+      <span class="brand-text">
+        <span class="brand-title">SDR<span>Scan</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.6b</span></span>
+      </span>
+    </a>
+    <div class="nav-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="nav-filter" type="search" placeholder="Пошук по меню…" aria-label="Пошук по меню" autocomplete="off">
+    </div>
+    <nav class="side-nav">
+<div class="nav-group"><div class="nav-title">Старт</div><a class="nav-link" href="index.html"><span class="nav-dot" aria-hidden="true"></span><span>Головна</span></a><a class="nav-link" href="quickstart.html"><span class="nav-dot" aria-hidden="true"></span><span>Швидкий старт</span></a></div>
+<div class="nav-group"><div class="nav-title">Інтерфейс</div><a class="nav-link" href="interface.html"><span class="nav-dot" aria-hidden="true"></span><span>Інтерфейс: огляд</span></a><a class="nav-link active" href="interface-client.html" aria-current="page"><span class="nav-dot" aria-hidden="true"></span><span>Інтерфейс клієнта</span></a><a class="nav-link" href="interface-server.html"><span class="nav-dot" aria-hidden="true"></span><span>Інтерфейс сервера</span></a></div>
+<div class="nav-group"><div class="nav-title">Сервер</div><a class="nav-link" href="server-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Windows</span></a><a class="nav-link" href="server-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Linux</span></a><a class="nav-link" href="server-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Клієнт</div><a class="nav-link" href="client-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Windows</span></a><a class="nav-link" href="client-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Linux</span></a><a class="nav-link" href="client-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Робота</div><a class="nav-link" href="usage.html"><span class="nav-dot" aria-hidden="true"></span><span>Робота з програмою</span></a><a class="nav-link" href="updates.html"><span class="nav-dot" aria-hidden="true"></span><span>Оновлення та перевстановлення</span></a><a class="nav-link" href="modes.html"><span class="nav-dot" aria-hidden="true"></span><span>Режими та фільтр шуму</span></a><a class="nav-link" href="proscan.html"><span class="nav-dot" aria-hidden="true"></span><span>Списки частот ProScan</span></a><a class="nav-link" href="troubleshooting.html"><span class="nav-dot" aria-hidden="true"></span><span>Типові проблеми</span></a></div>
+<div class="nav-group"><div class="nav-title">Про програму</div><a class="nav-link" href="description.html"><span class="nav-dot" aria-hidden="true"></span><span>Опис програми</span></a><a class="nav-link" href="reference.html"><span class="nav-dot" aria-hidden="true"></span><span>Довідник</span></a></div>
+      <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
+    </nav>
+    <div class="side-foot">
+      SDR Scan 0.2.6b · GPL-3.0-or-later<br>
+      Офлайн-довідка: PDF і CHM у дистрибутиві.
+      <div class="side-foot-links">
+        <a href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+        <a href="https://freebsdmax.github.io/SDRScan/">HTML-довідка</a>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Відкрити меню" aria-controls="sidebar" aria-expanded="false">☰</button>
+      <div class="crumb">Довідка <span aria-hidden="true">/</span> Інтерфейс <span aria-hidden="true">/</span> <b>Інтерфейс клієнта</b></div>
+      <div class="top-actions">
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+      </div>
+    </header>
+    <main class="content-wrap">
+      <article class="doc">
+<h1>Інтерфейс клієнта: усі вкладки та діалоги</h1>
+<p class="lead">Усі вкладки, налаштування та діалоги клієнта: сканер і профіль частот, спектр, пристрої, UVD, аналіз записів, оновлення й сервісні вікна.</p>
+<div class="tip"><b>Уніфіковані скріншоти.</b> Показано Windows-версію (WPF); Linux Qt має ті самі вкладки, поля, кнопки й діалоги, тому нумерація спільна для обох платформ. <a href="interface.html">Огляд інтерфейсу й відмінності платформ</a>.</div>
+<div class="guide-toc"><a href="#wc_scanner">Клієнт — вкладка «Сканер»</a><a href="#wc_scanner_settings">Клієнт — «Налаштування частот» (розгорнуто)</a><a href="#wc_spectrum">Клієнт — вкладка «Спектр»</a><a href="#wc_devices">Клієнт — вкладка «Пристрої»</a><a href="#wc_uvd">Клієнт — вкладка «UVD-декодер»</a><a href="#wc_analysis">Клієнт — вкладка «Аналіз записів»</a><a href="#wc_dialog_ignored">Клієнт — діалог «Пропущені частоти»</a><a href="#wc_dialog_record_filter">Клієнт — діалог «Фільтр запису»</a><a href="#wc_dialog_update">Клієнт — діалог «Оновлення SDR Scan»</a><a href="#wc_dialog_task_manager">Клієнт — «Диспетчер задач сервера»</a><a href="#wc_dialog_iq_manage">Клієнт — «Керування IQ-записами»</a><a href="#wc_dialog_live_filter">Клієнт — «Користувацький фільтр звуку (Live)»</a></div>
+<h2>Вкладки й налаштування</h2>
+<h3 id="wc_scanner">Клієнт — вкладка «Сканер»</h3>
+<div class="shot">
+<img src="img/client-windows-scanner.png" alt="Клієнт — вкладка «Сканер»">
+<div class="cap"><b>Клієнт — вкладка «Сканер».</b> Номери на скріншоті розшифровано в таблиці нижче.</div>
+</div>
+<p class="shot-note">Поля <code>settle_ms</code> (пауза після перестройки, 60 мс) і <code>measure_ms</code> (мінімальний час вимірювання, 80 мс) не виведені в GUI — вони зберігаються в <code>data/profile.json</code> і за потреби редагуються там або через API. Кнопка <b>Стоп</b> зупиняє лише сканер; водоспад і ручний запис працюють далі.</p>
+<table class="ui-params"><thead><tr><th class="num">№</th><th>Елемент</th><th>Що це і за що відповідає</th></tr></thead><tbody>
+<tr><td class="num"><span class="callout-num">1</span></td><td><b>Вкладки клієнта</b></td><td>Перемикають основні розділи: <b>Сканер</b> (частоти, ручний прийом, записи), <b>Спектр</b> (панорама, водоспад, IQ), <b>Пристрої</b> (ролі й смуги SDR), <b>UVD-декодер</b> і <b>Аналіз записів</b> (WAV/IQ та фільтри звуку). Активна вкладка підсвічена зеленою смужкою.</td></tr>
+<tr><td class="num"><span class="callout-num">2</span></td><td><b>Підключення до сервера</b></td><td>Поля <b>Сервер</b> (IP або ім&#x27;я хоста) і <b>Порт</b> (типово <code>47391</code>), кнопка <b>Підключитись/Відключитись</b> та індикатор <b>online/offline</b>. Підключення автоматичне до збереженої адреси; зміна полів діє після натискання кнопки або Enter.</td></tr>
+<tr><td class="num"><span class="callout-num">3</span></td><td><b>Монітор сервера</b></td><td>Показує <b>CPU %</b>, <b>RAM %</b>, <b>↓rx ↑tx</b> (Мбіт/с) і час сервера; оновлюється кожні 2 с через <code>GET /api/system</code>. Клік відкриває вікно <b>«Диспетчер задач сервера»</b> з деталями по процесах.</td></tr>
+<tr><td class="num"><span class="callout-num">4</span></td><td><b>Кнопка «Оновлення»</b></td><td>Відкриває діалог <b>«Оновлення SDR Scan»</b>: вибір, що оновити (<b>Клієнт</b> або <b>Сервер</b>) і канал (<b>Стабільний реліз</b> або <b>Бета/пререліз</b>). Якщо доступна нова версія, напис стає <code>⬇ Доступна версія X</code>. Якщо останній реліз каналу збігається зі встановленою версією, у діалозі можна <b>перевстановити</b> цю саму версію поверх поточної.</td></tr>
+<tr><td class="num"><span class="callout-num">5</span></td><td><b>Картка стану й частоти</b></td><td>Лівий верхній блок показує стан сервера (<code>idle</code>, <code>listening</code>, <code>scanning</code>, <code>recording</code>), поточну частоту у <b>МГц</b> і режим демодуляції (<code>WFM</code>, <code>NFM</code>, <code>AM</code>, ...).</td></tr>
+<tr><td class="num"><span class="callout-num">6</span></td><td><b>Сила сигналу та SNR</b></td><td>Два індикатори: <b>Сила сигналу</b> в dBFS (рівень на вході демодулятора) і <b>SNR</b> у дБ (перевищення над оціненим шумом). Шкала під смугою — від −120 до 0 dBFS.</td></tr>
+<tr><td class="num"><span class="callout-num">7</span></td><td><b>Сканувати / Стоп</b></td><td><b>▶ Сканувати</b> запускає обхід профілю (сканер на сервері). <b>■ Стоп</b> зупиняє лише сканер; водоспад, ручне прослуховування й поточний ручний запис не зупиняються.</td></tr>
+<tr><td class="num"><span class="callout-num">8</span></td><td><b>Live</b></td><td>Увімкнути/вимкнути прослуховування поточної частоти на клієнті (звук іде з сервера через WebSocket). Стан показує підсвічена кнопка.</td></tr>
+<tr><td class="num"><span class="callout-num">9</span></td><td><b>Ручна частота, крок і режим</b></td><td>Поле <b>Ручна частота</b> (МГц), стрілки <b>▲/▼</b> (крок), поле <b>Крок</b> (кГц) — спільне зі вкладкою «Спектр», список <b>Режим</b> (<code>nfm</code>, <code>wfm</code>, <code>am</code>, <code>usb</code>, <code>lsb</code>, <code>p25</code>, <code>dmr</code>, <code>nxdn</code>, <code>nxdn96</code>).</td></tr>
+<tr><td class="num"><span class="callout-num">10</span></td><td><b>Налаштувати</b></td><td>Переводить приймач на введену ручну частоту й режим (стан <code>listening</code>), не запускаючи скан.</td></tr>
+<tr><td class="num"><span class="callout-num">11</span></td><td><b>● Запис</b></td><td>Ручний запис поточної частоти у WAV на сервері. Не залежить від порогу й фільтра запису; тривалість обмежена <code>max_record_seconds</code>. Повторний клік зупиняє запис.</td></tr>
+<tr><td class="num"><span class="callout-num">12</span></td><td><b>Налаштування частот</b></td><td>Розгортає/згортає редактор профілю сканування: таблиця частот, смуги режимів, параметри широкосмугового скану й порогові значення. Детальний опис — на наступному скріншоті.</td></tr>
+<tr><td class="num"><span class="callout-num">13</span></td><td><b>Пропущені частоти…</b></td><td>Відкриває редактор списку частот, які сканер бачить і перевіряє, але ніколи не записує (наприклад, постійні перешкоди).</td></tr>
+<tr><td class="num"><span class="callout-num">14</span></td><td><b>Фільтр запису…</b></td><td>Відкриває редактор детекторів сигналу: голос/музика, слабкий голос у шумі, тон/несуча та частка підтверджувальних блоків.</td></tr>
+<tr><td class="num"><span class="callout-num">15</span></td><td><b>ЗАПИСИ (СЕРВЕР)</b></td><td>Список записів, що лежать на сервері: час, частота, режим, тривалість. Активний запис оновлюється щосекунди; клік вибирає запис для відтворення чи збереження.</td></tr>
+<tr><td class="num"><span class="callout-num">16</span></td><td><b>Керування серверними записами</b></td><td><b>▶ Відтворити</b> / <b>⏸ Пауза</b> — прослуховування вибраного запису; <b>⬇ Зберегти як…</b> — зберегти WAV локально; <b>«Не записувати частоту»</b> — додати частоту вибраного запису до списку пропущених.</td></tr>
+<tr><td class="num"><span class="callout-num">17</span></td><td><b>ЛОКАЛЬНІ ЗАПИСИ</b></td><td>Локальні копії записів: <b>⟳ Синхронізувати</b> довантажує нові файли з сервера; галочка <b>«Видаляти з сервера після синхронізації»</b> перетворює сервер на буфер; рядок <b>Тека</b> показує теку збереження, кнопка <b>Змінити</b> її змінює.</td></tr>
+<tr><td class="num"><span class="callout-num">18</span></td><td><b>Керування локальними записами</b></td><td><b>▶ Відтворити</b>, <b>⏸ Пауза/Продовжити</b>, <b>📁 Тека</b> (відкрити теку запису), <b>✕ Видалити</b> (вибрані), <b>🗑 Очистити</b> (всі локальні записи). Сортування — найновіші зверху.</td></tr>
+</tbody></table>
+<h3 id="wc_scanner_settings">Клієнт — «Налаштування частот» (розгорнуто)</h3>
+<div class="shot">
+<img src="img/client-windows-scanner-settings.png" alt="Клієнт — «Налаштування частот» (розгорнуто)">
+<div class="cap"><b>Клієнт — «Налаштування частот» (розгорнуто).</b> Номери на скріншоті розшифровано в таблиці нижче.</div>
+</div>
+<p class="shot-note">Пунктирна рамка навколо кнопки «Налаштування частот» — індикатор фокуса; вона не впливає на роботу. Ефективний крок діапазону обмежується сервером: <code>min(крок із поля, смуга_режиму / 2)</code>, тому при кроці 12.5 кГц і смузі WFM 200 кГц перевіряються всі точки.</p>
+<table class="ui-params"><thead><tr><th class="num">№</th><th>Елемент</th><th>Що це і за що відповідає</th></tr></thead><tbody>
+<tr><td class="num"><span class="callout-num">1</span></td><td><b>Галочка рядка</b></td><td>Увімкнення/вимкнення точки профілю. Вимкнені рядки не потрапляють у план сканування.</td></tr>
+<tr><td class="num"><span class="callout-num">2</span></td><td><b>Тип запису</b></td><td><code>range</code> — діапазон частот (від/до/крок), <code>freq</code> — одна фіксована частота.</td></tr>
+<tr><td class="num"><span class="callout-num">3</span></td><td><b>Частота / діапазон: від — до</b></td><td>Для <code>freq</code> — одна частота в <b>МГц</b>; для <code>range</code> — початкова й кінцева частоти в <b>МГц</b> (наприклад, <code>88</code> — <code>108</code>).</td></tr>
+<tr><td class="num"><span class="callout-num">4</span></td><td><b>Крок, кГц</b></td><td>Крок сітки всередині діапазону в <b>кГц</b> (типово <code>12.5</code>). Сервер додатково обмежує фактичний крок значенням <code>смуга_режиму / 2</code>, щоб не пропускати сигнали між точками.</td></tr>
+<tr><td class="num"><span class="callout-num">5</span></td><td><b>Режим</b></td><td>Демодулятор для цього рядка: <code>nfm</code>, <code>wfm</code>, <code>am</code>, <code>usb</code>, <code>lsb</code>, <code>p25</code>, <code>dmr</code>, <code>nxdn</code>, <code>nxdn96</code>. Для цифрових режимів сервер запускає DSD-FME.</td></tr>
+<tr><td class="num"><span class="callout-num">6</span></td><td><b>Назва</b></td><td>Необов&#x27;язкова назва частоти/діапазону. Потрапляє в ім&#x27;я WAV-файлу (разом із частотою) та до списку записів.</td></tr>
+<tr><td class="num"><span class="callout-num">7</span></td><td><b>✕ у рядку</b></td><td>Видаляє цей рядок профілю з редактора. Зміни стають постійними після <b>Застосувати</b>.</td></tr>
+<tr><td class="num"><span class="callout-num">8</span></td><td><b>＋ Частота</b></td><td>Додає новий порожній рядок типу <code>freq</code> для однієї частоти.</td></tr>
+<tr><td class="num"><span class="callout-num">9</span></td><td><b>＋ Діапазон</b></td><td>Додає новий рядок типу <code>range</code> для сканування діапазону з кроком.</td></tr>
+<tr><td class="num"><span class="callout-num">10</span></td><td><b>Імпорт ProScan…</b></td><td>Читає CSV або HTML ProScan і <b>додає</b> нові частоти до профілю без дублікатів; <code>Avoid=On</code> створює вимкнений рядок, для 108–137/225–400 МГц ставиться <code>am</code>, інакше <code>nfm</code>.</td></tr>
+<tr><td class="num"><span class="callout-num">11</span></td><td><b>Експорт ProScan…</b></td><td>Зберігає поточний профіль у CSV/HTML ProScan, розгортаючи діапазони за кроком.</td></tr>
+<tr><td class="num"><span class="callout-num">12</span></td><td><b>Очистити список</b></td><td>Прибирає всі рядки профілю з редактора (діє після <b>Застосувати</b>).</td></tr>
+<tr><td class="num"><span class="callout-num">13</span></td><td><b>Смуги, кГц (за режимами)</b></td><td>Ширина канального фільтра в <b>кГц</b> для кожного режиму: <b>NFM</b> (12.5), <b>WFM</b> (200), <b>AM</b> (9), <b>USB</b> (3), <b>LSB</b> (3), <b>P25</b> (12.5), <b>DMR</b> (12.5), <b>NXDN</b> (8), <b>NXDN96</b> (12.5). Значення зберігаються в <code>bandwidth_by_mode</code> і синхронізуються з полем «Смуга» на вкладці «Спектр».</td></tr>
+<tr><td class="num"><span class="callout-num">14</span></td><td><b>Каналів ШС</b></td><td>Скільки частот одночасно демодулює широкосмуговий сканер в одному тайлі (<code>wideband_scan_channels</code>, типово 10 для Fobos/HackRF, 3 для RTL-SDR). Більше — більше паралельних записів, але вища нагрузка CPU/USB.</td></tr>
+<tr><td class="num"><span class="callout-num">15</span></td><td><b>Ширина плитки, %</b></td><td>Яку частку поточного діапазону приймача займає один тайл (<code>wideband_tile_percent</code>; 5…100, типово 90). Поруч показується підсумкова ширина в МГц (<code>≈ 2.16 МГц</code>). Менша плитка — більше тайлів за прохід.</td></tr>
+<tr><td class="num"><span class="callout-num">16</span></td><td><b>Частота найближче до піка</b></td><td><code>wideband_nearest_peak</code>: якщо увімкнено, з кількох точок сітки, що бачать один пік, вибирається найближча до центру піка; інакше — найнижча за частотою.</td></tr>
+<tr><td class="num"><span class="callout-num">17</span></td><td><b>Поріг SNR, дБ</b></td><td><code>squelch_db</code>: на скільки дБ сигнал має перевищувати шум, щоб вважатися активним. Більше — менше хибних справцьовувань, гірше для слабких станцій; можна також тягнути жовту лінію на спектрі.</td></tr>
+<tr><td class="num"><span class="callout-num">18</span></td><td><b>Мін. сигнал, мс</b></td><td><code>min_signal_ms</code>: мінімальна тривалість запису; коротші фрагменти видаляються (<code>signal_discard</code>). Типово 400 мс.</td></tr>
+<tr><td class="num"><span class="callout-num">19</span></td><td><b>Утримання, мс</b></td><td><code>hang_ms</code>: скільки мілісекунд утримувати частоту/запис відкритим після зникнення сигналу (типово 5000). Дозволяє переживати короткі паузи мови й не рвати запис.</td></tr>
+<tr><td class="num"><span class="callout-num">20</span></td><td><b>Макс. запис, с</b></td><td><code>max_record_seconds</code>: максимальна тривалість одного запису (30 с на скріншоті; <code>0</code> — взяти серверне значення <code>max_record_seconds</code>, типово 300 с). Після ліміту запис завершується й за потреби починається новий.</td></tr>
+<tr><td class="num"><span class="callout-num">21</span></td><td><b>Застосувати</b></td><td>Надсилає зміни профілю, смуг і порогів на сервер (<code>POST /api/profile</code>); якщо сервер зупинено, зберігає їх у <code>data/profile.json</code>.</td></tr>
+<tr><td class="num"><span class="callout-num">22</span></td><td><b>Пропущені частоти…</b></td><td>Швидкий перехід до редактора ігнорованих частот із панелі налаштувань.</td></tr>
+<tr><td class="num"><span class="callout-num">23</span></td><td><b>Стан профілю</b></td><td>Показує назву поточного профілю, кількість точок/записів і результат останнього застосування або помилку.</td></tr>
+</tbody></table>
+<h3 id="wc_spectrum">Клієнт — вкладка «Спектр»</h3>
+<div class="shot">
+<img src="img/client-windows-spectrum.png" alt="Клієнт — вкладка «Спектр»">
+<div class="cap"><b>Клієнт — вкладка «Спектр».</b> Номери на скріншоті розшифровано в таблиці нижче.</div>
+</div>
+<p class="shot-note">Жовту пунктирну лінію (поріг SNR) і помаранчеві лінії (смуга каналу) можна тягнути мишею прямо на спектрі; значення одразу зберігаються в профілі. Біла лінія — VFO; клік по панорамі/водоспаду переводить на нього прийом. Колесо миші змінює зум, перетягування — центр панорами.</p>
+<table class="ui-params"><thead><tr><th class="num">№</th><th>Елемент</th><th>Що це і за що відповідає</th></tr></thead><tbody>
+<tr><td class="num"><span class="callout-num">1</span></td><td><b>Вкладки клієнта</b></td><td>Перемикають основні розділи: <b>Сканер</b> (частоти, ручний прийом, записи), <b>Спектр</b> (панорама, водоспад, IQ), <b>Пристрої</b> (ролі й смуги SDR), <b>UVD-декодер</b> і <b>Аналіз записів</b> (WAV/IQ та фільтри звуку). Активна вкладка підсвічена зеленою смужкою.</td></tr>
+<tr><td class="num"><span class="callout-num">2</span></td><td><b>Підключення до сервера</b></td><td>Поля <b>Сервер</b> (IP або ім&#x27;я хоста) і <b>Порт</b> (типово <code>47391</code>), кнопка <b>Підключитись/Відключитись</b> та індикатор <b>online/offline</b>. Підключення автоматичне до збереженої адреси; зміна полів діє після натискання кнопки або Enter.</td></tr>
+<tr><td class="num"><span class="callout-num">3</span></td><td><b>Монітор сервера</b></td><td>Показує <b>CPU %</b>, <b>RAM %</b>, <b>↓rx ↑tx</b> (Мбіт/с) і час сервера; оновлюється кожні 2 с через <code>GET /api/system</code>. Клік відкриває вікно <b>«Диспетчер задач сервера»</b> з деталями по процесах.</td></tr>
+<tr><td class="num"><span class="callout-num">4</span></td><td><b>Кнопка «Оновлення»</b></td><td>Відкриває діалог <b>«Оновлення SDR Scan»</b>: вибір, що оновити (<b>Клієнт</b> або <b>Сервер</b>) і канал (<b>Стабільний реліз</b> або <b>Бета/пререліз</b>). Якщо доступна нова версія, напис стає <code>⬇ Доступна версія X</code>. Якщо останній реліз каналу збігається зі встановленою версією, у діалозі можна <b>перевстановити</b> цю саму версію поверх поточної.</td></tr>
+<tr><td class="num"><span class="callout-num">5</span></td><td><b>Частота, МГц</b></td><td>Центральна частота налаштування (LO) в МГц; Enter або кнопка <b>Налаштувати</b> застосовує її.</td></tr>
+<tr><td class="num"><span class="callout-num">6</span></td><td><b>Крок / ▲▼</b></td><td>Крок підстройки частоти в кГц (спільний зі вкладкою «Сканер»); стрілки змінюють частоту на один крок.</td></tr>
+<tr><td class="num"><span class="callout-num">7</span></td><td><b>Режим</b></td><td>Режим демодуляції; перемикання в списку застосовується на льоту без зміни частоти.</td></tr>
+<tr><td class="num"><span class="callout-num">8</span></td><td><b>Смуга, кГц</b></td><td>Ширина канального фільтра для поточного режиму; змінюється тут або перетягуванням помаранчевих ліній на спектрі, синхронізується з <code>bandwidth_by_mode</code>.</td></tr>
+<tr><td class="num"><span class="callout-num">9</span></td><td><b>Фільтр (вікно)</b></td><td>Вікно канального FIR-фільтра: Blackman-Harris 4 (типово), Blackman-Harris 7, Blackman, Hamming, Hann або «Без вікна».</td></tr>
+<tr><td class="num"><span class="callout-num">10</span></td><td><b>Порядок</b></td><td>Порядок канального фільтра (<code>channel_filter_order</code>): <b>Авто</b> (250 для WFM, 1000 для інших) або фіксовані 250/500/1000/2000. Більше — крутіший зріз, повільніше.</td></tr>
+<tr><td class="num"><span class="callout-num">11</span></td><td><b>Налаштувати</b></td><td>Переводить приймач на введену частоту й режим і починає ручний прийом (<code>listening</code>).</td></tr>
+<tr><td class="num"><span class="callout-num">12</span></td><td><b>Live</b></td><td>Увімкнути/вимкнути прослуховування на клієнті.</td></tr>
+<tr><td class="num"><span class="callout-num">13</span></td><td><b>Фільтр звуку (Live)</b></td><td>Обробка <b>живого</b> звуку на клієнті: Вимкнено; Очищення мовлення (HP 120/LP 3700 + STFT-гейт 60%); Голос/рація (300–3400 Гц); Авіа/AM (150–3500 Гц); FM-мовлення (30–15000 Гц); Користувацький… (відкриває вікно налаштувань). Записи на сервері не змінюються.</td></tr>
+<tr><td class="num"><span class="callout-num">14</span></td><td><b>⏺ IQ</b></td><td>Почати/зупинити запис сирого IQ-потоку з приймача (доступно для одиночного RTL-SDR/SDRplay/Fobos/HackRF; не для mock і мульти-SDR).</td></tr>
+<tr><td class="num"><span class="callout-num">15</span></td><td><b>FFT</b></td><td>Розмір перетворення панорами: 256, 512, 1024 або 2048. Більше — краща частотна деталізація, повільніше оновлення.</td></tr>
+<tr><td class="num"><span class="callout-num">16</span></td><td><b>Огляд (смуга / перекриття)</b></td><td>Ширина панорами: для одного SDR — частота дискретизації (240 кГц…50/64 МГц залежно від приймача); для кількох SDR — перекриття 0/10/25/50 % і підсумкова смуга (наприклад <code>2.4 МГц ±1.2</code>).</td></tr>
+<tr><td class="num"><span class="callout-num">17</span></td><td><b>Панорама (спектр)</b></td><td>Графік рівня сигналу: вісь Y у відносних дБ (0 дБ = шумова доріжка, +30 дБ — сильний сигнал), вісь X — частоти в МГц. <b>Помаранчеві пунктирні лінії</b> — межі смуги каналу, <b>жовта пунктирна</b> — поріг SNR (<code>squelch_db</code>), <b>біла суцільна</b> — VFO. Клік/перетягування зміщує VFO або панораму; правий верх показує рівень і SNR.</td></tr>
+<tr><td class="num"><span class="callout-num">18</span></td><td><b>Водоспад</b></td><td>Історія спектра в часі: яскравість/колір залежить від рівня; зверху свіжі кадри. Масштаб і зсув керуються панеллю «ВИГЛЯД», колесо миші змінює зум, перетягування — панораму.</td></tr>
+<tr><td class="num"><span class="callout-num">19</span></td><td><b>Рядок стану панорами</b></td><td>Підсумок: VFO, LO, видима смуга, FFT, смуга каналу й режим; нижче — стан підключення.</td></tr>
+<tr><td class="num"><span class="callout-num">20</span></td><td><b>Зум</b></td><td>Масштаб панорами (1×…8×): звужує видиму смугу навколо центру, не змінюючи частоту дискретизації.</td></tr>
+<tr><td class="num"><span class="callout-num">21</span></td><td><b>Контраст</b></td><td>Контраст водоспаду й висоти кривої (0.5…4). Більше — яскравіше видно слабкі сигнали, але шум стає помітнішим.</td></tr>
+<tr><td class="num"><span class="callout-num">22</span></td><td><b>Зсув</b></td><td>Зсуває поріг кольорів водоспаду (−0.5…+0.9): вище — більше «холодних» відтінків.</td></tr>
+<tr><td class="num"><span class="callout-num">23</span></td><td><b>RF gain / Авто</b></td><td>Підсилення приймача в дБ (0…50). <b>Авто</b> вмикає AGC (для Fobos — високе фіксоване підсилення, для HackRF — LNA 24 дБ + VGA 24 дБ).</td></tr>
+<tr><td class="num"><span class="callout-num">24</span></td><td><b>Усередн.</b></td><td>Кількість кадрів усереднення FFT (1…12). Більше — стабільніший спектр, повільніша реакція.</td></tr>
+<tr><td class="num"><span class="callout-num">25</span></td><td><b>Рівний шум</b></td><td>Вирівнює шумову доріжку по бінах (flatten): прибирає нахил АЧХ приймача, щоб поріг був однаковий по всій смузі.</td></tr>
+<tr><td class="num"><span class="callout-num">26</span></td><td><b>Фільтр аудіо</b></td><td>Увімкнути/вимкнути ФНЧ після демодулятора перед виходом 16 кГц (прибирає шипіння й аліаси); зберігається на сервері.</td></tr>
+<tr><td class="num"><span class="callout-num">27</span></td><td><b>Авто / Скинути</b></td><td><b>Авто</b> підбирає контраст/зсув під поточний рівень шуму; <b>Скинути</b> повертає типові значення зум/контраст/зсув.</td></tr>
+<tr><td class="num"><span class="callout-num">28</span></td><td><b>Кадри/с</b></td><td>Темп оновлення водоспаду: Авто (~15 к/с) або 5/10/12/15/20/30 кадрів/с (<code>spectrum_fps</code>); зберігається на сервері.</td></tr>
+</tbody></table>
+<h3 id="wc_devices">Клієнт — вкладка «Пристрої»</h3>
+<div class="shot">
+<img src="img/client-windows-devices.png" alt="Клієнт — вкладка «Пристрої»">
+<div class="cap"><b>Клієнт — вкладка «Пристрої».</b> Номери на скріншоті розшифровано в таблиці нижче.</div>
+</div>
+<p class="shot-note">Персональні налаштування кожного приймача зберігаються за стабільним id (<code>fobos-A1D610000384</code>, <code>rtlsdr0</code> тощо) у <code>config.json</code> (<code>device_roles</code>, <code>device_rates</code>, <code>device_gains</code>), тому не зникають після перепідключення.</p>
+<table class="ui-params"><thead><tr><th class="num">№</th><th>Елемент</th><th>Що це і за що відповідає</th></tr></thead><tbody>
+<tr><td class="num"><span class="callout-num">1</span></td><td><b>Заголовок «Пристрої та розподіл роботи»</b></td><td>Пояснює призначення вкладки: тут показуються всі виявлені SDR, їхні ролі й поточна діяльність.</td></tr>
+<tr><td class="num"><span class="callout-num">2</span></td><td><b>Рядок підсумку</b></td><td>Кількість підключених/виявлених приймачів і підказка про роль <code>UVD-декодер (740 МГц)</code> або універсальний режим.</td></tr>
+<tr><td class="num"><span class="callout-num">3</span></td><td><b>Опис ролей</b></td><td><b>Спектр</b> — панорама й ручне прослуховування; <b>Сканер</b> — частоти профілю й записи; <b>Універсальний</b> — усе разом; <b>UVD-декодер</b> — приймач на 740 МГц для окремої вкладки UVD. Смуга (Fs) задається окремо для кожного приймача.</td></tr>
+<tr><td class="num"><span class="callout-num">4</span></td><td><b>Картка пристрою</b></td><td>Назва приймача, драйвер/тунер (<code>rtlsdr</code> — прямий librtlsdr, <code>sdrplay</code>, <code>fobos</code>, <code>hackrf</code>, <code>rtltcp</code> — legacy/віддалений варіант, <code>mock</code>) і стабільний ідентифікатор пристрою (<code>fobos-...</code>, <code>rtlsdr0</code>). Саме за id зберігаються персональні налаштування.</td></tr>
+<tr><td class="num"><span class="callout-num">5</span></td><td><b>Що робить зараз</b></td><td>Поточна активність: <code>сканує</code>, <code>ручне прослуховування (VFO)</code>, <code>записує</code>, <code>показує спектр/панораму</code>, <code>UVD-декодер</code>, <code>очікування підключення</code> з текстом помилки.</td></tr>
+<tr><td class="num"><span class="callout-num">6</span></td><td><b>Центр, смуга, Fs</b></td><td>Поточна центральна частота, ширина панорами й фактична частота дискретизації приймача (<code>Fs</code>).</td></tr>
+<tr><td class="num"><span class="callout-num">7</span></td><td><b>Роль у мульти-SDR</b></td><td>Призначення приймача: Універсальний (спектр + скан), Тільки спектр/панорама, Тільки сканер частот, UVD-декодер (740 МГц). Зберігається в <code>device_roles</code> за id пристрою.</td></tr>
+<tr><td class="num"><span class="callout-num">8</span></td><td><b>Смуга (Fs), MS/s</b></td><td>Частота дискретизації приймача зі списку доступних для цього SDR (для Fobos на USB 2.x — не вище 20 MS/s). Зберігається в <code>device_rates</code>.</td></tr>
+</tbody></table>
+<h3 id="wc_uvd">Клієнт — вкладка «UVD-декодер»</h3>
+<div class="shot">
+<img src="img/client-windows-uvd.png" alt="Клієнт — вкладка «UVD-декодер»">
+<div class="cap"><b>Клієнт — вкладка «UVD-декодер».</b> Номери на скріншоті розшифровано в таблиці нижче.</div>
+</div>
+<table class="ui-params"><thead><tr><th class="num">№</th><th>Елемент</th><th>Що це і за що відповідає</th></tr></thead><tbody>
+<tr><td class="num"><span class="callout-num">1</span></td><td><b>Заголовок і стан UVD</b></td><td>Показує, чи вибрано приймач для UVD-декодера (740 МГц), його ім&#x27;я, частоту, Fs і статус. Без вибраного приймача декодер не працює.</td></tr>
+<tr><td class="num"><span class="callout-num">2</span></td><td><b>Підказка</b></td><td>Щоб увімкнути декодер, на вкладці «Пристрої» призначте потрібному SDR роль <b>«UVD-декодер (740 МГц)»</b>. Приймач автоматично налаштується на 740 МГц (2 MS/s; для Fobos — 8 MS/s із програмною децимацією).</td></tr>
+<tr><td class="num"><span class="callout-num">3</span></td><td><b>Заголовки таблиці</b></td><td><b>ЧАС</b> — час отримання повідомлення; <b>ТИП</b> — тип повідомлення (наприклад UVD); <b>ДАНІ</b> — розшифрований вміст (бортовий номер, координати, швидкість тощо); <b>СИРИЙ КОД</b> — сирі символи протоколу.</td></tr>
+<tr><td class="num"><span class="callout-num">4</span></td><td><b>Таблиця повідомлень</b></td><td>Останні прийняті повідомлення UVD (до 100); нові додаються зверху/в кінець залежно від клієнта, старі витісняються. Порожньо, поки немає повідомлень.</td></tr>
+</tbody></table>
+<h3 id="wc_analysis">Клієнт — вкладка «Аналіз записів»</h3>
+<div class="shot">
+<img src="img/client-windows-analysis.png" alt="Клієнт — вкладка «Аналіз записів»">
+<div class="cap"><b>Клієнт — вкладка «Аналіз записів».</b> Номери на скріншоті розшифровано в таблиці нижче.</div>
+</div>
+<p class="shot-note">Панель «ФІЛЬТРИ ЗВУКУ» працює лише з копією в пам&#x27;яті та відтворенням — оригінальний WAV не змінюється. Експорт копії створює <code>*_filtered.wav</code>. Порядок ланцюжка: de-click → DC → HP/LP → notch → EQ → STFT-гейт → AGC/лімітер → нормалізація.</p>
+<table class="ui-params"><thead><tr><th class="num">№</th><th>Елемент</th><th>Що це і за що відповідає</th></tr></thead><tbody>
+<tr><td class="num"><span class="callout-num">1</span></td><td><b>Відкрити WAV…</b></td><td>Відкриває діалог вибору локального WAV-файлу для аналізу (працює навіть без підключення до сервера).</td></tr>
+<tr><td class="num"><span class="callout-num">2</span></td><td><b>Список локальних WAV</b></td><td>Випадаючий список локальних записів із бібліотеки клієнта; вибір одразу відкриває файл.</td></tr>
+<tr><td class="num"><span class="callout-num">3</span></td><td><b>Відкрити IQ…</b></td><td>Відкриває локальний IQ-файл (cu8/cs16/cf32/wav) для аналізу.</td></tr>
+<tr><td class="num"><span class="callout-num">4</span></td><td><b>Список IQ-записів</b></td><td>Випадаючий список збережених IQ-записів (з сервера/локальних); вибір відкриває сесію IQ-аналізу.</td></tr>
+<tr><td class="num"><span class="callout-num">5</span></td><td><b>🗂 Керувати…</b></td><td>Відкриває менеджер IQ-записів: вибір, видалення вибраних або всіх записів, відкриття теки.</td></tr>
+<tr><td class="num"><span class="callout-num">6</span></td><td><b>📁 Папка IQ…</b></td><td>Змінює теку збереження IQ-записів на сервері (<code>iq_recordings_dir</code> у <code>config.json</code>).</td></tr>
+<tr><td class="num"><span class="callout-num">7</span></td><td><b>Формат</b></td><td>Формат IQ-файлу: <code>auto</code> (визначити автоматично), <code>cu8</code>, <code>cs16</code>, <code>cf32</code> або <code>wav</code>.</td></tr>
+<tr><td class="num"><span class="callout-num">8</span></td><td><b>Fs, МГц</b></td><td>Частота дискретизації IQ-файлу в МГц; потрібна для правильного перерахунку частоти й часу.</td></tr>
+<tr><td class="num"><span class="callout-num">9</span></td><td><b>Центр, МГц</b></td><td>Центральна частота запису (LO) в МГц; від неї рахуються VFO і частотна лінійка.</td></tr>
+<tr><td class="num"><span class="callout-num">10</span></td><td><b>Сканувати файл</b></td><td>Запускає пошук сигналів у відкритому IQ-записі; результати показуються списком і на графіку, можна перейти до частоти.</td></tr>
+<tr><td class="num"><span class="callout-num">11</span></td><td><b>Осцилограма</b></td><td>Обвідна/форма сигналу WAV або IQ у часі. Клік переводить позицію відтворення; перетягуванням можна виділити фрагмент для «Запам&#x27;ятати шум».</td></tr>
+<tr><td class="num"><span class="callout-num">12</span></td><td><b>Спектрограма</b></td><td>Частотно-часова карта сигналу (0…8 кГц для WAV 16 кГц): колір = рівень; зручно для пошуку тонів, шуму й мовних ділянок.</td></tr>
+<tr><td class="num"><span class="callout-num">13</span></td><td><b>Спектр до / після фільтрів</b></td><td>Порівняння усередненого спектра оригіналу й обробленого сигналу: сірий — до, зелений — після; показує ефект фільтрів у реальному часі.</td></tr>
+<tr><td class="num"><span class="callout-num">14</span></td><td><b>Керування відтворенням</b></td><td><b>▶ Відтворити</b>, <b>■ Стоп</b>, <b>🔁 По колу</b> (повтор), час <code>поточний / загальний</code>, вибір <b>FFT</b> (256…2048) для спектрограми й повзунок позиції.</td></tr>
+<tr><td class="num"><span class="callout-num">15</span></td><td><b>ВИГЛЯД → Зум</b></td><td>Масштаб часової осі осцилограми й спектрограми (1×…8×); зберігається в налаштуваннях клієнта.</td></tr>
+<tr><td class="num"><span class="callout-num">16</span></td><td><b>ВИГЛЯД → Контраст</b></td><td>Контраст кольорів спектрограми/водоспаду (0.5…4).</td></tr>
+<tr><td class="num"><span class="callout-num">17</span></td><td><b>ВИГЛЯД → Зсув</b></td><td>Зсув порогу кольорів (−0.5…+0.9).</td></tr>
+<tr><td class="num"><span class="callout-num">18</span></td><td><b>ВИГЛЯД → Гучність</b></td><td>Рівень відтворення 0…100 %.</td></tr>
+<tr><td class="num"><span class="callout-num">19</span></td><td><b>ВИГЛЯД → Усередн.</b></td><td>Усереднення кадрів водоспаду/спектрограми (1…12) для IQ.</td></tr>
+<tr><td class="num"><span class="callout-num">20</span></td><td><b>ВИГЛЯД → Рівний шум</b></td><td>Вирівнювання шумової доріжки для IQ-водоспаду.</td></tr>
+<tr><td class="num"><span class="callout-num">21</span></td><td><b>ВИГЛЯД → Авто / Скинути</b></td><td>Підібрати контраст/зсув автоматично або скинути параметри перегляду.</td></tr>
+<tr><td class="num"><span class="callout-num">22</span></td><td><b>Обхід (без фільтрів)</b></td><td>Тимчасово вимикає всі фільтри для порівняння A/B; оригінальний WAV не змінюється.</td></tr>
+<tr><td class="num"><span class="callout-num">23</span></td><td><b>Пресет</b></td><td>Готові смуги: Власний, Широкий (20 Гц…), Голос/рація (300–3400 Гц), Авіа/AM (150–3500), FM-мовлення (30–15000). Вибір підставляє HP/LP.</td></tr>
+<tr><td class="num"><span class="callout-num">24</span></td><td><b>HP, Гц / LP, Гц</b></td><td>Частоти зрізу фільтрів 4-го порядку: нижня (HP) відсікає гул/низькочастотний шум, верхня (LP) — шипіння. <code>0</code> вимикає відповідний зріз.</td></tr>
+<tr><td class="num"><span class="callout-num">25</span></td><td><b>Notch 50 Гц / Notch 60 Гц</b></td><td>Ріжекові фільтри для мережевих завад 50 або 60 Гц разом із гармоніками (100/150/200 Гц або 120/180/240 Гц).</td></tr>
+<tr><td class="num"><span class="callout-num">26</span></td><td><b>Видалення тріскоту (de-click)</b></td><td>Лінійна інтерполяція коротких імпульсних клацань (LP-платівки, тріск, комутаційні імпульси).</td></tr>
+<tr><td class="num"><span class="callout-num">27</span></td><td><b>Вузький notch: частота й Q</b></td><td>Вузький режектор для постійного тону/писку: <b>частота</b> в Гц і добротність <b>Q</b> (більше Q — вужча вирізка).</td></tr>
+<tr><td class="num"><span class="callout-num">28</span></td><td><b>Шумозаглушення (STFT-гейт)</b></td><td>Спектральний шумогейт: галочка вмикає, повзунок <b>сила</b> — м&#x27;яко/середньо/сильно. Слабкі шумові частоти пригнічуються, голос лишається; зберігається профіль шуму.</td></tr>
+<tr><td class="num"><span class="callout-num">29</span></td><td><b>Запам&#x27;ятати шум / Авто</b></td><td><b>Запам&#x27;ятати шум</b> бере профіль із виділеного фрагмента графіка (або поточного вікна зуму); <b>Авто</b> рахує профіль із найтемніших кадрів. Підказка нижче показує, чи вибрано фрагмент.</td></tr>
+<tr><td class="num"><span class="callout-num">30</span></td><td><b>AGC / нормалізатор гучності</b></td><td>Автоматичне вирівнювання гучності з цільовим RMS <b>−40…−3 dBFS</b> і м&#x27;яким лімітером піків; окремо можна поставити <b>Пік до −1 dBFS</b>.</td></tr>
+<tr><td class="num"><span class="callout-num">31</span></td><td><b>Пік до −1 dBFS</b></td><td>Нормалізація пікового рівня обробленого сигналу до −1 dBFS (вмикається для відтворення/експорту).</td></tr>
+<tr><td class="num"><span class="callout-num">32</span></td><td><b>Еквалайзер, ±12 дБ</b></td><td>10-смуговий графічний еквалайзер: <b>31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k Гц</b>; повзунки −12…+12 дБ, значення праворуч. <b>Рівний EQ</b> скидає всі смуги в 0.</td></tr>
+<tr><td class="num"><span class="callout-num">33</span></td><td><b>Експорт копії…</b></td><td>Зберігає оброблений сигнал у новий WAV (<code>*_filtered.wav</code>), оригінал не перезаписується.</td></tr>
+<tr><td class="num"><span class="callout-num">34</span></td><td><b>Скинути фільтри</b></td><td>Повертає типові параметри фільтрів звуку (HP 120, LP 3700, STFT 60 %, пік −1 dBFS тощо).</td></tr>
+<tr><td class="num"><span class="callout-num">35</span></td><td><b>Рядок стану фільтра</b></td><td>Повідомляє, чи відкрито WAV для обробки, чи є помилка, і який пресет/режим застосовано.</td></tr>
+</tbody></table>
+<h2>Діалоги</h2>
+<h3 id="wc_dialog_ignored">Клієнт — діалог «Пропущені частоти»</h3>
+<div class="shot">
+<img src="img/client-windows-dialog-ignored.png" alt="Клієнт — діалог «Пропущені частоти»">
+<div class="cap"><b>Клієнт — діалог «Пропущені частоти».</b> Номери на скріншоті розшифровано в таблиці нижче.</div>
+</div>
+<p class="shot-note">Список зберігається в <code>profile.json</code> → <code>ignored_freqs</code> (у Гц). Частота зі списку далі видна на спектрі й перевіряється сканером, але не створює записів; у WPF-клієнті її можна додати також кнопкою «Не записувати частоту» біля вибраного запису.</p>
+<table class="ui-params"><thead><tr><th class="num">№</th><th>Елемент</th><th>Що це і за що відповідає</th></tr></thead><tbody>
+<tr><td class="num"><span class="callout-num">1</span></td><td><b>Заголовок і закриття</b></td><td>Вікно «Пропущені частоти»: закрити без збережень можна хрестиком або Esc.</td></tr>
+<tr><td class="num"><span class="callout-num">2</span></td><td><b>Пояснення</b></td><td>Ці частоти сканер і далі бачить на спектрі й перевіряє, але не створює для них нових записів (корисно для постійних перешкод/передавачів).</td></tr>
+<tr><td class="num"><span class="callout-num">3</span></td><td><b>Список частот</b></td><td>Кожен рядок — частота в МГц і кнопка <b>✕</b> для видалення. Список сортується за зростанням; можна вибрати кілька рядків (Ctrl/Shift).</td></tr>
+<tr><td class="num"><span class="callout-num">4</span></td><td><b>Поле «Частота, МГц»</b></td><td>Введіть частоту в МГц, наприклад <code>91.4</code> або <code>105.300</code>; Enter додає її до списку.</td></tr>
+<tr><td class="num"><span class="callout-num">5</span></td><td><b>Додати</b></td><td>Додає введену частоту (перевіряє формат, дублікати ігноруються).</td></tr>
+<tr><td class="num"><span class="callout-num">6</span></td><td><b>Лічильник</b></td><td>Показує кількість частот у списку («Пропущено частот: N»).</td></tr>
+<tr><td class="num"><span class="callout-num">7</span></td><td><b>Очистити все</b></td><td>Прибирає всі частоти зі списку (діє після <b>Зберегти</b>).</td></tr>
+<tr><td class="num"><span class="callout-num">8</span></td><td><b>Скасувати</b></td><td>Закриває вікно без збереження змін.</td></tr>
+<tr><td class="num"><span class="callout-num">9</span></td><td><b>Зберегти</b></td><td>Застосовує список до сервера (або локального профілю, якщо сервер зупинено) і закриває вікно.</td></tr>
+</tbody></table>
+<h3 id="wc_dialog_record_filter">Клієнт — діалог «Фільтр запису»</h3>
+<div class="shot">
+<img src="img/client-windows-dialog-record-filter.png" alt="Клієнт — діалог «Фільтр запису»">
+<div class="cap"><b>Клієнт — діалог «Фільтр запису».</b> Номери на скріншоті розшифровано в таблиці нижче.</div>
+</div>
+<p class="shot-note">Параметри зберігаються в <code>config.json</code> → <code>record_filter</code>, власні пресети — у <code>record_filter_presets</code>. Вбудовані пресети: чутливий, збалансований, суворий. Увімкнені детектори комбінуються: сигнал записується, якщо його визнав хоч один увімкнений детектор і виконано «Частку блоків».</p>
+<table class="ui-params"><thead><tr><th class="num">№</th><th>Елемент</th><th>Що це і за що відповідає</th></tr></thead><tbody>
+<tr><td class="num"><span class="callout-num">1</span></td><td><b>Пояснення</b></td><td>Що вважати сигналом і записувати: більші пороги — суворіше (менше хибних записів, але можна пропустити слабкий сигнал). Зміни діють після <b>Застосувати</b> для нових перевірок каналів.</td></tr>
+<tr><td class="num"><span class="callout-num">2</span></td><td><b>Набори (пресети)</b></td><td>Готові набори: <b>Чутливий</b>, <b>Збалансований</b>, <b>Суворий</b> і власні (наприклад «Мій»). Клік вибирає набір і заповнює поля; власний набір можна зберегти/видалити.</td></tr>
+<tr><td class="num"><span class="callout-num">3</span></td><td><b>Своя назва</b></td><td>Назва власного набору (до 40 символів). Використовується кнопкою <b>Зберегти як свій</b>.</td></tr>
+<tr><td class="num"><span class="callout-num">4</span></td><td><b>Зберегти як свій / Видалити</b></td><td><b>Зберегти як свій</b> створює/оновлює власний пресет із поточними полями; <b>Видалити</b> прибирає вибраний власний пресет (вбудовані не видаляються).</td></tr>
+<tr><td class="num"><span class="callout-num">5</span></td><td><b>Записувати голос / музику (чіткий сигнал)</b></td><td>Увімкнути детектор чіткої модуляції: сигнал вважається голосом/музикою, якщо модуляція гучності перевищує пороги нижче (сильні та середні станції).</td></tr>
+<tr><td class="num"><span class="callout-num">6</span></td><td><b>Параметри voice: Глибина модуляції / Дрижання гучності / Вікно аналізу</b></td><td><b>Глибина модуляції, дБ</b> — наскільки має «гуляти» гучність (більше — суворіше); <b>Дрижання гучності, дБ</b> — стрибки гучності між 20-мс кадрами (більше — суворіше); <b>Вікно аналізу, мс</b> — скільки мс історії гучності враховувати (100–1500).</td></tr>
+<tr><td class="num"><span class="callout-num">7</span></td><td><b>Записувати тон / несучу (CW, бекон, тест-тон)</b></td><td>Детектор майже чистої синусоїди: несуча, морзянка, тестовий тон. Увімкнення додає запис тонів, які інакше відкидаються як не-голос.</td></tr>
+<tr><td class="num"><span class="callout-num">8</span></td><td><b>Параметри tone: Чистота енергії в піку / Спектральна плоскість</b></td><td><b>Чистота енергії в піку</b> (0.5–0.999): мінімальна частка енергії в одному найсильнішому біні; більше 1 — суворіше. <b>Спектральна плоскість</b> (0.001–0.3): максимальна «розмазаність» спектра; менше — суворіше (дозволяє шум, але не тон).</td></tr>
+<tr><td class="num"><span class="callout-num">9</span></td><td><b>Загальне: Частка блоків, %</b></td><td>Спільне для всіх типів: скільки блоків мають бути сигналом, щоб почати запис і продовжувати його (33 % ≈ 1/3); більше — суворіше, менше — чутливіше.</td></tr>
+<tr><td class="num"><span class="callout-num">10</span></td><td><b>Записувати слабкий голос у шумі</b></td><td>Найчутливіший детектор: голос тоне в статиці, але підсумки 300–3600 Гц модулюються разом (як на 91.5 МГц). Головне джерело хибних записів, якщо пороги замалі.</td></tr>
+<tr><td class="num"><span class="callout-num">11</span></td><td><b>Параметри weak (8 полів)</b></td><td><b>Поріг кореляції</b> — середня синхронність обвідних підсумків 300–3600 Гц; <b>Частка пар</b> — частка пар підсумків із кореляцією ≥ 0.15; <b>Вікно аналізу, мс</b> (300–2000) — довжина спостереження; <b>Макс. домінування лінії</b> — якщо одна вузька лінія займає більшу частку, не рахувати голосом; <b>Залишкова модуляція, дБ</b> — мінімальна глибина модуляції підсумків; <b>Макс. очікування, мс</b> — скільки чекати на підтвердження; <b>Мін. рівень звуку, dBFS</b> — 0 без ліміту (напр. −30 не записує дуже тихі канали).</td></tr>
+<tr><td class="num"><span class="callout-num">12</span></td><td><b>Скинути зміни / Застосувати / Закрити</b></td><td><b>Скинути зміни</b> повертає поля до вибраного пресета; <b>Застосувати</b> надсилає фільтр на сервер і закриває вікно; <b>Закрити</b> закриває без змін.</td></tr>
+</tbody></table>
+<h3 id="wc_dialog_update">Клієнт — діалог «Оновлення SDR Scan»</h3>
+<div class="shot">
+<img src="img/client-windows-dialog-update.png" alt="Клієнт — діалог «Оновлення SDR Scan»">
+<div class="cap"><b>Клієнт — діалог «Оновлення SDR Scan».</b> Номери на скріншоті розшифровано в таблиці нижче.</div>
+</div>
+<p class="shot-note">Сервер оновлюється тихо через <code>POST /api/update/start</code> і перезапускається; клієнт стежить за <code>/api/update/status</code> і сам перепідключається. Клієнт Windows завантажує інсталятор і запускає його з <code>/UPDATE=1</code> (один запит UAC). Якщо останній реліз вибраного каналу збігається зі встановленою версією клієнта чи сервера, кнопка <b>«Оновити»</b> змінюється на <b>«Перевстановити»</b> й дозволяє поставити ту саму версію поверх поточної; після завершення показується «перевстановлено».</p>
+<table class="ui-params"><thead><tr><th class="num">№</th><th>Елемент</th><th>Що це і за що відповідає</th></tr></thead><tbody>
+<tr><td class="num"><span class="callout-num">1</span></td><td><b>Версії</b></td><td>Показує поточну версію клієнта та сервера (якщо підключений).</td></tr>
+<tr><td class="num"><span class="callout-num">2</span></td><td><b>Клієнт</b></td><td>Оновити або <b>перевстановити</b> цей клієнт: Windows — завантажити <code>SDRScan-Client-Setup.exe</code>, перевірити SHA-256 і запустити тихий інсталятор (та сама версія ставиться поверх поточної); Linux Qt — розпакувати tar.gz і перезапустити.</td></tr>
+<tr><td class="num"><span class="callout-num">3</span></td><td><b>Сервер</b></td><td>Оновити або <b>перевстановити</b> підключений сервер дистанційно (Python або Rust ядро): клієнт надсилає <code>POST /api/update/start</code>, сервер тихо завантажує, перевіряє й перезапускається. Неактивний, якщо сервер offline або старий.</td></tr>
+<tr><td class="num"><span class="callout-num">4</span></td><td><b>Стабільний реліз</b></td><td>Канал стабільних релізів (без prerelease-позначки й без літерного суфікса версії). Праворуч — остання версія каналу: зелена, якщо новіша; <code>· встановлено</code>, якщо збігається з поточною (тоді доступне «Перевстановити»); <code>· старіше</code> або <code>· актуально</code> інакше.</td></tr>
+<tr><td class="num"><span class="callout-num">5</span></td><td><b>Бета (пререліз)</b></td><td>Канал бета/пререлізів: усі не-draft релізи, включно з тегами <code>0.2.6a</code>/<code>0.2.6b</code>; праворуч — версія й доступність (так само <code>· встановлено</code> для збігу версій із можливістю перевстановлення).</td></tr>
+<tr><td class="num"><span class="callout-num">6</span></td><td><b>Деталі</b></td><td>Опис змін вибраного релізу, поточна версія цілі й причина, чому дія недоступна (немає новішої версії, сервер не підтримує, запуск з вихідного коду тощо). Коли версія збігається, тут написано, що реліз можна перевстановити поверх поточної установки.</td></tr>
+<tr><td class="num"><span class="callout-num">7</span></td><td><b>Сторінка релізу</b></td><td>Відкриває сторінку релізу на GitHub у браузері (запасний варіант, якщо автоматичне оновлення недоступне).</td></tr>
+<tr><td class="num"><span class="callout-num">8</span></td><td><b>Скасувати / Оновити (Перевстановити)</b></td><td><b>Оновити</b> активна, коли для вибраної цілі й каналу є новіша версія; показує прогрес завантаження/встановлення/перезапуску. Якщо останній реліз каналу збігається зі встановленою версією, кнопка називається <b>«Перевстановити»</b> й ставить ту саму версію поверх поточної (конфігурація та записи зберігаються). <b>Скасувати</b> закриває діалог (фонове оновлення сервера, якщо вже запущене, не скасовується).</td></tr>
+</tbody></table>
+<h3 id="wc_dialog_task_manager">Клієнт — «Диспетчер задач сервера»</h3>
+<div class="shot">
+<img src="img/client-windows-dialog-task-manager.png" alt="Клієнт — «Диспетчер задач сервера»">
+<div class="cap"><b>Клієнт — «Диспетчер задач сервера».</b> Номери на скріншоті розшифровано в таблиці нижче.</div>
+</div>
+<table class="ui-params"><thead><tr><th class="num">№</th><th>Елемент</th><th>Що це і за що відповідає</th></tr></thead><tbody>
+<tr><td class="num"><span class="callout-num">1</span></td><td><b>Заголовок вікна</b></td><td><b>Диспетчер задач сервера</b> — некритичне вікно, опитує <code>GET /api/system</code> кожні 1.5 с; закривається хрестиком/Alt+F4.</td></tr>
+<tr><td class="num"><span class="callout-num">2</span></td><td><b>Хост і система</b></td><td>Ім&#x27;я хоста, ОС (<code>Windows</code>/<code>Linux</code>), кількість ядер і процесів; праворуч — час останнього оновлення.</td></tr>
+<tr><td class="num"><span class="callout-num">3</span></td><td><b>ЦП</b></td><td>Загальне завантаження CPU сервера у % (100 % = усі ядра) і смужка-індикатор.</td></tr>
+<tr><td class="num"><span class="callout-num">4</span></td><td><b>Пам&#x27;ять</b></td><td>Використана/загальна оперативна пам&#x27;ять і відсоток зайнятості.</td></tr>
+<tr><td class="num"><span class="callout-num">5</span></td><td><b>Мережа сервера, Мбіт/с</b></td><td>Швидкість прийому (↓) і передачі (↑) мережевих інтерфейсів сервера в Мбіт/с (не лише трафік SDR Scan).</td></tr>
+<tr><td class="num"><span class="callout-num">6</span></td><td><b>Диск сервера, МБ/с</b></td><td>Швидкість читання (<b>Чит.</b>) і запису (<b>Зап.</b>) на дисках сервера в МБ/с.</td></tr>
+<tr><td class="num"><span class="callout-num">7</span></td><td><b>Колонки таблиці</b></td><td><b>PID</b> — ідентифікатор процесу; <b>Процес</b> — ім&#x27;я; <b>ЦП %</b> — завантаження на всю машину (клік по заголовку сортує); <b>Пам&#x27;ять</b> — обсяг і %; <b>Диск</b> — R/W МБ/с; <b>Мережа</b> — ↓/↑ Мбіт/с лише для процесу SDR Scan Server, для інших <code>—</code>.</td></tr>
+<tr><td class="num"><span class="callout-num">8</span></td><td><b>Рядки процесів</b></td><td>Усі процеси хоста, відсортовані за вибраною колонкою (типово за ЦП спаданням).</td></tr>
+<tr><td class="num"><span class="callout-num">9</span></td><td><b>Примітка</b></td><td>Пояснює, що мережа процесу вимірюється лише для SDR Scan Server; натискання на заголовок стовпця змінює сортування.</td></tr>
+</tbody></table>
+<h3 id="wc_dialog_iq_manage">Клієнт — «Керування IQ-записами»</h3>
+<div class="shot">
+<img src="img/client-windows-dialog-iq-manage.png" alt="Клієнт — «Керування IQ-записами»">
+<div class="cap"><b>Клієнт — «Керування IQ-записами».</b> Номери на скріншоті розшифровано в таблиці нижче.</div>
+</div>
+<table class="ui-params"><thead><tr><th class="num">№</th><th>Елемент</th><th>Що це і за що відповідає</th></tr></thead><tbody>
+<tr><td class="num"><span class="callout-num">1</span></td><td><b>Підказка</b></td><td>«Виберіть IQ-записи для видалення» — список записів із сервера/локальної теки IQ.</td></tr>
+<tr><td class="num"><span class="callout-num">2</span></td><td><b>Вибрати всі / Зняти вибір</b></td><td>Швидко вибрати всі записи в списку або зняти виділення.</td></tr>
+<tr><td class="num"><span class="callout-num">3</span></td><td><b>Список IQ-записів</b></td><td>Кожен рядок містить назву, частоту, тривалість і розмір IQ-запису; порожній список показує «Збережених IQ-записів немає».</td></tr>
+<tr><td class="num"><span class="callout-num">4</span></td><td><b>Лічильник</b></td><td>«Вибрано: N з M» — скільки записів вибрано для видалення.</td></tr>
+<tr><td class="num"><span class="callout-num">5</span></td><td><b>Видалити вибрані</b></td><td>Видаляє вибрані IQ-файли (після підтвердження); активно лише коли щось вибрано.</td></tr>
+<tr><td class="num"><span class="callout-num">6</span></td><td><b>Видалити всі</b></td><td>Видаляє всі збережені IQ-записи (з підтвердженням).</td></tr>
+<tr><td class="num"><span class="callout-num">7</span></td><td><b>Закрити</b></td><td>Закриває менеджер без додаткових дій.</td></tr>
+</tbody></table>
+<h3 id="wc_dialog_live_filter">Клієнт — «Користувацький фільтр звуку (Live)»</h3>
+<div class="shot">
+<img src="img/client-windows-dialog-live-filter.png" alt="Клієнт — «Користувацький фільтр звуку (Live)»">
+<div class="cap"><b>Клієнт — «Користувацький фільтр звуку (Live)».</b> Номери на скріншоті розшифровано в таблиці нижче.</div>
+</div>
+<p class="shot-note">Це фільтр лише для живого прослуховування (Live) у вкладці «Спектр»; він не змінює записи на сервері. Щоб відкрити вікно повторно, коли режим уже «Користувацький…», виберіть «Вимкнено» і знову «Користувацький…» (або перезапустіть клієнт).</p>
+<table class="ui-params"><thead><tr><th class="num">№</th><th>Елемент</th><th>Що це і за що відповідає</th></tr></thead><tbody>
+<tr><td class="num"><span class="callout-num">1</span></td><td><b>Заголовок вікна</b></td><td>Вікно «Користувацький фільтр звуку (Live)» без системної рамки; хрестик праворуч закриває його (зміни вже застосовані).</td></tr>
+<tr><td class="num"><span class="callout-num">2</span></td><td><b>Живий фільтр</b></td><td>Зміни застосовуються одразу до звуку Live у вкладці «Спектр». Записи на сервері та сканер не змінюються; нормалізація піку для живого звуку не використовується.</td></tr>
+<tr><td class="num"><span class="callout-num">3</span></td><td><b>Пресет</b></td><td>Смуга фільтра: Власний, Широкий, Голос/рація, Авіа/AM, FM-мовлення. Вибір підставляє HP/LP.</td></tr>
+<tr><td class="num"><span class="callout-num">4</span></td><td><b>НР, Гц / LP, Гц</b></td><td>Нижня й верхня частоти зрізу (4-й порядок); <code>0</code> — вимкнути відповідний зріз.</td></tr>
+<tr><td class="num"><span class="callout-num">5</span></td><td><b>Notch 50/60 Гц</b></td><td>Режектори мережевих завад із гармоніками (50/100/150/200 або 60/120/180/240 Гц).</td></tr>
+<tr><td class="num"><span class="callout-num">6</span></td><td><b>Видалення тріскоту (de-click)</b></td><td>Прибирає короткі імпульсні клацання.</td></tr>
+<tr><td class="num"><span class="callout-num">7</span></td><td><b>Вузький notch</b></td><td>Частота (Гц) і добротність Q для вузького режектора постійного тону.</td></tr>
+<tr><td class="num"><span class="callout-num">8</span></td><td><b>Шумозаглушення (STFT-гейт) + сила</b></td><td>Галочка вмикає спектральний гейт; повзунок <b>сила</b> — м&#x27;яко/середньо/сильно (тут «м&#x27;яко 31 %»).</td></tr>
+<tr><td class="num"><span class="callout-num">9</span></td><td><b>AGC / нормалізатор гучності + Ціль dBFS</b></td><td>Вирівнює гучність живого звуку до цільового RMS (тут −16 dBFS) із м&#x27;яким лімітером піків.</td></tr>
+<tr><td class="num"><span class="callout-num">10</span></td><td><b>Еквалайзер, ±12 дБ</b></td><td>10 смуг: 31, 62, 125, 250, 500, 1k, 2k, 4k, 8k, 16k Гц; повзунки −12…+12 дБ, значення праворуч.</td></tr>
+<tr><td class="num"><span class="callout-num">11</span></td><td><b>Скинути / Готово</b></td><td><b>Скинути</b> повертає нейтральні значення; <b>Готово</b> закриває вікно (зміни вже застосовані на льоту).</td></tr>
+</tbody></table>
+<h2>Див. також</h2>
+<ul>
+<li><a href="interface.html">Огляд інтерфейсу й відмінності платформ</a></li>
+<li><a href="interface-client.html">Інтерфейс клієнта</a></li>
+<li><a href="interface-server.html">Інтерфейс сервера</a></li>
+<li><a href="updates.html">Оновлення та перевстановлення</a></li>
+</ul>
+
+      </article>
+      <nav class="pager" aria-label="Навігація між сторінками"><a class="pager-prev" href="interface.html"><span class="pager-label">← Попередня</span><span class="pager-title">Інтерфейс: огляд</span></a><a class="pager-next" href="interface-server.html"><span class="pager-label">Наступна →</span><span class="pager-title">Інтерфейс сервера</span></a></nav>
+      <footer class="site-footer">
+        <span>SDR Scan 0.2.6b · Довідка користувача · GPL-3.0-or-later</span>
+        <span><a href="https://github.com/freebsdmax/SDRScan">GitHub</a> · <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a> · <a href="https://github.com/freebsdmax/SDRScan/releases/latest">Завантаження</a></span>
+      </footer>
+    </main>
+  </div>
+</div>
+</body>
+</html>

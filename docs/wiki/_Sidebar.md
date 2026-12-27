@@ -2,11 +2,15 @@
 
 - [Головна](Home)
 - [Швидкий старт](Quick-Start)
+- [Огляд інтерфейсу](Interface-Guide)
+- [Інтерфейс клієнта](Interface-Client)
+- [Інтерфейс сервера](Interface-Server)
+- [Оновлення та перевстановлення](Updates)
 - [Сервер](Server)
 - [Сканер і частоти](Scanner)
 - [Спектр та IQ](Spectrum-and-IQ)
 - [Записи й аналіз](Recordings-and-Analysis)
 - [Клієнти](Clients)
-- [Довідник і проблеми](Reference-and-Troubleshooting)
+- [Довідник і типові проблеми](Reference-and-Troubleshooting)
 
-**Онлайн-довідка:** [HTML-версія](https://freebsdmax.github.io/SDRScan/)
+**Онлайн-довідка:** [HTML-довідка](https://freebsdmax.github.io/SDRScan/)

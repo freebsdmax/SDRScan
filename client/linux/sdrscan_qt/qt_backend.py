@@ -21,7 +21,7 @@ from pathlib import Path
 import websockets
 
 APP_ID = "org.sdrscan.Client.Qt"
-APP_VERSION = "0.2.6a"
+APP_VERSION = "0.2.6b"
 UPDATE_REPO = "freebsdmax/SDRScan"
 UPDATE_ASSET = "sdrscan-client-linux-qt.tar.gz"
 UPDATE_WINDOWS_ASSET = "SDRScan-Client-Setup.exe"
@@ -172,7 +172,13 @@ def select_release_channel(
             continue
         candidates.append(release)
     if not candidates:
-        return {"channel": channel, "available": False, "reason": "no_releases", "version": None}
+        return {
+            "channel": channel,
+            "available": False,
+            "reinstall": False,
+            "reason": "no_releases",
+            "version": None,
+        }
     best = candidates[0]
     for release in candidates[1:]:
         best_version = str(best.get("tag_name") or "").strip().lstrip("vV")
@@ -198,9 +204,16 @@ def select_release_channel(
         "asset_size": int(asset.get("size") or 0),
         "checksum_url": str(checksum_asset.get("browser_download_url") or ""),
         "reason": "",
+        "reinstall": False,
     }
-    if parse_version(version) <= parse_version(current_version):
+    pv, pc = parse_version(version), parse_version(current_version)
+    if pv < pc:
         info["reason"] = "up_to_date"
+    elif pv == pc:
+        # Same version as the installed client: allow reinstalling it on top
+        # when the release has the asset.
+        info["reason"] = "up_to_date"
+        info["reinstall"] = bool(download)
     elif not download:
         info["reason"] = "no_asset"
     else:

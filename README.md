@@ -4,9 +4,14 @@
 **сервер** із приймачами шукає, демодулює й записує сигнали, а **нативні клієнти** для Windows,
 Linux і Android слухають ефір, керують сервером, аналізують записи й зберігають архів.
 
-- Версія: `0.2.6a` (файл [`VERSION`](VERSION))
+- Версія: `0.2.6b` (файл [`VERSION`](VERSION))
 - Релізи та готові інсталятори: [GitHub Releases](../../releases/latest)
 - **Вікі-довідка (Markdown):** [GitHub Wiki](https://github.com/freebsdmax/SDRScan/wiki)
+- **Повний розбір інтерфейсу (анотовані скріншоти всіх вікон):**
+  [`docs/wiki/Interface-Guide.md`](docs/wiki/Interface-Guide.md) ·
+  [інтерфейс клієнта](docs/wiki/Interface-Client.md) ·
+  [інтерфейс сервера](docs/wiki/Interface-Server.md) ·
+  [оновлення та перевстановлення](docs/wiki/Updates.md)
 - **Онлайн-довідка (HTML):** [freebsdmax.github.io/SDRScan](https://freebsdmax.github.io/SDRScan/)
 - Вихідні сторінки вікі: [`docs/wiki`](docs/wiki)
 - Офлайн-довідник (PDF/CHM у дистрибутиві): [`docs/help/src`](docs/help/src)
@@ -15,9 +20,15 @@ Linux і Android слухають ефір, керують сервером, а�
 
 ## Скріншоти
 
-Усі скріншоти оновлено у **0.2.5b** на реальному мульти-SDR стенді
-(RTL-SDR + SDRplay RSP + RigExpert Fobos SDR + HackRF One). Серійні номери
-приймачів приховано.
+Скріншоти інтерфейсу (Windows WPF; Linux Qt має ті самі вікна, вкладки й діалоги — тому
+скріни **уніфіковані**) зроблено на демо-сервері `Mock SDR` із **нумерованими
+позначками**. Повний розбір кожного номера й параметра — у
+[огляді інтерфейсу](docs/wiki/Interface-Guide.md),
+[інтерфейсі клієнта](docs/wiki/Interface-Client.md),
+[інтерфейсі сервера](docs/wiki/Interface-Server.md) та
+[онлайн-довідці](https://freebsdmax.github.io/SDRScan/help/src/interface.html).
+Генератор анотацій — [`tools/ui_docs`](tools/ui_docs/README.md).
+Серійні номери приймачів на скріншотах приховано.
 
 ### Клієнт (Windows)
 
@@ -37,9 +48,13 @@ Linux і Android слухають ефір, керують сервером, а�
 |---|---|
 | ![Сервер — Пристрої](docs/screenshots/server-windows-devices.png) | ![Сервер — Сканування](docs/screenshots/server-windows-scanning.png) |
 
-| Налаштування | Вікно сервера (оновлено) |
+| Налаштування | Вікно сервера |
 |---|---|
 | ![Сервер — Налаштування](docs/screenshots/server-windows-settings.png) | ![Сервер SDR Scan](docs/screenshots/server-windows-gui.png) |
+
+| Діалог оновлення (кнопка «Перевстановити») | Linux Qt-клієнт |
+|---|---|
+| ![Оновлення SDR Scan](docs/screenshots/client-windows-dialog-update.png) | ![Linux Qt-клієнт](docs/screenshots/client-linux-qt.png) |
 
 ### Клієнт (Android)
 
@@ -101,7 +116,7 @@ Linux і Android слухають ефір, керують сервером, а�
   обмежується **20 MS/s** (вище прилад зависає на всіх ОС); на USB 3.x доступні 50/64 MS/s.
   `config.json`: `fobos_serial`, `fobos_sample_rate`; явний режим `"backend": "fobos"`
   (`run-fobos.sh` / `run-fobos.ps1`). У Windows `libusb-1.0.dll` уже в інсталяторі
-  разом із `rtl_tcp`; у Linux потрібні `libusb-1.0-0` та udev-правило
+  разом із `librtlsdr.dll`; у Linux потрібні `libusb-1.0-0` та udev-правило
   `99-fobos-sdr.rules`. Нативний Android-сервер (APK) відкриває Fobos через OTG:
   у ньому вбудовано `libfobosusb.so` (libusb 1.0.27), а Kotlin USB-шар передає
   файловий дескриптор пристрою Python-ядру; одночасно підтримується один Fobos.
@@ -118,15 +133,20 @@ Linux і Android слухають ефір, керують сервером, а�
   `99-hackrf.rules`. Нативний Android-сервер (APK) відкриває HackRF через OTG:
   вбудовано `libhackrfusb.so` (libhackrf + libusb 1.0.27), Kotlin передає fd у
   `HACKRF_USB_FD`; одночасно підтримується один HackRF.
-- **Автоматичне виявлення всіх SDR:** сервер завжди знаходить усі підключені RTL-SDR,
-  запускає для кожного власний локальний `rtl_tcp` (стежить і перезапускає його),
-  відкриває всі SDRplay RSP через API, усі Fobos SDR через libusb і всі HackRF One
-  через libhackrf. Два й більше приймачів утворюють одну широку
+- **RTL-SDR напряму через `librtlsdr`:** Windows-інсталятор містить `librtlsdr.dll`
+  (плюс `libusb-1.0.dll` і `libwinpthread-1.dll`), Linux використовує `librtlsdr.so`
+  (пакет `librtlsdr0`). Сервер відкриває донгли напряму, без допоміжного `rtl_tcp.exe`;
+  `rtl_tcp` лишається лише legacy-фолбеком (якщо `librtlsdr` недоступна) або явним
+  бекендом `rtltcp` для віддаленого `rtl_tcp`.
+- **Автоматичне виявлення всіх SDR:** сервер завжди знаходить усі підключені RTL-SDR
+  (напряму через `librtlsdr`), відкриває всі SDRplay RSP через API, усі Fobos SDR через
+  libusb і всі HackRF One через libhackrf. Два й більше приймачів утворюють одну широку
   панораму: ділянки тюнерів (90 % смуги RTL-SDR, 92 % SDRplay) перекриваються,
   вирівнюються за рівнем і зшиваються; VFO/звук/сканер/записи веде приймач, що покриває
   поточну частоту. Наприклад, 3×RTL-SDR 2.4 MS/s дають близько 6.48 МГц, RTL-SDR 2.4 MS/s
-  + SDRplay 2.4 MS/s — близько 3.8 МГц. **Демо-режим** вмикається лише галочкою
-  «Демо-режим (емулятор)» або коли реальних SDR зовсім немає; якщо пристрій знайдено, але
+  + SDRplay 2.4 MS/s — близько 3.8 МГц. **Демо-режим** вмикається галочкою
+  «Демо-режим (емулятор)» (у Rust-ядрі — також коли реальних SDR не знайдено; Python-ядро
+  в такому разі чекає гарячого підключення); якщо пристрій знайдено, але
   він зайнятий/недоступний, він показується як «очікування» і сервер повторює підключення.
   У клієнтах (Windows/Linux/Android) вкладка **«Пристрої»** показує всі виявлені SDR,
   їхню поточну дію, дозволяє вибрати роль кожного в мульти-SDR (**Спектр** — панорама
@@ -135,7 +155,8 @@ Linux і Android слухають ефір, керують сервером, а�
   під сканування частот — панорама при цьому не зникає. `GET /api/sdrs` повертає той самий склад.
   **Панорама динамічна:** коли донгл витягнути, він одразу виключається зі зшивання й
   ширина зменшується (для одного приймача — до його повної смуги); після повторного
-  підключення сервер сам перезапускає `rtl_tcp` / перевідкриває RSP і знову розширює
+  підключення сервер перевідкриває RTL-SDR через `librtlsdr` (або перезапускає `rtl_tcp`
+  у legacy-фолбеку) / перевідкриває RSP і знову розширює
   панораму. Якщо сервер стартував з одним донглом, а потім підключили другий RTL-SDR або
   SDRplay RSP — фоновий спостерігач (кожні 2 с) сам додає його в панораму без перезапуску
   сервера. Перекриття для двох приймачів налаштовується полем `multi_overlap_percent`
@@ -144,9 +165,9 @@ Linux і Android слухають ефір, керують сервером, а�
   автоматично перепідключаються кожні 5 с, очищають застарілу помилку після відновлення
   стану й у меню «Огляд» дають вибір частот для одного приймача або перекриття
   0/10/25/50 % для кількох. Автоматичне об'єднання кількох RTL-SDR доступне на
-  Windows, Linux і Android (на Android — через OTG/USB-хаб; Android-сервер відкриває
-  кожен RTL-SDR окремим локальним rtl_tcp-стрімом і оновлює панораму при
-  підключенні/відключенні донгла без перезапуску сервера).
+  Windows, Linux і Android (на Android — через OTG/USB-хаб; Android-сервер сам відкриває
+  RTL-SDR через вбудований `librtlsdr` і передає ядру локальні потоки, сумісні з `rtl_tcp`,
+  оновлюючи панораму при підключенні/відключенні донгла без перезапуску сервера).
 - **SDRplay RSP на Android (лише arm64):** основний APK `SdrScan-Server.apk` містить офіційні Linux ARM64 файли SDRplay API 3.15 (`libsdrplay_api.so.3.15`, `sdrplay_apiService`) і запускає їх в окремому glibc-процесі (вбудований glibc 2.35 + shim для `shm_open` і USB-fd). Сервер отримує 16-бітний IQ через локальний TCP-місток; RSP працює паралельно з RTL-SDR у спільній панорамі, а режим A/B стосується лише RTL-SDR. Якщо RSP після завантаження прошивки перераховується (наприклад RSP1 `1df7:2500`), сервер автоматично перезапускає місток на новому USB-fd. Потрібен 64-бітний ARM-телефон; x86_64-емулятор SDRplay не підтримує. Для 32-бітних ARM (`armeabi-v7a`) є окремий APK `SdrScan-Server-no-sdrplay.apk` **без підтримки SDRplay RSP** (RTL-SDR, Fobos SDR, HackRF One працюють); у застосунку він називається «SDR Scan Server (без SDRplay RSP)», тоді як основний — «SDR Scan Server (SDRplay RSP)». Використання файлів SDRplay регулюється EULA SDRplay (див. `android-usb/sdrplay/vendor/sdrplay_linux_api_arm64/LICENSE-sdrplay.txt`).
 - **ProScan:** імпорт/експорт CSV/HTML, дедуплікація, очищення списку.
 
@@ -191,7 +212,10 @@ Linux і Android слухають ефір, керують сервером, а�
 - **Смуги й крок:** числові поля центровані, з достатньою шириною; підписи одиниць
   узгоджені — **кГц** (Windows і Linux-клієнт).
 - **Кілька клієнтів** одночасно; повільні не гальмують сканер.
-- **Оновлення:** перевірка GitHub Releases кнопкою «⟳ Оновлення» (без автоустановки).
+- **Оновлення:** кнопка «⟳ Оновлення» відкриває діалог вибору цілі (клієнт або сервер)
+  і каналу (стабільний/бета) з тихим оновленням; якщо версія збігається з останнім
+  релізом каналу, кнопка стає **«Перевстановити»** й ставить ту саму версію поверх
+  поточної (конфігурація та записи зберігаються).
 - **Без веб-інтерфейсу:** сервер обслуговує лише нативні клієнти; IP і порт вводяться
   окремими полями.
 
@@ -229,8 +253,8 @@ Linux і Android слухають ефір, керують сервером, а�
 
 | Компонент | Платформа | Технології |
 |---|---|---|
-| Сервер | Windows 10/11 x64 | Python core (PyInstaller) + Rust core (`sdrscan-server-rust.exe`, експериментальний), GUI C#/WPF, `rtl_tcp` + native SDRplay API 3.15 |
-| Сервер | Linux | Python 3.10+, FastAPI/uvicorn, numpy (офіційні збірки також містять Rust core `sdrscan-server-rust` + `linux/run-rust.sh`), `rtl_tcp` / SDRplay API, systemd; вікно сервера PySide6 / Qt 6 (GTK4 — запасне) |
+| Сервер | Windows 10/11 x64 | Python core (PyInstaller) або Rust core (`sdrscan-server-rust.exe`; вибір у налаштуваннях), GUI C#/WPF, `librtlsdr.dll` (напряму), libhackrf, native SDRplay API 3.15; legacy `rtl_tcp` — лише фолбек |
+| Сервер | Linux | Python 3.10+, FastAPI/uvicorn, numpy (офіційні збірки також містять Rust core `sdrscan-server-rust` + `linux/run-rust.sh`), `librtlsdr.so` (напряму) / SDRplay API / libhackrf, systemd; вікно сервера PySide6 / Qt 6 (GTK4 — запасне) |
 | Сервер | Android 8+ | Kotlin/Compose, Chaquopy, JNI `librtlsdr`, вбудований DSD-FME |
 | Клієнт | Windows 10/11 x64 | C#/WPF (.NET 8), NAudio |
 | Клієнт | Linux | Python, PySide6 / Qt 6 Widgets, QtMultimedia, NumPy (основний; повний набір функцій Windows-клієнта); GTK4 + GStreamer — запасний |
@@ -247,11 +271,12 @@ server/
   linux/               скрипти встановлення/запуску/systemd + вікна сервера Qt 6 (sdrscan_server_qt/) і GTK4 (sdrscan_server_gtk/)
 client/
   windows/SdrScan.Wpf/ Windows-клієнт (C#/WPF + NAudio)
-  linux/sdrscan_gtk/   Linux-клієнт (Python/GTK4/GStreamer, аналіз WAV/IQ, ProScan)
+  linux/sdrscan_qt/    Linux-клієнт (Python + PySide6 / Qt 6 — основний, повний набір функцій)
+  linux/sdrscan_gtk/   Linux-клієнт (Python/GTK4/GStreamer — резервний)
   android/             Android-клієнт (Kotlin/Compose)
 shared/                спільні бібліотеки (ProScanList/UpdateChecker C#, proscan.py для Linux)
-tools/                 збірка Windows, документації, дистрибутива, релізних notes
-docs/                  wiki/, help/src, PROTOCOL.md, ARCHITECTURE.md, screenshots/, releases/
+tools/                 збірка Windows, документації (ui_docs — анотовані скріншоти), дистрибутива, release notes
+docs/                  wiki/, help/src, PROTOCOL.md, ARCHITECTURE.md, screenshots/ (+ raw/), releases/
 installer/windows/     Inno Setup інсталятори
 ```
 
@@ -264,7 +289,7 @@ Edge для PDF, PyMuPDF для build_docs. Офлайн-збірка Rust: `-Of
 
 ```powershell
 # версія в усіх файлах
-python tools\set_version.py 0.2.6a
+python tools\set_version.py 0.2.6b
 
 # Windows: клієнт, сервер GUI, PyInstaller-сервер, Rust-сервер (sdrscan-server-rust.exe), інсталятори
 powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1
@@ -281,8 +306,9 @@ cd server\android-app && .\gradlew.bat assembleRelease
 python tools\make_distrib.py
 ```
 
-Release-нотатки для GitHub генеруються з [`docs/releases/v0.2.4.md`](docs/releases/v0.2.4.md)
-командою `tools/release_notes.py` (її викликає CI на тезі `v*`).
+Release-нотатки для GitHub генеруються з [`docs/releases/<версія>.md`](docs/releases/)
+(наприклад [`v0.2.6a.md`](docs/releases/v0.2.6a.md)) командою `tools/release_notes.py`
+(її викликає CI на тезі `v*`).
 
 ## Безпека
 

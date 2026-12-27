@@ -21,15 +21,15 @@ ws://<host>:<port>/ws
 {
   "type": "hello",
   "server": "sdrscan",
-  "version": "0.2.6a",
+  "version": "0.2.6b",
   "device": {
-    "id": "multi", "name": "2 SDR: RTL-SDR @ 127.0.0.1:1234 + SDRplay RSP 0000000001",
+    "id": "multi", "name": "2 SDR: RTL-SDR (librtlsdr) + SDRplay RSP 0000000001",
     "driver": "multi", "min_freq": 24000000, "max_freq": 1766000000,
     "sample_rate": 3780000, "tuner": "R820T + SDRplay RSP",
     "max_sample_rate": 3780000, "gain_db": 15.0
   },
   "devices": [
-    {"id": "rtl0", "driver": "rtltcp", "role": "active", "connected": true, "center_hz": 145600000, "span_hz": 2400000},
+    {"id": "rtlsdr0", "driver": "rtlsdr", "role": "active", "connected": true, "center_hz": 145600000, "span_hz": 2400000},
     {"id": "sdrplay-0000000001", "driver": "sdrplay", "role": "panorama", "connected": true, "center_hz": 145200000}
   ],
   "profile": {
@@ -69,7 +69,7 @@ ws://<host>:<port>/ws
 | `noise_gate` | `on` (`true`/`false`) | увімкнути/вимкнути спектральний фільтр шуму сканера; зберігається в `config.json` |
 | `wideband_config` | `channels` (`0…32`, також `wideband_scan_channels`), `dwell_ms` (`50…10000`, `wideband_scan_dwell_ms`), `tile_percent` (`0` або `5…100`, `wideband_tile_percent`; кома як десятковий роздільник дозволена), `nearest_peak` (`true`/`false`, також `wideband_nearest_peak`) | налаштування широкосмугового сканера на льоту: ліміт одночасних каналів, пауза очікування, ширина плитки у % від поточної смуги приймача (`0` = авто `min(span·0.84, 16.8 МГц)`, `5…100` = `span·pct/100`; значення <5 нормалізуються в `0`; поза `0…100` — запит відхиляється). `nearest_peak: true` — із точок профілю, що бачать один видимий пік, брати найближчу до центру піка (менше пропусків слабких станцій біля краю біна); `false` (типово) — попередня поведінка з найнижчою частотою плато. Зберігається в `config.json`; після зміни сканер переплановує плитки |
 | `offset` | `hz` (в межах ±0.47·`sample_rate`) | зсув програмного VFO відносно апаратного центру (LO) — перестройка кліком по водоспаду без зсуву панорами; `tune` скидає зсув у 0. У мульти-SDR режимі LO — спільний віртуальний центр, а VFO обслуговує приймач, чия ділянка його покриває |
-| `gain` | `db` (0…50 або `"auto"`/`null`) | RF gain донгла (rtl_tcp `SET_GAIN_MODE`/`SET_GAIN`, крок 0.1 дБ; SDRplay — `auto`=AGC із setpoint −35 dBFS, 0…50 дБ → gain reduction 59…20 дБ); сервер оновлює `device.gain_db` у стані й зберігає значення в `config.json` (`rtl_gain`). У режимі `auto` мульти-SDR сервер додатково вирівнює рівні всіх ділянок панорами за виміряним шумовим порогом (`noise_floor_db`/`level_offset_db`); те саме вирівнювання діє і в `manual`, щоб різні апаратні шкали не давали білих/чорних смуг |
+| `gain` | `db` (0…50 або `"auto"`/`null`) | RF gain донгла (RTL-SDR напряму через `librtlsdr`: `rtlsdr_set_tuner_gain_mode`/`rtlsdr_set_tuner_gain`, крок 0.1 дБ; legacy `rtl_tcp` — `SET_GAIN_MODE`/`SET_GAIN`; SDRplay — `auto`=AGC із setpoint −35 dBFS, 0…50 дБ → gain reduction 59…20 дБ); сервер оновлює `device.gain_db` у стані й зберігає значення в `config.json` (`rtl_gain`). У режимі `auto` мульти-SDR сервер додатково вирівнює рівні всіх ділянок панорами за виміряним шумовим порогом (`noise_floor_db`/`level_offset_db`); те саме вирівнювання діє і в `manual`, щоб різні апаратні шкали не давали білих/чорних смуг |
 
 Приклад:
 
@@ -145,7 +145,7 @@ ws://<host>:<port>/ws
 Для ручного прослуховування `rec_id` дорівнює `"live"` — ці кадри не
 потрапляють у файл, лише в динамік.
 
-Розмір кадру залежить від бекенда: `mock` — 100 мс, `rtltcp` — ~68 мс.
+Розмір кадру залежить від бекенда: `mock` — 100 мс, `rtlsdr`/`rtltcp` — ~68 мс.
 
 ## REST
 
@@ -156,11 +156,11 @@ ws://<host>:<port>/ws
 ### `GET /api/health`
 
 ```json
-{"ok": true, "version": "0.2.6a", "uptime_s": 120, "backend": "multi",
+{"ok": true, "version": "0.2.6b", "uptime_s": 120, "backend": "multi",
  "device": {...}, "devices": [...], "clients": 2, "recordings": 42, "engine": "scanning"}
 ```
 
-`backend` — `multi` (2+ приймачі), `rtltcp`, `sdrplay`, `mock`; `devices` — список
+`backend` — `multi` (2+ приймачі), `rtlsdr` (напряму через librtlsdr), `rtltcp` (legacy/віддалений), `sdrplay`, `fobos`, `hackrf`, `mock`; `devices` — список
 приймачів (у `auto` це всі знайдені RTL-SDR і SDRplay RSP).
 
 ### `GET /api/system`
@@ -193,42 +193,52 @@ Python-сервері, і в Rust-сервері, і в Android-дзеркалі
 
 ### Оновлення сервера (`0.2.6a+`)
 
-Тихе самоновлення ядра сервера (Python-сервер; є і в Android-дзеркалі, але на
-Android повертає `can_update: false`). Клієнт може оновити віддалений сервер без
-підключення до машини сервера:
+Тихе самоновлення ядра сервера (реалізовано в Python-сервері, Rust-сервері та
+Android-дзеркалі; на Android повертає `can_update: false`, бо APK оновлюється
+через систему). Клієнт може оновити віддалений сервер без підключення до машини
+сервера:
 
 | Метод | Шлях | Призначення |
 |---|---|---|
 | GET | `/api/update/check` | перевірити GitHub Releases для каналів `stable` і `beta` |
-| POST | `/api/update/start` | запустити фонове оновлення: `{"channel": "stable"\|"beta", "version": "0.2.6a"}` |
+| POST | `/api/update/start` | запустити фонове оновлення: `{"channel": "stable"\|"beta", "version": "0.2.6b"}` |
 | GET | `/api/update/status` | стан/прогрес поточного або останнього оновлення |
 
 `GET /api/update/check`:
 ```json
-{"current": "0.2.6a", "platform": "linux", "asset": "sdrscan-server-linux.tar.gz",
+{"current": "0.2.6b", "platform": "linux", "asset": "sdrscan-server-linux.tar.gz",
  "can_update": true, "mode": "tarball", "reason": "",
  "channels": {
-   "stable": {"channel": "stable", "available": true, "version": "0.2.6a",
+   "stable": {"channel": "stable", "available": true, "reinstall": false, "version": "0.2.6b",
               "prerelease": false, "page": "https://github.com/...", "notes": "...",
               "asset_name": "sdrscan-server-linux.tar.gz", "download": "https://...",
               "checksum_url": "https://.../SHA256-distrib.txt", "reason": ""},
-   "beta": {"channel": "beta", "available": true, "version": "0.2.6a", "prerelease": true, ...}
+   "beta": {"channel": "beta", "available": false, "reinstall": true, "version": "0.2.6b", "prerelease": true,
+            "reason": "up_to_date", ...}
  }}
 ```
 Канал `stable` бере останній не-пререлізний реліз без літерного суфікса версії;
 `beta` — найновіший реліз серед усіх (включно зі стабільними). `reason` порожній,
-`up_to_date`, `no_asset` або `no_releases`. `mode`: `tarball` (Linux) або
+`up_to_date`, `no_asset` або `no_releases`. Поле `reinstall: true` означає, що
+останній реліз каналу збігається з `current` і має потрібний файл — його можна
+перевстановити поверх поточної версії (`POST /api/update/start` з тим самим
+`version`). `available` і `reinstall` взаємовиключні; якщо реліз старіший за
+`current` або файлу немає, обидва `false`. `mode`: `tarball` (Linux) або
 `installer` (Windows); `can_update: false` з поясненням у `reason`, якщо сервер
 запущено з коду / на Android.
 
 `POST /api/update/start` повертає стан оновлення (або HTTP 409 з `detail`, якщо
-оновлення вже виконується / недоступне). Перебіг: `checking → downloading →
+оновлення вже виконується / недоступне). Поле `version` може дорівнювати поточній
+версії сервера — тоді виконується перевстановлення тієї самої версії поверх поточної
+(якщо для каналу `reinstall: true`). Перебіг: `checking → downloading →
 verifying → applying → restarting → done` (або `error` з полем `error`). Сервер
 завантажує релізний архів, звіряє SHA-256 із `SHA256-distrib.txt` (якщо є),
 розпаковує його поверх теки сервера (Linux; `config.json`, `.venv` і дані
 зберігаються) або запускає `SDRScan-Server-Setup.exe /VERYSILENT` (Windows) і
 перезапускається. Статус зберігається у `update-status.json` поруч зі `state.json`,
-тому клієнт бачить `done` навіть після перезапуску процесу.
+тому клієнт бачить `done` навіть після перезапуску процесу. Rust-ядро реалізує ті
+самі ендпоінти (завантаження через системні `curl`/`wget`, tar — через `tar`,
+Windows-інсталятор — через `ShellExecuteW("runas")`).
 
 ### `GET /api/sdrs`
 
@@ -303,26 +313,30 @@ Content-Range: bytes 0-43/140844
 
 ## Сумісність
 
-Backend сервера (`config.json` → `backend`): `auto` (типово: усі RTL-SDR через власний
-`rtl_tcp`, усі SDRplay RSP через API, усі Fobos SDR через libusb і всі HackRF One через
-libhackrf; 2+ приймачі — одна широка зшита панорама; якщо пристрій
-знайдено, але він зайнятий/недоступний, він лишається в списку як `connected: false` і
-підключення повторюється, `mock` не вмикається), `mock` (демо: галочка в GUI або коли
-реальних SDR зовсім не знайдено), `rtltcp` (явно один зовнішній `rtl_tcp`), `sdrplay`
+Backend сервера (`config.json` → `backend`): `auto` (типово: усі RTL-SDR напряму через
+`librtlsdr` — `librtlsdr.dll` на Windows або `librtlsdr.so` на Linux, без допоміжного
+`rtl_tcp.exe`; усі SDRplay RSP через API, усі Fobos SDR через libusb і всі HackRF One
+через libhackrf; 2+ приймачі — одна широка зшита панорама; якщо пристрій знайдено, але
+він зайнятий/недоступний, він лишається в списку як `connected: false` і підключення
+повторюється; якщо `librtlsdr` недоступна, `auto` автоматично переходить на legacy
+`rtl_tcp`; якщо реальних SDR не знайдено — Python-ядро чекає гарячого підключення, Rust-ядро
+переходить на `mock`), `mock` (демо: галочка в GUI), `rtlsdr` (явно один RTL-SDR напряму
+через `librtlsdr`), `rtltcp` (явно один зовнішній `rtl_tcp` — legacy/віддалений), `sdrplay`
 (явно лише native SDRplay API 3.x: `sdrplay_serial`, `sdrplay_sample_rate` 2.0–3.2 MS/s,
 `sdrplay_ppm`), `fobos` (явно Fobos SDR: `fobos_serial`, `fobos_sample_rate`),
-`hackrf` (явно HackRF One: `hackrf_serial`, `hackrf_sample_rate` 2–20 MS/s). У `auto` додаткові поля: `auto_rtl_tcp` (типово `true`), `rtl_tcp_port`
-(базовий порт), `rtl_tcp_exe` (шлях або автопошук), `multi_overlap_percent` (0–50,
-типово 25 — перекриття двох внутрішніх ділянок; менше дає ширшу панораму, але VFO в
-центрі ближче до краю смуги). Фоновий спостерігач кожні 2 с додає нові RTL-SDR,
-SDRplay, Fobos і HackRF у працюючу панораму без перезапуску сервера.
+`hackrf` (явно HackRF One: `hackrf_serial`, `hackrf_sample_rate` 2–20 MS/s). У `auto`:
+`rtl_gain` (`auto` або число дБ), `rtl_sample_rate`, `multi_overlap_percent` (0–50, типово
+25 — перекриття двох внутрішніх ділянок; менше дає ширшу панораму, але VFO в центрі
+ближче до краю смуги); для legacy-фолбеку `rtl_tcp` — `auto_rtl_tcp`, `rtl_tcp_port`
+(базовий порт), `rtl_tcp_exe` (шлях або автопошук). Фоновий спостерігач кожні 2 с додає
+нові RTL-SDR, SDRplay, Fobos і HackRF у працюючу панораму без перезапуску сервера.
 
 Протокол версійований полем `version` у `hello`. Нові поля додаються без
 зміни наявних; клієнти мають ігнорувати невідомі `type` та поля.
 
 ## IQ API (0.2.4)
 
-Живий запис IQ доступний для одиночного RTL-SDR (`rtltcp`), SDRplay (`sdrplay`), Fobos (`fobos`)
+Живий запис IQ доступний для одиночного RTL-SDR (`rtlsdr` — прямий librtlsdr, або `rtltcp` — legacy), SDRplay (`sdrplay`), Fobos (`fobos`)
 або HackRF One (`hackrf`); у мульти-SDR режимі (`multi`) повертає HTTP 400:
 
 | Метод | Шлях | Опис |

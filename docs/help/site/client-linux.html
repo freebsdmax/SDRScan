@@ -16,7 +16,7 @@
       <span class="brand-icon" aria-hidden="true">S</span>
       <span class="brand-text">
         <span class="brand-title">SDR<span>Scan</span></span>
-        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.5c</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.6b</span></span>
       </span>
     </a>
     <div class="nav-search">
@@ -24,16 +24,16 @@
       <input id="nav-filter" type="search" placeholder="Пошук по меню…" aria-label="Пошук по меню" autocomplete="off">
     </div>
     <nav class="side-nav">
-<div class="nav-group"><div class="nav-title">Довідка</div><a class="nav-link" href="index.html"><span class="nav-dot" aria-hidden="true"></span><span>Головна</span></a></div>
-<div class="nav-group"><div class="nav-title">Налаштування</div><a class="nav-link" href="quickstart.html"><span class="nav-dot" aria-hidden="true"></span><span>Швидкий старт</span></a></div>
+<div class="nav-group"><div class="nav-title">Старт</div><a class="nav-link" href="index.html"><span class="nav-dot" aria-hidden="true"></span><span>Головна</span></a><a class="nav-link" href="quickstart.html"><span class="nav-dot" aria-hidden="true"></span><span>Швидкий старт</span></a></div>
+<div class="nav-group"><div class="nav-title">Інтерфейс</div><a class="nav-link" href="interface.html"><span class="nav-dot" aria-hidden="true"></span><span>Інтерфейс: огляд</span></a><a class="nav-link" href="interface-client.html"><span class="nav-dot" aria-hidden="true"></span><span>Інтерфейс клієнта</span></a><a class="nav-link" href="interface-server.html"><span class="nav-dot" aria-hidden="true"></span><span>Інтерфейс сервера</span></a></div>
 <div class="nav-group"><div class="nav-title">Сервер</div><a class="nav-link" href="server-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Windows</span></a><a class="nav-link" href="server-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Linux</span></a><a class="nav-link" href="server-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Android</span></a></div>
 <div class="nav-group"><div class="nav-title">Клієнт</div><a class="nav-link" href="client-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Windows</span></a><a class="nav-link active" href="client-linux.html" aria-current="page"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Linux</span></a><a class="nav-link" href="client-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Android</span></a></div>
-<div class="nav-group"><div class="nav-title">Користувачу</div><a class="nav-link" href="usage.html"><span class="nav-dot" aria-hidden="true"></span><span>Робота з програмою</span></a><a class="nav-link" href="modes.html"><span class="nav-dot" aria-hidden="true"></span><span>Режими та фільтр шуму</span></a><a class="nav-link" href="proscan.html"><span class="nav-dot" aria-hidden="true"></span><span>Списки частот ProScan</span></a><a class="nav-link" href="troubleshooting.html"><span class="nav-dot" aria-hidden="true"></span><span>Типові проблеми</span></a></div>
+<div class="nav-group"><div class="nav-title">Робота</div><a class="nav-link" href="usage.html"><span class="nav-dot" aria-hidden="true"></span><span>Робота з програмою</span></a><a class="nav-link" href="updates.html"><span class="nav-dot" aria-hidden="true"></span><span>Оновлення та перевстановлення</span></a><a class="nav-link" href="modes.html"><span class="nav-dot" aria-hidden="true"></span><span>Режими та фільтр шуму</span></a><a class="nav-link" href="proscan.html"><span class="nav-dot" aria-hidden="true"></span><span>Списки частот ProScan</span></a><a class="nav-link" href="troubleshooting.html"><span class="nav-dot" aria-hidden="true"></span><span>Типові проблеми</span></a></div>
 <div class="nav-group"><div class="nav-title">Про програму</div><a class="nav-link" href="description.html"><span class="nav-dot" aria-hidden="true"></span><span>Опис програми</span></a><a class="nav-link" href="reference.html"><span class="nav-dot" aria-hidden="true"></span><span>Довідник</span></a></div>
       <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
     </nav>
     <div class="side-foot">
-      SDR Scan 0.2.5c · GPL-3.0-or-later<br>
+      SDR Scan 0.2.6b · GPL-3.0-or-later<br>
       Офлайн-довідка: PDF і CHM у дистрибутиві.
       <div class="side-foot-links">
         <a href="https://github.com/freebsdmax/SDRScan">GitHub</a>
@@ -56,167 +56,100 @@
       <article class="doc">
 <h1>Клієнт · Linux</h1>
 
-<p class="lead">Нативний клієнт на Python + GTK4 із відтворенням через GStreamer.
-Постачається як архів <code>sdrscan-client-linux.tar.gz</code>.</p>
+<p class="lead">Основний Linux-клієнт — <b>Qt 6 (PySide6)</b>, архів
+<code>sdrscan-client-linux-qt.tar.gz</code>. Він має ті самі вкладки, поля й діалоги, що
+й Windows-клієнт (WPF), тому <a href="interface-client.html">путівник по інтерфейсу
+клієнта</a> з нумерацією дійсний і для нього. У дистрибутиві також лишається
+резервний GTK4-клієнт (<code>sdrscan-client-linux.tar.gz</code>).</p>
 
-<h2>Вкладка «Пристрої» (мульти-SDR)</h2>
-<p>Четверта вкладка показує всі підключені SDR, їхню роль, поточну дію, центр/смугу
-й дозволяє окремо змінити роль (<b>Універсальний</b>, <b>Тільки спектр</b>,
-<b>Тільки сканер</b>) та смугу IQ (Fs). Так Fobos можна залишити на спектрі, а
-RTL-SDR віддати під сканування частот профілю.</p>
+<div class="shot">
+  <img src="img/client-linux-qt-scanner.png" alt="Linux Qt-клієнт — вкладка «Сканер»">
+  <div class="cap"><b>Linux Qt-клієнт.</b> Ті самі вкладки «Сканер», «Спектр», «Пристрої»,
+  «UVD-декодер», «Аналіз записів», що й у Windows-версії; оформлення — темна тема Qt.</div>
+</div>
 
 <h2>Що потрібно</h2>
 <ul>
-  <li>Python 3 з PyGObject (GTK4) і GStreamer (плагіни base/good/bad).</li>
-  <li><code>python3-numpy</code> — для локального аналізу IQ-файлів без сервера
-      (ставить <code>install.sh</code>); з підключеним сервером IQ-файл
-      завантажується на сервер.</li>
-  <li>Пакет <code>websockets</code> (ставить <code>install.sh</code> у venv).</li>
-  <li>Цільові системи: Ubuntu 22.04+, Debian 12+, Fedora 39+ (на Fedora назви
-      пакетів інші: <code>gtk4</code>, <code>python3-gobject</code>,
-      <code>python3-numpy</code>, <code>gstreamer1-plugins-base</code>,
-      <code>gstreamer1-plugins-good</code>).</li>
+  <li>Python 3.10+ із <code>python3-venv</code> (віртуальне середовище створює
+      <code>install.sh</code>; PySide6 і залежності ставляться з <code>requirements</code>
+      у <code>.venv</code>).</li>
+  <li>Для звуку — QtMultimedia / системні бібліотеки Qt 6 (X11 або Wayland).</li>
+  <li>Для локального аналізу IQ без сервера — <code>numpy</code> (ставить
+      <code>install.sh</code>); з підключеним сервером IQ-файл можна обробляти на сервері.</li>
+  <li>Цільові системи: Ubuntu 22.04+, Debian 12+, Fedora 39+ (зазвичай достатньо
+      пакетів <code>python3-venv</code>, <code>libxcb-cursor0</code>,
+      <code>libegl1</code>; <code>install.sh</code> підкаже, чого бракує).</li>
 </ul>
 
 <h2>Встановлення й запуск</h2>
-<pre><code>tar xzf sdrscan-client-linux.tar.gz
-cd sdrscan-client-linux/sdrscan_gtk
-chmod +x install.sh run.sh
-./install.sh
-./run.sh</code></pre>
-<p><code>install.sh</code> ставить потрібні пакети GTK4/GStreamer/NumPy через apt (або
-відповідний менеджер пакетів), створює venv з <code>--system-site-packages</code>
-(щоб було видно PyGObject і NumPy) і встановлює туди <code>websockets</code>.</p>
+<pre><code>tar xzf sdrscan-client-linux-qt.tar.gz
+cd sdrscan-client-linux-qt
+chmod +x install.sh
+./install.sh          # створює .venv і ставить PySide6 + залежності
+./sdrscan-qt/run.sh   # запуск клієнта (або ./run.sh, якщо є у збірці)</code></pre>
+<p>Ярлик у меню застосунків створює <code>install.sh</code> (файл
+<code>sdrscan-qt.desktop</code>; за потреби виправте <code>Exec=</code> на повний шлях до
+<code>run.sh</code>).</p>
 
-<h2>Робота з клієнтом</h2>
+<h2>Підключення й робота</h2>
 <ul>
-  <li>Темне вікно оформлене як Windows-клієнт: у верхньому рядку — логотип,
-      три вкладки (<b>Сканер</b>, <b>Спектр</b>, <b>Аналіз записів</b>), поля
-      <b>Сервер</b> (IP/хост) і <b>Порт</b> (типово <code>47391</code>), кнопка
-      <b>Підключитися / Відключитися</b>, індикатор <code>offline</code>/<code>online</code>
-      і кнопка <b>⟳ Оновлення</b> (перевірка GitHub Releases; якщо є новіша версія —
-      <b>«⬇ Оновлення X.Y.Z»</b>, клік відкриває завантаження).</li>
-  <li><b>Сканер</b> — картка стану (бейдж, частота, режим, <b>Сила сигналу</b> зі
-      шкалою −120…0 дБ і <b>SNR</b>), кнопки <b>▶ Сканувати</b>, <b>■ Стоп</b>,
-      <b>Live</b>, ручна частота з кроками <b>▲/▼</b> і полем <b>Крок</b> (кГц),
-      <b>Режим</b>, <b>Налаштувати</b>, <b>● Запис</b> (ручний запис) та статус
-      декодера P25/DMR/NXDN. Кнопка <b>▸ Налаштування частот</b> розгортає на місці
-      блоків записів панель <b>Профіль сканування</b>: рядки частот/діапазонів
-      (увімкнення, тип, значення, режим, назва, видалення), <b>＋ Частота</b>,
-      <b>＋ Діапазон</b>, <b>Імпорт ProScan…</b> (CSV/HTML, дублікати
-      пропускаються), <b>Експорт ProScan…</b>, <b>Очистити список</b>, поріг SNR,
-      мін. сигнал, утримання, макс. запис (с), смуги демодулятора за режимами
-      (0.5–250 кГц) і кнопка <b>Застосувати</b> (надсилає профіль і всі смуги).
-      Після згортання повертаються дві картки: <b>ЗАПИСИ (СЕРВЕР)</b> і
-      <b>ЛОКАЛЬНІ ЗАПИСИ</b> — синхронізація з галочкою «Видаляти з сервера після
-      синхронізації» (типово вимкнена), тека записів, відтворити/пауза, зберегти
-      запис сервера, відкрити теку, видалити, очистити локальні (з підтвердженням).</li>
-  <li><b>Спектр</b> — компактний рядок налаштування (частота, крок, режим, смуга,
-      <b>Налаштувати</b>, <b>Live</b>, <b>● Записати IQ</b>, FFT, меню <b>Огляд</b>
-      — частота дискретизації або перекриття 0/10/25/50 % для кількох SDR),
-      список <b>«Фільтр звуку»</b> (типово <b>Вимкнено</b>; вибір зберігається):
-      <b>Очищення мовлення (як в аналізі)</b> — HP 120 Гц, LP 3700 Гц, адаптивний
-      STFT-шумогейт 60 % і м’який лімітер, а також смуги <b>Голос / рація</b>,
-      <b>Авіа / AM</b>, <b>FM-мовлення</b> і <b>Користувацький…</b>
-      (відкриває вікно налаштування: пресет, HP/LP, notch 50/60 Гц, вузький notch,
-      de-click, STFT-шумогейт, AGC, 10-смуговий еквалайзер; зміни діють одразу,
-      кнопки «Скинути» / «Готово»); обробляється лише
-      живий звук на клієнті, серверні записи й сканер не змінюються,
-      панорама й водоспад із налаштуванням VFO кліком/перетягуванням і наведенням
-      частоти, рядки стану/підказки/порогу та права вертикальна панель
-      <b>ВИГЛЯД</b> на всю висоту: повзунки <b>Зум</b>, <b>Контраст</b>, <b>Зсув</b>,
-      <b>RF gain</b> (авто), <b>Усередн.</b>, <b>Рівний шум</b>, <b>Авто</b>,
-      <b>Скинути</b>; лінії VFO/смуги/порогу та поріг SNR <b>−0.5/+0.5 дБ</b>.</li>
-  <li><b>Аналіз записів</b> — верхні рядки <b>Відкрити WAV…</b>/локальний запис і
-      <b>Відкрити IQ…</b>/IQ-запис, <b>Керувати…</b> (видалення вибраних/усіх
-      IQ-записів), <b>Папка IQ…</b> (тека збереження на сервері), поля формату/Fs/
-      центру, <b>Сканувати файл</b> зі списком сигналів і демодуляція
-      AM/NFM/WFM/USB/LSB. Ліворуч — осцилограма/спектрограма WAV або панорама/
-      водоспад IQ, інформаційний рядок, клік/перетягування курсора, FFT 256–2048,
-      відтворення/стоп і перемотування; праворуч — вертикальна панель
-      <b>ВИГЛЯД</b> (зум, контраст, зсув, гучність, усереднення, рівний шум,
-      авто/скинути) на всю висоту. З підключеним сервером IQ-файл завантажується
-      на сервер; без з'єднання аналізується локально (потрібен NumPy). Праворуч
-      додано панель <b>ФІЛЬТРИ ЗВУКУ</b>: обхід A/B, пресети смуги та HP/LP,
-      notch 50/60 Гц з гармоніками, вузький notch, de-click, STFT-шумозаглушення
-      з силою та профілем шуму (за виділеним фрагментом або авто; цифрова тиша
-      на краях ігнорується), AGC/лімітер,
-      нормалізація, 10-смуговий еквалайзер, індикатор кліпінгу, спектр
-      до/після фільтрів і <b>Експорт копії…</b> (оригінал не змінюється). Типово:
-      HP 120 Гц, LP 3700 Гц, шумозаглушення 60 % і нормалізація −1 dBFS; кнопка
-      <b>🔁 По колу</b> повторює запис.</li>
-  <li>Звук: 16 кГц моно PCM16 подається в конвеєр GStreamer; WAV-файли
-      відтворюються через <code>playbin</code>.</li>
+  <li>Поля <b>Сервер</b> і <b>Порт</b> (типово <code>47391</code>) у верхньому рядку,
+      кнопка <b>Підключитись / Відключитись</b>, індикатор <code>online</code>/<code>offline</code>.
+      Адреса й порт зберігаються між запусками; після обриву зв’язку клієнт автоматично
+      перепідключається.</li>
+  <li>Вкладки: <b>Сканер</b>, <b>Спектр</b>, <b>Пристрої</b>, <b>UVD-декодер</b>,
+      <b>Аналіз записів</b> — структура й призначення полів ті самі, що в
+      <a href="interface-client.html">Windows-клієнті</a>.</li>
+  <li><b>Оновлення:</b> кнопка <b>⟳ Оновлення</b> відкриває діалог «Оновлення SDR Scan»;
+      клієнт завантажує <code>sdrscan-client-linux-qt.tar.gz</code>, перевіряє SHA-256
+      (якщо є <code>SHA256-distrib.txt</code>), розпаковує поверх теки релізу
+      (<code>.venv</code> і налаштування зберігаються) і перезапускається. Для
+      встановленого релізу доступне й <b>«Перевстановити»</b> тієї самої версії; із
+      вихідного коду — лише «Сторінка релізу». Детально: <a href="updates.html">Оновлення
+      та перевстановлення</a>.</li>
+  <li><b>Фільтр звуку (Live):</b> у списку на вкладці «Спектр» — «Вимкнено», «Очищення
+      мовлення», «Голос / рація», «Авіа / AM», «FM-мовлення», «Користувацький…»
+      (відкриває вікно з HP/LP, notch, de-click, STFT-гейтом, AGC та еквалайзером).
+      Обробляється лише живий звук на клієнті.</li>
 </ul>
 
 <h2>Теки й налаштування</h2>
 <table>
   <tr><th style="width:46%">Шлях</th><th>Що там</th></tr>
-  <tr><td><code>~/.local/share/sdrscan/recordings/</code></td><td>Локальні записи WAV (типово).</td></tr>
+  <tr><td><code>~/.local/share/sdrscan/recordings/</code></td><td>Локальні WAV-записи (типово).</td></tr>
   <tr><td><code>~/.local/share/sdrscan/index.json</code></td><td>Індекс локальних записів.</td></tr>
-  <tr><td><code>~/.config/sdrscan/client.json</code></td><td>Збережені налаштування клієнта (адреса сервера, тека записів, крок, видалення після синхронізації).</td></tr>
+  <tr><td><code>~/.config/sdrscan/client.json</code></td><td>Налаштування клієнта: адреса сервера, тека записів, крок, режим, параметри відображення й фільтрів.</td></tr>
 </table>
+<p>Шляхи можна перевизначити змінними <code>SDRSCAN_CLIENT_CONFIG</code> (тека
+конфігурації) і <code>SDRSCAN_CLIENT_DATA</code> (тека даних), а також
+<code>SDRSCAN_CLIENT_INSTALL_ROOT</code> (корінь інсталяції для самооновлення).</p>
 
-<p>Ім'я файлу запису — дата, час і назва з профілю (або частота):
-<code>2026-12-13_14-35-22_PMR446.wav</code>. Галочка «Видаляти з сервера після
-синхронізації» типово вимкнена.</p>
+<h2>Клавіші й дрібниці</h2>
+<ul>
+  <li><code>Enter</code> у полі частоти — налаштувати; <code>Esc</code> — закрити діалог;
+      <code>Ctrl+Q</code> — вихід (якщо немає відкритого діалогу).</li>
+  <li>Вікно без системної рамки: перетягування за заголовок переміщує вікно, подвійний клік
+      розгортає, <code>Alt+F4</code> закриває.</li>
+  <li>На Wayland деякі глобальні сполучення можуть оброблятися віконним менеджером, а не
+      застосунком.</li>
+</ul>
 
-<h2>Ярлик у меню застосунків</h2>
-<pre><code>cp sdrscan.desktop ~/.local/share/applications/</code></pre>
-<p>За потреби виправте <code>Exec=</code> у файлі <code>sdrscan.desktop</code> на
-повний шлях до <code>run.sh</code>.</p>
-<h2>Оновлення 0.2.5a: функціонал як у Windows-клієнта</h2>
+<div class="tip"><b>Резервний GTK-клієнт.</b> Архів <code>sdrscan-client-linux.tar.gz</code> із
+Python + GTK4 + GStreamer призначений для систем, де Qt 6 недоступний; його інтерфейс
+простіший (вкладки «Сканер», «Спектр», «Аналіз записів»), а налаштування ті самі —
+<code>~/.config/sdrscan/client.json</code>.</div>
+
+<h2>Див. також</h2>
 <ul>
-  <li>Інтерфейс перебудовано під Windows-клієнт: темна тема з картками, три
-      вкладки <b>Сканер / Спектр / Аналіз записів</b>; у «Сканері» профіль
-      відкривається згортуваною кнопкою <b>Налаштування частот</b> і замінює
-      блоки записів, а в «Спектрі» та «Аналізі записів» праворуч додано
-      вертикальну панель <b>ВИГЛЯД</b> на всю висоту.</li>
-  <li>Вкладка <b>Аналіз записів</b>: локальні WAV (осцилограма, спектрограма,
-      відтворення, зум/контраст/зсув/гучність, FFT) та IQ-файли/IQ-записи
-      (панорама, водоспад, VFO, демодуляція AM/NFM/WFM/USB/LSB, перемотування,
-      сканування файлу, керування IQ-записами й тека IQ на сервері).</li>
-  <li>Спектр: рядок налаштування частоти/кроку/режиму/смуги, запис IQ, лінії
-      VFO/смуги/порогу, шкала частот, наведення, налаштування кліком і
-      перетягуванням.</li>
-  <li>Сканер: крок частоти ▲/▼ із запам'ятовуванням, ручний запис, пауза
-      відтворення записів.</li>
-  <li>Профіль: імпорт/експорт ProScan (CSV/HTML), очищення списку, макс. запис,
-      смуги демодулятора за режимами.</li>
-  <li>Записи: пауза/продовження, збереження запису сервера через діалог, тека
-      записів, відкриття теки, синхронізація з урахуванням видалення на сервері.</li>
-  <li>Локальний IQ-аналіз без сервера (за наявності <code>python3-numpy</code>);
-      із підключеним сервером IQ-файл завантажується на сервер.</li>
-</ul>
-<h2>Оновлення 0.2.5</h2>
-<ul>
-  <li>Автоматичне перепідключення при втраті зв'язку кожні 5 с (таймаут спроби 5 с,
-      WebSocket keep-alive 10 с, статус «перепідключення…»); ручне «Відключитись»
-      вимикає автоперепідключення. Застаріла помилка сервера очищається нормальним
-      станом.</li>
-  <li>У вкладці «Спектр» кнопку циклічного «Огляд» замінено меню вибору ширини: з одним
-      приймачем — звичайні частоти дискретизації (240 кГц…3.2 МГц за можливостями
-      приймача; для SDRplay 2.0/2.4/3.2 МГц, для Fobos SDR — 8/10/12.5/16/20/25/32/40/50/64 МГц
-      за ревізією), з двома й більше — перекриття
-      <b>0 / 10 / 25 / 50 %</b> із підсумковою шириною (напр.
-      <code>3.78 МГц (мульти, 25%)</code>). Для 3/5/… приймачів — один пункт
-      <code>6.48 МГц (мульти, 3 SDR)</code>.</li>
-  <li>Вибір перекриття надсилає серверу <code>multi_overlap</code> і одразу перебудовує
-      панораму; ширина оновлюється зі стану сервера (у т.ч. після підключення або
-      відключення донгла).</li>
-</ul>
-<h2>Оновлення 0.2.4</h2>
-<ul>
-  <li>Підписи одиниць узгоджено з Windows-клієнтом: крок і смуги — <b>кГц</b>.</li>
-  <li>Клієнт працює з оновленим сервером: смуги за режимами й параметри панорами
-      зберігаються на сервері та синхронізуються; доступні ті самі можливості сканування
-      (крок автоматично ущільнюється за смугою, утримання після зникнення сигналу).</li>
+  <li><a href="interface-client.html">Інтерфейс клієнта: усі вкладки й діалоги</a></li>
+  <li><a href="usage.html">Робота з програмою</a> · <a href="updates.html">Оновлення та перевстановлення</a></li>
+  <li><a href="client-windows.html">Клієнт · Windows</a> · <a href="client-android.html">Клієнт · Android</a></li>
 </ul>
 
       </article>
       <nav class="pager" aria-label="Навігація між сторінками"><a class="pager-prev" href="client-windows.html"><span class="pager-label">← Попередня</span><span class="pager-title">Клієнт · Windows</span></a><a class="pager-next" href="client-android.html"><span class="pager-label">Наступна →</span><span class="pager-title">Клієнт · Android</span></a></nav>
       <footer class="site-footer">
-        <span>SDR Scan 0.2.5c · Довідка користувача · GPL-3.0-or-later</span>
+        <span>SDR Scan 0.2.6b · Довідка користувача · GPL-3.0-or-later</span>
         <span><a href="https://github.com/freebsdmax/SDRScan">GitHub</a> · <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a> · <a href="https://github.com/freebsdmax/SDRScan/releases/latest">Завантаження</a></span>
       </footer>
     </main>

@@ -54,26 +54,35 @@ DOC_DATE = datetime.date.today().strftime("%d.%m.%Y")
 
 # file, title, group
 PAGES = [
-    ("index.html", "Головна", "Довідка"),
-    ("quickstart.html", "Швидкий старт", "Налаштування"),
+    ("index.html", "Головна", "Старт"),
+    ("quickstart.html", "Швидкий старт", "Старт"),
+    ("interface.html", "Інтерфейс: огляд", "Інтерфейс"),
+    ("interface-client.html", "Інтерфейс клієнта", "Інтерфейс"),
+    ("interface-server.html", "Інтерфейс сервера", "Інтерфейс"),
     ("server-windows.html", "Сервер · Windows", "Сервер"),
     ("server-linux.html", "Сервер · Linux", "Сервер"),
     ("server-android.html", "Сервер · Android", "Сервер"),
     ("client-windows.html", "Клієнт · Windows", "Клієнт"),
     ("client-linux.html", "Клієнт · Linux", "Клієнт"),
     ("client-android.html", "Клієнт · Android", "Клієнт"),
-    ("usage.html", "Робота з програмою", "Користувачу"),
-    ("modes.html", "Режими та фільтр шуму", "Користувачу"),
-    ("proscan.html", "Списки частот ProScan", "Користувачу"),
+    ("usage.html", "Робота з програмою", "Робота"),
+    ("updates.html", "Оновлення та перевстановлення", "Робота"),
+    ("modes.html", "Режими та фільтр шуму", "Робота"),
+    ("proscan.html", "Списки частот ProScan", "Робота"),
     ("description.html", "Опис програми", "Про програму"),
     ("reference.html", "Довідник", "Про програму"),
-    ("troubleshooting.html", "Типові проблеми", "Користувачу"),
+    ("troubleshooting.html", "Типові проблеми", "Робота"),
 ]
 
 # Table of contents for the CHM: (name, local page or None for a folder, children)
 TOC = [
     ("Головна", "index.html", []),
     ("Швидкий старт", "quickstart.html", []),
+    ("Інтерфейс", None, [
+        ("Огляд інтерфейсу", "interface.html", []),
+        ("Клієнт: вкладки й діалоги", "interface-client.html", []),
+        ("Сервер: вкладки", "interface-server.html", []),
+    ]),
     ("Сервер", None, [
         ("Windows", "server-windows.html", []),
         ("Linux", "server-linux.html", []),
@@ -85,6 +94,7 @@ TOC = [
         ("Android", "client-android.html", []),
     ]),
     ("Робота з програмою", "usage.html", []),
+    ("Оновлення та перевстановлення", "updates.html", []),
     ("Режими та фільтр шуму", "modes.html", []),
     ("Списки частот ProScan", "proscan.html", []),
     ("Опис програми", "description.html", []),
@@ -110,13 +120,20 @@ INDEX = [
     ("Windows-сервер", "server-windows.html"),
     ("Zadig, WinUSB", "server-windows.html"),
     ("запис ручний", "usage.html"),
+    ("інтерфейс, огляд", "interface.html"),
+    ("інтерфейс клієнта", "interface-client.html"),
+    ("інтерфейс сервера", "interface-server.html"),
     ("записи, синхронізація", "usage.html"),
+    ("оновлення, перевстановлення", "updates.html"),
     ("профіль сканування", "usage.html"),
     ("фільтр шуму", "modes.html"),
 ]
 
 INSTRUCTION_SECTIONS = [
     "quickstart.html",
+    "interface.html",
+    "interface-client.html",
+    "interface-server.html",
     "server-windows.html",
     "server-linux.html",
     "server-android.html",
@@ -124,6 +141,7 @@ INSTRUCTION_SECTIONS = [
     "client-linux.html",
     "client-android.html",
     "usage.html",
+    "updates.html",
     "modes.html",
     "proscan.html",
     "troubleshooting.html",
@@ -503,15 +521,15 @@ def main() -> None:
 
     instruction_html = build_combined(
         "instruction",
-        "Система сканування радіоефіру на RTL-SDR",
+        "Сканування радіоефіру на RTL-SDR, SDRplay RSP, Fobos SDR і HackRF One",
         "Інструкція з налаштування",
-        "Як встановити й налаштувати сервер із донглом RTL-SDR та клієнт на "
-        "Windows, Linux і Android.",
+        "Як встановити й налаштувати сервер із SDR-приймачем та клієнт на "
+        "Windows, Linux і Android; повний розбір інтерфейсу й типових проблем.",
         INSTRUCTION_SECTIONS,
     )
     description_html = build_combined(
         "description",
-        "Система сканування радіоефіру на RTL-SDR",
+        "Сканування радіоефіру на RTL-SDR, SDRplay RSP, Fobos SDR і HackRF One",
         "Опис програми",
         "Призначення, архітектура, можливості, технології та довідник API "
         "й налаштувань SDR Scan.",

@@ -13,6 +13,7 @@ mod scan;
 mod storage;
 mod sysmon;
 mod tuners;
+mod updater;
 mod uvd;
 mod wideband;
 
@@ -36,7 +37,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
-const VERSION: &str = "0.2.6a";
+const VERSION: &str = "0.2.6b";
 
 #[derive(Clone)]
 struct AppState {
@@ -44,6 +45,7 @@ struct AppState {
     storage: Arc<storage::Storage>,
     hub: Arc<Hub>,
     engine: Arc<Engine>,
+    updater: Arc<updater::Updater>,
     started_at: Instant,
     device_driver: Arc<String>,
 }
@@ -123,6 +125,47 @@ async fn system_stats() -> Json<Value> {
             "disk_write_mbps": 0.0,
             "processes": [],
         })),
+    }
+}
+
+async fn update_check(State(st): State<AppState>) -> ApiResult {
+    let up = st.updater.clone();
+    match tokio::task::spawn_blocking(move || up.check()).await {
+        Ok(Ok(value)) => Ok(Json(value)),
+        Ok(Err(err)) => Err(http_err(StatusCode::BAD_GATEWAY, &err)),
+        Err(_) => Err(http_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "не вдалося перевірити оновлення",
+        )),
+    }
+}
+
+async fn update_status(State(st): State<AppState>) -> Json<Value> {
+    Json(st.updater.get_status())
+}
+
+async fn update_start(State(st): State<AppState>, Json(body): Json<Value>) -> ApiResult {
+    let channel = body
+        .get("channel")
+        .and_then(|v| v.as_str())
+        .unwrap_or("stable")
+        .trim()
+        .to_lowercase();
+    if channel != "stable" && channel != "beta" {
+        return Err(http_err(
+            StatusCode::BAD_REQUEST,
+            "channel must be 'stable' or 'beta'",
+        ));
+    }
+    let version = body
+        .get("version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    match st.updater.start(&channel, version) {
+        Ok(status) => Ok(Json(status)),
+        Err(err) => Err(http_err(StatusCode::CONFLICT, &err)),
     }
 }
 
@@ -1005,11 +1048,13 @@ async fn main() {
         eprintln!("LAN address: {lan}:{}", cfg.port);
     }
 
+    let updater = Arc::new(updater::Updater::new(&cfg, VERSION));
     let st = AppState {
         cfg: cfg.clone(),
         storage,
         hub,
         engine: engine.clone(),
+        updater,
         started_at: Instant::now(),
         device_driver: Arc::new(driver),
     };
@@ -1017,6 +1062,9 @@ async fn main() {
     let app = Router::new()
         .route("/api/health", get(health))
         .route("/api/system", get(system_stats))
+        .route("/api/update/check", get(update_check))
+        .route("/api/update/status", get(update_status))
+        .route("/api/update/start", post(update_start))
         .route("/api/status", get(status))
         .route("/api/uvd", get(uvd_status))
         .route("/api/sdrs", get(sdrs))

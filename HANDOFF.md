@@ -10,6 +10,122 @@
 диалога не переносится, но исходники и этот файл — переносятся. Если пользователь указал
 папку с исходниками, сначала прочитать `HANDOFF.md`, затем `git status`, `git log -5`.
 
+> **Виправлення документації після рев'ю (2026-12-27): `librtlsdr` замість `rtl_tcp`, маркери спектра.**
+> - Документація помилково описувала `rtl_tcp` як основний шлях для RTL-SDR. Насправді
+>   в `auto` сервер (Python і Rust) відкриває RTL-SDR **напряму через `librtlsdr`**
+>   (`librtlsdr.dll` / `librtlsdr.so`), без `rtl_tcp.exe`; `rtl_tcp` — лише legacy-фолбек,
+>   якщо бібліотека недоступна, явний бекенд `rtltcp` (віддалений `rtl_tcp`) або внутрішні
+>   локальні потоки Android-застосунку. Виправлено `docs/help/src/*` (index, description,
+>   modes, reference, server-windows/linux/android, troubleshooting),
+>   `docs/wiki/{Home,Quick-Start,Server,Reference-and-Troubleshooting,Spectrum-and-IQ}.md`,
+>   `README.md`, `docs/PROTOCOL.md`, `docs/ARCHITECTURE.md`, а також описи в
+>   `tools/ui_docs/ui_docs_data.py` (інтерфейс сервера/клієнта).
+> - Уточнено поведінку без реальних SDR: Python-ядро чекає гарячого підключення (порожня
+>   панорама), Rust-ядро переходить на `Mock SDR`; демо-режим — галочкою «Демо-режим».
+> - Виправлено позиції маркерів **24–28** на скріншоті «Спектр» (Усередн., Рівний шум,
+>   Фільтр аудіо, Авто/Скинути, Кадри/с) — тепер відповідають підписам; перегенеровано
+>   скріншоти й усі сторінки/PDF/CHM (`tools/ui_docs/build_ui_docs.py`, `tools/build_docs.py`).
+
+> **Повна переробка документації + версія 0.2.6b (2026-12-27, готується пре-реліз).**
+> - Версію піднято `tools/set_version.py 0.2.6b` (VERSION, csproj, Rust, Qt/GTK, Android
+>   gradle, installer .iss, README, Home.md, description.html, PROTOCOL.md). Додано
+>   чернетку release notes `docs/releases/v0.2.6b.md` (Rust self-update, фікс 90.4 WFM,
+>   перевстановлення тієї самої версії, документація). Нічого не комічено/не запушено/не
+>   опубліковано.
+> - **Інтерфейс уніфіковано**: Windows WPF і Linux Qt мають однакові вікна, тому довідник
+>   використовує один набір з **17 анотованих скріншотів** (12 клієнт + 5 сервер,
+>   **208 виносок**) замість 32; Qt-скріни лишилися тільки як ілюстрації на сторінках
+>   Linux-клієнта/сервера (`client-linux-qt-scanner.png`, `server-linux-qt.png`).
+>   Прибрано застарілі `client-linux-qt-*`/`server-linux-qt-*` анотовані файли.
+> - Новий відтворюваний генератор у репо: `tools/ui_docs/` (`ui_docs_data.py`,
+>   `annotate_ui_docs.py`, `build_ui_docs.py`, `README.md`); сирі скріни — у
+>   `docs/screenshots/raw/` (`wpf_*.png`, перезняті на новому встановленому клієнті
+>   0.2.6a: вкладки, діалоги, диспетчер задач із даними, оновлення з кнопкою
+>   «Перевстановити»). Генерація: `qtvenv\Scripts\python.exe tools\ui_docs\build_ui_docs.py`.
+> - Сторінки інтерфейсу тепер: wiki `Interface-Guide.md` (огляд + відмінності платформ),
+>   `Interface-Client.md`, `Interface-Server.md`; help `interface.html`,
+>   `interface-client.html`, `interface-server.html`. Нова сторінка
+>   `docs/wiki/Updates.md` + `docs/help/src/updates.html` (оновлення/перевстановлення).
+> - **Переписано/оновлено всі 18 help-сторінок** (`index`, `quickstart`, `interface*`,
+>   `server-*`, `client-*`, `usage`, `updates`, `modes`, `proscan`, `description`,
+>   `reference`, `troubleshooting`) — без старих розділів «Оновлення 0.2.4/0.2.5a»,
+>   актуальні Android-вкладки (`Пристрої`, а не «USB / RTL-SDR»), Qt 6 як основний
+>   Linux-клієнт/сервер, `description` з версією 0.2.6b і патернами для `set_version.py`.
+>   Wiki: `Home.md`, `_Sidebar.md`, `_Footer.md`, `Quick-Start.md`, `Clients.md` (секція
+>   «Оновлення» тепер веде на `Updates`), `Server.md`, `Scanner.md`,
+>   `Spectrum-and-IQ.md`, `Recordings-and-Analysis.md`, `Reference-and-Troubleshooting.md`;
+>   виправлено посилання, версії, Android-вкладки, застарілі 0.2.4-поради.
+> - CSS: додано стилі `.ui-params`, `.callout-num`, `.shot-note`, `.guide-cards`,
+>   `.guide-toc`, `.shot-grid` у `site.css` і `styles.css`; у PDF зменшено висоту
+>   скріншотів до 190 мм, таблиці параметрів не рвуться посеред рядка.
+> - Перевірено: `tools/build_docs.py` → 18 сторінок сайту; PDF
+>   `Інструкція_з_налаштування.pdf` 60 сторінок, `Опис_програми.pdf` 10 сторінок, CHM
+>   2.0 МБ; лінкчекер (`check_docs.py` у temp) — 0 відсутніх зображень/сторінок/якорів;
+>   візуальна перевірка сайту (Edge headless) і PDF (PyMuPDF рендер сторінок).
+> - Локально на ПК досі встановлено збірки **0.2.6a** з виправленнями (клієнт/сервер
+>   зібрані до підняття версії; сервер працює на mock, Fobos не перелічився). Після
+>   схвалення документації: перезібрати/встановити 0.2.6b, закомітити/запушити тег і
+>   пре-реліз.
+
+> **Перевстановлення тієї самої версії (2026-12-27, після 0.2.6a).**
+> - У відповіді кожного каналу з'явилося поле `reinstall: true`, коли останній реліз
+>   каналу збігається з поточною версією й має потрібний файл (`available` лишився
+>   тільки для новіших версій; реліз, старіший за поточний, або без файлу → обидва
+>   `false`). Реалізовано в `shared/UpdateChecker.cs`, `qt_backend.py`,
+>   `server/core/app/updater.py`, `rust-server/src/updater.rs`; Android-дзеркало
+>   `updater.py` синхронізовано. `POST /api/update/start` приймає `version`, що
+>   дорівнює поточній (Python і Rust), і ставить реліз поверх.
+> - Діалог оновлення WPF (`UpdateDialog.cs`) і Qt (`qt_update.py`): коли `reinstall`,
+>   кнопка стає **«Перевстановити»**, у деталях — пояснення, канал показує
+>   `· встановлено`; для сервера після `restarting` клієнт чекає саме новий процес
+>   (не вірить `/api/health` зі старою версією, поки не було розриву зв'язку або
+>   статусу `done`), бо при перевстановленні версія не змінюється.
+> - Перевірки: `tests/test_updater.py` — 11 OK (додано `test_same_version_reinstall_job`),
+>   `tests/test_updater.py + tests/test_wideband.py` — 56 OK, `cargo test --release
+>   --locked --offline` — 135/135 OK (оновлений `channel_selection_stable_beta` +
+>   e2e-перевстановлення в `end_to_end_tarball_update_over_http`); WPF `dotnet build
+>   -c Release` — 0 warnings/errors; Qt-діалог і `wait_for_server_update` перевірено
+>   offscreen-скриптами (`test_qt_update_reinstall.py`, `test_wait_server_update.py`).
+>   Наживо свіжий WPF-білд (`client/windows/SdrScan.Wpf/bin/Release/net8.0-windows/
+>   SdrScan.exe`, версія 0.2.6a) відкрив діалог проти GitHub: кнопка «Перевстановити»
+>   активна, канал `0.2.6a · встановлено`, скріншот
+>   `C:\Users\Max\AppData\Local\Temp\opencode\wpf_update_reinstall_live.png`.
+>   Сервер у `C:\Program Files\SDR Scan Server` поки старий білд 0.2.6a без `reinstall`
+>   — після наступного складання/встановлення ядра й перезапуску сервера з'явиться і
+>   для сервера; живий сервер зараз на mock (Fobos не перелічився).
+> - Документація: `docs/wiki/Interface-Guide.md` + `docs/help/src/interface.html`
+>   (оновлено описи діалогу оновлення, перегенеровано з `ui_docs_data.py`/
+>   `build_ui_docs.py`), `Clients.md`, `Server.md`, `Reference-and-Troubleshooting.md`,
+>   `PROTOCOL.md`, `docs/help/src/description.html`, `README.md`,
+>   `client/linux/sdrscan_qt/README.md`; повністю перезібрано сайт/PDF/CHM
+>   (`tools/build_docs.py`).
+> - Усі зміни після `v0.2.6a` досі локальні (не комічені/не запушені/release не
+>   створювався).
+
+> **Rust self-update + фікс записів WFM на 90.4 (2026-12-27, після 0.2.6a).**
+> - `rust-server/src/updater.rs` — ті самі `/api/update/check`, `/api/update/start`,
+>   `/api/update/status`, що й у Python-ядрі; HTTPS через системний `curl`/`wget`,
+>   SHA-256 власний (std), Linux tar.gz через `tar` (зберігає `config.json`,
+>   `.venv`, дані; перезапуск helper'ом/systemd/GUI), Windows — тихий
+>   `SDRScan-Server-Setup.exe /VERYSILENT /UPDATE=1 /MERGETASKS="!sdrplay,!desktopicon"`
+>   через `ShellExecuteW("runas")`; статус у `update-status.json`. Тести:
+>   `cargo test` 135/135 (є e2e HTTP+tar тест). Документація: Python+`Rust` `0.2.6b+`
+>   підтримують оновлення, Android-сервер — ні (APK через систему).
+>   Увага: тестовий Rust-бінарник 0.2.6a вручну покладено в
+>   `C:\\Program Files\\SDR Scan Server\\sdrscan-server-rust.exe`; після перезапуску
+>   Fobos не перелічився в PnP (можливо, USB завис після force-kill) — сервер стартував
+>   на mock; для перевірки SDR перепідключити Fobos і перезапустити ядро.
+> - Фікс «90.4 пише то 30 с, то 4 с»: у `rust-server/src/wideband.rs` і
+>   `server/core/app/wideband.py` (та Android-дзеркалі) WFM guard 0.75×смуги (150 кГц)
+>   замість 0.55× (110 кГц), кластеризація `nearest_peak` за частотою піку, і
+>   `recording_fits_visit` — у тайлі з лімітом часу кандидат стартує лише якщо повний
+>   30-с запис + hold встигає до дедлайну тайла. Rust 130/130, Python 45/45; наживо
+>   на Fobos (до перезапуску) 90.3875 і 90.4125 писалися по 30 011 мс без дублів.
+> - Зміни після `v0.2.6a` локальні (не комічені): `rust-server/src/{main,updater,wideband}.rs`,
+>   `server/core/app/wideband.py`, Android wideband, `tests/test_wideband.py`,
+>   `docs/PROTOCOL.md`, `docs/wiki/{Clients,Reference-and-Troubleshooting,Server}.md`,
+>   `client/linux/sdrscan_qt/README.md`, `HANDOFF.md`.
+
 > **Оновлення з вибором «клієнт/сервер» і каналу «стабільний/бета» + тихе
 > оновлення сервера (2026-12-27).**
 > - Серверне ядро (`server/core/app/updater.py`, ендпоінти в `main.py`):

@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#080d13">
+<title>Оновлення та перевстановлення · SDR Scan — довідка</title>
+<link rel="stylesheet" href="site.css">
+<script src="site.js" defer></script>
+</head>
+<body class="site-body">
+<div class="site-shell">
+  <aside class="sidebar" id="sidebar" aria-label="Навігація по довідці">
+    <a class="brand" href="index.html" aria-label="SDR Scan — головна сторінка довідки">
+      <span class="brand-icon" aria-hidden="true">S</span>
+      <span class="brand-text">
+        <span class="brand-title">SDR<span>Scan</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.6b</span></span>
+      </span>
+    </a>
+    <div class="nav-search">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="nav-filter" type="search" placeholder="Пошук по меню…" aria-label="Пошук по меню" autocomplete="off">
+    </div>
+    <nav class="side-nav">
+<div class="nav-group"><div class="nav-title">Старт</div><a class="nav-link" href="index.html"><span class="nav-dot" aria-hidden="true"></span><span>Головна</span></a><a class="nav-link" href="quickstart.html"><span class="nav-dot" aria-hidden="true"></span><span>Швидкий старт</span></a></div>
+<div class="nav-group"><div class="nav-title">Інтерфейс</div><a class="nav-link" href="interface.html"><span class="nav-dot" aria-hidden="true"></span><span>Інтерфейс: огляд</span></a><a class="nav-link" href="interface-client.html"><span class="nav-dot" aria-hidden="true"></span><span>Інтерфейс клієнта</span></a><a class="nav-link" href="interface-server.html"><span class="nav-dot" aria-hidden="true"></span><span>Інтерфейс сервера</span></a></div>
+<div class="nav-group"><div class="nav-title">Сервер</div><a class="nav-link" href="server-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Windows</span></a><a class="nav-link" href="server-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Linux</span></a><a class="nav-link" href="server-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Сервер · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Клієнт</div><a class="nav-link" href="client-windows.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Windows</span></a><a class="nav-link" href="client-linux.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Linux</span></a><a class="nav-link" href="client-android.html"><span class="nav-dot" aria-hidden="true"></span><span>Клієнт · Android</span></a></div>
+<div class="nav-group"><div class="nav-title">Робота</div><a class="nav-link" href="usage.html"><span class="nav-dot" aria-hidden="true"></span><span>Робота з програмою</span></a><a class="nav-link active" href="updates.html" aria-current="page"><span class="nav-dot" aria-hidden="true"></span><span>Оновлення та перевстановлення</span></a><a class="nav-link" href="modes.html"><span class="nav-dot" aria-hidden="true"></span><span>Режими та фільтр шуму</span></a><a class="nav-link" href="proscan.html"><span class="nav-dot" aria-hidden="true"></span><span>Списки частот ProScan</span></a><a class="nav-link" href="troubleshooting.html"><span class="nav-dot" aria-hidden="true"></span><span>Типові проблеми</span></a></div>
+<div class="nav-group"><div class="nav-title">Про програму</div><a class="nav-link" href="description.html"><span class="nav-dot" aria-hidden="true"></span><span>Опис програми</span></a><a class="nav-link" href="reference.html"><span class="nav-dot" aria-hidden="true"></span><span>Довідник</span></a></div>
+      <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
+    </nav>
+    <div class="side-foot">
+      SDR Scan 0.2.6b · GPL-3.0-or-later<br>
+      Офлайн-довідка: PDF і CHM у дистрибутиві.
+      <div class="side-foot-links">
+        <a href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+        <a href="https://freebsdmax.github.io/SDRScan/">HTML-довідка</a>
+      </div>
+    </div>
+  </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+  <div class="main">
+    <header class="topbar">
+      <button class="menu-toggle" id="menu-toggle" type="button" aria-label="Відкрити меню" aria-controls="sidebar" aria-expanded="false">☰</button>
+      <div class="crumb">Довідка <span aria-hidden="true">/</span> Робота <span aria-hidden="true">/</span> <b>Оновлення та перевстановлення</b></div>
+      <div class="top-actions">
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan">GitHub</a>
+        <a class="top-link" href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a>
+      </div>
+    </header>
+    <main class="content-wrap">
+      <article class="doc">
+<h1>Оновлення та перевстановлення</h1>
+
+<p class="lead">Кнопка <b>⟳ Оновлення</b> у Windows- і Linux Qt-клієнті відкриває діалог
+<b>«Оновлення SDR Scan»</b>. Тут можна оновити клієнт або підключений сервер, вибрати
+канал (стабільний чи бета) — а якщо версія вже збігається з останнім релізом каналу,
+<b>перевстановити її поверх поточної</b>.</p>
+
+<div class="shot">
+  <img src="img/client-windows-dialog-update.png" alt="Діалог «Оновлення SDR Scan»: клієнт і сервер 0.2.6a, кнопка «Перевстановити»">
+  <div class="cap"><b>Діалог «Оновлення SDR Scan».</b> Останній бета-реліз каналу збігається
+  зі встановленою версією клієнта й сервера, тому замість «Оновити» показано
+  <b>«Перевстановити»</b>. Нумерацію елементів розібрано в
+  <a href="interface-client.html#wc_dialog_update">«Інтерфейс клієнта» → діалог оновлення</a>.</div>
+</div>
+
+<h2>Що показує діалог</h2>
+<ul>
+  <li><b>Що оновити</b> — <b>Клієнт</b> (ця програма) або <b>Сервер</b> (підключений
+      віддалено). Сервер вибирається, лише якщо клієнт підключений і ядро підтримує
+      віддалене оновлення (<code>/api/update/*</code>); інакше пункт неактивний із поясненням.</li>
+  <li><b>Канал оновлення</b> — <b>Стабільний реліз</b> (без позначки prerelease і без
+      літерного суфікса версії, наприклад <code>0.2.6</code>) або <b>Бета (пререліз)</b>
+      (усі не-draft релізи, включно з <code>0.2.6a</code>, <code>0.2.6b</code>).</li>
+  <li><b>Праворуч від каналу</b> — остання версія цього каналу:
+      <ul>
+        <li><b>зелена</b> — є новіша версія, доступна дія <b>«Оновити»</b>;</li>
+        <li><b><code>версія · встановлено</code></b> — останній реліз каналу збігається зі
+            встановленою версією, доступна дія <b>«Перевстановити»</b>;</li>
+        <li><b><code>версія · старіше</code></b> або <b><code>· актуально</code></b> — дії
+            немає (реліз старіший за встановлений або не містить потрібного файлу).</li>
+      </ul></li>
+  <li><b>Деталі</b> — опис змін вибраного релізу, поточна версія цілі, а для збігу
+      версій — пояснення, що версію можна перевстановити поверх поточної установки.</li>
+  <li><b>Сторінка релізу</b> — відкриває GitHub-сторінку релізу в браузері (запасний
+      варіант, наприклад, коли клієнт запущено з вихідного коду).</li>
+  <li><b>Скасувати / Закрити</b> — закрити діалог. <b>Оновити</b> або
+      <b>Перевстановити</b> — запустити дію; під час виконання показується прогрес
+      завантаження, перевірки цілісності, встановлення й перезапуску.</li>
+</ul>
+
+<h2>«Оновити» чи «Перевстановити»</h2>
+<table>
+  <tr><th style="width:30%">Ситуація у вибраному каналі</th><th>Кнопка дії</th><th>Що відбувається</th></tr>
+  <tr><td>Останній реліз <b>новіший</b> за встановлену версію</td>
+      <td><b>Оновити</b></td>
+      <td>Завантажується новий реліз і встановлюється поверх поточного; після успіху —
+          перезапуск клієнта або сервера.</td></tr>
+  <tr><td>Останній реліз <b>збігається</b> зі встановленою версією і має потрібний файл</td>
+      <td><b>Перевстановити</b></td>
+      <td>Той самий реліз завантажується ще раз і ставиться поверх поточної установки.
+          Конфігурація, записи й дані зберігаються; діалог після завершення показує
+          «перевстановлено».</td></tr>
+  <tr><td>Останній реліз <b>старіший</b> за встановлену версію</td>
+      <td>неактивна</td>
+      <td>Пониження версії не пропонується; можна вибрати інший канал.</td></tr>
+  <tr><td>У релізі <b>немає потрібного файлу</b> для цієї платформи</td>
+      <td>неактивна</td>
+      <td>У деталях вказано, якого файлу бракує.</td></tr>
+  <tr><td>Клієнт запущено <b>з вихідного коду</b> (Linux Qt)</td>
+      <td>неактивна для клієнта</td>
+      <td>Автоматичне оновлення доступне лише для встановленого/розпакованого релізу;
+          залишається «Сторінка релізу».</td></tr>
+  <tr><td>Сервер <b>старий</b> (без <code>/api/update/*</code>) або Android-сервер</td>
+      <td>неактивна для сервера</td>
+      <td>Віддалене оновлення сервера недоступне; Android-сервер оновлюється разом із APK.</td></tr>
+</table>
+
+<h2>Оновлення клієнта</h2>
+<ul>
+  <li><b>Windows (WPF):</b> завантажується <code>SDRScan-Client-Setup.exe</code>, за
+      наявності звіряється SHA-256 із <code>SHA256-distrib.txt</code>, інсталятор
+      запускається тихо з одним запитом UAC (<code>/VERYSILENT /CLOSEAPPLICATIONS /UPDATE=1</code>)
+      і після встановлення сам відкриває новий клієнт. При перевстановленні тієї самої
+      версії виконується той самий цикл.</li>
+  <li><b>Linux Qt:</b> завантажується <code>sdrscan-client-linux-qt.tar.gz</code>,
+      перевіряється SHA-256 (якщо є), архів розпаковується поверх теки релізу
+      <code>sdrscan-client-linux-qt/</code>; <code>.venv</code> і налаштування
+      зберігаються, після чого клієнт перезапускається.</li>
+</ul>
+
+<h2>Тихе оновлення сервера</h2>
+<p>Клієнт надсилає серверу <code>POST /api/update/start</code> із каналом і версією та
+стежить за <code>GET /api/update/status</code>; підключатися до машини сервера
+(SSH/RDP) не потрібно. Сервер (Python- або Rust-ядро) сам завантажує релізний архів,
+звіряє SHA-256, оновлює файли й перезапускається; клієнт після перезапуску
+перепідключається.</p>
+<ul>
+  <li><b>Linux:</b> <code>sdrscan-server-linux.tar.gz</code> розпаковується поверх теки
+      сервера зі збереженням <code>config.json</code>, <code>.venv</code>, записів і даних.
+      Перезапуск виконує GUI сервера, systemd (<code>Restart=on-failure</code>) або
+      відокремлений helper для звичайного <code>run.sh</code>.</li>
+  <li><b>Windows:</b> тихо запускається <code>SDRScan-Server-Setup.exe</code> з
+      <code>/UPDATE=1</code> (UAC за потреби), потім знову відкривається вікно сервера
+      з <code>--start</code>. Задача SDRplay не перевстановлюється.</li>
+  <li><b>Перевстановлення сервера:</b> клієнт передає поточну версію сервера; оновлене
+      ядро приймає її, якщо <code>GET /api/update/check</code> повернув
+      <code>"reinstall": true</code>. Клієнт чекає саме на новий процес сервера
+      (а не на старий із тією ж версією), тому після завершення показує
+      «Сервер перевстановлено (версія X). Сервер перезапущено.».</li>
+</ul>
+
+<h2>Канали й перевірка версій</h2>
+<p>Перевірка читає публічний список релізів GitHub
+(<code>api.github.com/repos/freebsdmax/SDRScan/releases?per_page=30</code>).
+У кожному каналі береться найвища версія; порівнюються числа <code>major.minor.patch</code>
+і літерний суфікс (<code>0.2.5e &lt; 0.2.6a &lt; 0.2.6b &lt; 0.2.6</code>). Типово
+вибирається канал поточної версії (стабільна — для стабільної, бета — для версії з
+літерою); якщо в ньому немає доступної дії, діалог підказує канал із новішою версією.
+Для сервера версія й канали перевіряються на самому сервері через
+<code>GET /api/update/check</code>, тому клієнт бачить актуальний стан саме сервера.</p>
+
+<div class="tip"><b>Порада.</b> Якщо після оновлення сервер не відповідає, зачекайте
+кілька секунд: інсталятору або перезапуску ядра потрібен час, а клієнт автоматично
+перепідключається. Статус останнього оновлення сервера зберігається у
+<code>update-status.json</code> поруч зі <code>state.json</code>.</div>
+
+<h2>Пов’язані сторінки</h2>
+<ul>
+  <li><a href="interface-client.html#wc_dialog_update">Інтерфейс клієнта: діалог «Оновлення SDR Scan»</a> — розбір кожного номера на скріншоті.</li>
+  <li><a href="server-windows.html">Сервер · Windows</a> і <a href="server-linux.html">Сервер · Linux</a> — встановлення та тихе оновлення.</li>
+  <li><a href="reference.html">Довідник</a> — HTTP API <code>/api/update/check</code>, <code>/api/update/start</code>, <code>/api/update/status</code>.</li>
+</ul>
+
+      </article>
+      <nav class="pager" aria-label="Навігація між сторінками"><a class="pager-prev" href="usage.html"><span class="pager-label">← Попередня</span><span class="pager-title">Робота з програмою</span></a><a class="pager-next" href="modes.html"><span class="pager-label">Наступна →</span><span class="pager-title">Режими та фільтр шуму</span></a></nav>
+      <footer class="site-footer">
+        <span>SDR Scan 0.2.6b · Довідка користувача · GPL-3.0-or-later</span>
+        <span><a href="https://github.com/freebsdmax/SDRScan">GitHub</a> · <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a> · <a href="https://github.com/freebsdmax/SDRScan/releases/latest">Завантаження</a></span>
+      </footer>
+    </main>
+  </div>
+</div>
+</body>
+</html>

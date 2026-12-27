@@ -42,6 +42,22 @@ pub const TILE_BUSY_MARGIN_S: f64 = 5.0;
 /// Widest receiver tile allowed (analog passband roll-off margin).
 pub const WIDEBAND_MAX_TILE_HZ: f64 = 16_800_000.0;
 
+/// Frequency separation that still belongs to the same wideband signal.
+///
+/// Narrow channels keep the legacy 0.55× guard so adjacent 12.5 kHz NFM
+/// channels stay distinct.  Wide WFM channels (200 kHz) use 0.75×: profile
+/// grid points offset ±112.5 kHz from one WFM station are still inside its
+/// channel and previously slipped past the 110 kHz guard, causing the same
+/// station to be recorded twice.
+pub fn channel_guard_hz(bw_hz: f64) -> f64 {
+    let bw = bw_hz.max(1000.0);
+    if bw >= 100_000.0 {
+        bw * 0.75
+    } else {
+        bw * 0.55
+    }
+}
+
 /// Tile width (Hz) for a receiver span and a percent setting.
 /// percent = 0 keeps the legacy rule (84 % of span capped at 16.8 MHz).
 /// percent in 5..=100 uses that share of the CURRENT span, e.g. 84 % of a
@@ -327,6 +343,22 @@ pub fn visit_expired(
         && (!recording_active || elapsed_s >= visit_s + busy_extra_s.max(0.0))
 }
 
+/// Whether a new candidate started at *elapsed_s* in a time-limited tile can
+/// still be confirmed and recorded for its full `max_record_s` limit before the
+/// visit's absolute deadline (`visit_s + busy_extra_s`).  Starting late leaves
+/// only a few seconds before the tile aborts the channel, which produced short
+/// 3–14 s clips of a station that should have recorded for the full 30 s limit.
+pub fn recording_fits_visit(
+    elapsed_s: f64,
+    visit_s: f64,
+    busy_extra_s: f64,
+    hold_s: f64,
+    max_record_s: f64,
+) -> bool {
+    let remaining = visit_s + busy_extra_s.max(0.0) - elapsed_s;
+    remaining + 1e-9 >= hold_s.max(0.0) + max_record_s.max(0.0) + 0.5
+}
+
 /// Extra time a multi-tile visit may stay while a confirmed recording runs.
 pub fn tile_busy_extra_for(max_record_seconds: u64, default_max_record: u64) -> f64 {
     let max_record = if max_record_seconds > 0 {
@@ -342,6 +374,21 @@ pub fn tile_busy_extra_for(max_record_seconds: u64, default_max_record: u64) -> 
 pub fn tile_busy_extra_s(engine: &Engine) -> f64 {
     let max_record = engine.profile().max_record_seconds;
     tile_busy_extra_for(max_record, config::global().max_record_seconds)
+}
+
+/// Effective recording length limit in seconds (profile override, then global
+/// `max_record_seconds`, then 300 s — same rule as `tile_busy_extra_for`).
+pub fn effective_max_record_s(engine: &Engine) -> f64 {
+    let profile_max = engine.profile().max_record_seconds;
+    let global_max = config::global().max_record_seconds;
+    let value = if profile_max > 0 {
+        profile_max
+    } else if global_max > 0 {
+        global_max
+    } else {
+        300
+    };
+    value as f64
 }
 
 /// How long an unconfirmed candidate may wait for its first verdict.
@@ -1068,7 +1115,11 @@ pub fn spectrum_channel_scores(
         return Vec::new();
     }
     if crate::config::global().wideband_nearest_peak() {
-        let mut by_peak: HashMap<i64, (f64, f64, ScanItem)> = HashMap::new();
+        // Cluster profile points by the visible peak they see instead of by
+        // the exact quantized peak bin: shifted channel windows can report
+        // neighbouring centre bins of the same wide WFM hump, which used to
+        // create duplicate candidates (e.g. 90.3 and 90.5 for a 90.4 station).
+        let mut clusters: Vec<(f64, f64, f64, ScanItem)> = Vec::new();
         for (freq, mode, name, bw_hz) in items {
             let Some((height, _idx, centre_bin)) = displayed_channel_peak_info(
                 spectrum,
@@ -1085,26 +1136,26 @@ pub fn spectrum_channel_scores(
             let peak_hz = center_hz as f64
                 + (centre_bin - (n / 2) as f64) * span_hz / n as f64;
             let dist = (*freq as f64 - peak_hz).abs();
-            let key = (centre_bin * 2.0).round() as i64;
             let item = (*freq, mode.clone(), name.clone());
-            match by_peak.get_mut(&key) {
-                Some(entry) => {
-                    let better = dist < entry.0 - 1e-9
-                        || ((dist - entry.0).abs() <= 1e-9 && *freq < entry.2 .0);
-                    if better {
-                        entry.0 = dist;
-                        entry.1 = height;
-                        entry.2 = item;
-                    }
+            let tol = channel_guard_hz(*bw_hz);
+            if let Some(entry) = clusters
+                .iter_mut()
+                .find(|entry| (entry.0 - peak_hz).abs() <= tol)
+            {
+                let better = dist < entry.1 - 1e-9
+                    || ((dist - entry.1).abs() <= 1e-9 && item.0 < entry.3 .0);
+                if better {
+                    entry.1 = dist;
+                    entry.2 = height;
+                    entry.3 = item;
                 }
-                None => {
-                    by_peak.insert(key, (dist, height, item));
-                }
+            } else {
+                clusters.push((peak_hz, dist, height, item));
             }
         }
-        let mut scored: Vec<(f64, ScanItem)> = by_peak
-            .into_values()
-            .map(|(_dist, height, item)| (height, item))
+        let mut scored: Vec<(f64, ScanItem)> = clusters
+            .into_iter()
+            .map(|(_peak, _dist, height, item)| (height, item))
             .collect();
         scored.sort_by_key(|(_, item)| item.0);
         return scored;
@@ -1141,7 +1192,7 @@ pub fn rank_peak_candidates(
     for i in 0..count {
         let (snr, item) = &scored[i];
         let freq = item.0;
-        let radius = bw(item) * 0.55;
+        let radius = channel_guard_hz(bw(item));
         let mut is_peak = true;
         let mut j = i;
         while j > 0 {
@@ -1408,7 +1459,7 @@ pub fn band_search_peaks(
     }
     let disp_bin_hz = disp_span / n as f64;
     let bw = channel_bw_hz.max(500.0);
-    let guard_hz = (bw * 0.55).max(disp_bin_hz);
+    let guard_hz = channel_guard_hz(bw).max(disp_bin_hz);
     let dc = n / 2;
     let edge = if n >= 16 { 2 } else { 1 };
     // 1. Local maxima on the displayed relative-dB bins.
@@ -1798,13 +1849,19 @@ async fn scan_tile_peak_mode(
             let Some((spectrum, span_hz)) = last_spectrum.as_ref() else {
                 continue;
             };
-            // In a time-limited tile never start a candidate that cannot even
-            // reach its minimum confirmation window before the visit ends.
+            // In a time-limited tile only start a candidate when a full
+            // recording (plus confirmation hold) still fits before the visit
+            // deadline; otherwise it would be cut short at the tile boundary.
             let elapsed = now.saturating_duration_since(started).as_secs_f64();
-            let recording_any = active.iter().any(|ch| ch.state == "recording");
-            if !persistent && !recording_any {
+            if !persistent {
                 if let Some(visit) = visit_seconds {
-                    if visit - elapsed < CANDIDATE_CONFIRM_S {
+                    if !recording_fits_visit(
+                        elapsed,
+                        visit,
+                        busy_extra_s,
+                        candidate_hold_s(rf.as_ref()),
+                        effective_max_record_s(engine),
+                    ) {
                         continue;
                     }
                 }
@@ -1841,7 +1898,7 @@ async fn scan_tile_peak_mode(
                     .copied()
                     .unwrap_or(12_500.0)
                     .max(1000.0);
-                let guard = bw * 0.55;
+                let guard = channel_guard_hz(bw);
                 if record_cooldown
                     .get(&freq)
                     .map(|until| *until > now)
@@ -1900,7 +1957,7 @@ async fn scan_band_search_mode(
         tile.mode.clone()
     };
     let bw = (engine.mode_bandwidth_hz(&mode).await as f64).max(1000.0);
-    let guard_hz = bw * 0.55;
+    let guard_hz = channel_guard_hz(bw);
     let observe_s =
         (config::global().wideband_peak_observe_ms() as f64 / 1000.0).max(0.05);
     let max_channels =
@@ -2043,14 +2100,19 @@ async fn scan_band_search_mode(
             let Some((spectrum, span_hz)) = last_spectrum.as_ref() else {
                 continue;
             };
-            // In a time-limited tile (not extended by an active recording)
-            // never start a candidate that cannot even reach its minimum
-            // confirmation window before the visit ends.
+            // In a time-limited tile only start a candidate when a full
+            // recording (plus confirmation hold) still fits before the visit
+            // deadline; otherwise it would be cut short at the tile boundary.
             let elapsed = now.saturating_duration_since(started).as_secs_f64();
-            let recording_any = active.iter().any(|ch| ch.state == "recording");
-            if !persistent && !recording_any {
+            if !persistent {
                 if let Some(visit) = visit_seconds {
-                    if visit - elapsed < CANDIDATE_CONFIRM_S {
+                    if !recording_fits_visit(
+                        elapsed,
+                        visit,
+                        busy_extra_s,
+                        candidate_hold_s(rf.as_ref()),
+                        effective_max_record_s(engine),
+                    ) {
                         continue;
                     }
                 }
@@ -3022,6 +3084,24 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![100_005_000, 100_105_000]
         );
+    }
+
+    #[test]
+    fn wfm_guard_blocks_edge_duplicates_and_keeps_narrow_spacing() {
+        let wfm = channel_guard_hz(200_000.0);
+        assert!(wfm > 112_500.0, "±112.5 kHz duplicate points must merge: {wfm}");
+        assert!(wfm < 200_000.0, "two stations 200 kHz apart stay separate: {wfm}");
+        let nfm = channel_guard_hz(12_500.0);
+        assert!(nfm > 0.0 && nfm < 12_500.0, "adjacent 12.5 kHz NFM stays valid: {nfm}");
+    }
+
+    #[test]
+    fn late_candidates_do_not_fit_a_time_limited_tile_visit() {
+        assert!(recording_fits_visit(0.5, 1.0, 35.0, 0.82, 30.0));
+        assert!(!recording_fits_visit(6.0, 1.0, 35.0, 0.82, 30.0));
+        // Infinite visit (persistent tile) is handled by the caller, but the
+        // helper still reports whether the remaining budget covers a clip.
+        assert!(!recording_fits_visit(1.0, 5.0, 0.0, 0.3, 30.0));
     }
 
     #[test]
@@ -5342,6 +5422,7 @@ mod tests {
 
     #[test]
     fn displayed_peak_helper_maps_frequency_to_plotted_bins() {
+        ensure_config();
         // 512 bins over 40 MHz = 78.125 kHz/bin; bin 256 is the LO center.
         let sr = 40_000_000.0;
         let center = 100_000_000u64;
