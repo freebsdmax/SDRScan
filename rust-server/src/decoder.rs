@@ -1700,10 +1700,19 @@ mod tests {
             return Some(found);
         }
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let vendor = manifest
-            .parent()
-            .map(|p| p.join("vendor").join("windows-dsd-fme").join("dsd-fme.exe"));
-        vendor.filter(|p| p.is_file())
+        if cfg!(windows) {
+            let vendor = manifest
+                .parent()
+                .map(|p| p.join("vendor").join("windows-dsd-fme").join("dsd-fme.exe"));
+            vendor.filter(|p| p.is_file())
+        } else {
+            // Never fall back to the bundled Windows .exe on Linux/macOS —
+            // it is not executable there and makes the integration test fail.
+            let vendor = manifest
+                .parent()
+                .map(|p| p.join("vendor").join("linux-dsd-fme").join("dsd-fme"));
+            vendor.filter(|p| p.is_file())
+        }
     }
 
     #[tokio::test]
