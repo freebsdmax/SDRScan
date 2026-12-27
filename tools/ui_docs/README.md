@@ -16,6 +16,11 @@ stored in this directory.
 - `build_ui_docs.py` — runs annotation and writes the wiki pages
   (`Interface-Guide.md`, `Interface-Client.md`, `Interface-Server.md`) and help
   pages (`interface.html`, `interface-client.html`, `interface-server.html`).
+- `annotate_detection_shots.py` — builds the annotated screenshots and flow
+  diagram for the signal-detection methodology page
+  (`docs/screenshots/detection-*.png` and `docs/help/src/img/`). Requires
+  Pillow:
+  `python tools/ui_docs/annotate_detection_shots.py`.
 
 The guide is unified: the annotated screenshots are from Windows (WPF client
 and WPF server GUI), because the Linux Qt client/server GUI have the same tabs,
