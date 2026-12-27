@@ -813,9 +813,57 @@ async fn handle_ws(st: &AppState, engine: &Arc<Engine>, cfg: &Arc<config::Config
         }
         "device_config" => {
             let id = obj.get("id").or_else(|| obj.get("device_id")).cloned();
+            let id_text = id
+                .as_ref()
+                .and_then(|v| v.as_str().map(|s| s.to_string()))
+                .unwrap_or_default();
             let role = obj.get("role").cloned();
             let rate = obj.get("sample_rate").or_else(|| obj.get("rate")).cloned();
-            if engine.set_device_config(id, role, rate).await {
+            let mut handled = false;
+            if role.as_ref().map(|v| !v.is_null()).unwrap_or(false)
+                || rate.as_ref().map(|v| !v.is_null()).unwrap_or(false)
+            {
+                if engine.set_device_config(id, role, rate).await {
+                    handled = true;
+                }
+            }
+            let num = |v: Option<&Value>| -> Option<f64> {
+                let v = v?;
+                v.as_f64().or_else(|| {
+                    v.as_str()
+                        .and_then(|s| s.trim().replace(',', ".").parse::<f64>().ok())
+                })
+            };
+            let lna = num(obj.get("lna_gain").or_else(|| obj.get("lna_db")));
+            let vga = num(obj.get("vga_gain").or_else(|| obj.get("vga_db")));
+            let amp = obj
+                .get("amp")
+                .or_else(|| obj.get("amp_enabled"))
+                .and_then(|v| match v {
+                    Value::Bool(b) => Some(*b),
+                    Value::Number(n) => n.as_i64().map(|x| x != 0),
+                    Value::String(s) => Some(!matches!(
+                        s.trim().to_ascii_lowercase().as_str(),
+                        "0" | "false" | "no" | "off" | ""
+                    )),
+                    _ => None,
+                });
+            if lna.is_some() || vga.is_some() || amp.is_some() {
+                let dev_id = if id_text.trim().is_empty() {
+                    None
+                } else {
+                    Some(id_text.as_str())
+                };
+                if st
+                    .engine
+                    .device
+                    .set_device_gain_profile(dev_id, lna, vga, amp)
+                    .await
+                {
+                    handled = true;
+                }
+            }
+            if handled {
                 publish_state().await;
             }
         }

@@ -68,6 +68,34 @@ pub struct WidebandSlotEntry {
     pub order: usize,
 }
 
+/// Separate LNA / VGA / RF-amp stages exposed by HackRF and Fobos SDR.
+#[derive(Clone, Debug)]
+pub struct GainProfile {
+    pub lna_db: f64,
+    pub vga_db: f64,
+    pub amp: bool,
+    pub lna_choices: Vec<f64>,
+    pub vga_min: f64,
+    pub vga_max: f64,
+    pub vga_step: f64,
+    pub amp_supported: bool,
+}
+
+impl GainProfile {
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({
+            "lna_db": (self.lna_db * 10.0).round() / 10.0,
+            "vga_db": (self.vga_db * 10.0).round() / 10.0,
+            "amp": self.amp,
+            "lna_choices": self.lna_choices,
+            "vga_min": self.vga_min,
+            "vga_max": self.vga_max,
+            "vga_step": self.vga_step,
+            "amp_supported": self.amp_supported,
+        })
+    }
+}
+
 pub fn now_ts() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -102,6 +130,33 @@ pub trait SdrDevice: Send + Sync {
     }
     async fn set_gain(&self, _db: Option<f64>) -> bool {
         false
+    }
+    /// Current separate gain stages for drivers that expose LNA/VGA/AMP.
+    fn gain_profile(&self) -> Option<GainProfile> {
+        None
+    }
+    async fn set_gain_profile(
+        &self,
+        _lna_db: Option<f64>,
+        _vga_db: Option<f64>,
+        _amp: Option<bool>,
+    ) -> bool {
+        false
+    }
+    /// Route a per-device gain profile request (MultiDevice overrides by id).
+    async fn set_device_gain_profile(
+        &self,
+        id: Option<&str>,
+        lna_db: Option<f64>,
+        vga_db: Option<f64>,
+        amp: Option<bool>,
+    ) -> bool {
+        if let Some(id) = id {
+            if !id.trim().is_empty() && id != self.info().id {
+                return false;
+            }
+        }
+        self.set_gain_profile(lna_db, vga_db, amp).await
     }
     async fn set_sample_rate(&self, _hz: u32) -> bool {
         false

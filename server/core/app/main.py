@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import contextlib
 import json
 import logging
@@ -707,11 +708,31 @@ async def _handle_ws(msg: dict) -> None:
         if await engine.set_mode(msg.get("mode")):
             await state.hub.publish_json({"type": "state", **engine.snapshot()})
     elif kind == "device_config":
-        if await engine.set_device_config(
-            msg.get("id") or msg.get("device_id"),
-            role=msg.get("role"),
-            sample_rate=msg.get("sample_rate", msg.get("rate")),
-        ):
+        dev_id = msg.get("id") or msg.get("device_id")
+        handled = False
+        if msg.get("role") is not None or msg.get("sample_rate", msg.get("rate")) is not None:
+            if await engine.set_device_config(
+                dev_id,
+                role=msg.get("role"),
+                sample_rate=msg.get("sample_rate", msg.get("rate")),
+            ):
+                handled = True
+        lna = msg.get("lna_gain", msg.get("lna_db"))
+        vga = msg.get("vga_gain", msg.get("vga_db"))
+        amp = msg.get("amp", msg.get("amp_enabled"))
+        if lna is not None or vga is not None or amp is not None:
+            setter = getattr(engine.device, "set_device_gain_profile", None)
+            if callable(setter):
+                result = setter(
+                    dev_id,
+                    lna_db=lna, vga_db=vga,
+                    amp=None if amp is None else bool(amp),
+                )
+                if inspect.isawaitable(result):
+                    result = await result
+                if result:
+                    handled = True
+        if handled:
             await state.hub.publish_json({"type": "state", **engine.snapshot()})
     elif kind == "record":
         await engine.set_manual_record(bool(msg.get("on", True)))

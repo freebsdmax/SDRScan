@@ -299,6 +299,10 @@ class HackrfDevice(RtltcpDevice):
         )
         self._serial = str(serial or "").strip()
         self._gain_db = float(gain) if gain is not None else None
+        # Explicit hardware stages.  The combined RF-gain slider maps into
+        # these values; the Devices tab can also set LNA / VGA / AMP directly.
+        self._lna_db, self._vga_db, _amp = self._gain_values(self._gain_db)
+        self._amp = bool(_amp)
         self._lib = None
         self._handle = None
         self._callback = None
@@ -375,11 +379,11 @@ class HackrfDevice(RtltcpDevice):
         amp = 0
         return lna, vga, amp
 
-    def _apply_gain_sync(self, db: float | None) -> None:
+    def _apply_gain_sync(self, db: float | None = None) -> None:
         lib, handle = self._lib, self._handle
         if lib is None or not handle:
             return
-        lna, vga, amp = self._gain_values(db)
+        lna, vga, amp = int(self._lna_db), int(self._vga_db), int(bool(self._amp))
         with self._ctrl_lock:
             for fn, arg in (
                 (lib.hackrf_set_amp_enable, amp),
@@ -391,6 +395,58 @@ class HackrfDevice(RtltcpDevice):
                     raise RuntimeError(
                         f"HackRF gain setup failed: {_error_text(lib, rc)}"
                     )
+
+    def gain_profile(self) -> dict:
+        return {
+            "lna_db": round(float(self._lna_db), 1),
+            "vga_db": round(float(self._vga_db), 1),
+            "amp": bool(self._amp),
+            "lna_choices": [0.0, 8.0, 16.0, 24.0, 32.0, 40.0],
+            "vga_min": 0.0,
+            "vga_max": 62.0,
+            "vga_step": 2.0,
+            "amp_supported": True,
+        }
+
+    async def set_gain_profile(
+        self,
+        lna_db: float | None = None,
+        vga_db: float | None = None,
+        amp: bool | None = None,
+    ) -> bool:
+        def parse(value: float, lo: float, hi: float, step: float) -> float | None:
+            try:
+                v = float(value)
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(v):
+                return None
+            v = max(lo, min(hi, v))
+            steps = round((v - lo) / step)
+            return max(lo, min(hi, lo + steps * step))
+
+        if lna_db is not None:
+            parsed = parse(lna_db, 0.0, 40.0, 8.0)
+            if parsed is None:
+                return False
+            self._lna_db = int(parsed)
+        if vga_db is not None:
+            parsed = parse(vga_db, 0.0, 62.0, 2.0)
+            if parsed is None:
+                return False
+            self._vga_db = int(parsed)
+        if amp is not None:
+            self._amp = bool(amp)
+        self._gain_db = float(self._lna_db + self._vga_db)
+        self.info.gain_db = round(self._gain_db, 1)
+        if self._opened and self._handle:
+            try:
+                await asyncio.to_thread(self._apply_gain_sync, self._gain_db)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("HackRF gain profile apply failed: %s", exc)
+                return False
+        self._reset_spectrum_filters()
+        return True
 
     def set_iq_recording_enabled(self, enabled: bool) -> None:
         self.want_iq_cu8 = bool(enabled)
@@ -650,6 +706,8 @@ class HackrfDevice(RtltcpDevice):
             if not math.isfinite(value):
                 return False
             self._gain_db = max(0.0, min(50.0, value))
+        self._lna_db, self._vga_db, amp = self._gain_values(self._gain_db)
+        self._amp = bool(amp)
         self.info.gain_db = round(self._gain_db, 1) if self._gain_db is not None else None
         if self._opened and self._handle:
             try:

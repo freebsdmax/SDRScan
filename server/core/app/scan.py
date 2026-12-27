@@ -509,6 +509,14 @@ class ScanEngine:
             or info.get("sample_rate", 0)
             or 0
         )
+        gain_profile = getattr(self.device, "gain_profile", None)
+        if callable(gain_profile):
+            try:
+                prof = gain_profile()
+                if isinstance(prof, dict):
+                    info.update(prof)
+            except Exception:  # noqa: BLE001
+                pass
         info.update(
             {
                 "role": "active" if connected else "waiting",

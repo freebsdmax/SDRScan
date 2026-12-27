@@ -9,7 +9,7 @@
 //! software VFO + decimation, channel/audio FIR filtering, WFM/NFM/AM/SSB
 //! demodulation and the digital-modes discriminator output.
 use super::base::{
-    default_bandwidth, is_digital, now_ts, AudioChunk, SdrDevice, SPECTRUM_BINS, SPECTRUM_HI_DB, SPECTRUM_LO_DB,
+    default_bandwidth, is_digital, now_ts, AudioChunk, GainProfile, SdrDevice, SPECTRUM_BINS, SPECTRUM_HI_DB, SPECTRUM_LO_DB,
 };
 use super::fastdecim::{split_fast_decim, FastStage};
 use crate::analysis::percentile;
@@ -1751,8 +1751,14 @@ struct LibState {
     streaming: bool,
 }
 
-fn apply_gain_to(lib: &Libhackrf, handle: HackrfDevicePtr, db: Option<f64>) -> Result<(), String> {
-    let (lna, vga, amp) = gain_values(db);
+fn apply_gain_to(
+    lib: &Libhackrf,
+    handle: HackrfDevicePtr,
+    lna: u32,
+    vga: u32,
+    amp: bool,
+) -> Result<(), String> {
+    let amp = if amp { 1 } else { 0 };
     let rc = unsafe { (lib.hackrf_set_amp_enable)(handle, amp) };
     if rc != 0 {
         return Err(format!("HackRF gain setup failed: {}", error_text(lib, rc)));
@@ -1791,6 +1797,8 @@ struct Inner {
     info: Mutex<SdrInfo>,
     serial: Mutex<String>,
     gain_db: Mutex<Option<f64>>,
+    /// Current hardware stages: (LNA dB 0..40 step 8, VGA dB 0..62 step 2, AMP).
+    gain_state: Mutex<(u32, u32, bool)>,
     lib_state: Mutex<LibState>,
     opened: AtomicBool,
     rx: Arc<RxShared>,
@@ -1811,6 +1819,7 @@ impl Inner {
         };
         let rate = normalize_rate(base_rate);
         let id = if dev_id.trim().is_empty() { DEFAULT_DEV_ID } else { dev_id.trim() };
+        let (init_lna, init_vga, init_amp) = gain_values(gain);
         let info = SdrInfo {
             id: id.to_string(),
             name: DEFAULT_BOARD_NAME.to_string(),
@@ -1827,6 +1836,7 @@ impl Inner {
             info: Mutex::new(info),
             serial: Mutex::new(serial.trim().to_string()),
             gain_db: Mutex::new(gain),
+            gain_state: Mutex::new((init_lna, init_vga, init_amp != 0)),
             lib_state: Mutex::new(LibState::default()),
             opened: AtomicBool::new(false),
             rx: Arc::new(RxShared::new()),
@@ -1985,9 +1995,10 @@ impl Inner {
                 let mut dsp = self.dsp.lock().unwrap_or_else(|p| p.into_inner());
                 dsp.freq = freq;
             }
-            let gain = *self.gain_db.lock().unwrap_or_else(|p| p.into_inner());
-            apply_gain_to(&lib, handle, gain)?;
+            let (lna, vga, amp) = *self.gain_state.lock().unwrap_or_else(|p| p.into_inner());
+            apply_gain_to(&lib, handle, lna, vga, amp)?;
             {
+                let gain = *self.gain_db.lock().unwrap_or_else(|p| p.into_inner());
                 let mut info = self.info.lock().unwrap_or_else(|p| p.into_inner());
                 info.gain_db = gain.map(round1);
             }
@@ -2046,12 +2057,12 @@ impl Inner {
     }
 
     fn apply_gain_sync(&self) -> Result<(), String> {
-        let gain = *self.gain_db.lock().unwrap_or_else(|p| p.into_inner());
+        let (lna, vga, amp) = *self.gain_state.lock().unwrap_or_else(|p| p.into_inner());
         let st = self.lib_state.lock().unwrap_or_else(|p| p.into_inner());
         let (Some(lib), Some(handle)) = (st.lib.as_ref(), st.handle) else {
             return Ok(());
         };
-        apply_gain_to(lib, handle.0, gain)
+        apply_gain_to(lib, handle.0, lna, vga, amp)
     }
 
     fn hw_set_freq(&self, freq: u64) -> Result<(), String> {
@@ -2447,6 +2458,11 @@ impl SdrDevice for HackrfDevice {
             }
         };
         *self.inner.gain_db.lock().unwrap_or_else(|p| p.into_inner()) = gain;
+        {
+            let (lna, vga, amp) = gain_values(gain);
+            *self.inner.gain_state.lock().unwrap_or_else(|p| p.into_inner()) =
+                (lna, vga, amp != 0);
+        }
         self.inner.info.lock().unwrap_or_else(|p| p.into_inner()).gain_db = gain.map(round1);
         if self.inner.opened.load(Ordering::SeqCst) && self.inner.has_handle() {
             let inner = self.inner.clone();
@@ -2461,6 +2477,70 @@ impl SdrDevice for HackrfDevice {
                     *self.inner.last_error.lock().unwrap_or_else(|p| p.into_inner()) = e;
                     return false;
                 }
+            }
+        }
+        self.inner
+            .dsp
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .reset_filters();
+        true
+    }
+
+    fn gain_profile(&self) -> Option<GainProfile> {
+        let (lna, vga, amp) = *self.inner.gain_state.lock().unwrap_or_else(|p| p.into_inner());
+        Some(GainProfile {
+            lna_db: lna as f64,
+            vga_db: vga as f64,
+            amp,
+            lna_choices: vec![0.0, 8.0, 16.0, 24.0, 32.0, 40.0],
+            vga_min: 0.0,
+            vga_max: 62.0,
+            vga_step: 2.0,
+            amp_supported: true,
+        })
+    }
+
+    async fn set_gain_profile(
+        &self,
+        lna_db: Option<f64>,
+        vga_db: Option<f64>,
+        amp: Option<bool>,
+    ) -> bool {
+        {
+            let mut st = self.inner.gain_state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(value) = lna_db {
+                if !value.is_finite() {
+                    return false;
+                }
+                let steps = (value.clamp(0.0, 40.0) / 8.0).round_ties_even();
+                st.0 = ((steps * 8.0) as i64).clamp(0, 40) as u32;
+            }
+            if let Some(value) = vga_db {
+                if !value.is_finite() {
+                    return false;
+                }
+                let steps = (value.clamp(0.0, 62.0) / 2.0).round_ties_even();
+                st.1 = ((steps * 2.0) as i64).clamp(0, 62) as u32;
+            }
+            if let Some(value) = amp {
+                st.2 = value;
+            }
+        }
+        let (lna, vga, _) = *self.inner.gain_state.lock().unwrap_or_else(|p| p.into_inner());
+        let total = (lna + vga) as f64;
+        *self.inner.gain_db.lock().unwrap_or_else(|p| p.into_inner()) = Some(total);
+        self.inner
+            .info
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .gain_db = Some(round1(total));
+        if self.inner.opened.load(Ordering::SeqCst) && self.inner.has_handle() {
+            let inner = self.inner.clone();
+            let res = run_blocking(move || inner.apply_gain_sync()).await;
+            if let Ok(Err(e)) = res {
+                *self.inner.last_error.lock().unwrap_or_else(|p| p.into_inner()) = e;
+                return false;
             }
         }
         self.inner

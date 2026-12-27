@@ -96,6 +96,7 @@ DEFAULTS: dict = {
     "device_roles": {},
     "device_rates": {},
     "device_gains": {},
+    "device_gain_profiles": {},
     # Scanner recording filter ("Фільтр запису…"): which signal types are
     # recorded and how strict each detector is; see app.analysis.
     "record_filter": {},
@@ -420,6 +421,31 @@ def receiver_settings() -> dict:
                 continue
             if db == db and 0.0 <= db <= 50.0:
                 gains[key.strip()] = round(db, 1)
+    raw_profiles = _config.get("device_gain_profiles")
+    profiles: dict[str, dict] = {}
+    if isinstance(raw_profiles, dict):
+        for key, value in raw_profiles.items():
+            if not isinstance(key, str) or not key.strip() or not isinstance(value, dict):
+                continue
+            entry: dict = {}
+            lna = value.get("lna", value.get("lna_db"))
+            vga = value.get("vga", value.get("vga_db"))
+            amp = value.get("amp", value.get("amp_enabled"))
+            try:
+                if lna is not None:
+                    lna_f = float(lna)
+                    if lna_f == lna_f:
+                        entry["lna"] = max(0.0, min(62.0, lna_f))
+                if vga is not None:
+                    vga_f = float(vga)
+                    if vga_f == vga_f:
+                        entry["vga"] = max(0.0, min(62.0, vga_f))
+            except (TypeError, ValueError):
+                pass
+            if amp is not None:
+                entry["amp"] = bool(amp)
+            if entry:
+                profiles[key.strip()] = entry
     return {
         "fft": fft,
         "sample_rate": sample_rate,
@@ -433,6 +459,7 @@ def receiver_settings() -> dict:
         "device_roles": roles,
         "device_rates": rates,
         "device_gains": gains,
+        "device_gain_profiles": profiles,
     }
 
 

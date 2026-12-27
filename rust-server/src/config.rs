@@ -68,6 +68,7 @@ pub fn defaults() -> Map<String, Value> {
         "device_roles": {},
         "device_rates": {},
         "device_gains": {},
+        "device_gain_profiles": {},
         "record_filter": {},
         "record_filter_presets": {}
     });
@@ -91,6 +92,7 @@ pub struct ReceiverSettings {
     pub device_roles: HashMap<String, String>,
     pub device_rates: HashMap<String, u32>,
     pub device_gains: HashMap<String, Option<f64>>,
+    pub device_gain_profiles: HashMap<String, Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -563,6 +565,14 @@ impl Config {
                 }
             }
         }
+        let mut device_gain_profiles = HashMap::new();
+        if let Some(Value::Object(map)) = raw.get("device_gain_profiles") {
+            for (key, value) in map {
+                if !key.trim().is_empty() && value.is_object() {
+                    device_gain_profiles.insert(key.trim().to_string(), value.clone());
+                }
+            }
+        }
         ReceiverSettings {
             fft,
             sample_rate,
@@ -576,6 +586,7 @@ impl Config {
             device_roles,
             device_rates,
             device_gains,
+            device_gain_profiles,
         }
     }
 

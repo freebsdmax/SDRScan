@@ -899,6 +899,13 @@ impl Engine {
             info.sample_rate as f64
         };
         let mut item = serde_json::to_value(&info).unwrap_or_else(|_| json!({}));
+        if let Some(gp) = self.device.gain_profile() {
+            if let (Some(obj), Some(extra)) = (item.as_object_mut(), gp.to_json().as_object()) {
+                for (k, v) in extra {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
         if let Some(obj) = item.as_object_mut() {
             obj.insert("role".into(), json!(if connected { "active" } else { "waiting" }));
             obj.insert("connected".into(), json!(connected));

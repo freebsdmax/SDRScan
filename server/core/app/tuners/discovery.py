@@ -662,6 +662,7 @@ class AutoDiscovery:
         self._extra_fobos = 0
         self._extra_hackrf = 0
         self._missing: dict[str, int] = {}
+        self._replug_at: dict[str, float] = {}
         self._scan_tick = 0
 
     async def _prune_stale(self, driver: str, keep_ids: set[str]) -> None:
@@ -763,6 +764,37 @@ class AutoDiscovery:
         await self._scan_sdrplay_once(rsp_usb, tick)
         await self._scan_fobos_once(fobos_usb, tick)
         await self._scan_hackrf_once(hackrf_usb, tick)
+
+    async def _maybe_recreate_disconnected(self, dev_id: str) -> bool:
+        """After a USB replug the old handle can stay in LIBUSB_ERROR_ACCESS.
+
+        Replace the stale device object with a fresh one once every few
+        seconds so a replugged dongle recovers without a server restart.
+        """
+        slot = next(
+            (s for s in self.device.slots if str(s.device.info.id) == str(dev_id)),
+            None,
+        )
+        if slot is None:
+            return False
+        if bool(getattr(slot, "connected", False)):
+            return False
+        # Only recreate after an actual failed open/stream (not a freshly
+        # created slot that is simply still connecting for the first time).
+        if not str(getattr(slot, "error", "") or "").strip():
+            return False
+        now = time.monotonic()
+        last = self._replug_at.get(str(dev_id), 0.0)
+        if now - last < 4.0:
+            return False
+        self._replug_at[str(dev_id)] = now
+        try:
+            removed = await self.device.remove_device(str(dev_id))
+        except Exception:  # noqa: BLE001
+            removed = False
+        if removed:
+            log.info("auto: recreating disconnected %s after USB replug", dev_id)
+        return bool(removed)
 
     async def _remove_placeholders(self, driver: str, prefixes: tuple[str, ...]) -> None:
         """Remove waiting placeholders immediately when real ids are known."""
@@ -895,13 +927,20 @@ class AutoDiscovery:
                 dev_id = f"fobos-{serial}"
                 keep.add(dev_id)
                 if dev_id in existing_ids:
-                    continue
+                    if not await self._maybe_recreate_disconnected(dev_id):
+                        continue
+                    existing_ids.discard(dev_id)
                 dev = _make_fobos(serial=serial, dev_id=dev_id)
                 if await self.device.add_device(dev):
                     existing_ids.add(dev_id)
                     log.info("auto: hot-added %s", dev.info.name)
         else:
             keep.update(str(s.device.info.id) for s in slots)
+            for slot in list(slots):
+                dev_id = str(slot.device.info.id)
+                if not is_wait(dev_id) and not bool(getattr(slot, "connected", False)):
+                    if await self._maybe_recreate_disconnected(dev_id):
+                        keep.discard(dev_id)
         ids = {str(s.device.info.id) for s in slots_of()}
         deficit = max(0, min(int(usb_count) - len(ids), 8))
         for _ in range(deficit):
@@ -960,13 +999,20 @@ class AutoDiscovery:
                 dev_id = f"hackrf-{serial}" if serial else f"hackrf-{item.get('index', 0)}"
                 keep.add(dev_id)
                 if dev_id in existing_ids:
-                    continue
+                    if not await self._maybe_recreate_disconnected(dev_id):
+                        continue
+                    existing_ids.discard(dev_id)
                 dev = _make_hackrf(serial=serial, dev_id=dev_id)
                 if await self.device.add_device(dev):
                     existing_ids.add(dev_id)
                     log.info("auto: hot-added %s", dev.info.name)
         else:
             keep.update(str(s.device.info.id) for s in slots)
+            for slot in list(slots):
+                dev_id = str(slot.device.info.id)
+                if not is_wait(dev_id) and not bool(getattr(slot, "connected", False)):
+                    if await self._maybe_recreate_disconnected(dev_id):
+                        keep.discard(dev_id)
         ids = {str(s.device.info.id) for s in slots_of()}
         deficit = max(0, min(int(usb_count) - len(ids), 8))
         for _ in range(deficit):

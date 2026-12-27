@@ -111,6 +111,15 @@ public sealed class SdrDevice
     public List<int>? RateChoices { get; set; }
     public double? CenterHz { get; set; }
     public double? SpanHz { get; set; }
+    // Separate LNA / VGA / RF-AMP stages (HackRF, Fobos SDR).
+    public double? LnaDb { get; set; }
+    public double? VgaDb { get; set; }
+    public bool? Amp { get; set; }
+    public List<double>? LnaChoices { get; set; }
+    public double? VgaMin { get; set; }
+    public double? VgaMax { get; set; }
+    public double? VgaStep { get; set; }
+    public bool AmpSupported { get; set; }
 }
 
 public sealed class PanoramaSlice

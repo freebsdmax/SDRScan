@@ -13,7 +13,7 @@
 //! executable, the working directory, SDRSCAN_HOME and the repo layout, and
 //! `SDRSCAN_FOBOS_LIBUSB` can point at an explicit copy.
 use super::base::{
-    default_bandwidth, is_digital, now_ts, AudioChunk, SdrDevice, SPECTRUM_HI_DB, SPECTRUM_LO_DB,
+    default_bandwidth, is_digital, now_ts, AudioChunk, GainProfile, SdrDevice, SPECTRUM_HI_DB, SPECTRUM_LO_DB,
 };
 use super::fastdecim::{split_fast_decim, FastStage};
 use crate::analysis::percentile;
@@ -2371,6 +2371,8 @@ struct FobosInner {
     usb: Mutex<Option<Arc<UsbStream>>>,
     dsp: Mutex<Dsp>,
     gain_db: Mutex<Option<f64>>,
+    /// Current hardware stages: (LNA code 0..3, VGA code 0..31 = 2 dB steps).
+    gain_state: Mutex<(i32, i32)>,
     opened: AtomicBool,
     closing: AtomicBool,
     last_error: Mutex<String>,
@@ -2411,11 +2413,7 @@ impl FobosInner {
 }
 
 fn apply_gain_sync(inner: &FobosInner, stream: &Arc<UsbStream>) {
-    let (code, vga) = {
-        let limits = inner.limits.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let db = *inner.gain_db.lock().unwrap_or_else(|e| e.into_inner());
-        gain_codes(&limits, db)
-    };
+    let (code, vga) = *inner.gain_state.lock().unwrap_or_else(|e| e.into_inner());
     let _ = stream.send_cmd_ignore(CMD_SET_LNA, code as u16);
     let _ = stream.send_cmd_ignore(CMD_SET_VGA, vga as u16);
 }
@@ -2776,6 +2774,7 @@ impl FobosDevice {
             gain_db: None,
         };
         let (transfer_samples, _) = rate_sizes(rate);
+        let (init_lna, init_vga) = gain_codes(&limits_for(3), None);
         Self {
             inner: Arc::new(FobosInner {
                 dev_id: dev_id.into(),
@@ -2791,6 +2790,7 @@ impl FobosDevice {
                 usb: Mutex::new(None),
                 dsp: Mutex::new(Dsp::new(rate)),
                 gain_db: Mutex::new(None),
+                gain_state: Mutex::new((init_lna, init_vga)),
                 opened: AtomicBool::new(false),
                 closing: AtomicBool::new(false),
                 last_error: Mutex::new(String::new()),
@@ -3156,6 +3156,11 @@ impl SdrDevice for FobosDevice {
             }
         }
         let now = *inner.gain_db.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let limits = inner.limits.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            *inner.gain_state.lock().unwrap_or_else(|e| e.into_inner()) =
+                gain_codes(&limits, now);
+        }
         inner
             .info
             .lock()
@@ -3174,6 +3179,108 @@ impl SdrDevice for FobosDevice {
             }
         }
         inner
+            .dsp
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset_filters();
+        true
+    }
+
+    fn gain_profile(&self) -> Option<GainProfile> {
+        let limits = self
+            .inner
+            .limits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let (code, vga) = *self.inner.gain_state.lock().unwrap_or_else(|e| e.into_inner());
+        let lna_values: Vec<f64> = limits
+            .lna_db
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != 1)
+            .map(|(_, v)| *v)
+            .collect();
+        let code_idx = (code.max(0) as usize).min(limits.lna_db.len().saturating_sub(1));
+        Some(GainProfile {
+            lna_db: limits.lna_db[code_idx],
+            vga_db: (vga * 2) as f64,
+            amp: false,
+            lna_choices: lna_values,
+            vga_min: 0.0,
+            vga_max: (limits.vga_max_code * 2) as f64,
+            vga_step: 2.0,
+            amp_supported: false,
+        })
+    }
+
+    async fn set_gain_profile(
+        &self,
+        lna_db: Option<f64>,
+        vga_db: Option<f64>,
+        amp: Option<bool>,
+    ) -> bool {
+        let _ = amp;
+        let limits = self
+            .inner
+            .limits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        {
+            let mut st = self.inner.gain_state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(value) = lna_db {
+                if !value.is_finite() {
+                    return false;
+                }
+                let mut best_code = 0i32;
+                let mut best_diff = f64::INFINITY;
+                for code in [0usize, 2, 3] {
+                    if let Some(db) = limits.lna_db.get(code) {
+                        let diff = (db - value).abs();
+                        if diff < best_diff {
+                            best_diff = diff;
+                            best_code = code as i32;
+                        }
+                    }
+                }
+                st.0 = best_code;
+            }
+            if let Some(value) = vga_db {
+                if !value.is_finite() {
+                    return false;
+                }
+                let max_db = (limits.vga_max_code * 2) as f64;
+                let code = (value.clamp(0.0, max_db) / 2.0).round_ties_even() as i32;
+                st.1 = code.clamp(0, limits.vga_max_code);
+            }
+        }
+        let (code, vga) = *self.inner.gain_state.lock().unwrap_or_else(|e| e.into_inner());
+        let lna_val = limits
+            .lna_db
+            .get(code.max(0) as usize)
+            .copied()
+            .unwrap_or(0.0);
+        let total = lna_val + (vga * 2) as f64;
+        *self.inner.gain_db.lock().unwrap_or_else(|e| e.into_inner()) = Some(total);
+        self.inner
+            .info
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .gain_db = Some(round1(total));
+        let stream = self
+            .inner
+            .usb
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if self.inner.opened.load(Ordering::SeqCst) {
+            if let Some(stream) = stream {
+                let bg = self.inner.clone();
+                let _ = tokio::task::spawn_blocking(move || apply_gain_sync(&bg, &stream)).await;
+            }
+        }
+        self.inner
             .dsp
             .lock()
             .unwrap_or_else(|e| e.into_inner())

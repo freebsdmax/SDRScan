@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
     QMessageBox, QPushButton, QScrollArea, QSizeGrip, QSizePolicy, QStackedWidget,
     QVBoxLayout, QWidget, QButtonGroup, QTableWidget, QTableWidgetItem,
+    QCheckBox,
 )
 
 _APP_DIR = Path(__file__).resolve().parent
@@ -1367,7 +1368,8 @@ class MainWindow(QMainWindow):
         key = "|".join(
             f"{d.get('id')}:{d.get('connected')}:{d.get('work_role')}:{d.get('desired_rate')}:"
             f"{','.join(str(x) for x in (d.get('rate_choices') or []))}:{d.get('driver')}:"
-            f"{d.get('name')}:{d.get('tuner')}"
+            f"{d.get('name')}:{d.get('tuner')}:"
+            f"lna={d.get('lna_db')}:vga={d.get('vga_db')}:amp={d.get('amp')}"
             for d in devices
         ) + f"|multi={int(multi)}|online={int(self.connected)}"
         if key != self._devices_ui_key:
@@ -1527,6 +1529,82 @@ class MainWindow(QMainWindow):
         ral.addStretch(1)
         grid.addWidget(rate_panel)
 
+        lna_choices = list(dev.get("lna_choices") or [])
+        if lna_choices:
+            gain_panel = QWidget()
+            gain_panel.setFixedWidth(200)
+            gl = QVBoxLayout(gain_panel)
+            gl.setContentsMargins(10, 0, 0, 0)
+            gl.setSpacing(3)
+            gl.addStretch(1)
+            gain_cap = QLabel("LNA / VGA")
+            gain_cap.setStyleSheet(f"font-size: 10px; color: {T.MUTED};")
+            gl.addWidget(gain_cap)
+
+            def _nearest_index(values: list[float], current: object) -> int:
+                try:
+                    target = float(current)
+                except (TypeError, ValueError):
+                    target = 0.0
+                return min(range(len(values)), key=lambda i: abs(values[i] - target))
+
+            lna_values = [float(x) for x in lna_choices]
+            lna_combo = QComboBox()
+            for value in lna_values:
+                lna_combo.addItem(f"{value:g} дБ", value)
+            lna_combo.setCurrentIndex(_nearest_index(lna_values, dev.get("lna_db")))
+            lna_combo.setEnabled(connected)
+            lna_combo.setToolTip(
+                "LNA — підсилювач радіочастотного входу (чутливість до слабких сигналів)."
+            )
+            lna_combo.currentIndexChanged.connect(
+                lambda _idx, d=did, cb=lna_combo, old=dev.get("lna_db"):
+                    self._on_device_lna_changed(d, cb, old)
+            )
+            gl.addWidget(lna_combo)
+
+            try:
+                vga_min = float(dev.get("vga_min") or 0.0)
+                vga_max = float(dev.get("vga_max") if dev.get("vga_max") is not None else 62.0)
+                vga_step = float(dev.get("vga_step") or 2.0)
+            except (TypeError, ValueError):
+                vga_min, vga_max, vga_step = 0.0, 62.0, 2.0
+            if vga_step <= 0:
+                vga_step = 2.0
+            vga_values: list[float] = []
+            value = vga_min
+            while value <= vga_max + 1e-6:
+                vga_values.append(round(value, 1))
+                value += vga_step
+            vga_combo = QComboBox()
+            for value in vga_values:
+                vga_combo.addItem(f"VGA {value:g} дБ", value)
+            if vga_values:
+                vga_combo.setCurrentIndex(_nearest_index(vga_values, dev.get("vga_db")))
+            vga_combo.setEnabled(connected)
+            vga_combo.setToolTip(
+                "VGA — підсилення базової смуги перед АЦП (рівень без кліпінгу)."
+            )
+            vga_combo.currentIndexChanged.connect(
+                lambda _idx, d=did, cb=vga_combo, old=dev.get("vga_db"):
+                    self._on_device_vga_changed(d, cb, old)
+            )
+            gl.addWidget(vga_combo)
+
+            if bool(dev.get("amp_supported")):
+                amp_check = QCheckBox("AMP (+14 дБ)")
+                amp_check.setChecked(bool(dev.get("amp")))
+                amp_check.setEnabled(connected)
+                amp_check.setToolTip(
+                    "Додатковий підсилювач HackRF +14 дБ (для потужних станцій краще вимкнути)."
+                )
+                amp_check.toggled.connect(
+                    lambda checked, d=did: self._on_device_amp_changed(d, bool(checked))
+                )
+                gl.addWidget(amp_check)
+            gl.addStretch(1)
+            grid.addWidget(gain_panel)
+
         self._device_activity_labels[did] = activity
         self._device_center_labels[did] = center
         return card
@@ -1548,7 +1626,43 @@ class MainWindow(QMainWindow):
         if hz and hz != old_rate:
             self._send_device_config(dev_id, sample_rate=hz)
 
-    def _send_device_config(self, dev_id: str, *, role: str | None = None, sample_rate: int | None = None) -> None:
+    def _on_device_lna_changed(self, dev_id: str, combo: QComboBox, old: object) -> None:
+        if self._devices_building:
+            return
+        try:
+            value = float(combo.currentData())
+            previous = float(old) if old is not None else None
+        except (TypeError, ValueError):
+            return
+        if previous is None or abs(value - previous) > 0.05:
+            self._send_device_config(dev_id, lna_gain=value)
+
+    def _on_device_vga_changed(self, dev_id: str, combo: QComboBox, old: object) -> None:
+        if self._devices_building:
+            return
+        try:
+            value = float(combo.currentData())
+            previous = float(old) if old is not None else None
+        except (TypeError, ValueError):
+            return
+        if previous is None or abs(value - previous) > 0.05:
+            self._send_device_config(dev_id, vga_gain=value)
+
+    def _on_device_amp_changed(self, dev_id: str, checked: bool) -> None:
+        if self._devices_building:
+            return
+        self._send_device_config(dev_id, amp=bool(checked))
+
+    def _send_device_config(
+        self,
+        dev_id: str,
+        *,
+        role: str | None = None,
+        sample_rate: int | None = None,
+        lna_gain: float | None = None,
+        vga_gain: float | None = None,
+        amp: bool | None = None,
+    ) -> None:
         if not self.connected:
             return
         payload: dict = {"type": "device_config", "id": dev_id}
@@ -1556,8 +1670,23 @@ class MainWindow(QMainWindow):
             payload["sample_rate"] = int(sample_rate)
         elif role is not None:
             payload["role"] = role
+        if lna_gain is not None:
+            payload["lna_gain"] = float(lna_gain)
+        if vga_gain is not None:
+            payload["vga_gain"] = float(vga_gain)
+        if amp is not None:
+            payload["amp"] = bool(amp)
         self.send(payload)
-        if sample_rate:
+        if lna_gain is not None or vga_gain is not None or amp is not None:
+            parts = []
+            if lna_gain is not None:
+                parts.append(f"LNA {lna_gain:g} дБ")
+            if vga_gain is not None:
+                parts.append(f"VGA {vga_gain:g} дБ")
+            if amp is not None:
+                parts.append("AMP увімк." if amp else "AMP вимк.")
+            self.set_status("Підсилення: " + ", ".join(parts))
+        elif sample_rate:
             self.set_status(f"Смугу приймача змінено на {self._format_msps(sample_rate)}")
         elif role is not None:
             role_text = {

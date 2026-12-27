@@ -1450,27 +1450,107 @@ impl Core {
     }
 
     async fn apply_saved_gain(&self, slot: &Arc<Slot>) -> bool {
-        let saved_gains = config::global().receiver_settings().device_gains;
+        let settings = config::global().receiver_settings();
+        let saved_gains = settings.device_gains;
         let slot_id = slot.device.info().id;
-        let Some(value) = saved_gains.get(&slot_id).copied() else {
-            return false;
-        };
-        let ok = slot.device.set_gain(value).await;
-        if !ok {
-            return false;
-        }
-        if let Some(numeric) = value {
-            let mut g = self.gain_db.lock().unwrap_or_else(|e| e.into_inner());
-            match *g {
-                None => *g = Some(numeric),
-                Some(cur) if (cur - numeric).abs() > 0.01 => *g = None,
-                _ => {}
+        let mut applied = false;
+        if let Some(value) = saved_gains.get(&slot_id).copied() {
+            if slot.device.set_gain(value).await {
+                applied = true;
+                if let Some(numeric) = value {
+                    let mut g = self.gain_db.lock().unwrap_or_else(|e| e.into_inner());
+                    match *g {
+                        None => *g = Some(numeric),
+                        Some(cur) if (cur - numeric).abs() > 0.01 => *g = None,
+                        _ => {}
+                    }
+                    let gain = *g;
+                    drop(g);
+                    self.info.lock().unwrap_or_else(|e| e.into_inner()).gain_db = gain;
+                }
             }
-            let gain = *g;
-            drop(g);
-            self.info.lock().unwrap_or_else(|e| e.into_inner()).gain_db = gain;
         }
-        true
+        if let Some(serde_json::Value::Object(profile)) = settings.device_gain_profiles.get(&slot_id) {
+            let parse_num = |v: Option<&serde_json::Value>| -> Option<f64> {
+                let v = v?;
+                v.as_f64().or_else(|| {
+                    v.as_str()
+                        .and_then(|s| s.trim().replace(',', ".").parse::<f64>().ok())
+                })
+            };
+            let lna = parse_num(profile.get("lna").or_else(|| profile.get("lna_db")));
+            let vga = parse_num(profile.get("vga").or_else(|| profile.get("vga_db")));
+            let amp = profile
+                .get("amp")
+                .or_else(|| profile.get("amp_enabled"))
+                .and_then(|v| v.as_bool());
+            if lna.is_some() || vga.is_some() || amp.is_some() {
+                if slot.device.set_gain_profile(lna, vga, amp).await {
+                    applied = true;
+                }
+            }
+        }
+        applied
+    }
+
+    async fn set_device_gain_profile(
+        &self,
+        dev_id: Option<&str>,
+        lna_db: Option<f64>,
+        vga_db: Option<f64>,
+        amp: Option<bool>,
+    ) -> bool {
+        if self.closed() {
+            return false;
+        }
+        let target = dev_id.unwrap_or("").trim().to_string();
+        let slots = self.slot_snapshot();
+        let selected: Vec<Arc<Slot>> = if target.is_empty() {
+            slots
+        } else {
+            slots
+                .into_iter()
+                .filter(|s| s.device.info().id == target)
+                .collect()
+        };
+        if selected.is_empty() {
+            return false;
+        }
+        let mut ok = false;
+        let mut saved = config::global().receiver_settings().device_gain_profiles;
+        let mut changed = false;
+        for slot in selected {
+            let res = {
+                let _io = slot.io.lock().await;
+                slot.device.set_gain_profile(lna_db, vga_db, amp).await
+            };
+            if res {
+                ok = true;
+                if let Some(gp) = slot.device.gain_profile() {
+                    saved.insert(
+                        slot.device.info().id,
+                        json!({
+                            "lna": gp.lna_db,
+                            "vga": gp.vga_db,
+                            "amp": gp.amp,
+                        }),
+                    );
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            let mut patch = Map::new();
+            patch.insert(
+                "device_gain_profiles".into(),
+                serde_json::to_value(&saved).unwrap_or(json!({})),
+            );
+            config::global().save_receiver_settings(&patch);
+        }
+        if ok {
+            *self.level_offsets.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        ok
     }
 
     async fn apply_saved_gains(&self) {
@@ -2796,21 +2876,34 @@ impl Core {
             }
         };
         let mut ok = false;
-        let mut saved_gains = config::global().receiver_settings().device_gains;
+        let settings = config::global().receiver_settings();
+        let mut saved_gains = settings.device_gains;
+        let mut saved_profiles = settings.device_gain_profiles;
         let mut saved_changed = false;
+        let mut profiles_changed = false;
         for slot in self.slot_snapshot() {
             if slot.device.set_gain(value).await {
                 ok = true;
                 if slot.connected() {
-                    saved_gains.insert(slot.device.info().id, value);
+                    let id = slot.device.info().id;
+                    saved_gains.insert(id.clone(), value);
+                    if saved_profiles.remove(&id).is_some() {
+                        profiles_changed = true;
+                    }
                     saved_changed = true;
                 }
             }
         }
-        if saved_changed {
-            let map_value = serde_json::to_value(&saved_gains).unwrap_or(json!({}));
+        if saved_changed || profiles_changed {
             let mut patch = Map::new();
-            patch.insert("device_gains".into(), map_value);
+            patch.insert(
+                "device_gains".into(),
+                serde_json::to_value(&saved_gains).unwrap_or(json!({})),
+            );
+            patch.insert(
+                "device_gain_profiles".into(),
+                serde_json::to_value(&saved_profiles).unwrap_or(json!({})),
+            );
             config::global().save_receiver_settings(&patch);
         }
         if ok {
@@ -2907,6 +3000,13 @@ impl Core {
             let info = slot.device.info();
             let st = slot.st.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let mut item = serde_json::to_value(&info).unwrap_or_else(|_| json!({}));
+            if let Some(gp) = slot.device.gain_profile() {
+                if let (Some(obj), Some(extra)) = (item.as_object_mut(), gp.to_json().as_object()) {
+                    for (k, v) in extra {
+                        obj.insert(k.clone(), v.clone());
+                    }
+                }
+            }
             let dev_sr = slot.device.sample_rate();
             let current_rate = if st.desired_rate > 0 {
                 st.desired_rate
@@ -3390,6 +3490,20 @@ impl MultiDevice {
             .collect()
     }
 
+    /// (device id, last slot error) for every slot (hot-plug recovery).
+    pub fn slot_errors(&self) -> Vec<(String, String)> {
+        self.core
+            .slot_snapshot()
+            .iter()
+            .map(|s| {
+                (
+                    s.device.info().id,
+                    s.st.lock().unwrap_or_else(|e| e.into_inner()).error.clone(),
+                )
+            })
+            .collect()
+    }
+
     /// Info of every slot in order (hot-plug watcher / diagnostics).
     pub fn slot_infos(&self) -> Vec<SdrInfo> {
         self.core
@@ -3521,6 +3635,17 @@ impl SdrDevice for MultiDevice {
     }
     async fn set_gain(&self, db: Option<f64>) -> bool {
         self.core.set_gain(db).await
+    }
+    async fn set_device_gain_profile(
+        &self,
+        id: Option<&str>,
+        lna_db: Option<f64>,
+        vga_db: Option<f64>,
+        amp: Option<bool>,
+    ) -> bool {
+        self.core
+            .set_device_gain_profile(id, lna_db, vga_db, amp)
+            .await
     }
     async fn set_sample_rate(&self, hz: u32) -> bool {
         self.core.set_sample_rate(hz).await

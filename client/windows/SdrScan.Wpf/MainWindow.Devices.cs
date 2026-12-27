@@ -22,6 +22,13 @@ public partial class MainWindow
         public override string ToString() => Label;
     }
 
+    private sealed class DeviceGainOption
+    {
+        public double Db { get; init; }
+        public string Label { get; init; } = "";
+        public override string ToString() => Label;
+    }
+
     private static readonly DeviceRoleOption[] DeviceRoles =
     {
         new() { Value = "both", Label = "Універсальний (спектр + скан)" },
@@ -41,7 +48,8 @@ public partial class MainWindow
         var devices = state.Devices ?? new List<SdrDevice>();
         var multi = devices.Count > 1 || state.Multi == true;
         var key = string.Join("|", devices.Select(d =>
-            $"{d.Id}:{d.Connected}:{d.WorkRole}:{d.DesiredRate}:{string.Join(',', d.RateChoices ?? new List<int>())}:{d.Driver}:{d.Name}"))
+            $"{d.Id}:{d.Connected}:{d.WorkRole}:{d.DesiredRate}:{string.Join(',', d.RateChoices ?? new List<int>())}:{d.Driver}:{d.Name}:" +
+            $"lna={d.LnaDb}:vga={d.VgaDb}:amp={d.Amp}"))
             + $"|multi={multi}";
         if (key != _devicesUiKey)
         {
@@ -110,9 +118,12 @@ public partial class MainWindow
             Margin = new Thickness(0, 0, 0, 8),
         };
         var grid = new Grid();
+        var hasGain = device.LnaChoices != null && device.LnaChoices.Count > 0;
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+        if (hasGain)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(200) });
 
         var info = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
         info.Children.Add(new TextBlock
@@ -233,6 +244,91 @@ public partial class MainWindow
         Grid.SetColumn(ratePanel, 2);
         grid.Children.Add(ratePanel);
 
+        if (hasGain)
+        {
+            var gainPanel = new StackPanel
+            {
+                Margin = new Thickness(10, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            gainPanel.Children.Add(new TextBlock
+            {
+                Text = "LNA / VGA",
+                FontSize = 10,
+                Foreground = Brush("Muted"),
+                Margin = new Thickness(0, 0, 0, 3),
+            });
+            var lnaChoices = (device.LnaChoices ?? new List<double>())
+                .Select(db => new DeviceGainOption { Db = db, Label = $"{db:0.#} дБ" })
+                .ToList();
+            var lnaCombo = new ComboBox
+            {
+                ItemsSource = lnaChoices,
+                IsEnabled = device.Connected,
+                ToolTip = "LNA — підсилювач радіочастотного входу (чутливість до слабких сигналів).",
+            };
+            lnaCombo.SelectedItem = lnaChoices
+                .OrderBy(o => Math.Abs(o.Db - (device.LnaDb ?? 0)))
+                .FirstOrDefault();
+            lnaCombo.SelectionChanged += async (_, _) =>
+            {
+                if (_buildingDevicesUi) return;
+                if (lnaCombo.SelectedItem is DeviceGainOption opt &&
+                    Math.Abs(opt.Db - (device.LnaDb ?? double.NaN)) > 0.05)
+                {
+                    await SendDeviceConfigAsync(device.Id, lnaGain: opt.Db);
+                }
+            };
+            gainPanel.Children.Add(lnaCombo);
+
+            var vgaChoices = new List<DeviceGainOption>();
+            var vgaMin = device.VgaMin ?? 0;
+            var vgaMax = device.VgaMax ?? 62;
+            var vgaStep = device.VgaStep is > 0 ? device.VgaStep.Value : 2.0;
+            for (var v = vgaMin; v <= vgaMax + 1e-6; v += vgaStep)
+                vgaChoices.Add(new DeviceGainOption { Db = v, Label = $"VGA {v:0.#} дБ" });
+            var vgaCombo = new ComboBox
+            {
+                ItemsSource = vgaChoices,
+                IsEnabled = device.Connected,
+                Margin = new Thickness(0, 3, 0, 0),
+                ToolTip = "VGA — підсилення базової смуги перед АЦП (рівень без кліпінгу).",
+            };
+            vgaCombo.SelectedItem = vgaChoices
+                .OrderBy(o => Math.Abs(o.Db - (device.VgaDb ?? 0)))
+                .FirstOrDefault();
+            vgaCombo.SelectionChanged += async (_, _) =>
+            {
+                if (_buildingDevicesUi) return;
+                if (vgaCombo.SelectedItem is DeviceGainOption opt &&
+                    Math.Abs(opt.Db - (device.VgaDb ?? double.NaN)) > 0.05)
+                {
+                    await SendDeviceConfigAsync(device.Id, vgaGain: opt.Db);
+                }
+            };
+            gainPanel.Children.Add(vgaCombo);
+
+            if (device.AmpSupported)
+            {
+                var ampCheck = new CheckBox
+                {
+                    Content = "AMP (+14 дБ)",
+                    IsChecked = device.Amp == true,
+                    IsEnabled = device.Connected,
+                    Margin = new Thickness(0, 4, 0, 0),
+                    ToolTip = "Додатковий підсилювач HackRF +14 дБ (для потужних станцій краще вимкнути).",
+                };
+                ampCheck.Click += async (_, _) =>
+                {
+                    if (_buildingDevicesUi) return;
+                    await SendDeviceConfigAsync(device.Id, amp: ampCheck.IsChecked == true);
+                };
+                gainPanel.Children.Add(ampCheck);
+            }
+            Grid.SetColumn(gainPanel, 3);
+            grid.Children.Add(gainPanel);
+        }
+
         card.Child = grid;
         _deviceActivityLabels[device.Id] = activity;
         _deviceCenterLabels[device.Id] = center;
@@ -272,14 +368,32 @@ public partial class MainWindow
         return string.Join(" · ", parts);
     }
 
-    private async Task SendDeviceConfigAsync(string id, string? role = null, int? sampleRate = null)
+    private async Task SendDeviceConfigAsync(
+        string id,
+        string? role = null,
+        int? sampleRate = null,
+        double? lnaGain = null,
+        double? vgaGain = null,
+        bool? amp = null)
     {
         try
         {
-            object payload = sampleRate.HasValue
-                ? new { type = "device_config", id, sample_rate = sampleRate.Value }
-                : new { type = "device_config", id, role = role ?? "both" };
+            var payload = new Dictionary<string, object?> { ["type"] = "device_config", ["id"] = id };
+            if (sampleRate.HasValue) payload["sample_rate"] = sampleRate.Value;
+            else if (role != null) payload["role"] = role;
+            if (lnaGain.HasValue) payload["lna_gain"] = lnaGain.Value;
+            if (vgaGain.HasValue) payload["vga_gain"] = vgaGain.Value;
+            if (amp.HasValue) payload["amp"] = amp.Value;
             await SendSafe(payload);
+            if (lnaGain.HasValue || vgaGain.HasValue || amp.HasValue)
+            {
+                var parts = new List<string>();
+                if (lnaGain.HasValue) parts.Add($"LNA {lnaGain.Value:0.#} дБ");
+                if (vgaGain.HasValue) parts.Add($"VGA {vgaGain.Value:0.#} дБ");
+                if (amp.HasValue) parts.Add(amp.Value ? "AMP увімк." : "AMP вимк.");
+                SetStatus("Підсилення: " + string.Join(", ", parts));
+                return;
+            }
             var roleText = role switch
             {
                 "uvd" => "UVD-декодер (740 МГц)",

@@ -101,3 +101,27 @@ class SdrDevice(ABC):
     @abstractmethod
     async def read(self) -> AudioChunk:
         """Return the next audio block. Raises on a broken connection."""
+
+    def gain_profile(self) -> dict | None:
+        """Current LNA/VGA/AMP gain controls for drivers that expose them."""
+        return None
+
+    async def set_gain_profile(
+        self,
+        lna_db: float | None = None,
+        vga_db: float | None = None,
+        amp: bool | None = None,
+    ) -> bool:
+        """Set separate LNA/VGA/AMP stages (HackRF, Fobos)."""
+        return False
+
+    async def set_device_gain_profile(
+        self,
+        dev_id: str | None,
+        lna_db: float | None = None,
+        vga_db: float | None = None,
+        amp: bool | None = None,
+    ) -> bool:
+        if dev_id not in (None, "") and str(dev_id) != str(self.info.id):
+            return False
+        return await self.set_gain_profile(lna_db=lna_db, vga_db=vga_db, amp=amp)

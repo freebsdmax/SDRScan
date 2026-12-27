@@ -801,6 +801,8 @@ pub struct AutoDiscovery {
     extra_hackrf: AtomicUsize,
     /// Consecutive scans in which a slot id was not enumerated (2 = remove).
     missing: Mutex<HashMap<String, u32>>,
+    /// Last time a disconnected slot was recreated after a USB replug.
+    replug_at: Mutex<HashMap<String, Instant>>,
     scan_tick: AtomicUsize,
 }
 
@@ -823,6 +825,7 @@ impl AutoDiscovery {
             extra_fobos: AtomicUsize::new(0),
             extra_hackrf: AtomicUsize::new(0),
             missing: Mutex::new(HashMap::new()),
+            replug_at: Mutex::new(HashMap::new()),
             scan_tick: AtomicUsize::new(0),
         })
     }
@@ -852,6 +855,44 @@ impl AutoDiscovery {
             missing.remove(id);
         }
         remove
+    }
+
+    /// A dongle that was unplugged and plugged back keeps its serial id; the
+    /// old handle can stay in LIBUSB_ERROR_ACCESS / a dead stream.  Replace the
+    /// device object with a fresh one once every few seconds while it is down.
+    async fn maybe_recreate(&self, dev_id: &str) -> bool {
+        let connected = self
+            .device
+            .slot_infos()
+            .iter()
+            .any(|i| i.id == dev_id && i.connected);
+        if connected {
+            return false;
+        }
+        let has_error = self
+            .device
+            .slot_errors()
+            .iter()
+            .any(|(id, err)| id == dev_id && !err.trim().is_empty());
+        if !has_error {
+            return false;
+        }
+        let now = Instant::now();
+        {
+            let mut map = self.replug_at.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(prev) = map.get(dev_id) {
+                if now.duration_since(*prev) < Duration::from_secs(4) {
+                    return false;
+                }
+            }
+            map.insert(dev_id.to_string(), now);
+        }
+        if self.device.remove_device(dev_id).await {
+            eprintln!("[discovery] recreating disconnected SDR slot {dev_id}");
+            true
+        } else {
+            false
+        }
     }
 
     async fn remove_stale(&self, ids: Vec<String>) {
@@ -1194,7 +1235,10 @@ impl AutoDiscovery {
                 let dev_id = format!("fobos-{serial}");
                 keep.insert(dev_id.clone());
                 if existing.contains(&dev_id) {
-                    continue;
+                    if !self.maybe_recreate(&dev_id).await {
+                        continue;
+                    }
+                    existing.remove(&dev_id);
                 }
                 let dev = fobos::FobosDevice::new_with_id(&dev_id, &serial, cfg.fobos_sample_rate);
                 if self.device.add_device(Arc::new(dev)).await {
@@ -1204,6 +1248,16 @@ impl AutoDiscovery {
             }
         } else {
             keep.extend(slots.iter().map(|i| i.id.clone()));
+            let down: Vec<String> = slots
+                .iter()
+                .filter(|i| !is_placeholder(&i.id) && !i.connected)
+                .map(|i| i.id.clone())
+                .collect();
+            for id in down {
+                if self.maybe_recreate(&id).await {
+                    keep.remove(&id);
+                }
+            }
         }
         let mut ids: HashSet<String> = self
             .device
@@ -1291,7 +1345,10 @@ impl AutoDiscovery {
                 };
                 keep.insert(dev_id.clone());
                 if existing.contains(&dev_id) {
-                    continue;
+                    if !self.maybe_recreate(&dev_id).await {
+                        continue;
+                    }
+                    existing.remove(&dev_id);
                 }
                 let dev = hackrf::HackrfDevice::with_options(
                     &serial,
@@ -1306,6 +1363,16 @@ impl AutoDiscovery {
             }
         } else {
             keep.extend(slots.iter().map(|i| i.id.clone()));
+            let down: Vec<String> = slots
+                .iter()
+                .filter(|i| !is_placeholder(&i.id) && !i.connected)
+                .map(|i| i.id.clone())
+                .collect();
+            for id in down {
+                if self.maybe_recreate(&id).await {
+                    keep.remove(&id);
+                }
+            }
         }
         let mut ids: HashSet<String> = self
             .device

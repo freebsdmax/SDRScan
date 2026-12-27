@@ -397,6 +397,49 @@ class DevicePreferenceTests(unittest.TestCase):
                 asyncio.run(watcher2._scan_once())
             self.assertEqual([s.device.info.id for s in device2.slots], ["hackrf-S1"])
 
+    def test_separate_gain_profiles_for_hackrf_and_fobos(self) -> None:
+        from app.tuners.fobos import FobosDevice
+        from app.tuners.hackrf import HackrfDevice
+
+        saved = self._saved()
+        saved["device_gain_profiles"] = {}
+
+        def save(patch: dict) -> None:
+            saved.update(patch)
+
+        with mock.patch.object(multi.config, "receiver_settings", side_effect=lambda: saved), \
+                mock.patch.object(multi.config, "save_receiver_settings", side_effect=save):
+            h = HackrfDevice(dev_id="hackrf-test", sample_rate=8_000_000)
+            f = FobosDevice(dev_id="fobos-test", sample_rate=8_000_000)
+            device = multi.MultiDevice([h, f])
+            self.assertTrue(asyncio.run(device.set_device_gain_profile(
+                "hackrf-test", lna_db=16, vga_db=20, amp=True
+            )))
+            self.assertTrue(asyncio.run(device.set_device_gain_profile(
+                "fobos-test", lna_db=16, vga_db=10, amp=True
+            )))
+            self.assertEqual(saved["device_gain_profiles"]["hackrf-test"]["lna"], 16.0)
+            self.assertEqual(saved["device_gain_profiles"]["hackrf-test"]["vga"], 20.0)
+            self.assertTrue(saved["device_gain_profiles"]["hackrf-test"]["amp"])
+            desc = device.describe_devices()
+            self.assertEqual(desc[0]["lna_db"], 16.0)
+            self.assertEqual(desc[0]["vga_db"], 20.0)
+            self.assertTrue(desc[0]["amp"])
+            self.assertEqual(desc[1]["lna_choices"], [0.0, 16.0, 33.0])
+            self.assertEqual(desc[1]["vga_db"], 10.0)
+            self.assertFalse(desc[1]["amp_supported"])
+
+            h2 = HackrfDevice(dev_id="hackrf-test", sample_rate=8_000_000)
+            f2 = FobosDevice(dev_id="fobos-test", sample_rate=8_000_000)
+            restored = multi.MultiDevice([h2, f2])
+            for slot in restored.slots:
+                slot.connected = True
+            asyncio.run(restored._apply_saved_gains())
+            hp = h2.gain_profile()
+            fp = f2.gain_profile()
+            self.assertEqual((hp["lna_db"], hp["vga_db"], hp["amp"]), (16.0, 20.0, True))
+            self.assertEqual((fp["lna_db"], fp["vga_db"], fp["amp"]), (16.0, 10.0, False))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
