@@ -4,7 +4,7 @@
 **сервер** із приймачами шукає, демодулює й записує сигнали, а **нативні клієнти** для Windows,
 Linux і Android слухають ефір, керують сервером, аналізують записи й зберігають архів.
 
-- Версія: `0.2.6b` (файл [`VERSION`](VERSION))
+- Версія: `0.2.6c` (файл [`VERSION`](VERSION))
 - Релізи та готові інсталятори: [GitHub Releases](../../releases/latest)
 - **Вікі-довідка (Markdown):** [GitHub Wiki](https://github.com/freebsdmax/SDRScan/wiki)
 - **Повний розбір інтерфейсу (анотовані скріншоти всіх вікон):**
@@ -290,7 +290,7 @@ Edge для PDF, PyMuPDF для build_docs. Офлайн-збірка Rust: `-Of
 
 ```powershell
 # версія в усіх файлах
-python tools\set_version.py 0.2.6b
+python tools\set_version.py 0.2.6c
 
 # Windows: клієнт, сервер GUI, PyInstaller-сервер, Rust-сервер (sdrscan-server-rust.exe), інсталятори
 powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1

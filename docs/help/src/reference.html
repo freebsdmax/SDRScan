@@ -60,12 +60,12 @@
 <p><code>GET /api/update/check</code> повертає поточну версію, <code>can_update</code>,
 <code>mode</code> (<code>tarball</code>/<code>installer</code>) і канали:</p>
 <pre><code>{
-  "current": "0.2.6b", "platform": "linux", "asset": "sdrscan-server-linux.tar.gz",
+  "current": "0.2.6c", "platform": "linux", "asset": "sdrscan-server-linux.tar.gz",
   "can_update": true, "mode": "tarball", "reason": "",
   "channels": {
     "stable": {"version": "0.2.6", "available": false, "reinstall": false,
                "reason": "up_to_date", ...},
-    "beta":   {"version": "0.2.6b", "available": false, "reinstall": true,
+    "beta":   {"version": "0.2.6c", "available": false, "reinstall": true,
                "reason": "up_to_date", "download": "https://...", "checksum_url": "https://...", ...}
   }
 }</code></pre>
@@ -77,7 +77,7 @@
       <code>no_releases</code>. На Android і при запуску з коду
       <code>can_update: false</code> з поясненням.</li>
   <li><code>POST /api/update/start</code> приймає <code>{"channel": "stable"|"beta",
-      "version": "0.2.6b"}</code> (можна без <code>version</code>) і повертає стан;
+      "version": "0.2.6c"}</code> (можна без <code>version</code>) і повертає стан;
       HTTP 409 — якщо оновлення вже виконується або недоступне.</li>
   <li>Перебіг: <code>checking → downloading → verifying → applying → restarting → done</code>
       або <code>error</code> (поле <code>error</code>). Статус зберігається у
