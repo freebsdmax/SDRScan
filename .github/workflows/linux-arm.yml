@@ -17,7 +17,9 @@ permissions:
 jobs:
   build:
     name: Linux ARM server (${{ matrix.arch }})
-    runs-on: ubuntu-latest
+    # Build against older glibc (Ubuntu 22.04: 2.35) so the binary runs on
+    # Debian 12/13 and Armbian/OMV images (newer runners require GLIBC_2.4x).
+    runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
       matrix:
