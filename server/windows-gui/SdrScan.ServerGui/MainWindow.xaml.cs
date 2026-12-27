@@ -739,6 +739,7 @@ public partial class MainWindow : Window
 
         var useRust = RustEngineCheck.IsChecked == true;
         var exeName = useRust ? "sdrscan-server-rust.exe" : "sdrscan-server.exe";
+        AppendLog($"engine: {(useRust ? "rust" : "python")} ({exeName})");
         var exe = Path.Combine(AppContext.BaseDirectory, exeName);
         if (!File.Exists(exe))
         {
@@ -1133,6 +1134,8 @@ public partial class MainWindow : Window
             ? number
             : null;
 
+    private static readonly object LogFileLock = new();
+
     private void AppendLog(string? line)
     {
         if (string.IsNullOrEmpty(line)) return;
@@ -1145,9 +1148,30 @@ public partial class MainWindow : Window
             string.Empty);
 
         var stamp = DateTime.Now.ToString("dd.MM.yyyy HH:mm:ss");
+        var entry = $"{stamp}  {text}{Environment.NewLine}";
+        try
+        {
+            lock (LogFileLock)
+            {
+                var info = new FileInfo(AppPaths.LogPath);
+                if (info.Exists && info.Length > 2 * 1024 * 1024)
+                {
+                    var old = AppPaths.LogPath + ".old";
+                    try
+                    {
+                        if (File.Exists(old)) File.Delete(old);
+                        File.Move(AppPaths.LogPath, old);
+                    }
+                    catch { /* keep appending to the current file */ }
+                }
+                Directory.CreateDirectory(AppPaths.Dir);
+                File.AppendAllText(AppPaths.LogPath, entry, System.Text.Encoding.UTF8);
+            }
+        }
+        catch { /* log file is diagnostic only */ }
         Dispatcher.BeginInvoke(() =>
         {
-            LogBox.AppendText($"{stamp}  {text}{Environment.NewLine}");
+            LogBox.AppendText(entry);
             LogBox.ScrollToEnd();
         });
     }

@@ -353,6 +353,50 @@ class DevicePreferenceTests(unittest.TestCase):
                 [s.device.info.id for s in watcher.device.slots], ["rtlsdr0"]
             )
 
+    def test_hotplug_keeps_slots_on_enumeration_error_and_drops_placeholders(self) -> None:
+        from app.tuners import discovery
+
+        saved = self._saved()
+        manager = type("Manager", (), {"entries": []})()
+        with mock.patch.object(multi.config, "receiver_settings", side_effect=lambda: saved):
+            # 1) Enumeration failure must never be read as "unplugged".
+            live = _FakeSdr("hackrf-S1", "HackRF One S1", "hackrf", 8_000_000)
+            device = multi.MultiDevice([live])
+            watcher = discovery.AutoDiscovery(device, manager)
+            with mock.patch.object(discovery, "_enumerate_usb_counts", return_value=None):
+                asyncio.run(watcher._scan_once())
+                asyncio.run(watcher._scan_once())
+            self.assertEqual([s.device.info.id for s in device.slots], ["hackrf-S1"])
+
+            # 2) A waiting placeholder is removed as soon as the real serial is
+            # enumerated, so only one slot owns the HackRF.
+            wait = _FakeSdr("hackrf-wait1", "HackRF One", "hackrf", 8_000_000)
+            device2 = multi.MultiDevice([wait])
+            watcher2 = discovery.AutoDiscovery(device2, manager)
+            with mock.patch.object(
+                discovery, "_enumerate_usb_counts", return_value=(0, 0, 0, 1)
+            ), mock.patch.object(
+                discovery,
+                "list_hackrf_devices",
+                return_value=[{"index": 0, "serial": "S1"}],
+            ), mock.patch.object(
+                discovery,
+                "HackrfDevice",
+                side_effect=lambda **kw: _FakeSdr(
+                    kw["dev_id"], "HackRF One S1", "hackrf", 8_000_000
+                ),
+            ):
+                asyncio.run(watcher2._scan_once())
+            self.assertEqual([s.device.info.id for s in device2.slots], ["hackrf-S1"])
+
+            # 3) An empty libhackrf list with a present live slot must not add
+            # a second waiting placeholder for the same receiver.
+            with mock.patch.object(
+                discovery, "_enumerate_usb_counts", return_value=(0, 0, 0, 1)
+            ), mock.patch.object(discovery, "list_hackrf_devices", return_value=[]):
+                asyncio.run(watcher2._scan_once())
+            self.assertEqual([s.device.info.id for s in device2.slots], ["hackrf-S1"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -152,6 +152,7 @@ public static class AppPaths
     public static readonly string ConfigPath = Path.Combine(Dir, "config.json");
     public static readonly string GuiPath = Path.Combine(Dir, "server-gui.json");
     public static readonly string StatePath = Path.Combine(Dir, "state.json");
+    public static readonly string LogPath = Path.Combine(Dir, "server-gui.log");
 
     public static readonly JsonSerializerOptions Json = new()
     {

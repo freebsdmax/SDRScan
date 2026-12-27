@@ -1552,10 +1552,15 @@ impl Core {
         let order = *self.channel_filter_order.lock().unwrap_or_else(|e| e.into_inner());
         let audio = self.filter_audio.load(Ordering::SeqCst);
         device.set_channel_filter(Some(&window), Some(order), Some(audio));
-        self.slots
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(slot.clone());
+        {
+            let mut list = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+            // Re-check under the lock: another slot's id may have changed
+            // (waiting placeholder -> real serial) while this slot was built.
+            if list.iter().any(|s| s.device.info().id == dev_id) {
+                return false;
+            }
+            list.push(slot.clone());
+        }
         self.layout(false);
         if !self.opened() {
             return true;
