@@ -1,6 +1,6 @@
 [package]
 name = "sdrscan-server"
-version = "0.2.6-d"
+version = "0.2.6-c"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "SDR Scan server (Rust port)"
