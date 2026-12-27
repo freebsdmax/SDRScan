@@ -3082,9 +3082,16 @@ async fn pump_once(core: &Arc<Core>, slot: &Arc<Slot>) -> Result<(), String> {
         slot.device.set_spectrum_bins(bins);
         slot.device.set_waterfall_config(Some(avg), Some(flatten));
         let slot_bw = {
-            let st = slot.st.lock().unwrap_or_else(|e| e.into_inner());
-            if st.bandwidth_hz.is_some() {
-                st.bandwidth_hz
+            // Never hold slot.st while calling a Core helper: pano_slots()
+            // locks slot.st again and would self-deadlock this worker (and
+            // freeze the whole REST/WS API).
+            let current = slot
+                .st
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .bandwidth_hz;
+            if current.is_some() {
+                current
             } else if core.is_pano_slot(slot) {
                 *core.bandwidth_hz.lock().unwrap_or_else(|e| e.into_inner())
             } else {
@@ -3094,23 +3101,30 @@ async fn pump_once(core: &Arc<Core>, slot: &Arc<Slot>) -> Result<(), String> {
         if let Some(bw) = slot_bw {
             slot.device.set_bandwidth(Some(bw));
         }
-        let (center, mode, phys) = {
+        let (mut center, mut mode, mut phys) = {
             let st = slot.st.lock().unwrap_or_else(|e| e.into_inner());
-            let mut center = st.target_center;
-            let mut mode = st.target_mode.clone();
-            let mut phys = st.physical_offset;
-            if core.scanning() {
-                let sa = core.scan_active_slot();
-                if sa.as_ref().map(|s| Arc::ptr_eq(s, slot)).unwrap_or(false) {
-                    if let Some((tc, tm)) = core.scan_target.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                        center = tc;
-                        mode = tm;
-                        phys = 0.0;
-                    }
+            (
+                st.target_center,
+                st.target_mode.clone(),
+                st.physical_offset,
+            )
+        };
+        if core.scanning() {
+            let sa = core.scan_active_slot();
+            if sa.as_ref().map(|s| Arc::ptr_eq(s, slot)).unwrap_or(false) {
+                if let Some((tc, tm)) = core
+                    .scan_target
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                {
+                    center = tc;
+                    mode = tm;
+                    phys = 0.0;
                 }
             }
-            (center, mode, phys)
-        };
+        }
+        let (center, mode, phys) = (center, mode, phys);
         slot.device.tune(center, &mode).await?;
         slot.device.set_offset(phys.round_ties_even() as i64);
         let role = slot.role();
