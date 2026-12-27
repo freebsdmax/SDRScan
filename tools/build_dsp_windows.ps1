@@ -32,7 +32,10 @@ $dll = Join-Path $OutDir "sdr_dsp.dll"
 $obj = Join-Path $OutDir "dsp.obj"
 if (Test-Path $dll) { Remove-Item $dll -Force }
 if (Test-Path $obj) { Remove-Item $obj -Force }
-$cmd = "call `"$vcvars`" >nul && cl /nologo /O2 /fp:fast /arch:AVX2 /LD `"$src`" /Fo`"$obj`" /Fe`"$dll`""
+# Build for the baseline x64 target (SSE2).  /arch:AVX2 emitted AVX2/FMA
+# instructions into sdr_dsp.dll and crashed Python-core servers on CPUs
+# without AVX2 with STATUS_ILLEGAL_INSTRUCTION (WinError 0xc000001d).
+$cmd = "call `"$vcvars`" >nul && cl /nologo /O2 /fp:fast /LD `"$src`" /Fo`"$obj`" /Fe`"$dll`""
 & cmd.exe /c $cmd
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $dll)) {
     throw "native DSP build failed (exit $LASTEXITCODE)"
