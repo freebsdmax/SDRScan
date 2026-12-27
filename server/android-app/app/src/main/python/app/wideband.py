@@ -52,6 +52,13 @@ CANDIDATE_WEAK_TIMEOUT_S = 1.30
 # length plus a small margin (and never less than this floor).
 TILE_BUSY_EXTRA_S = 20.0
 TILE_BUSY_MARGIN_S = 5.0
+# Once a candidate is confirmed, keep the WAV open while the demodulated SNR
+# stays near the squelch.  The audio classifier is only a gate for STARTING a
+# recording: WFM music/speech and compressed streams are often classified as
+# "noise" for >hang_ms and used to cut continuous stations into 2-16 s files.
+# A 2 dB hold hysteresis absorbs brief fades of weak stations; hang_ms still
+# closes the file once the signal really disappears.
+RECORD_HOLD_HYSTERESIS_DB = 2.0
 
 
 def channel_guard_hz(bw_hz: float) -> float:
@@ -579,6 +586,8 @@ class WidebandChannel:
         signal_ok = snr >= profile.squelch_db and (
             not config.NOISE_GATE or signal_kind
         )
+        hold_threshold = max(0.0, float(profile.squelch_db) - RECORD_HOLD_HYSTERESIS_DB)
+        record_ok = snr >= hold_threshold
         rf = config.record_filter() if config.NOISE_GATE else None
 
         if self.state == "idle":
@@ -691,8 +700,8 @@ class WidebandChannel:
             info.peak_snr = round(max(0.0, self.peak - floor), 1)
             info.rssi = round(self.peak, 1)
             self.state = "recording"
-            self.last_active = now if signal_ok else self.started_candidate_at
-            self.recent = deque([True if signal_ok else False], maxlen=16)
+            self.last_active = now if record_ok else self.started_candidate_at
+            self.recent = deque([bool(record_ok)], maxlen=16)
             log.info(
                 "wideband %.4f MHz: signal_start %s (%s, snr %.1f dB)",
                 self.freq / 1e6, self.mode, kind, info.peak_snr,
@@ -707,10 +716,13 @@ class WidebandChannel:
                 self.state = "idle"
                 return
             self.wav.write(pcm)
-            self.recent.append(signal_ok)
+            # Keep recording on energy/SNR, not on the start classifier:
+            # a station that keeps playing must not be split into short files
+            # just because a few seconds of its audio look noise-like.
+            self.recent.append(record_ok)
             pct = int(rf.get("confirm_percent", 33)) if rf is not None else 33
             needed = max(1, int(len(self.recent) * pct / 100.0))
-            if signal_ok and sum(self.recent) >= needed:
+            if record_ok and sum(self.recent) >= needed:
                 self.last_active = now
             profile = self.engine.profile
             max_bytes = (

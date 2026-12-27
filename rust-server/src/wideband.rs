@@ -35,6 +35,11 @@ pub const CANDIDATE_CONFIRM_S: f64 = 0.30;
 pub const CANDIDATE_WEAK_MIN_S: f64 = 0.78;
 #[allow(dead_code)]
 pub const CANDIDATE_WEAK_TIMEOUT_S: f64 = 1.30;
+/// Hysteresis below `squelch_db` for keeping an already confirmed recording
+/// open.  The audio classifier only gates STARTING a channel; once recording,
+/// a station that keeps playing stays one file until `hang_ms` after the SNR
+/// really drops (mirrors Python `RECORD_HOLD_HYSTERESIS_DB`).
+const RECORD_HOLD_HYSTERESIS_DB: f64 = 2.0;
 /// Extra hold of a tile visit while a confirmed recording is still active.
 /// Pending candidates never extend a visit (see [`visit_expired`]).
 pub const TILE_BUSY_EXTRA_S: f64 = 20.0;
@@ -805,6 +810,8 @@ impl WidebandChannel {
             return Ok(());
         }
         let signal_ok = snr >= profile.squelch_db && (!noise_gate || signal_kind);
+        let hold_threshold = (profile.squelch_db - RECORD_HOLD_HYSTERESIS_DB).max(0.0);
+        let record_ok = snr >= hold_threshold;
         let rf = if noise_gate {
             Some(config::global().record_filter())
         } else {
@@ -921,13 +928,13 @@ impl WidebandChannel {
                     Value::Null
                 };
                 self.state = "recording";
-                self.last_active = if signal_ok {
+                self.last_active = if record_ok {
                     now
                 } else {
                     self.started_candidate_at
                 };
                 self.recent.clear();
-                self.recent.push_back(signal_ok);
+                self.recent.push_back(record_ok);
                 self.engine.hub.publish_json(&json!({
                     "type": "signal_start",
                     "recording": public,
@@ -942,11 +949,14 @@ impl WidebandChannel {
                 if let Some(wav) = self.wav.as_mut() {
                     wav.write(&pcm);
                 }
-                self.push_recent(signal_ok);
+                // Keep recording on energy/SNR, not on the start classifier:
+                // a continuous station must stay one file even when several
+                // seconds of its audio are classified as noise-like.
+                self.push_recent(record_ok);
                 let pct = rf.as_ref().map(|f| f.confirm_percent).unwrap_or(33);
                 let needed = ((self.recent.len() as i64 * pct) / 100).max(1);
                 let ones = self.recent.iter().filter(|b| **b).count() as i64;
-                if signal_ok && ones >= needed {
+                if record_ok && ones >= needed {
                     self.last_active = now;
                 }
                 let max_record = if profile.max_record_seconds > 0 {

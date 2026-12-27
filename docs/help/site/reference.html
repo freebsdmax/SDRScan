@@ -16,7 +16,7 @@
       <span class="brand-icon" aria-hidden="true">S</span>
       <span class="brand-text">
         <span class="brand-title">SDR<span>Scan</span></span>
-        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.6c</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.6d</span></span>
       </span>
     </a>
     <div class="nav-search">
@@ -33,7 +33,7 @@
       <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
     </nav>
     <div class="side-foot">
-      SDR Scan 0.2.6c · GPL-3.0-or-later<br>
+      SDR Scan 0.2.6d · GPL-3.0-or-later<br>
       Офлайн-довідка: PDF і CHM у дистрибутиві.
       <div class="side-foot-links">
         <a href="https://github.com/freebsdmax/SDRScan">GitHub</a>
@@ -116,12 +116,12 @@
 <p><code>GET /api/update/check</code> повертає поточну версію, <code>can_update</code>,
 <code>mode</code> (<code>tarball</code>/<code>installer</code>) і канали:</p>
 <pre><code>{
-  "current": "0.2.6c", "platform": "linux", "asset": "sdrscan-server-linux.tar.gz",
+  "current": "0.2.6d", "platform": "linux", "asset": "sdrscan-server-linux.tar.gz",
   "can_update": true, "mode": "tarball", "reason": "",
   "channels": {
     "stable": {"version": "0.2.6", "available": false, "reinstall": false,
                "reason": "up_to_date", ...},
-    "beta":   {"version": "0.2.6c", "available": false, "reinstall": true,
+    "beta":   {"version": "0.2.6d", "available": false, "reinstall": true,
                "reason": "up_to_date", "download": "https://...", "checksum_url": "https://...", ...}
   }
 }</code></pre>
@@ -133,7 +133,7 @@
       <code>no_releases</code>. На Android і при запуску з коду
       <code>can_update: false</code> з поясненням.</li>
   <li><code>POST /api/update/start</code> приймає <code>{"channel": "stable"|"beta",
-      "version": "0.2.6c"}</code> (можна без <code>version</code>) і повертає стан;
+      "version": "0.2.6d"}</code> (можна без <code>version</code>) і повертає стан;
       HTTP 409 — якщо оновлення вже виконується або недоступне.</li>
   <li>Перебіг: <code>checking → downloading → verifying → applying → restarting → done</code>
       або <code>error</code> (поле <code>error</code>). Статус зберігається у
@@ -227,7 +227,7 @@ PCM16 16 кГц моно (<code>rec_id: "live"</code> — ручне просл�
       </article>
       <nav class="pager" aria-label="Навігація між сторінками"><a class="pager-prev" href="description.html"><span class="pager-label">← Попередня</span><span class="pager-title">Опис програми</span></a><a class="pager-next" href="troubleshooting.html"><span class="pager-label">Наступна →</span><span class="pager-title">Типові проблеми</span></a></nav>
       <footer class="site-footer">
-        <span>SDR Scan 0.2.6c · Довідка користувача · GPL-3.0-or-later</span>
+        <span>SDR Scan 0.2.6d · Довідка користувача · GPL-3.0-or-later</span>
         <span><a href="https://github.com/freebsdmax/SDRScan">GitHub</a> · <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a> · <a href="https://github.com/freebsdmax/SDRScan/releases/latest">Завантаження</a></span>
       </footer>
     </main>

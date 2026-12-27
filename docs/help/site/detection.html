@@ -16,7 +16,7 @@
       <span class="brand-icon" aria-hidden="true">S</span>
       <span class="brand-text">
         <span class="brand-title">SDR<span>Scan</span></span>
-        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.6c</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.6d</span></span>
       </span>
     </a>
     <div class="nav-search">
@@ -33,7 +33,7 @@
       <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
     </nav>
     <div class="side-foot">
-      SDR Scan 0.2.6c · GPL-3.0-or-later<br>
+      SDR Scan 0.2.6d · GPL-3.0-or-later<br>
       Офлайн-довідка: PDF і CHM у дистрибутиві.
       <div class="side-foot-links">
         <a href="https://github.com/freebsdmax/SDRScan">GitHub</a>
@@ -167,13 +167,16 @@
       Якщо кандидата не підтверджено — WAV видаляється, <code>signal_start</code> не
       надсилається, клієнти не бачать хибного запису. Якщо за цей час був сигнал — сервер
       ще чекає <code>hang_ms</code> і може спробувати знову.</li>
-  <li><b>Активний запис.</b> Кожен блок дописується у WAV і транслюється клієнтам. Для
-      аналогового режиму з фільтром шуму блок вважається активністю, якщо
-      <code>snr ≥ squelch_db</code> <b>і</b> детектор каже <code>voice</code>/<code>tone</code>.
-      Сервер тримає вікно останніх 16 блоків; потрібно
-      <code>max(1, len × confirm_percent / 100)</code> сигнальних блоків, щоб поточний блок
-      продовжив запис. Після <b><code>hang_ms</code></b> від останньої активності запис
-      закривається. Також він закривається після досягнення <code>max_record_seconds</code>.</li>
+  <li><b>Активний запис.</b> Кожен блок дописується у WAV і транслюється клієнтам.
+      Після старту запис тримається за <b>рівнем сигналу</b>, а не за аудіо-детектором:
+      блок вважається активністю, якщо <code>snr ≥ max(0, squelch_db − 2)</code> (запас
+      2 дБ на короткі провали). Детектори «Фільтра запису» перевіряють лише
+      старт/підтвердження кандидата; під час запису вони вже не ріжуть файл, навіть якщо
+      кілька секунд музики/мови класифіковано як шум. Сервер тримає вікно останніх
+      16 блоків; потрібно <code>max(1, len × confirm_percent / 100)</code> сигнальних
+      блоків, щоб поточний блок продовжив запис. Після <b><code>hang_ms</code></b> від
+      останньої активності запис закривається. Також він закривається після досягнення
+      <code>max_record_seconds</code>.</li>
   <li><b>Фінал.</b> Якщо тривалість файла &lt; <code>min_signal_ms</code>, файл видаляється
       й надсилається <code>signal_discard</code>; інакше метадані потрапляють у SQLite, а
       клієнти отримують <code>signal_end</code>.</li>
@@ -249,7 +252,9 @@ C — слабкий голос у шумі, D — частка блоків. У
   <li>обвідна гучності — кадри по <b>20 мс</b> у дБ відносно повної шкали; кадри тихіші за
       <b>−60 dBFS</b> ігноруються; RMS &lt; 45 (у сирих відліках) вважається тишею;</li>
   <li>кожен блок отримує клас <code>silence</code>, <code>noise</code>, <code>tone</code>
-      або <code>voice</code>; сигналом вважаються лише <code>voice</code> і <code>tone</code>.</li>
+      або <code>voice</code>; для старту й підтвердження кандидата сигналом вважаються лише
+      <code>voice</code> і <code>tone</code> (активний запис далі тримається за SNR із
+      запасом 2 дБ — див. крок 9).</li>
 </ul>
 
 <h3>1. Тон / несуча (<code>tone_enabled</code>)</h3>
@@ -319,8 +324,9 @@ C — слабкий голос у шумі, D — частка блоків. У
   <li><b>кандидат:</b> серед оцінених блоків кандидата має бути ≥ 1 сигнальний і частка
       сигнальних ≥ <code>confirm_percent</code>;</li>
   <li><b>активний запис:</b> серед останніх до 16 блоків потрібно ≥ <code>confirm_percent</code>
-      сигнальних (мінімум 1), щоб поточний сигнальний блок продовжив запис; якщо сигнал зник,
-      працює <code>hang_ms</code>.</li>
+      блоків із <code>snr ≥ max(0, squelch_db − 2)</code> (мінімум 1), щоб поточний блок
+      продовжив запис; якщо сигнал зник, працює <code>hang_ms</code>. Аудіо-детектор тут уже
+      не застосовується.</li>
 </ul>
 
 <h3>Типові значення, межі й пресети</h3>
@@ -416,10 +422,11 @@ C — слабкий голос у шумі, D — частка блоків. У
       <code>max(0.30, weak_wait_ms якщо weak_enabled, voice_window_ms + 0.5 якщо voice_enabled)</code>
       с (типово до <b>1.3 с</b>) — щоб встиг з'явитися слабкий голос або вікно голосу. Після
       цього без підтвердження кандидат відхиляється, файл видаляється.</li>
-  <li><b>recording:</b> кожен блок пишеться; вікно активності — останні 16 блоків, потрібно
-      <code>max(1, len × confirm_percent / 100)</code> сигнальних, щоб оновити
-      <code>last_active</code>; запис закривається після <code>hang_ms</code> від останньої
-      активності або на <code>max_record_seconds</code>; файли коротші за
+  <li><b>recording:</b> кожен блок пишеться; активність визначається за SNR із запасом 2 дБ
+      (<code>snr ≥ max(0, squelch_db − 2)</code>), без аудіо-детектора; вікно активності —
+      останні 16 блоків, потрібно <code>max(1, len × confirm_percent / 100)</code> активних,
+      щоб оновити <code>last_active</code>; запис закривається після <code>hang_ms</code> від
+      останньої активності або на <code>max_record_seconds</code>; файли коротші за
       <code>min_signal_ms</code> видаляються з <code>signal_discard</code>.</li>
   <li>Після завершення запису частота більше не активна в цій плитці — наступний прохід
       почне знову (станція, що мовить безперервно, не «застрягає» назавжди в одному пакеті).</li>
@@ -497,7 +504,7 @@ C — слабкий голос у шумі, D — частка блоків. У
       </article>
       <nav class="pager" aria-label="Навігація між сторінками"><a class="pager-prev" href="updates.html"><span class="pager-label">← Попередня</span><span class="pager-title">Оновлення та перевстановлення</span></a><a class="pager-next" href="modes.html"><span class="pager-label">Наступна →</span><span class="pager-title">Режими та фільтр шуму</span></a></nav>
       <footer class="site-footer">
-        <span>SDR Scan 0.2.6c · Довідка користувача · GPL-3.0-or-later</span>
+        <span>SDR Scan 0.2.6d · Довідка користувача · GPL-3.0-or-later</span>
         <span><a href="https://github.com/freebsdmax/SDRScan">GitHub</a> · <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a> · <a href="https://github.com/freebsdmax/SDRScan/releases/latest">Завантаження</a></span>
       </footer>
     </main>

@@ -44,6 +44,13 @@ log = logging.getLogger(__name__)
 PublishJson = Callable[[dict], Awaitable[None]]
 PublishAudio = Callable[[dict, bytes], Awaitable[None]]
 
+# Once a recording has started, keep it alive by SNR with 2 dB hysteresis.
+# The audio classifier ("Фільтр запису") gates STARTING/confirming a channel;
+# using it on every active block chopped continuous stations when speech or
+# music briefly looked noise-like.  hang_ms closes the file when the signal
+# really disappears.
+RECORD_HOLD_HYSTERESIS_DB = 2.0
+
 
 def _allocate_scan_shards(
     ranges: list[list[tuple[int, str, str | None]]],
@@ -2108,9 +2115,10 @@ class ScanEngine:
                 noise = max(-130.0, min(-20.0, float(chunk.noise_db)))
                 self.noise_floor = self.noise_floor * 0.88 + noise * 0.12
             self.snr = chunk.rssi - self.noise_floor
-            is_signal = self.snr >= self.profile.squelch_db
-            if is_signal and config.NOISE_GATE and not digital:
-                is_signal = analysis.is_signal(self._gate.push(chunk.pcm))
+            hold_threshold = max(
+                0.0, float(self.profile.squelch_db) - RECORD_HOLD_HYSTERESIS_DB
+            )
+            is_signal = self.snr >= hold_threshold
             recent.append(is_signal)
             # Keep the recording alive only while the signal is reasonably
             # continuous; isolated noise spikes should not extend it.

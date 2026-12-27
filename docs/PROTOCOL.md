@@ -21,7 +21,7 @@ ws://<host>:<port>/ws
 {
   "type": "hello",
   "server": "sdrscan",
-  "version": "0.2.6c",
+  "version": "0.2.6d",
   "device": {
     "id": "multi", "name": "2 SDR: RTL-SDR (librtlsdr) + SDRplay RSP 0000000001",
     "driver": "multi", "min_freq": 24000000, "max_freq": 1766000000,
@@ -156,7 +156,7 @@ ws://<host>:<port>/ws
 ### `GET /api/health`
 
 ```json
-{"ok": true, "version": "0.2.6c", "uptime_s": 120, "backend": "multi",
+{"ok": true, "version": "0.2.6d", "uptime_s": 120, "backend": "multi",
  "device": {...}, "devices": [...], "clients": 2, "recordings": 42, "engine": "scanning"}
 ```
 
@@ -201,19 +201,19 @@ Android-дзеркалі; на Android повертає `can_update: false`, б�
 | Метод | Шлях | Призначення |
 |---|---|---|
 | GET | `/api/update/check` | перевірити GitHub Releases для каналів `stable` і `beta` |
-| POST | `/api/update/start` | запустити фонове оновлення: `{"channel": "stable"\|"beta", "version": "0.2.6c"}` |
+| POST | `/api/update/start` | запустити фонове оновлення: `{"channel": "stable"\|"beta", "version": "0.2.6d"}` |
 | GET | `/api/update/status` | стан/прогрес поточного або останнього оновлення |
 
 `GET /api/update/check`:
 ```json
-{"current": "0.2.6c", "platform": "linux", "asset": "sdrscan-server-linux.tar.gz",
+{"current": "0.2.6d", "platform": "linux", "asset": "sdrscan-server-linux.tar.gz",
  "can_update": true, "mode": "tarball", "reason": "",
  "channels": {
-   "stable": {"channel": "stable", "available": true, "reinstall": false, "version": "0.2.6c",
+   "stable": {"channel": "stable", "available": true, "reinstall": false, "version": "0.2.6d",
               "prerelease": false, "page": "https://github.com/...", "notes": "...",
               "asset_name": "sdrscan-server-linux.tar.gz", "download": "https://...",
               "checksum_url": "https://.../SHA256-distrib.txt", "reason": ""},
-   "beta": {"channel": "beta", "available": false, "reinstall": true, "version": "0.2.6c", "prerelease": true,
+   "beta": {"channel": "beta", "available": false, "reinstall": true, "version": "0.2.6d", "prerelease": true,
             "reason": "up_to_date", ...}
  }}
 ```

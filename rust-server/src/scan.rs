@@ -32,6 +32,11 @@ pub type ScanItem = (u64, String, Option<String>);
 /// while making sure the UI learns about candidates/recordings promptly.
 pub(crate) const ACTIVITY_EMIT_MIN_INTERVAL: Duration = Duration::from_millis(150);
 
+/// Hysteresis below `squelch_db` for keeping an already confirmed recording
+/// open (the audio classifier only gates STARTING a channel; `hang_ms` still
+/// closes the file after the signal really disappears).
+const RECORD_HOLD_HYSTERESIS_DB: f64 = 2.0;
+
 /// Which tuning tile / pass the scanner is currently working on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScanTileInfo {
@@ -2926,11 +2931,9 @@ impl Engine {
                     inner.noise_floor = inner.noise_floor * 0.88 + noise * 0.12;
                 }
                 inner.snr = chunk.rssi - inner.noise_floor;
-                let mut is_sig = inner.snr >= profile.squelch_db;
-                if is_sig && config::global().noise_gate() && !digital {
-                    let kind = inner.gate.push(&chunk.pcm);
-                    is_sig = analysis::is_signal(kind);
-                }
+                let hold_threshold =
+                    (profile.squelch_db - RECORD_HOLD_HYSTERESIS_DB).max(0.0);
+                let is_sig = inner.snr >= hold_threshold;
                 if recent.len() >= 16 {
                     recent.pop_front();
                 }

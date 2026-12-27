@@ -1783,6 +1783,56 @@ class WidebandSyntheticTests(unittest.IsolatedAsyncioTestCase):
             config.WIDEBAND_SCAN_CHANNELS = old_channels
             config.WIDEBAND_PEAK_OBSERVE_MS = old_observe
 
+    async def test_continuous_recording_ignores_late_classifier_noise(self):
+        """A confirmed station stays one file while SNR holds, even if the
+        audio gate later labels several seconds as noise (WFM music/speech)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = _FakeEngine(_FakeDevice([]), Path(tmp))
+            engine.profile.squelch_db = 6.0
+            engine.profile.hang_ms = 300
+            engine.profile.min_signal_ms = 100
+            engine.profile.max_record_seconds = 10
+            channel = wideband.WidebandChannel(
+                engine, 90_400_000, "wfm", None,
+                center=90_000_000, sample_rate=SR, iq_scale=1.0,
+            )
+            gate_calls = {"n": 0}
+
+            def fake_push(_pcm):
+                gate_calls["n"] += 1
+                # Confirm the candidate, then simulate WFM music/speech that
+                # the classifier keeps calling noise while the station plays.
+                return "voice" if gate_calls["n"] <= 8 else "noise"
+
+            channel._gate.ready = True
+            main = AudioChunk(pcm=b"", rssi=-50.0, ts=time.time(), noise_db=-80.0)
+            pcm = b"\x00\x01" * 960  # 60 ms audio blocks
+            start = time.monotonic()
+            with mock.patch.object(channel._gate, "push", side_effect=fake_push):
+                # 1) Candidate opens and is confirmed after ~0.36 s.
+                for i in range(7):
+                    result = AudioChunk(pcm=pcm, rssi=-70.0, ts=time.time())
+                    await channel.process(main, result, start + i * 0.06)
+                self.assertEqual(channel.state, "recording")
+                # 2) 0.9 s of gate=noise blocks with high SNR must NOT close it.
+                for k in range(1, 16):
+                    result = AudioChunk(pcm=pcm, rssi=-70.0, ts=time.time())
+                    await channel.process(main, result, start + 0.36 + k * 0.06)
+                self.assertEqual(channel.state, "recording")
+                # 3) Now the signal really disappears: hang_ms closes the file.
+                low = AudioChunk(pcm=pcm, rssi=-95.0, ts=time.time())
+                for k in range(1, 8):
+                    await channel.process(main, low, start + 1.35 + k * 0.06)
+                self.assertEqual(channel.state, "idle")
+            self.assertEqual(len(engine.storage.records), 1)
+            rec = engine.storage.records[0]
+            self.assertGreater(rec.duration_ms, 1200)
+            self.assertEqual(
+                [ev["type"] for ev in engine.events
+                 if ev.get("type") in ("signal_start", "signal_end")],
+                ["signal_start", "signal_end"],
+            )
+
     async def test_fobos_raw_iq_path_records_wideband_channels(self):
         """Fobos feeds 16-bit complex IQ + scale instead of cu8 bytes."""
         old_dwell = config.WIDEBAND_SCAN_DWELL_MS

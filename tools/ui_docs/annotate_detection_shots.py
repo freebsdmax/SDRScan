@@ -315,8 +315,8 @@ def build_flow():
              "Файл видалено — клієнти нічого не бачили", side_color=ORANGE)
     arrow()
     step("9. ЗАПИС",
-         "signal_start → потік WAV; активність підтверджують ті самі детектори; після зникнення сигналу "
-         "утримання hang_ms, стеля max_record_seconds (типово 300 с)", GREEN, h=100)
+         "signal_start → потік WAV; активність далі тримається за SNR (поріг − 2 дБ), а не за класифікатором; "
+         "після зникнення сигналу утримання hang_ms, стеля max_record_seconds (типово 300 с)", GREEN, h=100)
     arrow()
     decision("10. Тривалість ≥ min_signal_ms?", "(типово 400 мс)",
              "signal_discard: файл видалено", side_color=ORANGE)

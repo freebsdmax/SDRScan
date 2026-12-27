@@ -97,7 +97,7 @@ def _read_version() -> str:
                     return text
         except OSError:
             pass
-    return "0.2.6c"
+    return "0.2.6d"
 
 
 APP_ID = "org.sdrscan.Server"
