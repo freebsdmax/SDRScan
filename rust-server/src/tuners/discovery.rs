@@ -1,0 +1,1634 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Automatic SDR discovery and rtl_tcp process management
+//! (port of tuners/discovery.py, Windows subset).
+//!
+//! In `auto` mode the server enumerates direct librtlsdr dongles (or starts
+//! local `rtl_tcp` helpers per dongle when the direct library is missing),
+//! SDRplay RSP receivers, Fobos SDR and HackRF One receivers, and combines all
+//! found receivers into one [`MultiDevice`] panorama. A background watcher
+//! adds hot-plugged receivers while the server is running.
+use super::base::SdrDevice;
+use super::multi::MultiDevice;
+use super::{fobos, hackrf, mock, rtlsdr, rtltcp, sdrplay};
+use crate::config;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::task::JoinHandle;
+
+pub const LOCAL_HOST: &str = "127.0.0.1";
+const MAX_RTL_DEVICES: usize = 8;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+// ---------------------------------------------------------------------------
+// Small process helpers
+// ---------------------------------------------------------------------------
+fn command_no_window(program: &str, args: &[&str]) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn run_powershell(script: &str, timeout: Duration) -> Option<String> {
+    let mut cmd = command_no_window(
+        "powershell",
+        &["-NoProfile", "-NonInteractive", "-Command", script],
+    );
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut out = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        use std::io::Read;
+        let _ = stdout.read_to_string(&mut out);
+    }
+    Some(out)
+}
+
+// ---------------------------------------------------------------------------
+// rtl_tcp executable / device discovery
+// ---------------------------------------------------------------------------
+fn which_in_path(name: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&paths) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Locate rtl_tcp beside the server, in the vendor tree or on PATH.
+pub fn find_rtl_tcp_exe(cfg: &config::Config) -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["rtl_tcp.exe", "rtl_tcp"]
+    } else {
+        &["rtl_tcp"]
+    };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let raw = cfg.rtl_tcp_exe.trim().trim_matches('"').to_string();
+    if !raw.is_empty() {
+        let p = PathBuf::from(&raw);
+        if p.is_absolute() {
+            candidates.push(p);
+        } else if let Some(found) = which_in_path(&raw) {
+            candidates.push(found);
+        } else {
+            candidates.push(p);
+        }
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            roots.push(dir.to_path_buf());
+            let mut cur = dir.to_path_buf();
+            for _ in 0..5 {
+                if let Some(parent) = cur.parent() {
+                    cur = parent.to_path_buf();
+                    roots.push(cur.clone());
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    roots.push(cfg.base_dir.clone());
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd);
+    }
+    for root in &roots {
+        for sub in [
+            PathBuf::from("."),
+            PathBuf::from("vendor").join("windows-rtlsdr"),
+            PathBuf::from("vendor").join("rtlsdr"),
+            PathBuf::from("windows-rtlsdr"),
+        ] {
+            for name in names {
+                candidates.push(root.join(&sub).join(name));
+            }
+        }
+    }
+    for name in names {
+        if let Some(found) = which_in_path(name) {
+            candidates.push(found);
+        }
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    for candidate in candidates {
+        let key = candidate
+            .canonicalize()
+            .unwrap_or_else(|_| candidate.clone())
+            .to_string_lossy()
+            .to_lowercase();
+        if !seen.insert(key) {
+            continue;
+        }
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+pub fn enumerate_rtl_count() -> Option<usize> {
+    let script = "$ids = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | \
+        Where-Object { $_.InstanceId -match 'VID_0BDA&PID_(2832|2838|2880)' -and $_.InstanceId -notmatch '&MI_' } | \
+        ForEach-Object { $_.InstanceId }; \
+        if ($ids) { $ids | Sort-Object -Unique }";
+    let res = run_powershell(script, Duration::from_secs(6))?;
+    let ids: HashSet<String> = res
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| l.to_uppercase().contains("VID_0BDA"))
+        .collect();
+    Some(ids.len())
+}
+
+#[cfg(not(windows))]
+pub fn enumerate_rtl_count() -> Option<usize> {
+    let base = Path::new("/sys/bus/usb/devices");
+    if !base.exists() {
+        return None;
+    }
+    let mut found: HashSet<(String, String, String)> = HashSet::new();
+    if let Ok(rd) = std::fs::read_dir(base) {
+        for entry in rd.flatten() {
+            let vid = std::fs::read_to_string(entry.path().join("idVendor"))
+                .map(|s| s.trim().to_lowercase())
+                .unwrap_or_default();
+            let pid = std::fs::read_to_string(entry.path().join("idProduct"))
+                .map(|s| s.trim().to_lowercase())
+                .unwrap_or_default();
+            if vid == "0bda" && ["2832", "2838", "2880"].contains(&pid.as_str()) {
+                found.insert((
+                    vid,
+                    pid,
+                    entry.file_name().to_string_lossy().to_string(),
+                ));
+            }
+        }
+    }
+    Some(found.len())
+}
+
+#[cfg(not(windows))]
+fn sysfs_vid_counts() -> Option<(usize, usize, usize, usize)> {
+    let base = Path::new("/sys/bus/usb/devices");
+    if !base.exists() {
+        return None;
+    }
+    let (mut rtl, mut rsp, mut fobos, mut hackrf) = (0, 0, 0, 0);
+    if let Ok(rd) = std::fs::read_dir(base) {
+        for entry in rd.flatten() {
+            let vid = std::fs::read_to_string(entry.path().join("idVendor"))
+                .map(|s| s.trim().to_lowercase())
+                .unwrap_or_default();
+            let pid = std::fs::read_to_string(entry.path().join("idProduct"))
+                .map(|s| s.trim().to_lowercase())
+                .unwrap_or_default();
+            if vid == "0bda" && ["2832", "2838", "2880"].contains(&pid.as_str()) {
+                rtl += 1;
+            } else if vid == "1df7" {
+                rsp += 1;
+            } else if vid == "16d0" && pid == "132e" {
+                fobos += 1;
+            } else if vid == "1d50" && ["6089", "604b", "cc15"].contains(&pid.as_str()) {
+                hackrf += 1;
+            }
+        }
+    }
+    Some((rtl, rsp, fobos, hackrf))
+}
+
+pub fn enumerate_usb_counts() -> (usize, usize, usize, usize) {
+    #[cfg(windows)]
+    {
+        let script = "$rtl=@(); $rsp=@(); $fobos=@(); $hackrf=@(); \
+            Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | \
+            Where-Object { $_.InstanceId -notmatch '&MI_' } | ForEach-Object { \
+              if ($_.InstanceId -match 'VID_0BDA&PID_(2832|2838|2880)') { $rtl += $_.InstanceId } \
+              elseif ($_.InstanceId -match 'VID_1DF7') { $rsp += $_.InstanceId } \
+              elseif ($_.InstanceId -match 'VID_16D0&PID_132E') { $fobos += $_.InstanceId } \
+              elseif ($_.InstanceId -match 'VID_1D50&PID_(6089|604B|CC15)') { $hackrf += $_.InstanceId } \
+            }; \
+            'RTL=' + (($rtl | Sort-Object -Unique) -join ';'); \
+            'RSP=' + (($rsp | Sort-Object -Unique) -join ';'); \
+            'FOBOS=' + (($fobos | Sort-Object -Unique) -join ';'); \
+            'HACKRF=' + (($hackrf | Sort-Object -Unique) -join ';')";
+        let Some(out) = run_powershell(script, Duration::from_secs(6)) else {
+            return (0, 0, 0, 0);
+        };
+        let mut rtl = 0usize;
+        let mut rsp = 0usize;
+        let mut fobos = 0usize;
+        let mut hackrf = 0usize;
+        let count_items = |text: &str| {
+            text.split(';').filter(|x| !x.trim().is_empty()).count()
+        };
+        for line in out.lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("RTL=") {
+                rtl = count_items(rest);
+            } else if let Some(rest) = line.strip_prefix("RSP=") {
+                rsp = count_items(rest);
+            } else if let Some(rest) = line.strip_prefix("FOBOS=") {
+                fobos = count_items(rest);
+            } else if let Some(rest) = line.strip_prefix("HACKRF=") {
+                hackrf = count_items(rest);
+            }
+        }
+        (rtl, rsp, fobos, hackrf)
+    }
+    #[cfg(not(windows))]
+    {
+        sysfs_vid_counts().unwrap_or((0, 0, 0, 0))
+    }
+}
+
+pub fn enumerate_sdrplay_count() -> usize {
+    #[cfg(windows)]
+    {
+        let script = "$ids = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | \
+            Where-Object { $_.InstanceId -match 'VID_1DF7' -and $_.InstanceId -notmatch '&MI_' } | \
+            ForEach-Object { $_.InstanceId }; \
+            if ($ids) { $ids | Sort-Object -Unique }";
+        let Some(out) = run_powershell(script, Duration::from_secs(6)) else {
+            return 0;
+        };
+        out.lines()
+            .map(|l| l.trim())
+            .filter(|l| l.to_uppercase().contains("VID_1DF7"))
+            .collect::<HashSet<_>>()
+            .len()
+    }
+    #[cfg(not(windows))]
+    {
+        enumerate_usb_counts().1
+    }
+}
+
+pub fn enumerate_fobos_count() -> usize {
+    #[cfg(windows)]
+    {
+        let script = "$ids = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | \
+            Where-Object { $_.InstanceId -match 'VID_16D0&PID_132E' } | \
+            ForEach-Object { $_.InstanceId }; \
+            if ($ids) { $ids | Sort-Object -Unique }";
+        let Some(out) = run_powershell(script, Duration::from_secs(6)) else {
+            return 0;
+        };
+        out.lines()
+            .map(|l| l.trim())
+            .filter(|l| {
+                let u = l.to_uppercase();
+                u.contains("VID_16D0") && u.contains("PID_132E")
+            })
+            .collect::<HashSet<_>>()
+            .len()
+    }
+    #[cfg(not(windows))]
+    {
+        enumerate_usb_counts().2
+    }
+}
+
+pub fn enumerate_hackrf_count() -> usize {
+    #[cfg(windows)]
+    {
+        let script = "$ids = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | \
+            Where-Object { $_.InstanceId -match 'VID_1D50&PID_(6089|604B|CC15)' -and $_.InstanceId -notmatch '&MI_' } | \
+            ForEach-Object { $_.InstanceId }; \
+            if ($ids) { $ids | Sort-Object -Unique }";
+        let Some(out) = run_powershell(script, Duration::from_secs(6)) else {
+            return 0;
+        };
+        out.lines()
+            .map(|l| l.trim())
+            .filter(|l| l.to_uppercase().contains("VID_1D50"))
+            .collect::<HashSet<_>>()
+            .len()
+    }
+    #[cfg(not(windows))]
+    {
+        enumerate_usb_counts().3
+    }
+}
+
+/// Parse `host:port,host:port` endpoint lists (also shorthand `1234`).
+pub fn parse_rtl_endpoints(raw: &str) -> Vec<(String, u16)> {
+    let mut result: Vec<(String, u16)> = Vec::new();
+    for token in raw.trim().split(|c: char| c == ',' || c == ';' || c.is_whitespace()) {
+        let token = token.trim();
+        if token.is_empty() || token.starts_with('#') {
+            continue;
+        }
+        let (host, port_text) = match token.rsplit_once(':') {
+            Some((h, p)) => {
+                let h = h.trim();
+                (if h.is_empty() { LOCAL_HOST.to_string() } else { h.to_string() }, p)
+            }
+            None => (LOCAL_HOST.to_string(), token),
+        };
+        let Ok(port) = port_text.parse::<i64>() else { continue };
+        if !(1..=65535).contains(&port) {
+            continue;
+        }
+        let key = (host, port as u16);
+        if !result.contains(&key) {
+            result.push(key);
+        }
+    }
+    result
+}
+
+pub fn read_rtl_endpoints_file(path: &Path) -> Option<Vec<(String, u16)>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(parse_rtl_endpoints(&text))
+}
+
+fn free_port(start: u32, used: &mut HashSet<u16>) -> Option<u16> {
+    let start = start.max(1024);
+    let end = (start + 200).min(65535);
+    for port in start..end {
+        let p = port as u16;
+        if used.contains(&p) {
+            continue;
+        }
+        if std::net::TcpListener::bind((LOCAL_HOST, p)).is_ok() {
+            used.insert(p);
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn spawn_rtl(exe: &Path, index: usize, port: u16) -> Option<Child> {
+    let mut cmd = command_no_window(
+        &exe.to_string_lossy(),
+        &[
+            "-a",
+            LOCAL_HOST,
+            "-p",
+            &port.to_string(),
+            "-d",
+            &index.to_string(),
+        ],
+    );
+    if let Some(parent) = exe.parent() {
+        cmd.current_dir(parent);
+    }
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    match cmd.spawn() {
+        Ok(child) => Some(child),
+        Err(e) => {
+            eprintln!("[discovery] cannot start {}: {e}", exe.display());
+            None
+        }
+    }
+}
+
+/// Wait briefly for rtl_tcp to fail on a missing dongle.
+///
+/// Do NOT connect here: the Windows rtl_tcp build serves a single client and
+/// stays stuck after a probe connection closes, so the first real connection
+/// must be made by RtltcpDevice.
+async fn rtl_alive(proc: &mut Child, timeout: f64) -> bool {
+    let deadline = Instant::now() + Duration::from_secs_f64(timeout.max(0.0));
+    while Instant::now() < deadline {
+        match proc.try_wait() {
+            Ok(Some(_)) => return false,
+            Ok(None) => {}
+            Err(_) => return false,
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    matches!(proc.try_wait(), Ok(None))
+}
+
+fn kill_process(child: &mut Option<Child>) {
+    if let Some(mut proc) = child.take() {
+        if matches!(proc.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        let _ = proc.kill();
+        let _ = proc.wait();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RtlProcessManager
+// ---------------------------------------------------------------------------
+struct RtlEntry {
+    index: usize,
+    port: u16,
+    process: Mutex<Option<Child>>,
+    last_start: Mutex<Instant>,
+}
+
+impl RtlEntry {
+    fn new(index: usize, port: u16, process: Option<Child>) -> Arc<Self> {
+        Arc::new(Self {
+            index,
+            port,
+            process: Mutex::new(process),
+            last_start: Mutex::new(Instant::now()),
+        })
+    }
+
+    fn is_alive(&self) -> bool {
+        let mut guard = self.process.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.as_mut() {
+            Some(proc) => matches!(proc.try_wait(), Ok(None)),
+            None => false,
+        }
+    }
+}
+
+/// Owns the local rtl_tcp processes started for automatic discovery.
+pub struct RtlProcessManager {
+    entries: Mutex<Vec<Arc<RtlEntry>>>,
+    exe: Mutex<Option<PathBuf>>,
+    monitor: Mutex<Option<JoinHandle<()>>>,
+    closing: AtomicBool,
+}
+
+impl RtlProcessManager {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            entries: Mutex::new(Vec::new()),
+            exe: Mutex::new(None),
+            monitor: Mutex::new(None),
+            closing: AtomicBool::new(false),
+        })
+    }
+
+    pub fn endpoints(&self) -> Vec<(String, u16, usize)> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|e| (LOCAL_HOST.to_string(), e.port, e.index))
+            .collect()
+    }
+
+    pub fn entry_indices(&self) -> HashSet<usize> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|e| e.index)
+            .collect()
+    }
+
+    fn entries_snapshot(&self) -> Vec<Arc<RtlEntry>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn start_monitor(self: &Arc<Self>) {
+        let mut guard = self.monitor.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_some() {
+            return;
+        }
+        self.closing.store(false, Ordering::SeqCst);
+        let manager = self.clone();
+        *guard = Some(tokio::spawn(async move {
+            manager.monitor_loop().await;
+        }));
+    }
+
+    pub async fn restart_index(self: &Arc<Self>, index: usize) {
+        if self.closing.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(entry) = self
+            .entries_snapshot()
+            .into_iter()
+            .find(|e| e.index == index)
+        else {
+            return;
+        };
+        let proc = entry.process.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let Some(mut proc) = proc else { return };
+        *entry.last_start.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = proc.kill();
+            let _ = proc.wait();
+        })
+        .await;
+        *entry.last_start.lock().unwrap_or_else(|e| e.into_inner()) =
+            Instant::now() - Duration::from_secs(10);
+        eprintln!(
+            "[discovery] restarting rtl_tcp for RTL-SDR #{index} after stream failure"
+        );
+    }
+
+    pub async fn sync_new(self: &Arc<Self>, rtl_count: Option<usize>) -> Vec<(String, u16, usize)> {
+        if self.closing.load(Ordering::SeqCst) {
+            return Vec::new();
+        }
+        {
+            let mut exe_guard = self.exe.lock().unwrap_or_else(|e| e.into_inner());
+            if exe_guard.is_none() {
+                *exe_guard = find_rtl_tcp_exe(&config::global());
+            }
+        }
+        let exe = self.exe.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(exe) = exe else { return Vec::new() };
+        let count = match rtl_count {
+            Some(c) => c,
+            None => match tokio::task::spawn_blocking(enumerate_rtl_count).await {
+                Ok(Some(c)) => c,
+                _ => 0,
+            },
+        };
+        if count == 0 {
+            return Vec::new();
+        }
+        let existing: HashSet<usize> = self.entry_indices();
+        let mut used: HashSet<u16> = self
+            .entries_snapshot()
+            .iter()
+            .map(|e| e.port)
+            .collect();
+        let base = config::global().rtl_tcp_port as u32;
+        let mut added = Vec::new();
+        for index in 0..count.min(MAX_RTL_DEVICES) {
+            if existing.contains(&index) {
+                continue;
+            }
+            let Some(port) = free_port(base + index as u32, &mut used) else {
+                eprintln!("[discovery] no free local port for rtl_tcp");
+                break;
+            };
+            let mut proc = spawn_rtl(&exe, index, port);
+            let alive = match proc.as_mut() {
+                Some(p) => rtl_alive(p, 0.8).await,
+                None => false,
+            };
+            if alive {
+                eprintln!(
+                    "[discovery] hot-plug rtl_tcp for RTL-SDR #{index} on {LOCAL_HOST}:{port}"
+                );
+                self.entries
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(RtlEntry::new(index, port, proc));
+            } else {
+                kill_process(&mut proc);
+                self.entries
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(RtlEntry::new(index, port, None));
+            }
+            added.push((LOCAL_HOST.to_string(), port, index));
+        }
+        if !self.entries_snapshot().is_empty() {
+            self.start_monitor();
+        }
+        added
+    }
+
+    pub async fn start(self: &Arc<Self>) -> Vec<(String, u16, usize)> {
+        if !config::global().auto_rtl_tcp {
+            eprintln!("[discovery] rtl_tcp auto-start disabled");
+            return Vec::new();
+        }
+        let base = config::global().rtl_tcp_port as u32;
+        let count = tokio::task::spawn_blocking(enumerate_rtl_count).await.unwrap_or(None);
+        if let Some(c) = count {
+            eprintln!("[discovery] detected {c} RTL-SDR dongle(s)");
+        }
+        let exe = find_rtl_tcp_exe(&config::global());
+        let mut used: HashSet<u16> = HashSet::new();
+        let Some(exe) = exe else {
+            if let Some(c) = count.filter(|c| *c > 0) {
+                eprintln!(
+                    "[discovery] rtl_tcp executable not found for {c} RTL-SDR dongle(s)"
+                );
+                for index in 0..c.min(MAX_RTL_DEVICES) {
+                    let Some(port) = free_port(base + index as u32, &mut used) else {
+                        eprintln!("[discovery] no free local port for rtl_tcp");
+                        break;
+                    };
+                    self.entries
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(RtlEntry::new(index, port, None));
+                }
+            } else {
+                eprintln!("[discovery] rtl_tcp executable not found; skipping RTL-SDR auto-start");
+            }
+            return self.endpoints();
+        };
+        *self.exe.lock().unwrap_or_else(|e| e.into_inner()) = Some(exe.clone());
+        let (indices, probe): (Vec<usize>, bool) = match count {
+            None => ((0..MAX_RTL_DEVICES).collect(), true),
+            Some(c) => ((0..c.min(MAX_RTL_DEVICES)).collect(), false),
+        };
+        for index in indices {
+            if self.closing.load(Ordering::SeqCst) {
+                break;
+            }
+            let Some(port) = free_port(base + index as u32, &mut used) else {
+                eprintln!("[discovery] no free local port for rtl_tcp");
+                break;
+            };
+            if self.closing.load(Ordering::SeqCst) {
+                break;
+            }
+            let mut proc = spawn_rtl(&exe, index, port);
+            let alive = match proc.as_mut() {
+                Some(p) => rtl_alive(p, 0.8).await,
+                None => false,
+            };
+            if alive {
+                self.entries
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(RtlEntry::new(index, port, proc));
+                eprintln!(
+                    "[discovery] rtl_tcp for RTL-SDR #{index} on {LOCAL_HOST}:{port}"
+                );
+            } else {
+                kill_process(&mut proc);
+                if probe {
+                    break;
+                }
+                self.entries
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(RtlEntry::new(index, port, None));
+            }
+        }
+        if !self.entries_snapshot().is_empty() {
+            self.start_monitor();
+        }
+        self.endpoints()
+    }
+
+    async fn monitor_loop(self: Arc<Self>) {
+        while !self.closing.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if self.closing.load(Ordering::SeqCst) {
+                return;
+            }
+            let now = Instant::now();
+            for entry in self.entries_snapshot() {
+                if self.closing.load(Ordering::SeqCst) {
+                    return;
+                }
+                let alive = entry.is_alive();
+                let due = {
+                    let last = entry.last_start.lock().unwrap_or_else(|e| e.into_inner());
+                    now.duration_since(*last) >= Duration::from_secs(3)
+                };
+                let exe = self.exe.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if alive || !due {
+                    continue;
+                }
+                let Some(exe) = exe else { continue };
+                *entry.last_start.lock().unwrap_or_else(|e| e.into_inner()) = now;
+                let mut proc = spawn_rtl(&exe, entry.index, entry.port);
+                let ready = match proc.as_mut() {
+                    Some(p) => rtl_alive(p, 0.8).await,
+                    None => false,
+                };
+                if self.closing.load(Ordering::SeqCst) {
+                    kill_process(&mut proc);
+                    return;
+                }
+                if ready {
+                    *entry.process.lock().unwrap_or_else(|e| e.into_inner()) = proc;
+                    eprintln!(
+                        "[discovery] rtl_tcp for RTL-SDR #{} restarted on port {}",
+                        entry.index, entry.port
+                    );
+                } else {
+                    kill_process(&mut proc);
+                    *entry.process.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
+            }
+        }
+    }
+
+    pub async fn close(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        let monitor = self.monitor.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(handle) = monitor {
+            handle.abort();
+            let _ = handle.await;
+        }
+        let entries = std::mem::take(&mut *self.entries.lock().unwrap_or_else(|e| e.into_inner()));
+        for entry in entries {
+            let mut guard = entry.process.lock().unwrap_or_else(|e| e.into_inner());
+            kill_process(&mut guard);
+        }
+    }
+}
+
+impl Drop for RtlProcessManager {
+    fn drop(&mut self) {
+        self.closing.store(true, Ordering::SeqCst);
+        if let Ok(mut m) = self.monitor.lock() {
+            if let Some(handle) = m.take() {
+                handle.abort();
+            }
+        }
+        if let Ok(mut entries) = self.entries.lock() {
+            for entry in entries.iter() {
+                if let Ok(mut guard) = entry.process.lock() {
+                    kill_process(&mut guard);
+                }
+            }
+            entries.clear();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AutoDiscovery: hot-plug watcher for a running MultiDevice
+// ---------------------------------------------------------------------------
+pub struct AutoDiscovery {
+    pub device: Arc<MultiDevice>,
+    pub manager: Arc<RtlProcessManager>,
+    task: Mutex<Option<JoinHandle<()>>>,
+    closing: AtomicBool,
+    rtl_indices: Mutex<HashSet<usize>>,
+    direct_rtl: bool,
+    extra_rsp: AtomicUsize,
+    extra_fobos: AtomicUsize,
+    extra_hackrf: AtomicUsize,
+}
+
+impl AutoDiscovery {
+    pub fn new(device: Arc<MultiDevice>, manager: Arc<RtlProcessManager>) -> Arc<Self> {
+        let rtl_indices = manager.entry_indices();
+        let direct_rtl = device
+            .slot_infos()
+            .iter()
+            .any(|i| i.driver.eq_ignore_ascii_case("rtlsdr"))
+            || !rtlsdr::library_path().is_empty();
+        Arc::new(Self {
+            device,
+            manager,
+            task: Mutex::new(None),
+            closing: AtomicBool::new(false),
+            rtl_indices: Mutex::new(rtl_indices),
+            direct_rtl,
+            extra_rsp: AtomicUsize::new(0),
+            extra_fobos: AtomicUsize::new(0),
+            extra_hackrf: AtomicUsize::new(0),
+        })
+    }
+
+    pub fn direct_rtl(&self) -> bool {
+        self.direct_rtl
+    }
+
+    pub fn start(self: &Arc<Self>) {
+        let mut guard = self.task.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_some() {
+            return;
+        }
+        self.closing.store(false, Ordering::SeqCst);
+        let watcher = self.clone();
+        *guard = Some(tokio::spawn(async move {
+            watcher.loop_task().await;
+        }));
+    }
+
+    pub async fn close(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        let task = self.task.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(handle) = task {
+            handle.abort();
+            let _ = handle.await;
+        }
+        self.manager.close().await;
+    }
+
+    async fn loop_task(self: Arc<Self>) {
+        while !self.closing.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if self.closing.load(Ordering::SeqCst) {
+                return;
+            }
+            if self.device.is_closed() && self.device.slot_count() > 0 {
+                continue;
+            }
+            if let Err(e) = self.scan_once().await {
+                eprintln!("[discovery] hot-plug scan failed: {e}");
+            }
+        }
+    }
+
+    pub async fn scan_once(self: &Arc<Self>) -> Result<(), String> {
+        let (rtl_usb, rsp_usb, fobos_usb, hackrf_usb) =
+            tokio::task::spawn_blocking(enumerate_usb_counts)
+                .await
+                .unwrap_or((0, 0, 0, 0));
+        let cfg = config::global();
+
+        // --- new RTL-SDR dongles -------------------------------------------
+        if self.direct_rtl {
+            let rtl_slots: Vec<crate::models::SdrInfo> = self
+                .device
+                .slot_infos()
+                .into_iter()
+                .filter(|i| i.driver.eq_ignore_ascii_case("rtlsdr"))
+                .collect();
+            if rtl_usb > rtl_slots.len() {
+                let mut used: HashSet<usize> = HashSet::new();
+                for info in &rtl_slots {
+                    if let Some(rest) = info.id.strip_prefix("rtlsdr") {
+                        if let Ok(idx) = rest.parse::<usize>() {
+                            used.insert(idx);
+                        }
+                    }
+                }
+                for index in 0..rtl_usb.min(MAX_RTL_DEVICES) {
+                    if used.contains(&index) {
+                        continue;
+                    }
+                    let dev_id = format!("rtlsdr{index}");
+                    let dev = rtlsdr::RtlsdrDevice::new_with_options(
+                        &dev_id,
+                        index,
+                        cfg.rtl_sample_rate,
+                        super::rtl_gain_tenths(cfg),
+                        super::rtl_ppm(),
+                    );
+                    if self.device.add_device(Arc::new(dev)).await {
+                        used.insert(index);
+                        eprintln!("[discovery] hot-added RTL-SDR (librtlsdr) #{index}");
+                    }
+                }
+            }
+        } else {
+            let new_rtl = self.manager.sync_new(Some(rtl_usb)).await;
+            for (host, port, index) in new_rtl {
+                let inserted = {
+                    let mut indices = self.rtl_indices.lock().unwrap_or_else(|e| e.into_inner());
+                    if indices.contains(&index) {
+                        false
+                    } else {
+                        indices.insert(index);
+                        true
+                    }
+                };
+                if !inserted {
+                    continue;
+                }
+                let rtl = make_rtl_device(self.manager.clone(), &host, port, index);
+                if self.device.add_device(rtl.clone()).await {
+                    eprintln!("[discovery] hot-added RTL-SDR @ {host}:{port}");
+                } else {
+                    let _ = rtl.close().await;
+                }
+            }
+        }
+
+        // --- new SDRplay RSP receivers ------------------------------------
+        let rsp_slots = self
+            .device
+            .slot_infos()
+            .iter()
+            .filter(|i| i.driver.eq_ignore_ascii_case("sdrplay"))
+            .count();
+        if rsp_usb <= rsp_slots {
+            self.scan_fobos_once(fobos_usb).await;
+            self.scan_hackrf_once(hackrf_usb).await;
+            return Ok(());
+        }
+        let api_items = tokio::task::spawn_blocking(sdrplay::list_devices)
+            .await
+            .unwrap_or_default();
+        let mut existing_ids: HashSet<String> = self
+            .device
+            .slot_infos()
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        for item in &api_items {
+            let serial = item.serial.trim().to_string();
+            if serial.is_empty() {
+                continue;
+            }
+            let dev_id = format!("sdrplay-{serial}");
+            if existing_ids.contains(&dev_id) {
+                continue;
+            }
+            let dev = sdrplay::SdrplayDevice::new_with_options(
+                &dev_id,
+                &serial,
+                cfg.sdrplay_sample_rate,
+                cfg.rtl_gain,
+                cfg.sdrplay_ppm,
+            );
+            if self.device.add_device(Arc::new(dev)).await {
+                existing_ids.insert(dev_id);
+                eprintln!("[discovery] hot-added SDRplay RSP ({serial})");
+            }
+        }
+        let rsp_slots = self
+            .device
+            .slot_infos()
+            .iter()
+            .filter(|i| i.driver.eq_ignore_ascii_case("sdrplay"))
+            .count();
+        let missing = (rsp_usb as i64) - (rsp_slots as i64);
+        for _ in 0..missing.clamp(0, 8) {
+            let mut dev_id = String::new();
+            loop {
+                let n = self.extra_rsp.fetch_add(1, Ordering::SeqCst) + 1;
+                dev_id = format!("sdrplay-extra{n}");
+                if !existing_ids.contains(&dev_id) {
+                    break;
+                }
+            }
+            let dev = sdrplay::SdrplayDevice::new_with_options(
+                &dev_id,
+                "",
+                cfg.sdrplay_sample_rate,
+                cfg.rtl_gain,
+                cfg.sdrplay_ppm,
+            );
+            if self.device.add_device(Arc::new(dev)).await {
+                existing_ids.insert(dev_id);
+                eprintln!("[discovery] hot-added SDRplay RSP (waiting for free RSP)");
+            }
+        }
+        self.scan_fobos_once(fobos_usb).await;
+        self.scan_hackrf_once(hackrf_usb).await;
+        Ok(())
+    }
+
+    async fn scan_fobos_once(self: &Arc<Self>, usb_count: usize) {
+        let existing_slots = self
+            .device
+            .slot_infos()
+            .iter()
+            .filter(|i| i.driver.eq_ignore_ascii_case("fobos"))
+            .count();
+        if usb_count <= existing_slots {
+            return;
+        }
+        let cfg = config::global();
+        let items = tokio::task::spawn_blocking(fobos::list_devices)
+            .await
+            .unwrap_or_default();
+        let mut existing: HashSet<String> = self
+            .device
+            .slot_infos()
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        for item in &items {
+            let serial = item.serial.trim().to_string();
+            if serial.is_empty() {
+                continue;
+            }
+            let dev_id = format!("fobos-{serial}");
+            if existing.contains(&dev_id) {
+                continue;
+            }
+            let dev = fobos::FobosDevice::new_with_id(&dev_id, &serial, cfg.fobos_sample_rate);
+            if self.device.add_device(Arc::new(dev)).await {
+                existing.insert(dev_id);
+                eprintln!("[discovery] hot-added Fobos SDR ({serial})");
+            }
+        }
+        let present = self
+            .device
+            .slot_infos()
+            .iter()
+            .filter(|i| i.driver.eq_ignore_ascii_case("fobos"))
+            .count();
+        let missing = (usb_count as i64) - (items.len() as i64);
+        if missing > 0 && present < usb_count {
+            for _ in 0..missing.clamp(0, 8) {
+                let mut dev_id = String::new();
+                loop {
+                    let n = self.extra_fobos.fetch_add(1, Ordering::SeqCst) + 1;
+                    dev_id = format!("fobos-wait{n}");
+                    if !existing.contains(&dev_id) {
+                        break;
+                    }
+                }
+                let dev = fobos::FobosDevice::new_with_id(&dev_id, "", cfg.fobos_sample_rate);
+                if self.device.add_device(Arc::new(dev)).await {
+                    existing.insert(dev_id);
+                    eprintln!("[discovery] hot-added Fobos SDR (waiting for USB access)");
+                }
+            }
+        }
+    }
+
+    async fn scan_hackrf_once(self: &Arc<Self>, usb_count: usize) {
+        let existing_slots = self
+            .device
+            .slot_infos()
+            .iter()
+            .filter(|i| i.driver.eq_ignore_ascii_case("hackrf"))
+            .count();
+        if usb_count <= existing_slots {
+            return;
+        }
+        let cfg = config::global();
+        let items = tokio::task::spawn_blocking(hackrf::list_devices)
+            .await
+            .unwrap_or_default();
+        let mut existing: HashSet<String> = self
+            .device
+            .slot_infos()
+            .into_iter()
+            .map(|i| i.id)
+            .collect();
+        for item in &items {
+            let serial = item.serial.trim().to_string();
+            let dev_id = if !serial.is_empty() {
+                format!("hackrf-{serial}")
+            } else {
+                format!("hackrf-{}", item.index)
+            };
+            if existing.contains(&dev_id) {
+                continue;
+            }
+            let dev = hackrf::HackrfDevice::with_options(
+                &serial,
+                cfg.hackrf_sample_rate,
+                &dev_id,
+                cfg.rtl_gain,
+            );
+            if self.device.add_device(Arc::new(dev)).await {
+                existing.insert(dev_id);
+                eprintln!("[discovery] hot-added HackRF One");
+            }
+        }
+        let present = self
+            .device
+            .slot_infos()
+            .iter()
+            .filter(|i| i.driver.eq_ignore_ascii_case("hackrf"))
+            .count();
+        let missing = (usb_count as i64) - (items.len() as i64);
+        if missing > 0 && present < usb_count {
+            for _ in 0..missing.clamp(0, 8) {
+                let mut dev_id = String::new();
+                loop {
+                    let n = self.extra_hackrf.fetch_add(1, Ordering::SeqCst) + 1;
+                    dev_id = format!("hackrf-wait{n}");
+                    if !existing.contains(&dev_id) {
+                        break;
+                    }
+                }
+                let dev = hackrf::HackrfDevice::with_options(
+                    "",
+                    cfg.hackrf_sample_rate,
+                    &dev_id,
+                    cfg.rtl_gain,
+                );
+                if self.device.add_device(Arc::new(dev)).await {
+                    existing.insert(dev_id);
+                    eprintln!("[discovery] hot-added HackRF One (waiting for USB access)");
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AndroidEndpointWatcher: reconcile slots with rtl_endpoints.txt
+// ---------------------------------------------------------------------------
+pub struct AndroidEndpointWatcher {
+    device: Arc<MultiDevice>,
+    path: PathBuf,
+    task: Mutex<Option<JoinHandle<()>>>,
+    closing: AtomicBool,
+    endpoints: Mutex<HashMap<String, String>>,
+}
+
+impl AndroidEndpointWatcher {
+    pub fn new(device: Arc<MultiDevice>, endpoint_file: PathBuf) -> Arc<Self> {
+        let mut endpoints = HashMap::new();
+        for (dev_id, key) in device.slot_rtl_endpoints() {
+            endpoints.insert(key, dev_id);
+        }
+        Arc::new(Self {
+            device,
+            path: endpoint_file,
+            task: Mutex::new(None),
+            closing: AtomicBool::new(false),
+            endpoints: Mutex::new(endpoints),
+        })
+    }
+
+    pub fn start(self: &Arc<Self>) {
+        if self.path.as_os_str().is_empty() {
+            return;
+        }
+        let mut guard = self.task.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_some() {
+            return;
+        }
+        self.closing.store(false, Ordering::SeqCst);
+        let watcher = self.clone();
+        *guard = Some(tokio::spawn(async move {
+            watcher.loop_task().await;
+        }));
+    }
+
+    pub async fn close(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        let task = self.task.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(handle) = task {
+            handle.abort();
+            let _ = handle.await;
+        }
+    }
+
+    async fn loop_task(self: Arc<Self>) {
+        while !self.closing.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if self.closing.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Err(e) = self.sync_once().await {
+                eprintln!("[discovery] android endpoint reconcile failed: {e}");
+            }
+        }
+    }
+
+    pub async fn sync_once(&self) -> Result<(), String> {
+        let Some(endpoints) = read_rtl_endpoints_file(&self.path) else {
+            return Ok(());
+        };
+        let wanted: HashMap<String, (String, u16)> = endpoints
+            .into_iter()
+            .map(|(host, port)| (format!("{host}:{port}"), (host, port)))
+            .collect();
+        {
+            let current = self.endpoints.lock().unwrap_or_else(|e| e.into_inner());
+            if current.len() == wanted.len() && current.keys().all(|k| wanted.contains_key(k)) {
+                return Ok(());
+            }
+        }
+        // Remove receivers no longer listed.
+        let removals: Vec<(String, String)> = {
+            let current = self.endpoints.lock().unwrap_or_else(|e| e.into_inner());
+            current
+                .iter()
+                .filter(|(key, _)| !wanted.contains_key(*key))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        };
+        for (key, dev_id) in removals {
+            let still_present = self
+                .device
+                .slot_infos()
+                .iter()
+                .any(|i| i.id == dev_id);
+            if !still_present {
+                self.endpoints
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&key);
+                continue;
+            }
+            self.endpoints
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+            let _ = self.device.remove_device(&dev_id).await;
+            eprintln!("[discovery] removed RTL-SDR endpoint {key}");
+        }
+        // Add newly attached receivers.
+        let cfg = config::global();
+        for (key, (host, port)) in wanted {
+            let already = self
+                .endpoints
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&key);
+            if already {
+                continue;
+            }
+            let dev = Arc::new(rtltcp::RtltcpDevice::new(
+                &host,
+                port,
+                &format!("rtl{port}"),
+                cfg.rtl_sample_rate,
+                super::rtl_gain_tenths(cfg),
+                0,
+            ));
+            let dev_id = dev.info().id;
+            if self.device.add_device(dev.clone()).await {
+                self.endpoints
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key.clone(), dev_id);
+                eprintln!("[discovery] hot-added RTL-SDR endpoint {key}");
+            } else {
+                let _ = dev.close().await;
+            }
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lifecycle handle for background discovery tasks
+// ---------------------------------------------------------------------------
+pub struct DiscoveryHandle {
+    auto: Option<Arc<AutoDiscovery>>,
+    android: Option<Arc<AndroidEndpointWatcher>>,
+    manager: Option<Arc<RtlProcessManager>>,
+}
+
+impl DiscoveryHandle {
+    pub async fn close(&self) {
+        if let Some(a) = &self.auto {
+            a.close().await;
+        }
+        if let Some(x) = &self.android {
+            x.close().await;
+        }
+        if let Some(m) = &self.manager {
+            m.close().await;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Factories
+// ---------------------------------------------------------------------------
+fn make_rtl_device(
+    manager: Arc<RtlProcessManager>,
+    host: &str,
+    port: u16,
+    index: usize,
+) -> Arc<rtltcp::RtltcpDevice> {
+    let cfg = config::global();
+    let rtl = Arc::new(rtltcp::RtltcpDevice::new(
+        host,
+        port,
+        &format!("rtl{index}"),
+        cfg.rtl_sample_rate,
+        super::rtl_gain_tenths(cfg),
+        0,
+    ));
+    let manager_cb = manager.clone();
+    rtl.set_restart_source(move || {
+        if manager_cb.closing.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let mgr = manager_cb.clone();
+            handle.spawn(async move {
+                mgr.restart_index(index).await;
+            });
+        }
+    });
+    rtl
+}
+
+fn build_rtl_endpoints(
+    endpoints: &[(String, u16)],
+    endpoint_file: &str,
+) -> (Arc<dyn SdrDevice>, Option<Arc<DiscoveryHandle>>) {
+    let cfg = config::global();
+    let mut eps: Vec<(String, u16)> = endpoints.to_vec();
+    if eps.is_empty() {
+        eps.push((cfg.rtl_tcp_host.clone(), cfg.rtl_tcp_port));
+    }
+    let devices: Vec<Arc<dyn SdrDevice>> = eps
+        .iter()
+        .map(|(host, port)| {
+            Arc::new(rtltcp::RtltcpDevice::new(
+                host,
+                *port,
+                &format!("rtl{port}"),
+                cfg.rtl_sample_rate,
+                super::rtl_gain_tenths(cfg),
+                super::rtl_ppm(),
+            )) as Arc<dyn SdrDevice>
+        })
+        .collect();
+    let multi = Arc::new(MultiDevice::new(devices));
+    let mut android = None;
+    if !endpoint_file.is_empty() {
+        let watcher = AndroidEndpointWatcher::new(multi.clone(), PathBuf::from(endpoint_file));
+        watcher.start();
+        android = Some(watcher);
+    }
+    eprintln!(
+        "[discovery] using {} RTL-SDR endpoint(s): {}",
+        eps.len(),
+        eps.iter()
+            .map(|(h, p)| format!("{h}:{p}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let handle = DiscoveryHandle {
+        auto: None,
+        android,
+        manager: None,
+    };
+    (multi as Arc<dyn SdrDevice>, Some(Arc::new(handle)))
+}
+
+async fn build_auto() -> (Arc<dyn SdrDevice>, Option<Arc<DiscoveryHandle>>) {
+    let cfg = config::global();
+    let manager = RtlProcessManager::new();
+    let mut candidates: Vec<Arc<dyn SdrDevice>> = Vec::new();
+    let direct_count = tokio::task::spawn_blocking(rtlsdr::device_count)
+        .await
+        .unwrap_or(0);
+    if direct_count > 0 {
+        for index in 0..direct_count.min(MAX_RTL_DEVICES) {
+            let dev_id = format!("rtlsdr{index}");
+            let dev = rtlsdr::RtlsdrDevice::new_with_options(
+                &dev_id,
+                index,
+                cfg.rtl_sample_rate,
+                super::rtl_gain_tenths(cfg),
+                super::rtl_ppm(),
+            );
+            candidates.push(Arc::new(dev));
+        }
+        eprintln!(
+            "[discovery] auto: using librtlsdr directly for {direct_count} RTL-SDR dongle(s)"
+        );
+    } else {
+        let endpoints = manager.start().await;
+        for (host, port, index) in endpoints {
+            candidates.push(make_rtl_device(manager.clone(), &host, port, index));
+        }
+    }
+
+    // SDRplay RSP receivers (API + PnP count for busy/unavailable ones).
+    let api_items = tokio::task::spawn_blocking(sdrplay::list_devices)
+        .await
+        .unwrap_or_default();
+    for item in &api_items {
+        let serial = item.serial.trim().to_string();
+        let dev_id = if !serial.is_empty() {
+            format!("sdrplay-{serial}")
+        } else {
+            format!("sdrplay-{}", item.index)
+        };
+        let dev = sdrplay::SdrplayDevice::new_with_options(
+            &dev_id,
+            &serial,
+            cfg.sdrplay_sample_rate,
+            cfg.rtl_gain,
+            cfg.sdrplay_ppm,
+        );
+        candidates.push(Arc::new(dev));
+    }
+    let sdrplay_usb = tokio::task::spawn_blocking(enumerate_sdrplay_count)
+        .await
+        .unwrap_or(0);
+    let missing_rsp = sdrplay_usb.saturating_sub(api_items.len());
+    for i in 0..missing_rsp.min(8) {
+        let dev = sdrplay::SdrplayDevice::new_with_options(
+            &format!("sdrplay-wait{i}"),
+            "",
+            cfg.sdrplay_sample_rate,
+            cfg.rtl_gain,
+            cfg.sdrplay_ppm,
+        );
+        candidates.push(Arc::new(dev));
+    }
+    if missing_rsp > 0 {
+        eprintln!(
+            "[discovery] auto: detected {sdrplay_usb} SDRplay RSP ({missing_rsp} busy/unavailable, will keep retrying)"
+        );
+    }
+
+    // Fobos SDR receivers.
+    let fobos_items = tokio::task::spawn_blocking(fobos::list_devices)
+        .await
+        .unwrap_or_default();
+    for item in &fobos_items {
+        let serial = item.serial.trim().to_string();
+        let dev_id = if !serial.is_empty() {
+            format!("fobos-{serial}")
+        } else {
+            format!("fobos-{}", item.index)
+        };
+        let dev = fobos::FobosDevice::new_with_id(&dev_id, &serial, cfg.fobos_sample_rate);
+        candidates.push(Arc::new(dev));
+    }
+    let fobos_usb = tokio::task::spawn_blocking(enumerate_fobos_count)
+        .await
+        .unwrap_or(0);
+    let missing_fobos = fobos_usb.saturating_sub(fobos_items.len());
+    for i in 0..missing_fobos.min(8) {
+        let dev = fobos::FobosDevice::new_with_id(&format!("fobos-wait{i}"), "", cfg.fobos_sample_rate);
+        candidates.push(Arc::new(dev));
+    }
+    if missing_fobos > 0 {
+        eprintln!(
+            "[discovery] auto: detected {fobos_usb} Fobos SDR ({missing_fobos} unavailable in libusb, will keep retrying)"
+        );
+    }
+
+    // HackRF One receivers.
+    let hackrf_items = tokio::task::spawn_blocking(hackrf::list_devices)
+        .await
+        .unwrap_or_default();
+    for item in &hackrf_items {
+        let serial = item.serial.trim().to_string();
+        let dev_id = if !serial.is_empty() {
+            format!("hackrf-{serial}")
+        } else {
+            format!("hackrf-{}", item.index)
+        };
+        let dev = hackrf::HackrfDevice::with_options(
+            &serial,
+            cfg.hackrf_sample_rate,
+            &dev_id,
+            cfg.rtl_gain,
+        );
+        candidates.push(Arc::new(dev));
+    }
+    let hackrf_usb = tokio::task::spawn_blocking(enumerate_hackrf_count)
+        .await
+        .unwrap_or(0);
+    let missing_hackrf = hackrf_usb.saturating_sub(hackrf_items.len());
+    for i in 0..missing_hackrf.min(8) {
+        let dev = hackrf::HackrfDevice::with_options(
+            "",
+            cfg.hackrf_sample_rate,
+            &format!("hackrf-wait{i}"),
+            cfg.rtl_gain,
+        );
+        candidates.push(Arc::new(dev));
+    }
+    if missing_hackrf > 0 {
+        eprintln!(
+            "[discovery] auto: detected {hackrf_usb} HackRF ({missing_hackrf} unavailable in libusb, will keep retrying)"
+        );
+    }
+
+    if candidates.is_empty() {
+        // Python's latest auto mode waits with an empty MultiDevice for a
+        // hot-plugged dongle.  On Windows the server keeps the previous Rust
+        // behaviour instead: fall back to the demo mock receiver (and keep no
+        // watcher); explicit backends are unaffected.
+        eprintln!(
+            "[discovery] auto: no SDR hardware found; falling back to demo mock receiver"
+        );
+        manager.close().await;
+        let dev = mock::MockDevice::new("mock0");
+        if let Some(g) = cfg.rtl_gain {
+            let _ = dev.set_gain(Some(g)).await;
+        }
+        return (Arc::new(dev), None);
+    }
+
+    eprintln!(
+        "[discovery] auto: detected {} receiver(s): {}",
+        candidates.len(),
+        candidates
+            .iter()
+            .map(|d| {
+                let i = d.info();
+                format!("{} [{}]", i.name, i.driver)
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let multi = Arc::new(MultiDevice::new(candidates));
+    let watcher = AutoDiscovery::new(multi.clone(), manager.clone());
+    watcher.start();
+    let handle = DiscoveryHandle {
+        auto: Some(watcher),
+        android: None,
+        manager: Some(manager),
+    };
+    (multi as Arc<dyn SdrDevice>, Some(Arc::new(handle)))
+}
+
+/// Build the active receiver (single device, multi-receiver panorama or the
+/// auto-discovered set) and the background discovery handle to close on exit.
+pub async fn create_devices(
+    kind: Option<&str>,
+) -> (Arc<dyn SdrDevice>, String, Option<Arc<DiscoveryHandle>>) {
+    let cfg = config::global();
+    let backend = kind
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_else(|| cfg.backend.clone());
+    let backend = if backend.is_empty() { "auto".to_string() } else { backend };
+    match backend.as_str() {
+        "mock" | "demo" | "emulator" => {
+            eprintln!("[discovery] using mock SDR backend");
+            let dev = mock::MockDevice::new("mock0");
+            if let Some(g) = cfg.rtl_gain {
+                let _ = dev.set_gain(Some(g)).await;
+            }
+            let driver = dev.info().driver;
+            (Arc::new(dev), driver, None)
+        }
+        "sdrplay" => {
+            let dev = sdrplay::SdrplayDevice::new_with_options(
+                "sdrplay0",
+                "",
+                cfg.sdrplay_sample_rate,
+                cfg.rtl_gain,
+                cfg.sdrplay_ppm,
+            );
+            let driver = dev.info().driver;
+            (Arc::new(dev), driver, None)
+        }
+        "fobos" => {
+            let dev = fobos::FobosDevice::new(&cfg.fobos_serial, cfg.fobos_sample_rate);
+            let driver = dev.info().driver;
+            (Arc::new(dev), driver, None)
+        }
+        "hackrf" => {
+            let dev = hackrf::HackrfDevice::new(&cfg.hackrf_serial, cfg.hackrf_sample_rate);
+            let driver = dev.info().driver;
+            (Arc::new(dev), driver, None)
+        }
+        "rtlsdr" => {
+            let dev = rtlsdr::RtlsdrDevice::new(
+                0,
+                cfg.rtl_sample_rate,
+                super::rtl_gain_tenths(cfg),
+                super::rtl_ppm(),
+            );
+            let driver = dev.info().driver;
+            (Arc::new(dev), driver, None)
+        }
+        "rtltcp" => {
+            if !cfg.rtl_tcp_endpoints.trim().is_empty() {
+                let mut endpoints = parse_rtl_endpoints(&cfg.rtl_tcp_endpoints);
+                let endpoint_file = cfg.rtl_tcp_endpoints_file.clone();
+                if !endpoint_file.is_empty() {
+                    if let Some(file_endpoints) =
+                        read_rtl_endpoints_file(Path::new(&endpoint_file))
+                    {
+                        if !file_endpoints.is_empty() {
+                            endpoints = file_endpoints;
+                        }
+                    }
+                }
+                if endpoints.is_empty() {
+                    endpoints.push((cfg.rtl_tcp_host.clone(), cfg.rtl_tcp_port));
+                }
+                let (device, handle) = build_rtl_endpoints(&endpoints, &endpoint_file);
+                let driver = device.info().driver;
+                (device, driver, handle)
+            } else {
+                let dev = rtltcp::RtltcpDevice::new(
+                    &cfg.rtl_tcp_host,
+                    cfg.rtl_tcp_port,
+                    "rtl0",
+                    cfg.rtl_sample_rate,
+                    super::rtl_gain_tenths(cfg),
+                    0,
+                );
+                let driver = dev.info().driver;
+                (Arc::new(dev), driver, None)
+            }
+        }
+        _ => {
+            let (device, handle) = build_auto().await;
+            let driver = device.info().driver;
+            (device, driver, handle)
+        }
+    }
+}

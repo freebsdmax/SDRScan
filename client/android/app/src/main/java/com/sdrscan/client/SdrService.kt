@@ -146,11 +146,7 @@ class SdrService : Service(), SdrClient.Listener {
             ACTION_CONNECT -> connect(intent.getStringExtra(EXTRA_URL) ?: return START_STICKY)
             ACTION_DISCONNECT -> disconnect()
             ACTION_START -> client.send(JSONObject().put("type", "start"))
-            ACTION_STOP -> {
-                SdrState.live.value = false
-                liveAudioQueue.clear()
-                client.send(JSONObject().put("type", "stop"))
-            }
+            ACTION_STOP -> client.send(JSONObject().put("type", "stop_scan"))
             ACTION_TUNE -> client.send(
                 JSONObject()
                     .put("type", "tune")

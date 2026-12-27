@@ -140,7 +140,7 @@ public partial class MainWindow
             var row = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                Margin = new Thickness(0, 1, 0, 1),
+                Margin = new Thickness(0, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
             };
             row.Children.Add(new TextBlock
@@ -159,6 +159,7 @@ public partial class MainWindow
                 Value = 0,
                 SmallChange = 1,
                 LargeChange = 3,
+                Style = (Style)FindResource("DarkSlider"),
                 Tag = i,
                 VerticalAlignment = VerticalAlignment.Center,
             };

@@ -155,8 +155,20 @@ Windows\\SDRScan-Client-Setup.exe
   полями та натисніть «Підключитись». http:// писати не потрібно.
   Кнопка «⟳ Оновлення» перевіряє GitHub Releases.
 
+Linux\\sdrscan-client-linux-qt.tar.gz
+  Основний клієнт Linux: Qt 6 / PySide6 (X11 і Wayland):
+    tar xzf sdrscan-client-linux-qt.tar.gz
+    cd sdrscan-client-linux-qt/sdrscan_qt
+    ./install.sh
+    ./run.sh
+  Ті самі вкладки, що у Windows-клієнта («Сканер», «Спектр», «Пристрої»,
+  «UVD-декодер», «Аналіз записів»), безрамкове темне вікно, індикатор
+  CPU/RAM/↓↑ з «Диспетчером задач сервера», діалоги «Пропущені частоти…» і
+  «Фільтр запису…». Потрібні python3-venv і pip-пакети PySide6, websockets,
+  numpy (ставить install.sh).
+
 Linux\\sdrscan-client-linux.tar.gz
-  Нативний клієнт GTK4 + GStreamer:
+  Запасний клієнт GTK4 + GStreamer (до повного переходу на Qt):
     tar xzf sdrscan-client-linux.tar.gz
     cd sdrscan-client-linux/sdrscan_gtk
     ./install.sh
@@ -226,6 +238,7 @@ RigExpert Fobos SDR і HackRF One: сервер із приймачами шук
      так само відкриває RTL-SDR, SDRplay RSP (у збірці з SDRplay RSP), Fobos SDR і HackRF One через OTG.
   3. Встановіть клієнт на будь-який пристрій у тій самій мережі:
        Клієнт\\Windows\\SDRScan-Client-Setup.exe
+       Клієнт\\Linux\\sdrscan-client-linux-qt.tar.gz
        Клієнт\\Linux\\sdrscan-client-linux.tar.gz
        Клієнт\\Android\\SdrScan-Client.apk
   4. У клієнті введіть IP-адресу сервера і порт 47391 окремими полями
@@ -291,6 +304,7 @@ def fresh_linux_server_tarball(dest: Path) -> None:
     with tarfile.open(dest, "w:gz") as tar:
         _add_dir_entry(tar, top)
         _add_tar_entry(tar, ROOT / "LICENSE", f"{top}/LICENSE", 0o644)
+        _add_tar_entry(tar, ROOT / "VERSION", f"{top}/VERSION", 0o644)
         _add_tar_entry(tar, ROOT / "THIRD-PARTY-NOTICES.md", f"{top}/THIRD-PARTY-NOTICES.md", 0o644)
         _add_tar_entry(tar, ROOT / "server" / "requirements.txt", f"{top}/requirements.txt", 0o644)
         _add_tar_entry(tar, ROOT / "server" / "config.json", f"{top}/config.json", 0o644)
@@ -300,15 +314,22 @@ def fresh_linux_server_tarball(dest: Path) -> None:
                 continue
             rel = item.relative_to(ROOT / "server" / "core").as_posix()
             _add_tar_entry(tar, item, f"{top}/core/{rel}", 0o644)
+        # Optional Rust server binary (built natively on Linux / CI).  Local
+        # source-only packaging on another OS simply omits it.
+        rust_bin = ROOT / "dist" / "linux" / "rust" / "sdrscan-server-rust"
+        if rust_bin.is_file():
+            _add_tar_entry(tar, rust_bin, f"{top}/sdrscan-server-rust", 0o755)
         _add_dir_entry(tar, f"{top}/linux")
         for item in sorted((ROOT / "server" / "linux").iterdir()):
             if not item.is_file():
                 continue
             mode = 0o755 if item.suffix == ".sh" else 0o644
             _add_tar_entry(tar, item, f"{top}/linux/{item.name}", mode)
-        gui_src = ROOT / "server" / "linux" / "sdrscan_server_gtk"
-        if gui_src.is_dir():
-            _add_dir_entry(tar, f"{top}/linux/sdrscan_server_gtk")
+        for gui_name in ("sdrscan_server_gtk", "sdrscan_server_qt"):
+            gui_src = ROOT / "server" / "linux" / gui_name
+            if not gui_src.is_dir():
+                continue
+            _add_dir_entry(tar, f"{top}/linux/{gui_name}")
             for item in sorted(gui_src.rglob("*")):
                 if not item.is_file() or "__pycache__" in item.parts or item.suffix == ".pyc":
                     continue
@@ -319,7 +340,7 @@ def fresh_linux_server_tarball(dest: Path) -> None:
                     continue
                 mode = 0o755 if item.suffix == ".sh" else 0o644
                 _add_tar_entry(
-                    tar, item, f"{top}/linux/sdrscan_server_gtk/{rel}", mode
+                    tar, item, f"{top}/linux/{gui_name}/{rel}", mode
                 )
         _add_dir_entry(tar, f"{top}/common")
         _add_tar_entry(
@@ -334,6 +355,7 @@ def fresh_linux_client_tarball(dest: Path) -> None:
     with tarfile.open(dest, "w:gz") as tar:
         _add_dir_entry(tar, top)
         _add_tar_entry(tar, ROOT / "LICENSE", f"{top}/LICENSE", 0o644)
+        _add_tar_entry(tar, ROOT / "VERSION", f"{top}/VERSION", 0o644)
         _add_tar_entry(tar, ROOT / "THIRD-PARTY-NOTICES.md", f"{top}/THIRD-PARTY-NOTICES.md", 0o644)
         _add_dir_entry(tar, f"{top}/sdrscan_gtk")
         for item in sorted(src.rglob("*")):
@@ -345,6 +367,42 @@ def fresh_linux_client_tarball(dest: Path) -> None:
             rel = rel_path.as_posix()
             mode = 0o755 if item.suffix in (".sh", ".desktop") or item.name == "run.sh" else 0o644
             _add_tar_entry(tar, item, f"{top}/sdrscan_gtk/{rel}", mode)
+        _add_dir_entry(tar, f"{top}/common")
+        _add_tar_entry(
+            tar, ROOT / "shared" / "proscan.py", f"{top}/common/proscan.py", 0o644
+        )
+
+
+def fresh_linux_qt_client_tarball(dest: Path) -> None:
+    """Pack the PySide6/Qt 6 Linux client (plus its non-GUI helper modules)."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    top = "sdrscan-client-linux-qt"
+    src = ROOT / "client" / "linux" / "sdrscan_qt"
+    gtk_src = ROOT / "client" / "linux" / "sdrscan_gtk"
+    helpers = (
+        "analysis.py", "audio_filter.py", "iq_api.py", "live_filter.py",
+        "local_iq.py", "span_menu.py",
+    )
+    with tarfile.open(dest, "w:gz") as tar:
+        _add_dir_entry(tar, top)
+        _add_tar_entry(tar, ROOT / "LICENSE", f"{top}/LICENSE", 0o644)
+        _add_tar_entry(tar, ROOT / "VERSION", f"{top}/VERSION", 0o644)
+        _add_tar_entry(tar, ROOT / "THIRD-PARTY-NOTICES.md", f"{top}/THIRD-PARTY-NOTICES.md", 0o644)
+        _add_dir_entry(tar, f"{top}/sdrscan_qt")
+        for item in sorted(src.rglob("*")):
+            if not item.is_file() or "__pycache__" in item.parts or item.suffix == ".pyc":
+                continue
+            rel_path = item.relative_to(src)
+            if any(part == ".venv" or part.startswith(".") for part in rel_path.parts):
+                continue
+            rel = rel_path.as_posix()
+            mode = 0o755 if item.suffix in (".sh", ".desktop") or item.name == "run.sh" else 0o644
+            _add_tar_entry(tar, item, f"{top}/sdrscan_qt/{rel}", mode)
+        _add_dir_entry(tar, f"{top}/sdrscan_gtk")
+        for name in helpers:
+            item = gtk_src / name
+            if item.is_file():
+                _add_tar_entry(tar, item, f"{top}/sdrscan_gtk/{name}", 0o644)
         _add_dir_entry(tar, f"{top}/common")
         _add_tar_entry(
             tar, ROOT / "shared" / "proscan.py", f"{top}/common/proscan.py", 0o644
@@ -411,6 +469,7 @@ def main() -> None:
     parser.add_argument("--client-apk")
     parser.add_argument("--linux-server-tar", help="use this prebuilt Linux server tarball")
     parser.add_argument("--linux-client-tar", help="use this prebuilt Linux client tarball")
+    parser.add_argument("--linux-qt-client-tar", help="use this prebuilt Linux Qt client tarball")
     args = parser.parse_args()
 
     if not args.skip_docs:
@@ -472,6 +531,12 @@ def main() -> None:
     else:
         fresh_linux_client_tarball(linux_client_tar)
         print(f"  Клієнт/Linux/sdrscan-client-linux.tar.gz  ({linux_client_tar.stat().st_size / 1e6:.2f} MB)")
+    linux_qt_client_tar = client / "Linux" / "sdrscan-client-linux-qt.tar.gz"
+    if args.linux_qt_client_tar:
+        copy(Path(args.linux_qt_client_tar), linux_qt_client_tar)
+    else:
+        fresh_linux_qt_client_tarball(linux_qt_client_tar)
+        print(f"  Клієнт/Linux/sdrscan-client-linux-qt.tar.gz  ({linux_qt_client_tar.stat().st_size / 1e6:.2f} MB)")
     copy(client_apk, client / "Android" / "SdrScan-Client.apk")
     write_text(client / "README.txt", CLIENT_README)
     write_checksums(client)

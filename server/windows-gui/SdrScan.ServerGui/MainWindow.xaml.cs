@@ -189,6 +189,7 @@ public partial class MainWindow : Window
         // Real SDR detection is always automatic now. The demo checkbox is
         // driven by the saved backend: only an explicit "mock" keeps it on.
         DemoCheck.IsChecked = string.Equals(config.Backend, "mock", StringComparison.OrdinalIgnoreCase);
+        RustEngineCheck.IsChecked = string.Equals(config.ServerEngine, "rust", StringComparison.OrdinalIgnoreCase);
 
         try
         {
@@ -287,6 +288,7 @@ public partial class MainWindow : Window
         config.Host = string.IsNullOrWhiteSpace(HostBox.Text) ? "0.0.0.0" : HostBox.Text.Trim();
         config.Port = port;
         config.Backend = SelectedBackend();
+        config.ServerEngine = RustEngineCheck.IsChecked == true ? "rust" : "python";
         config.RtlTcpHost = string.IsNullOrWhiteSpace(_loadedConfig.RtlTcpHost) ? "127.0.0.1" : _loadedConfig.RtlTcpHost;
         config.RtlTcpPort = rtlPort;
         config.RtlGain = string.IsNullOrWhiteSpace(RtlGainBox.Text) ? "auto" : RtlGainBox.Text.Trim();
@@ -323,6 +325,13 @@ public partial class MainWindow : Window
         config.FilterAudio = _loadedConfig.FilterAudio;
         config.DeviceRoles = _loadedConfig.DeviceRoles ?? new Dictionary<string, string>();
         config.DeviceRates = _loadedConfig.DeviceRates ?? new Dictionary<string, int>();
+        config.DeviceGains = _loadedConfig.DeviceGains ?? new Dictionary<string, double?>();
+        config.WidebandScanChannels = _loadedConfig.WidebandScanChannels;
+        config.WidebandScanDwellMs = _loadedConfig.WidebandScanDwellMs;
+        config.WidebandPeakScan = _loadedConfig.WidebandPeakScan;
+        config.WidebandPeakObserveMs = _loadedConfig.WidebandPeakObserveMs;
+        config.RtlTcpEndpoints = _loadedConfig.RtlTcpEndpoints ?? "";
+        config.NoiseFlatness = _loadedConfig.NoiseFlatness;
         config.NoiseGate = _loadedConfig.NoiseGate;
         config.DsdTrunking = _loadedConfig.DsdTrunking;
         config.DsdChannelMap = _loadedConfig.DsdChannelMap;
@@ -334,7 +343,42 @@ public partial class MainWindow : Window
     {
         if (!TryBuildConfig(out var config)) return;
         Directory.CreateDirectory(AppPaths.Dir);
+        try
+        {
+            // The server core and clients update config.json while the GUI is
+            // open (per-device rates/gains, roles, bandwidths, wideband
+            // options).  Only overwrite the fields this window actually owns,
+            // otherwise the GUI's stale startup snapshot would erase them.
+            var current = new Dictionary<string, JsonElement>();
+            if (File.Exists(AppPaths.ConfigPath))
+            {
+                current = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(
+                    File.ReadAllText(AppPaths.ConfigPath), AppPaths.Json)
+                    ?? new Dictionary<string, JsonElement>();
+            }
+            var built = JsonSerializer.SerializeToElement(config, AppPaths.Json);
+            var guiOwned = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "host", "port", "backend", "server_engine", "rtl_tcp_port", "rtl_gain",
+                "multi_overlap_percent", "retention_hours", "max_record_seconds",
+                "data_dir", "iq_recordings_dir",
+            };
+            foreach (var property in built.EnumerateObject())
+            {
+                if (guiOwned.Contains(property.Name) || !current.ContainsKey(property.Name))
+                    current[property.Name] = property.Value.Clone();
+            }
+            File.WriteAllText(AppPaths.ConfigPath,
+                JsonSerializer.Serialize(current, AppPaths.Json));
+            _loadedConfig = config;
+            return;
+        }
+        catch
+        {
+            // Fall back to the full snapshot if merging fails.
+        }
         File.WriteAllText(AppPaths.ConfigPath, JsonSerializer.Serialize(config, AppPaths.Json));
+        _loadedConfig = config;
     }
 
     /* ------------------------------------------------------------------ */
@@ -412,6 +456,7 @@ public partial class MainWindow : Window
         StartBtn.IsEnabled = !running;
         StopBtn.IsEnabled = running;
         DemoCheck.IsEnabled = !running;
+        RustEngineCheck.IsEnabled = !running;
         if (!running)
             ClientsText.Text = "сервер зупинено";
     }
@@ -662,6 +707,9 @@ public partial class MainWindow : Window
                     {
                         var freqEntry = entry.TryGetProperty("freq", out var fe) ? fe.GetInt64() : 0;
                         range = $"{freqEntry / 1e6:0.0000} MHz";
+                        if (entry.TryGetProperty("band_search", out var bs) &&
+                            bs.ValueKind == JsonValueKind.True)
+                            range += " · пошук по смузі";
                     }
 
                     lines.Add($"{enabled}  {range}  {mode}  {label}");
@@ -689,11 +737,13 @@ public partial class MainWindow : Window
         SaveConfig();
         SaveGuiSettings();
 
-        var exe = Path.Combine(AppContext.BaseDirectory, "sdrscan-server.exe");
+        var useRust = RustEngineCheck.IsChecked == true;
+        var exeName = useRust ? "sdrscan-server-rust.exe" : "sdrscan-server.exe";
+        var exe = Path.Combine(AppContext.BaseDirectory, exeName);
         if (!File.Exists(exe))
         {
-            SetStatus("sdrscan-server.exe не знайдено поруч із програмою", false);
-            MessageBox.Show(this, "Не знайдено sdrscan-server.exe.\nВін має лежати в тій самій теці.",
+            SetStatus($"{exeName} не знайдено поруч із програмою", false);
+            MessageBox.Show(this, $"Не знайдено {exeName}.\nВін має лежати в тій самій теці.",
                 "SDR Scan Server", MessageBoxButton.OK, MessageBoxImage.Error);
             return;
         }
@@ -980,6 +1030,8 @@ public partial class MainWindow : Window
                 Name = GetString(entry, "name"),
                 Enabled = !(entry.TryGetProperty("enabled", out var enabled) &&
                             enabled.ValueKind == JsonValueKind.False),
+                BandSearch = entry.TryGetProperty("band_search", out var bandSearch) &&
+                             bandSearch.ValueKind == JsonValueKind.True,
             });
         }
 
@@ -1006,6 +1058,16 @@ public partial class MainWindow : Window
         if (GetInt(root, "hang_ms") is { } hang) profile.HangMs = hang;
         if (GetInt(root, "settle_ms") is { } settle) profile.SettleMs = settle;
         if (GetInt(root, "measure_ms") is { } measure) profile.MeasureMs = measure;
+        if (GetInt(root, "max_record_seconds") is { } maxRecord)
+            profile.MaxRecordSeconds = maxRecord;
+        if (root.TryGetProperty("ignored_freqs", out var ignored) &&
+            ignored.ValueKind == JsonValueKind.Array)
+        {
+            profile.IgnoredFreqs = ignored.EnumerateArray()
+                .Where(item => item.ValueKind == JsonValueKind.Number)
+                .Select(item => item.GetInt64())
+                .ToList();
+        }
     }
 
     /// <summary>

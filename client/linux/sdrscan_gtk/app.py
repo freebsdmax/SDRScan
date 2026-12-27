@@ -58,9 +58,13 @@ import proscan  # noqa: E402
 from analysis_tab import AnalysisPanel  # noqa: E402
 from live_filter_dialog import open_live_filter_dialog  # noqa: E402
 from players import FilePlayer  # noqa: E402
+try:
+    from dialogs import IgnoredFreqsDialog, RecordFilterDialog, TaskManagerWindow  # noqa: E402
+except ImportError:
+    IgnoredFreqsDialog = RecordFilterDialog = TaskManagerWindow = None
 
 APP_ID = "org.sdrscan.Client"
-APP_VERSION = "0.2.5e"
+APP_VERSION = "0.2.6a"
 UPDATE_REPO = "freebsdmax/SDRScan"
 UPDATE_ASSET = "sdrscan-client-linux.tar.gz"
 
@@ -149,6 +153,70 @@ DEFAULT_BANDWIDTH_KHZ = {
     "nfm": 12.5, "am": 9.0, "usb": 3.0, "lsb": 3.0, "wfm": 200.0,
     "p25": 12.5, "dmr": 12.5, "nxdn": 8.0, "nxdn96": 12.5,
 }
+FILTER_WINDOW_CHOICES = [
+    ("blackman-harris-4", "Blackman-Harris 4"),
+    ("blackman-harris-7", "Blackman-Harris 7"),
+    ("blackman", "Blackman"),
+    ("hamming", "Hamming"),
+    ("hann", "Hann"),
+    ("none", "Без вікна"),
+]
+FILTER_ORDER_CHOICES = [(0, "Авто"), (250, "250"), (500, "500"), (1000, "1000"), (2000, "2000")]
+SPECTRUM_FPS_CHOICES = ["Авто", "5", "10", "12", "15", "20", "30"]
+RECORD_FILTER_DEFAULTS = {
+    "voice_enabled": True, "voice_std_db": 3.2, "voice_jitter_db": 1.8,
+    "voice_window_ms": 320, "weak_enabled": True, "weak_min_corr": 0.10,
+    "weak_min_share": 0.50, "weak_window_ms": 760, "weak_max_peak": 0.30,
+    "weak_min_std_db": 1.2, "weak_wait_ms": 1300, "weak_min_level_dbfs": 0.0,
+    "tone_enabled": True, "tone_purity": 0.94, "tone_flatness": 0.025,
+    "confirm_percent": 33,
+}
+
+
+def _normalize_filter_window(raw) -> str:
+    text = str(raw or "").strip().lower().replace("_", "-").replace(" ", "-")
+    aliases = {
+        "bh4": "blackman-harris-4", "blackmanharris4": "blackman-harris-4",
+        "blackman-harris4": "blackman-harris-4", "blackman-harris-4": "blackman-harris-4",
+        "bh7": "blackman-harris-7", "blackmanharris7": "blackman-harris-7",
+        "blackman-harris7": "blackman-harris-7", "blackman-harris-7": "blackman-harris-7",
+        "blackman": "blackman", "hamming": "hamming",
+        "hann": "hann", "hanning": "hann", "hann-poisson": "hann",
+        "none": "none", "rectangular": "none",
+    }
+    return aliases.get(text, "blackman-harris-4")
+
+
+def _normalize_filter_order(raw) -> int:
+    try:
+        value = int(float(str(raw).replace(",", ".")))
+    except (TypeError, ValueError):
+        return 0
+    return value if value == 0 or 32 <= value <= 4096 else 0
+
+
+def _normalize_spectrum_fps(raw) -> str:
+    text = str(raw or "").strip().lower()
+    if text in ("", "auto", "0", "none", "off"):
+        return "auto"
+    try:
+        value = float(text.replace(",", "."))
+    except ValueError:
+        return "auto"
+    if not math.isfinite(value) or value <= 0:
+        return "auto"
+    choice = str(int(round(value)))
+    return choice if choice in ("5", "10", "12", "15", "20", "30") else "auto"
+
+
+def _normalize_wideband_tile_percent(raw) -> float:
+    text = str(raw).strip().replace(",", ".")
+    value = float(text)
+    if not math.isfinite(value) or value < 0 or value > 100:
+        raise ValueError("tile percent")
+    if value < 5:
+        return 0.0
+    return float(round(value, 1))
 
 
 def _build_palette() -> list[tuple[int, int, int]]:
@@ -245,6 +313,23 @@ progressbar > trough > progress { background-color: #39d98a; min-height: 6px; bo
 .ticks { font-size: 8px; color: #62758a; }
 .logo { font-size: 19px; font-weight: bold; }
 .hint { font-size: 11px; color: #8b98a5; }
+button.hdr-btn { font-size: 12px; padding: 2px 7px; min-height: 28px; }
+label.hdr-caption { font-size: 11px; color: #8b98a5; }
+/* Spectrum right-hand "ВИГЛЯД" card: same compact look as Analysis. */
+.spec-display { padding: 6px 2px 8px 2px; }
+.spec-display label { font-size: 10px; }
+.spec-display .section-title { font-size: 11px; }
+.spec-display scale { min-height: 80px; min-width: 24px; padding: 0; margin: 0; }
+.spec-display scale > trough { min-width: 4px; min-height: 4px; }
+.spec-display scale > trough > slider { min-width: 16px; min-height: 8px; margin: -3px -6px; border-radius: 2px; }
+.spec-display dropdown > button { min-height: 22px; padding: 0 4px; font-size: 11px; }
+.spec-display dropdown arrow { min-width: 10px; min-height: 10px; }
+.spec-display checkbutton { font-size: 10px; min-height: 18px; padding: 0; }
+.spec-display checkbutton > check { min-width: 13px; min-height: 13px; margin: 0 5px 0 0; padding: 0; background-color: #1b2632; background-image: none; border: 1px solid #2c3d50; border-radius: 3px; color: #04110a; -gtk-icon-source: none; }
+.spec-display checkbutton > check:checked, .spec-display checkbutton > check:indeterminate { background-color: #39d98a; border-color: #39d98a; color: #04110a; -gtk-icon-source: -gtk-icontheme("object-select-symbolic"); }
+.spec-display button { min-height: 20px; padding: 0 4px; font-size: 9px; }
+.spec-display separator { margin: 2px 0; min-height: 1px; background-color: #24313f; }
+.spec-display .hint { font-size: 9px; }
 """
 
 
@@ -716,6 +801,14 @@ class Backend:
         with urllib.request.urlopen(request, timeout=15) as response:
             return response.status == 200
 
+    def system_snapshot(self) -> dict | None:
+        base = self.url
+        if not base:
+            return None
+        with urllib.request.urlopen(f"{base}/api/system", timeout=4) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        return data if isinstance(data, dict) else None
+
 
 # ---------------------------------------------------------------------------
 # profile editor
@@ -768,6 +861,16 @@ class ProfileEditor:
                 unit = Gtk.Label(label="MHz")
                 unit.add_css_class("muted")
                 freq_box.append(unit)
+                band_search = Gtk.CheckButton(label="Пошук по смузі")
+                band_search.set_active(bool(entry.get("band_search", False)))
+                band_search.set_tooltip_text(
+                    "Для частоти: слухати всю поточну смугу приймача навколо цієї "
+                    "частоти і записувати будь-який сигнал поруч, навіть якщо на самій "
+                    "частоті сигналу немає. Вимкнено — слухати лише цю частоту."
+                )
+                band_search.set_margin_start(6)
+                freq_box.append(band_search)
+                refs["band_search"] = band_search
             else:
                 start = Gtk.Entry(); start.set_width_chars(8); start.set_size_request(112, -1)
                 start.set_text(str(round(entry.get("start", 0) / 1e6, 6)))
@@ -822,13 +925,17 @@ class ProfileEditor:
 
     def add_freq(self) -> None:
         self._collect()
-        self.entries.append({"kind": "freq", "freq": 145_500_000, "mode": "nfm"})
+        self.entries.append({
+            "kind": "freq", "freq": 145_500_000, "mode": "nfm",
+            "enabled": True, "band_search": False,
+        })
         self.rebuild()
 
     def add_range(self) -> None:
         self._collect()
         self.entries.append({"kind": "range", "start": 144_000_000, "end": 146_000_000,
-                             "step": 12_500, "mode": "nfm"})
+                             "step": 12_500, "mode": "nfm", "enabled": True,
+                             "band_search": False})
         self.rebuild()
 
     def _collect(self) -> None:
@@ -838,10 +945,13 @@ class ProfileEditor:
             entry["name"] = row["name"].get_text().strip() or None
             if entry.get("kind") == "freq" and "freq" in row:
                 entry["freq"] = int(round(float(row["freq"].get_text() or 0) * 1e6))
+                box = row.get("band_search")
+                entry["band_search"] = bool(box.get_active()) if box is not None else False
             elif entry.get("kind") == "range" and "start" in row:
                 entry["start"] = int(round(float(row["start"].get_text() or 0) * 1e6))
                 entry["end"] = int(round(float(row["end"].get_text() or 0) * 1e6))
                 entry["step"] = max(1000, int(round(float(row["step"].get_text() or 12.5) * 1000)))
+                entry["band_search"] = False
 
     def collect(self) -> list[dict]:
         self._collect()
@@ -858,7 +968,7 @@ class Window(Gtk.ApplicationWindow):
             self.set_icon_name("sdrscan")
         except Exception:
             pass
-        self.set_default_size(1280, 820)
+        self.set_default_size(1440, 860)
 
         self.player = Player()
         self.record_player = FilePlayer()
@@ -898,9 +1008,19 @@ class Window(Gtk.ApplicationWindow):
         self._span = 2400000
         self._avg = 8
         self._flatten = True
-        self._contrast = 2.3428571428571434
-        self._offset = 0.2857142857142859
-        self._zoom = 1.0
+        try:
+            self._contrast = max(0.5, min(4.0, float(settings.get("display_contrast", 2.3428571428571434))))
+        except (TypeError, ValueError):
+            self._contrast = 2.3428571428571434
+        try:
+            self._offset = max(-0.5, min(0.9, float(settings.get("display_offset", 0.2857142857142859))))
+        except (TypeError, ValueError):
+            self._offset = 0.2857142857142859
+        try:
+            self._zoom = max(1.0, min(8.0, float(settings.get("display_zoom", 1.0))))
+        except (TypeError, ValueError):
+            self._zoom = 1.0
+        self._display_save_timer = 0
         self._squelch = 8.5
         self._gain: float | None = None
         self._gain_timer = 0
@@ -941,6 +1061,35 @@ class Window(Gtk.ApplicationWindow):
         self._offset_timer = 0
         self._tab_syncing = False
         self._settings_open = False
+        self._channel_filter_window = _normalize_filter_window(
+            settings.get("channel_filter_window", "blackman-harris-4")
+        )
+        self._channel_filter_order = _normalize_filter_order(
+            settings.get("channel_filter_order", 0)
+        )
+        self._filter_audio = bool(settings.get("filter_audio", True))
+        self._spectrum_fps = _normalize_spectrum_fps(settings.get("spectrum_fps", "auto"))
+        self._spec_split = max(0.12, min(0.72, float(settings.get("spectrum_split", 0.28))))
+        self._spec_drag_mode: str | None = None
+        self._spec_drag_start: tuple[float, float] | None = None
+        self._bw_drag_base: tuple[float, float, float] | None = None
+        self._split_drag_base: tuple[float, float] | None = None
+        self._threshold_commit_timer = 0
+        self._pending_threshold_commit = False
+        self._scan_tile: dict | None = None
+        self._active_channels: list[dict] = []
+        self._ignored_freqs: set[int] = set()
+        self._record_filter: dict = dict(RECORD_FILTER_DEFAULTS)
+        self._record_filter_builtins: dict[str, dict] = {}
+        self._record_filter_presets: dict[str, dict] = {}
+        self._ignored_dialog = None
+        self._record_filter_dialog = None
+        self._task_manager_window = None
+        self._sys_poll_busy = False
+        self._sys_poll_generation = 0
+        self._sys_snapshot: dict | None = None
+        self._wb_dirty = False
+        self._syncing_wideband = False
 
         self.writer: WavWriter | None = None
         self.writer_path: Path | None = None
@@ -953,6 +1102,7 @@ class Window(Gtk.ApplicationWindow):
         self._build()
         self.connect("close-request", self._on_close_request)
         GLib.timeout_add(200, self._record_tick)
+        GLib.timeout_add(2000, self._system_poll_tick)
 
         self.connect("notify::is-active", self._on_active)
         threading.Thread(target=self._check_updates, args=(True,), daemon=True).start()
@@ -1064,12 +1214,20 @@ class Window(Gtk.ApplicationWindow):
         topbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         topbar.set_hexpand(True)
 
-        logo = Gtk.Label()
-        logo.set_markup(
-            '<span foreground="#39d98a" weight="bold" size="large">⌁ SDR</span>'
-            '<span weight="bold" size="large">Scan</span>'
-        )
+        logo = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
         logo.add_css_class("logo")
+        try:
+            logo_icon = Gtk.Image.new_from_file(str(_APP_FILE.with_name("sdrscan.png")))
+            logo_icon.set_pixel_size(20)
+            logo.append(logo_icon)
+        except Exception:  # noqa: BLE001
+            pass
+        logo_sdr = Gtk.Label()
+        logo_sdr.set_markup('<span foreground="#39d98a" weight="bold" size="large">SDR</span>')
+        logo_scan = Gtk.Label()
+        logo_scan.set_markup('<span foreground="#f2f6fa" weight="bold" size="large">Scan</span>')
+        logo.append(logo_sdr)
+        logo.append(logo_scan)
         topbar.append(logo)
 
         tabs = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
@@ -1086,29 +1244,30 @@ class Window(Gtk.ApplicationWindow):
         topbar.append(tabs)
 
         settings = load_client_settings()
-        rightbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        rightbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
 
         server_caption = Gtk.Label(label="Сервер")
-        server_caption.add_css_class("muted")
+        server_caption.add_css_class("hdr-caption")
         rightbar.append(server_caption)
         self.host_entry = Gtk.Entry()
-        self.host_entry.set_width_chars(11)
-        self.host_entry.set_max_width_chars(16)
+        self.host_entry.set_width_chars(9)
+        self.host_entry.set_max_width_chars(14)
         self.host_entry.set_text(str(settings.get("host", "127.0.0.1")))
         self.host_entry.connect("activate", lambda *_: self._on_connect())
         rightbar.append(self.host_entry)
 
         port_caption = Gtk.Label(label="Порт")
-        port_caption.add_css_class("muted")
+        port_caption.add_css_class("hdr-caption")
         rightbar.append(port_caption)
         self.port_entry = Gtk.Entry()
-        self.port_entry.set_width_chars(5)
-        self.port_entry.set_max_width_chars(6)
+        self.port_entry.set_width_chars(4)
+        self.port_entry.set_max_width_chars(5)
         self.port_entry.set_text(str(settings.get("port", 47391)))
         self.port_entry.connect("activate", lambda *_: self._on_connect())
         rightbar.append(self.port_entry)
 
         self.connect_button = Gtk.Button(label="Підключитись")
+        self.connect_button.add_css_class("hdr-btn")
         self.connect_button.connect("clicked", lambda *_: self._on_connect())
         rightbar.append(self.connect_button)
 
@@ -1116,10 +1275,19 @@ class Window(Gtk.ApplicationWindow):
         self.conn_dot.add_css_class("error")
         self.conn_label = Gtk.Label(label="offline")
         self.conn_label.add_css_class("muted")
+        self.conn_label.add_css_class("hdr-caption")
         rightbar.append(self.conn_dot)
         rightbar.append(self.conn_label)
 
+        self.sys_monitor_button = Gtk.Button(label="CPU — · RAM — · ↓— ↑—")
+        self.sys_monitor_button.add_css_class("hdr-btn")
+        self.sys_monitor_button.set_sensitive(False)
+        self.sys_monitor_button.set_tooltip_text("Диспетчер задач сервера — натисніть, щоб відкрити")
+        self.sys_monitor_button.connect("clicked", lambda *_: self._open_task_manager())
+        rightbar.append(self.sys_monitor_button)
+
         self.update_button = Gtk.Button(label="⟳ Оновлення")
+        self.update_button.add_css_class("hdr-btn")
         self.update_button.set_tooltip_text("Перевірити, чи є нова версія SDR Scan на GitHub")
         self.update_button.connect("clicked", self._on_update_clicked)
         rightbar.append(self.update_button)
@@ -1659,9 +1827,23 @@ class Window(Gtk.ApplicationWindow):
         card.append(self.decoder_label)
         card.append(controls)
 
-        self._settings_toggle_btn = Gtk.Button(label="▸ Налаштування частот")
-        self._settings_toggle_btn.set_halign(Gtk.Align.START)
+        self._settings_toggle_btn = Gtk.Button(label="▸  Налаштування частот")
         self._settings_toggle_btn.connect("clicked", lambda *_: self._toggle_settings_panel())
+        self._ignored_freqs_btn = Gtk.Button(label="Пропущені частоти…")
+        self._ignored_freqs_btn.set_tooltip_text(
+            "Редагувати список частот, які сканер бачить, але не записує"
+        )
+        self._ignored_freqs_btn.connect("clicked", lambda *_: self._open_ignored_freqs())
+        self._record_filter_btn = Gtk.Button(label="Фільтр запису…")
+        self._record_filter_btn.set_tooltip_text(
+            "Що саме записувати: голос/музику, слабкий голос у шумі, тон/несучу — "
+            "та пороги кожного детектора"
+        )
+        self._record_filter_btn.connect("clicked", lambda *_: self._open_record_filter())
+        top_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        top_btns.append(self._settings_toggle_btn)
+        top_btns.append(self._ignored_freqs_btn)
+        top_btns.append(self._record_filter_btn)
 
         self.settings_panel = self._build_profile()
         self.recordings_panel = self._build_recordings()
@@ -1673,7 +1855,7 @@ class Window(Gtk.ApplicationWindow):
         self.scan_stack.set_visible_child_name("recordings")
 
         page.append(card)
-        page.append(self._settings_toggle_btn)
+        page.append(top_btns)
         page.append(self.scan_stack)
         return page
 
@@ -1681,8 +1863,113 @@ class Window(Gtk.ApplicationWindow):
         self._settings_open = not self._settings_open
         self.scan_stack.set_visible_child_name("settings" if self._settings_open else "recordings")
         self._settings_toggle_btn.set_label(
-            "▾ Налаштування частот" if self._settings_open else "▸ Налаштування частот"
+            "▾  Налаштування частот" if self._settings_open else "▸  Налаштування частот"
         )
+
+    def _update_ignored_freqs_btn(self) -> None:
+        if not hasattr(self, "_ignored_freqs_btn"):
+            return
+        count = len(self._ignored_freqs)
+        self._ignored_freqs_btn.set_label(
+            f"Пропущені частоти ({count})…" if count else "Пропущені частоти…"
+        )
+
+    def _open_ignored_freqs(self) -> None:
+        if IgnoredFreqsDialog is None:
+            self._message("Пропущені частоти", "Модуль діалогів недоступний.", warn=True)
+            return
+
+        def on_apply(freqs: list[int]) -> None:
+            new = {int(f) for f in freqs if int(f) > 0}
+            old = set(self._ignored_freqs)
+            for freq in sorted(new - old):
+                self.backend.send({"type": "ignore_freq", "freq": freq, "ignored": True})
+            for freq in sorted(old - new):
+                self.backend.send({"type": "ignore_freq", "freq": freq, "ignored": False})
+            self._ignored_freqs = new
+            self._update_ignored_freqs_btn()
+            self._status(f"Пропущені частоти: {len(new)}")
+
+        dialog = IgnoredFreqsDialog(self, sorted(self._ignored_freqs), on_apply)
+        self._ignored_dialog = dialog
+        dialog.connect("destroy", lambda *_: setattr(self, "_ignored_dialog", None))
+        dialog.present()
+
+    def _apply_record_filter_config(self, message: dict) -> None:
+        cfg = message.get("record_filter")
+        if isinstance(cfg, dict):
+            merged = dict(RECORD_FILTER_DEFAULTS)
+            merged.update({k: v for k, v in cfg.items() if k in RECORD_FILTER_DEFAULTS})
+            self._record_filter = merged
+        builtins = message.get("record_filter_builtins")
+        if isinstance(builtins, dict):
+            self._record_filter_builtins = {
+                str(k): dict(v) for k, v in builtins.items() if isinstance(v, dict)
+            }
+        presets = message.get("record_filter_presets")
+        if isinstance(presets, dict):
+            self._record_filter_presets = {
+                str(k): dict(v) for k, v in presets.items() if isinstance(v, dict)
+            }
+
+    def _open_record_filter(self) -> None:
+        if RecordFilterDialog is None:
+            self._message("Фільтр запису", "Модуль діалогів недоступний.", warn=True)
+            return
+
+        def on_apply(filter_data: dict) -> None:
+            self._record_filter = dict(filter_data)
+            self.backend.send({"type": "record_filter", "filter": dict(filter_data)})
+            self._status("фільтр запису збережено")
+
+        def on_save_preset(name: str, filter_data: dict) -> None:
+            self._record_filter_presets[str(name)] = dict(filter_data)
+            self.backend.send({
+                "type": "record_filter_preset", "name": str(name),
+                "filter": dict(filter_data),
+            })
+
+        def on_delete_preset(name: str) -> None:
+            self._record_filter_presets.pop(str(name), None)
+            self.backend.send({"type": "record_filter_preset_delete", "name": str(name)})
+
+        dialog = RecordFilterDialog(
+            self, self._record_filter, self._record_filter_builtins,
+            self._record_filter_presets, on_apply, on_save_preset, on_delete_preset,
+        )
+        self._record_filter_dialog = dialog
+        dialog.connect("destroy", lambda *_: setattr(self, "_record_filter_dialog", None))
+        dialog.present()
+
+    def _on_wideband_controls_changed(self, _widget=None) -> None:
+        if self._syncing_wideband:
+            return
+        self._wb_dirty = True
+
+    def _send_wideband_config(self, show_errors: bool = False) -> bool:
+        if not hasattr(self, "wb_channels_entry"):
+            return True
+        try:
+            channels = int(float(self.wb_channels_entry.get_text().strip().replace(",", ".")))
+        except (TypeError, ValueError):
+            channels = 3
+        channels = max(1, min(32, channels))
+        self.wb_channels_entry.set_text(str(channels))
+        try:
+            tile_percent = _normalize_wideband_tile_percent(self.wb_tile_entry.get_text().strip() or "0")
+        except (TypeError, ValueError):
+            if show_errors:
+                self._status("Некоректна ширина плитки: потрібно 0 або 5…100 %")
+            return False
+        self.wb_tile_entry.set_text("0" if tile_percent == 0 else f"{tile_percent:g}")
+        nearest = bool(self.wb_nearest_peak_check.get_active())
+        self._wb_dirty = False
+        if self.connected:
+            self.backend.send({
+                "type": "wideband_config", "channels": channels,
+                "tile_percent": tile_percent, "nearest_peak": nearest,
+            })
+        return True
 
     # ---------------------------------------------------------- spectrum
     def _build_spectrum(self) -> Gtk.Widget:
@@ -1693,55 +1980,123 @@ class Window(Gtk.ApplicationWindow):
         page.set_margin_bottom(6)
 
         self.spec_signal = Gtk.Label(label="")
+        self.spec_signal_value = "—"
 
-        # One compact toolbar row, like the Windows spectrum tab.
-        row0 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
-        row0.append(Gtk.Label(label="Частота"))
+        # Toolbar in the Windows style: small captions above compact controls,
+        # horizontally scrollable so no field is ever clipped on narrow windows.
+        toolbar_scroll = Gtk.ScrolledWindow()
+        toolbar_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        toolbar_scroll.set_overlay_scrolling(True)
+        toolbar_scroll.set_min_content_height(58)
+        toolbar_scroll.set_hexpand(True)
+        row0 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        row0.set_valign(Gtk.Align.START)
+        row0.set_margin_start(2)
+        row0.set_margin_end(2)
+        row0.set_margin_bottom(2)
+
+        def tool(caption: str, widget: Gtk.Widget, width: int = -1, tooltip: str = "") -> Gtk.Box:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            lab = Gtk.Label(label=caption, xalign=0)
+            lab.add_css_class("hint")
+            box.append(lab)
+            if width > 0:
+                widget.set_size_request(width, -1)
+            widget.set_valign(Gtk.Align.CENTER)
+            if tooltip:
+                widget.set_tooltip_text(tooltip)
+            box.append(widget)
+            return box
+
+        def button_slot(widget: Gtk.Widget) -> Gtk.Box:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            spacer = Gtk.Label(label=" ")
+            spacer.add_css_class("hint")
+            box.append(spacer)
+            widget.set_valign(Gtk.Align.CENTER)
+            box.append(widget)
+            return box
+
+        freq_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
         self.spec_tune_entry = Gtk.Entry()
         self.spec_tune_entry.set_width_chars(8)
+        self.spec_tune_entry.set_size_request(94, -1)
         self.spec_tune_entry.set_text("103.8856")
+        self.spec_tune_entry.set_tooltip_text(
+            "Центральна частота панорами, MHz (Enter — застосувати, ↑/↓ — крок підстройки)"
+        )
         self.spec_tune_entry.connect("activate", lambda *_: self._on_spec_tune_clicked())
-        row0.append(self.spec_tune_entry)
-        row0.append(Gtk.Label(label="MHz"))
+        freq_row.append(self.spec_tune_entry)
         spec_up = Gtk.Button(label="▲")
-        spec_up.set_tooltip_text("Крок вгору")
+        spec_up.set_tooltip_text("На крок вгору")
+        spec_up.set_size_request(24, -1)
         spec_up.connect("clicked", lambda *_: self._step_tune(self.spec_tune_entry, +1, "spec"))
         spec_down = Gtk.Button(label="▼")
-        spec_down.set_tooltip_text("Крок вниз")
+        spec_down.set_tooltip_text("На крок вниз")
+        spec_down.set_size_request(24, -1)
         spec_down.connect("clicked", lambda *_: self._step_tune(self.spec_tune_entry, -1, "spec"))
-        row0.append(spec_up)
-        row0.append(spec_down)
-        row0.append(Gtk.Label(label="Крок"))
+        freq_row.append(spec_up)
+        freq_row.append(spec_down)
+        row0.append(tool("Частота, MHz", freq_row))
+
         self.spec_step_entry = Gtk.Entry()
         self.spec_step_entry.set_width_chars(4)
         self.spec_step_entry.set_text(self.step_entry.get_text())
+        self.spec_step_entry.set_tooltip_text("Крок підстройки, кГц (спільний зі вкладкою «Сканер»)")
         self.spec_step_entry.connect("changed", self._on_step_changed)
-        row0.append(self.spec_step_entry)
-        row0.append(Gtk.Label(label="кГц"))
-        row0.append(Gtk.Label(label="Режим"))
+        row0.append(tool("Крок, кГц", self.spec_step_entry, 56))
+
         self.spec_mode_dd = Gtk.DropDown.new_from_strings(SPEC_MODES)
         self.spec_mode_dd.set_selected(4)
         self.spec_mode_dd.connect("notify::selected", self._on_spec_mode_changed)
-        row0.append(self.spec_mode_dd)
-        row0.append(Gtk.Label(label="Смуга"))
+        row0.append(tool("Режим", self.spec_mode_dd, 64))
+
         self.spec_bw_entry = Gtk.Entry()
         self.spec_bw_entry.set_width_chars(4)
         self.spec_bw_entry.set_text("200")
+        self.spec_bw_entry.set_tooltip_text(
+            "Ширина каналу демодулятора, кГц. Можна також тягнути помаранчеві лінії на графіку."
+        )
         self.spec_bw_entry.connect("activate", lambda *_: self._on_spec_bw_committed())
         bw_focus = Gtk.EventControllerFocus()
         bw_focus.connect("leave", lambda *_: self._on_spec_bw_committed())
         self.spec_bw_entry.add_controller(bw_focus)
-        row0.append(self.spec_bw_entry)
-        row0.append(Gtk.Label(label="кГц"))
+        row0.append(tool("Смуга, кГц", self.spec_bw_entry, 58))
+
+        self.spec_channel_filter_dd = Gtk.DropDown.new_from_strings(
+            [label for _key, label in FILTER_WINDOW_CHOICES]
+        )
+        filter_keys = [key for key, _label in FILTER_WINDOW_CHOICES]
+        if self._channel_filter_window in filter_keys:
+            self.spec_channel_filter_dd.set_selected(filter_keys.index(self._channel_filter_window))
+        self.spec_channel_filter_dd.connect("notify::selected", self._on_channel_filter_changed)
+        row0.append(tool(
+            "Фільтр", self.spec_channel_filter_dd, 148,
+            "Вікно цифрового фільтра каналу (як у SDR#). Blackman-Harris 4 дає "
+            "найвище придушення сусідніх станцій і шумів.",
+        ))
+
+        order_labels = [label for _value, label in FILTER_ORDER_CHOICES]
+        self.spec_order_dd = Gtk.DropDown.new_from_strings(order_labels)
+        order_values = [value for value, _label in FILTER_ORDER_CHOICES]
+        if self._channel_filter_order in order_values:
+            self.spec_order_dd.set_selected(order_values.index(self._channel_filter_order))
+        self.spec_order_dd.connect("notify::selected", self._on_filter_order_changed)
+        row0.append(tool(
+            "Порядок", self.spec_order_dd, 68,
+            "Порядок (кількість відліків) фільтра каналу. Авто = 250 для WFM і "
+            "1000 для інших режимів (як у SDR#).",
+        ))
+
         spec_tune = Gtk.Button(label="Налаштувати")
         spec_tune.connect("clicked", lambda *_: self._on_spec_tune_clicked())
-        row0.append(spec_tune)
+        row0.append(button_slot(spec_tune))
         self.spec_live_button = Gtk.Button(label="🔇 Live")
         self.spec_live_button.connect("clicked", lambda *_: self._toggle_live())
-        row0.append(self.spec_live_button)
-        row0.append(Gtk.Label(label="Фільтр звуку"))
+        self.spec_live_button.set_tooltip_text("Увімкнути / вимкнути прослуховування звуку")
+        row0.append(button_slot(self.spec_live_button))
+
         self.spec_filter_dd = Gtk.DropDown.new_from_strings(live_audio_filter.LIVE_MODE_LABELS)
-        self.spec_filter_dd.set_size_request(210, -1)
         self.spec_filter_dd.set_tooltip_text(
             "Обробка живого звуку на клієнті (типово вимкнено): очищення мовлення як в аналізі, "
             "смуги голос/авіа/FM/широкий. Записи на сервері не змінюються."
@@ -1755,26 +2110,28 @@ class Window(Gtk.ApplicationWindow):
         finally:
             self._spec_filter_syncing = False
         self.spec_filter_dd.connect("notify::selected", self._on_live_filter_changed)
-        row0.append(self.spec_filter_dd)
-        self.iq_record_button = Gtk.Button(label="● Записати IQ")
-        self.iq_record_button.set_tooltip_text("Записати сирий потік IQ з приймача на сервері")
+        row0.append(tool("Фільтр звуку", self.spec_filter_dd, 196))
+
+        self.iq_record_button = Gtk.Button(label="⏺ IQ")
+        self.iq_record_button.set_tooltip_text("Записати сирий IQ-потік із донгла (cu8) для аналізу")
         self.iq_record_button.connect("clicked", lambda *_: self._toggle_iq_record())
-        row0.append(self.iq_record_button)
-        row0.append(Gtk.Label(label="FFT"))
+        row0.append(button_slot(self.iq_record_button))
+
         self.spec_fft_dd = Gtk.DropDown.new_from_strings([str(v) for v in FFT_OPTIONS])
         if self._fft in FFT_OPTIONS:
             self.spec_fft_dd.set_selected(FFT_OPTIONS.index(self._fft))
         self.spec_fft_dd.connect("notify::selected", self._on_spec_fft_changed)
-        row0.append(self.spec_fft_dd)
-        row0.append(Gtk.Label(label="Огляд"))
+        row0.append(tool("FFT", self.spec_fft_dd, 68, "Розмір FFT для спектра/водоспаду"))
+
         self.span_dropdown = Gtk.DropDown.new_from_strings(["—"])
-        self.span_dropdown.set_size_request(170, -1)
         self.span_dropdown.set_tooltip_text(
             "Ширина панорами: для одного приймача — частота дискретизації, "
             "для двох і більше — перекриття 0/10/25/50 %"
         )
         self.span_dropdown.connect("notify::selected", self._on_span_selected)
-        row0.append(self.span_dropdown)
+        row0.append(tool("Огляд", self.span_dropdown, 132))
+
+        toolbar_scroll.set_child(row0)
 
         # Colour-coded legend of which receiver feeds each panorama slice.
         self.spec_slice_legend = Gtk.FlowBox()
@@ -1788,7 +2145,7 @@ class Window(Gtk.ApplicationWindow):
         self.spec_area = Gtk.DrawingArea()
         self.spec_area.set_vexpand(True)
         self.spec_area.set_hexpand(True)
-        self.spec_area.set_size_request(420, 300)
+        self.spec_area.set_size_request(420, 340)
         self.spec_area.set_draw_func(self._draw_spectrum)
         spec_click = Gtk.GestureClick()
         spec_click.connect("pressed", self._on_spec_click)
@@ -1796,81 +2153,161 @@ class Window(Gtk.ApplicationWindow):
         spec_drag = Gtk.GestureDrag()
         spec_drag.connect("drag-begin", self._on_spec_drag_begin)
         spec_drag.connect("drag-update", self._on_spec_drag_update)
+        spec_drag.connect("drag-end", self._on_spec_drag_end)
         self.spec_area.add_controller(spec_drag)
         spec_motion = Gtk.EventControllerMotion()
         spec_motion.connect("motion", self._on_spec_motion)
         spec_motion.connect("leave", self._on_spec_leave)
         self.spec_area.add_controller(spec_motion)
+        spec_scroll = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
+        spec_scroll.connect("scroll", self._on_spec_scroll)
+        self.spec_area.add_controller(spec_scroll)
 
-        # Right-hand "ВИГЛЯД" panel with vertical sliders (Windows layout).
-        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-        panel.add_css_class("panel")
-        panel.set_size_request(118, -1)
-        panel.set_vexpand(True)
-        panel.set_valign(Gtk.Align.FILL)
+        # Right-hand "ВИГЛЯД" card, matching the Analysis tab display card:
+        # same 118 px width, 24×80 vertical sliders, full-height card.
+        panel_scroller = Gtk.ScrolledWindow()
+        panel_scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        panel_scroller.set_size_request(118, -1)
+        panel_scroller.set_hexpand(False)
+        panel_scroller.set_vexpand(True)
+        panel_scroller.set_valign(Gtk.Align.FILL)
+        panel_scroller.set_halign(Gtk.Align.FILL)
+        panel_scroller.add_css_class("panel")
+        panel_scroller.add_css_class("spec-display")
+        try:
+            panel_scroller.set_propagate_natural_width(False)
+            panel_scroller.set_propagate_natural_height(False)
+            panel_scroller.set_overlay_scrolling(False)
+        except Exception:  # noqa: BLE001
+            pass
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        panel.set_halign(Gtk.Align.FILL)
+        panel.set_valign(Gtk.Align.START)
         title = Gtk.Label(label="ВИГЛЯД")
         title.add_css_class("section-title")
+        title.set_halign(Gtk.Align.CENTER)
         panel.append(title)
 
         def add_vscale(name: str, caption: str, lo: float, hi: float, step: float,
-                       value: float, digits: int) -> None:
+                       value: float, digits: int, tooltip: str = "") -> None:
+            block = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            block.set_halign(Gtk.Align.CENTER)
+            block.set_valign(Gtk.Align.CENTER)
+            block.set_margin_top(4)
             val_label = Gtk.Label(label="")
             val_label.add_css_class("accent")
+            val_label.set_halign(Gtk.Align.CENTER)
             scale = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, lo, hi, step)
             scale.set_value(value)
             scale.set_digits(digits)
             scale.set_draw_value(False)
-            scale.set_inverted(False)
-            scale.set_size_request(-1, 58)
+            scale.set_inverted(True)  # Windows-style: maximum at the top
+            scale.set_hexpand(False)
+            scale.set_vexpand(False)
+            scale.set_halign(Gtk.Align.CENTER)
+            scale.set_valign(Gtk.Align.CENTER)
+            scale.set_size_request(24, 80)
+            scale.set_tooltip_text(tooltip)
             scale.connect("value-changed", self._on_spec_scale_changed)
             cap = Gtk.Label(label=caption)
             cap.add_css_class("hint")
-            panel.append(val_label)
-            panel.append(scale)
-            panel.append(cap)
+            cap.set_halign(Gtk.Align.CENTER)
+            block.append(val_label)
+            block.append(scale)
+            block.append(cap)
+            panel.append(block)
             setattr(self, name + "_scale", scale)
             setattr(self, name + "_value", val_label)
 
-        add_vscale("zoom", "Зум", 1.0, 8.0, 0.1, self._zoom, 2)
-        add_vscale("contrast", "Контраст", 0.5, 4.0, 0.05, self._contrast, 2)
-        add_vscale("offset", "Зсув", -0.5, 0.9, 0.02, self._offset, 2)
+        add_vscale(
+            "zoom", "Зум", 1.0, 8.0, 0.25, self._zoom, 2,
+            "Зум панорами навколо центру (1×…8×). Колесо миші над водоспадом також змінює зум.",
+        )
+        add_vscale(
+            "contrast", "Контраст", 0.5, 4.0, 0.1, self._contrast, 2,
+            "Контраст кольорів водоспаду та кривої спектра",
+        )
+        add_vscale(
+            "offset", "Зсув", -0.5, 0.9, 0.02, self._offset, 2,
+            "Зміщення (offset) рівня кольорів: більше — темніше, менше — яскравіше",
+        )
 
-        gain_val_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        gain_block = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        gain_block.set_halign(Gtk.Align.CENTER)
+        gain_block.set_valign(Gtk.Align.CENTER)
+        gain_block.set_margin_top(4)
+        gain_val_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
+        gain_val_row.set_halign(Gtk.Align.CENTER)
         self.gain_value = Gtk.Label(label="")
         self.gain_value.add_css_class("accent")
         self.rf_auto_button = Gtk.Button(label="Авто")
-        self.rf_auto_button.set_tooltip_text("Автоматичний RF gain")
+        self.rf_auto_button.set_tooltip_text("Скинути RF gain на автоматичний (AGC донгла)")
         self.rf_auto_button.connect("clicked", lambda *_: self._rf_gain_auto())
         gain_val_row.append(self.gain_value)
         gain_val_row.append(self.rf_auto_button)
-        panel.append(gain_val_row)
+        gain_block.append(gain_val_row)
         self.gain_scale = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, 0.0, 50.0, 0.5)
         self.gain_scale.set_value(0.0)
         self.gain_scale.set_digits(1)
         self.gain_scale.set_draw_value(False)
-        self.gain_scale.set_size_request(-1, 58)
+        self.gain_scale.set_inverted(True)
+        self.gain_scale.set_hexpand(False)
+        self.gain_scale.set_vexpand(False)
+        self.gain_scale.set_halign(Gtk.Align.CENTER)
+        self.gain_scale.set_valign(Gtk.Align.CENTER)
+        self.gain_scale.set_size_request(24, 80)
+        self.gain_scale.set_tooltip_text(
+            "RF gain (підсилення донгла), дБ: 0…50. Більше — сильніший сигнал, менше — менше шуму"
+        )
         self.gain_scale.connect("value-changed", self._on_spec_scale_changed)
-        panel.append(self.gain_scale)
+        gain_block.append(self.gain_scale)
         gain_cap = Gtk.Label(label="RF gain")
         gain_cap.add_css_class("hint")
-        panel.append(gain_cap)
+        gain_cap.set_halign(Gtk.Align.CENTER)
+        gain_block.append(gain_cap)
+        panel.append(gain_block)
 
         sep = Gtk.Separator()
+        sep.set_margin_top(6)
         panel.append(sep)
         avg_cap = Gtk.Label(label="Усередн.")
         avg_cap.add_css_class("hint")
+        avg_cap.set_halign(Gtk.Align.CENTER)
+        avg_cap.set_margin_top(4)
         panel.append(avg_cap)
         self.avg_dd = Gtk.DropDown.new_from_strings([str(v) for v in AVG_OPTIONS])
         if self._avg in AVG_OPTIONS:
             self.avg_dd.set_selected(AVG_OPTIONS.index(self._avg))
         self.avg_dd.set_halign(Gtk.Align.CENTER)
+        self.avg_dd.set_size_request(62, -1)
+        self.avg_dd.set_tooltip_text(
+            "Усереднення кадрів спектра (1…12): більше — чистіша картинка й плавніше "
+            "згасання шуму, менше — швидша реакція"
+        )
         self.avg_dd.connect("notify::selected", self._on_avg_selected)
         panel.append(self.avg_dd)
         self.flatten_check = Gtk.CheckButton(label="Рівний шум")
         self.flatten_check.set_active(self._flatten)
+        self.flatten_check.set_halign(Gtk.Align.CENTER)
+        self.flatten_check.set_margin_top(4)
+        self.flatten_check.set_tooltip_text(
+            "Вирівнювати шумову доріжку по кожному біну (прибирає нахил/гірки АЧХ тракту)"
+        )
         self.flatten_check.connect("toggled", self._on_flatten_toggled)
         panel.append(self.flatten_check)
+        self.spec_audio_filter_check = Gtk.CheckButton(label="Фільтр аудіо")
+        self.spec_audio_filter_check.set_active(self._filter_audio)
+        self.spec_audio_filter_check.set_halign(Gtk.Align.CENTER)
+        self.spec_audio_filter_check.set_margin_top(2)
+        self.spec_audio_filter_check.set_tooltip_text(
+            "Фільтр низьких частот після демодулятора (як Filter Audio у SDR#): "
+            "прибирає шипіння й аліаси перед 16 кГц виходом"
+        )
+        self.spec_audio_filter_check.connect("toggled", self._on_filter_audio_toggled)
+        panel.append(self.spec_audio_filter_check)
         buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
+        buttons.set_halign(Gtk.Align.CENTER)
+        buttons.set_margin_top(4)
         auto_btn = Gtk.Button(label="Авто")
         auto_btn.connect("clicked", lambda *_: self._display_auto())
         reset_btn = Gtk.Button(label="Скинути")
@@ -1878,6 +2315,36 @@ class Window(Gtk.ApplicationWindow):
         buttons.append(auto_btn)
         buttons.append(reset_btn)
         panel.append(buttons)
+
+        sep2 = Gtk.Separator()
+        sep2.set_margin_top(6)
+        panel.append(sep2)
+        fps_cap = Gtk.Label(label="Кадри/с")
+        fps_cap.add_css_class("hint")
+        fps_cap.set_halign(Gtk.Align.CENTER)
+        fps_cap.set_margin_top(4)
+        panel.append(fps_cap)
+        self.spec_fps_dd = Gtk.DropDown.new_from_strings(SPECTRUM_FPS_CHOICES)
+        fps_index = 0
+        if self._spectrum_fps != "auto" and self._spectrum_fps in SPECTRUM_FPS_CHOICES:
+            fps_index = SPECTRUM_FPS_CHOICES.index(self._spectrum_fps)
+        self.spec_fps_dd.set_selected(fps_index)
+        self.spec_fps_dd.set_halign(Gtk.Align.CENTER)
+        self.spec_fps_dd.set_size_request(72, -1)
+        self.spec_fps_dd.set_tooltip_text(
+            "Частота оновлення водоспаду. «Авто» тримає ~15 кадр/с; 5–30 — стабільні "
+            "сталі значення (30 кадр/с потребує потужнішого CPU)."
+        )
+        self.spec_fps_dd.connect("notify::selected", self._on_spectrum_fps_changed)
+        panel.append(self.spec_fps_dd)
+
+        panel_scroller.set_child(panel)
+
+        self.scan_info = Gtk.Label(label="", xalign=0)
+        self.scan_info.add_css_class("hint")
+        self.scan_info.set_wrap(True)
+        self.scan_info.set_visible(False)
+        self.scan_info.set_margin_top(2)
 
         info_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.spec_info = Gtk.Label(label="Спектр · очікування даних…", xalign=0)
@@ -1896,8 +2363,9 @@ class Window(Gtk.ApplicationWindow):
         plus = Gtk.Button(label="+0.5 дБ")
         plus.connect("clicked", lambda *_: self._threshold_step(0.5))
         hint = Gtk.Label(
-            label="Клік або перетягування по панорамі/водоспаду — налаштування VFO; "
-                  "0 дБ = шумова доріжка; сірі лінії VFO/смуги показують поточний канал.",
+            label="Клік — VFO; тягніть білу лінію VFO, помаранчеві межі смуги або жовту "
+                  "лінію порогу; тягніть роздільник між спектром і водоспадом; колесо над "
+                  "водоспадом — зум, над спектром — поріг SNR.",
             xalign=0,
         )
         hint.add_css_class("hint")
@@ -1911,9 +2379,10 @@ class Window(Gtk.ApplicationWindow):
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         left.set_hexpand(True)
         left.set_vexpand(True)
-        left.append(row0)
+        left.append(toolbar_scroll)
         left.append(self.spec_slice_legend)
         left.append(self.spec_area)
+        left.append(self.scan_info)
         left.append(info_row)
         left.append(thr_row)
 
@@ -1921,7 +2390,7 @@ class Window(Gtk.ApplicationWindow):
         outer.set_vexpand(True)
         outer.set_hexpand(True)
         outer.append(left)
-        outer.append(panel)
+        outer.append(panel_scroller)
         page.append(outer)
         self._refresh_spectrum_labels()
         return page
@@ -2141,6 +2610,7 @@ class Window(Gtk.ApplicationWindow):
         index = dropdown.get_selected()
         if 0 <= index < len(FFT_OPTIONS):
             self._fft = FFT_OPTIONS[index]
+            self._save_client_setting(spectrum_fft=self._fft)
             self._send_spectrum_config()
             self._refresh_spectrum_labels()
 
@@ -2150,6 +2620,7 @@ class Window(Gtk.ApplicationWindow):
         index = dropdown.get_selected()
         if 0 <= index < len(AVG_OPTIONS):
             self._avg = AVG_OPTIONS[index]
+            self._save_client_setting(waterfall_avg=self._avg)
             self._send_spectrum_config()
             self._refresh_spectrum_labels()
 
@@ -2159,12 +2630,72 @@ class Window(Gtk.ApplicationWindow):
             "fft": self._fft,
             "avg": self._avg,
             "flatten": self._flatten,
+            "fps": self._spectrum_fps,
+            "window": self._channel_filter_window,
+            "order": self._channel_filter_order,
+            "audio": self._filter_audio,
         })
+
+    def _save_client_setting(self, **values) -> None:
+        settings = load_client_settings()
+        settings.update(values)
+        save_client_settings(settings)
+
+    def _on_channel_filter_changed(self, dropdown, _pspec) -> None:
+        if self._syncing_ui:
+            return
+        index = dropdown.get_selected()
+        if not (0 <= index < len(FILTER_WINDOW_CHOICES)):
+            return
+        value = FILTER_WINDOW_CHOICES[index][0]
+        if value == self._channel_filter_window:
+            return
+        self._channel_filter_window = value
+        self._save_client_setting(channel_filter_window=value)
+        self._send_spectrum_config()
+
+    def _on_filter_order_changed(self, dropdown, _pspec) -> None:
+        if self._syncing_ui:
+            return
+        index = dropdown.get_selected()
+        if not (0 <= index < len(FILTER_ORDER_CHOICES)):
+            return
+        value = FILTER_ORDER_CHOICES[index][0]
+        if value == self._channel_filter_order:
+            return
+        self._channel_filter_order = value
+        self._save_client_setting(channel_filter_order=value)
+        self._send_spectrum_config()
+
+    def _on_filter_audio_toggled(self, check: Gtk.CheckButton) -> None:
+        if self._syncing_ui:
+            return
+        enabled = bool(check.get_active())
+        if enabled == self._filter_audio:
+            return
+        self._filter_audio = enabled
+        self._save_client_setting(filter_audio=enabled)
+        self._send_spectrum_config()
+
+    def _on_spectrum_fps_changed(self, dropdown, _pspec) -> None:
+        if self._syncing_ui:
+            return
+        index = dropdown.get_selected()
+        if not (0 <= index < len(SPECTRUM_FPS_CHOICES)):
+            return
+        label = SPECTRUM_FPS_CHOICES[index]
+        value = "auto" if label == "Авто" else _normalize_spectrum_fps(label)
+        if value == self._spectrum_fps:
+            return
+        self._spectrum_fps = value
+        self._save_client_setting(spectrum_fps=value)
+        self._send_spectrum_config()
 
     def _on_flatten_toggled(self, check: Gtk.CheckButton):
         if self._syncing_ui:
             return
         self._flatten = check.get_active()
+        self._save_client_setting(waterfall_flatten=self._flatten)
         self._send_spectrum_config()
         self.spec_area.queue_draw()
 
@@ -2181,6 +2712,20 @@ class Window(Gtk.ApplicationWindow):
         self._zoom = float(self.zoom_scale.get_value())
         self._refresh_spectrum_labels()
         self.spec_area.queue_draw()
+        self._schedule_display_save()
+
+    def _schedule_display_save(self) -> None:
+        if self._display_save_timer == 0:
+            self._display_save_timer = GLib.timeout_add(450, self._flush_display_save)
+
+    def _flush_display_save(self) -> bool:
+        self._display_save_timer = 0
+        self._save_client_setting(
+            display_zoom=round(self._zoom, 4),
+            display_contrast=round(self._contrast, 4),
+            display_offset=round(self._offset, 4),
+        )
+        return False
 
     def _schedule_gain(self):
         if getattr(self, "_gain_timer", 0):
@@ -2221,6 +2766,7 @@ class Window(Gtk.ApplicationWindow):
         self._sync_spec_scales()
         self._refresh_spectrum_labels()
         self.spec_area.queue_draw()
+        self._schedule_display_save()
 
     def _display_reset(self):
         self._contrast = 2.3428571428571434
@@ -2229,6 +2775,7 @@ class Window(Gtk.ApplicationWindow):
         self._sync_spec_scales()
         self._refresh_spectrum_labels()
         self.spec_area.queue_draw()
+        self._schedule_display_save()
 
     def _sync_spec_scales(self):
         self._syncing_ui = True
@@ -2478,26 +3025,267 @@ class Window(Gtk.ApplicationWindow):
         self._tune_manual(mhz, self._current_spec_mode())
 
     # -- spectrum pointer / VFO interaction ------------------------------
+    # -- spectrum pointer / VFO / splitter / wheel interaction ------------
+    def _spec_geometry(self) -> tuple[int, int, int, int]:
+        width = int(self.spec_area.get_width())
+        height = int(self.spec_area.get_height())
+        if width <= 2 or height <= 2:
+            return 0, 0, 0, 0
+        gap = 8
+        usable = max(120, height - gap)
+        spec_h = int(round(usable * self._spec_split))
+        spec_h = max(60, min(usable - 40, spec_h))
+        return width, height, spec_h, spec_h + gap
+
+    def _spec_time_geometry(self):
+        spec = self._spec
+        if not spec or not spec.get("data"):
+            return None
+        try:
+            sr = float(spec.get("sr") or self._state_sample_rate or 240000.0)
+            lo_freq = float(spec.get("freq") or 0.0)
+            offset = float(spec.get("offset") or 0.0)
+            zoom = max(0.1, float(self._zoom))
+            visible = sr / zoom
+            if visible <= 0:
+                return None
+            mode = str(spec.get("mode") or self._spec_mode or "nfm").lower()
+            half_bw = self._current_bandwidth_khz(mode) * 500.0
+            return lo_freq, visible, offset, half_bw, mode
+        except (TypeError, ValueError):
+            return None
+
+    def _spec_threshold_y(self, spec_h: int) -> float | None:
+        spec = self._spec
+        if not spec or spec_h <= 1:
+            return None
+        try:
+            lo = float(spec.get("lo", -10.0))
+            hi = float(spec.get("hi", 30.0))
+        except (TypeError, ValueError):
+            return None
+        if hi <= lo:
+            hi = lo + 40.0
+        raw_frac = max(0.0, min(1.0, (self._squelch - lo) / (hi - lo)))
+        idx = min(255, max(0, int(round(raw_frac * 255.0))))
+        lut = analysis.build_lut(self._contrast, self._offset)
+        return spec_h * (1.0 - lut[idx] / 255.0)
+
+    def _spec_hit_test(self, x: float, y: float) -> str | None:
+        width, height, spec_h, wf_top = self._spec_geometry()
+        if width <= 2 or height <= 2:
+            return None
+        if spec_h - 5 <= y <= wf_top + 5:
+            return "split"
+        geo = self._spec_time_geometry()
+        if not geo:
+            return None
+        _lo, visible, offset, half_bw, _mode = geo
+        candidates: list[tuple[float, str]] = []
+        if y <= spec_h:
+            ty = self._spec_threshold_y(spec_h)
+            if ty is not None:
+                dist = abs(y - ty)
+                if dist <= 7.0:
+                    candidates.append((dist, "threshold"))
+        for name, delta in (
+            ("vfo", 0.0),
+            ("bw_left", -half_bw),
+            ("bw_right", half_bw),
+        ):
+            frac = 0.5 + (offset + delta) / visible
+            line_x = frac * width
+            dist = abs(x - line_x)
+            if dist <= 7.0:
+                candidates.append((dist, name))
+        if not candidates:
+            return None
+        # Prefer horizontal line grab (threshold) slightly on the spectrum pane,
+        # otherwise the nearest vertical line.
+        candidates.sort(key=lambda item: item[0])
+        return candidates[0][1]
+
+    def _update_spec_cursor(self, x: float, y: float) -> None:
+        mode = self._spec_hit_test(x, y)
+        name = None
+        if mode in ("split", "threshold"):
+            name = "ns-resize"
+        elif mode in ("vfo", "bw_left", "bw_right"):
+            name = "ew-resize"
+        else:
+            name = "crosshair"
+        try:
+            self.spec_area.set_cursor_from_name(name)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _set_squelch_from_y(self, y: float, spec_h: int, commit: bool = False) -> None:
+        spec = self._spec
+        if not spec or spec_h <= 1:
+            return
+        try:
+            lo = float(spec.get("lo", -10.0))
+            hi = float(spec.get("hi", 30.0))
+        except (TypeError, ValueError):
+            return
+        if hi <= lo:
+            hi = lo + 40.0
+        display_frac = max(0.0, min(1.0, 1.0 - float(y) / float(spec_h)))
+        raw_frac = self._offset + display_frac / max(0.01, self._contrast)
+        raw_frac = max(0.0, min(1.0, raw_frac))
+        rel = lo + raw_frac * (hi - lo)
+        self._squelch = min(60.0, max(0.0, round(rel * 2.0) / 2.0))
+        if hasattr(self, "squelch_entry") and not self._entry_has_focus(self.squelch_entry):
+            self.squelch_entry.set_text(f"{self._squelch:.1f}")
+        self._refresh_spectrum_labels()
+        self.spec_area.queue_draw()
+        if commit:
+            self._commit_threshold_now()
+        else:
+            self._queue_threshold_commit()
+
+    def _queue_threshold_commit(self) -> None:
+        self._pending_threshold_commit = True
+        if self._threshold_commit_timer == 0:
+            self._threshold_commit_timer = GLib.timeout_add(250, self._flush_threshold_commit)
+
+    def _flush_threshold_commit(self) -> bool:
+        self._threshold_commit_timer = 0
+        if self._pending_threshold_commit:
+            self._pending_threshold_commit = False
+            self._commit_threshold_now()
+        return False
+
+    def _commit_threshold_now(self) -> None:
+        self._pending_threshold_commit = False
+        if hasattr(self, "squelch_entry") and not self._entry_has_focus(self.squelch_entry):
+            self.squelch_entry.set_text(f"{self._squelch:.1f}")
+        self._status(f"поріг SNR {self._squelch:.1f} дБ над шумом")
+        if not self.connected:
+            return
+        profile = self._profile_payload()
+        profile["squelch_db"] = self._squelch
+        self.backend.send({"type": "profile", "profile": profile})
+
     def _on_spec_click(self, _gesture, _n_press, x: float, y: float) -> None:
+        mode = self._spec_hit_test(x, y)
+        if mode == "threshold":
+            width, height, spec_h, _wf_top = self._spec_geometry()
+            self._set_squelch_from_y(y, spec_h, commit=True)
+            return
+        if mode in ("split", "bw_left", "bw_right"):
+            return
         width = self.spec_area.get_width()
         self._tune_from_spectrum_x(x, width)
 
     def _on_spec_drag_begin(self, _gesture, start_x: float, start_y: float) -> None:
         self._spec_drag_start = (float(start_x), float(start_y))
-        self._tune_from_spectrum_x(start_x, self.spec_area.get_width())
+        self._spec_drag_mode = self._spec_hit_test(start_x, start_y)
+        width, height, spec_h, _wf_top = self._spec_geometry()
+        mode = self._spec_drag_mode
+        if mode == "split":
+            usable = max(120.0, float(height - 8))
+            self._split_drag_base = (float(start_y), float(self._spec_split), usable)
+            return
+        if mode == "threshold":
+            self._set_squelch_from_y(start_y, spec_h, commit=False)
+            return
+        if mode in ("bw_left", "bw_right"):
+            geo = self._spec_time_geometry()
+            if geo:
+                _lo, visible, offset, half_bw, _mode_name = geo
+                self._bw_drag_base = (float(offset), float(half_bw), float(visible))
+            return
+        # Default drag tunes the VFO (same as Windows click/drag on panorama).
+        self._spec_drag_mode = "vfo"
+        self._tune_from_spectrum_x(start_x, width)
 
-    def _on_spec_drag_update(self, _gesture, offset_x: float, _offset_y: float) -> None:
+    def _on_spec_drag_update(self, _gesture, offset_x: float, offset_y: float) -> None:
         if self._spec_drag_start is None:
             return
-        self._tune_from_spectrum_x(self._spec_drag_start[0] + offset_x, self.spec_area.get_width())
+        width, height, spec_h, _wf_top = self._spec_geometry()
+        start_x, start_y = self._spec_drag_start
+        mode = self._spec_drag_mode
+        if mode == "split" and self._split_drag_base is not None:
+            base_y, base_ratio, usable = self._split_drag_base
+            ratio = base_ratio + (start_y + offset_y - base_y) / max(1.0, usable)
+            self._spec_split = max(0.12, min(0.72, ratio))
+            self.spec_area.queue_draw()
+            return
+        if mode == "threshold" and spec_h > 1:
+            self._set_squelch_from_y(start_y + offset_y, spec_h, commit=False)
+            return
+        if mode in ("bw_left", "bw_right") and self._bw_drag_base is not None and self._spec:
+            _offset0, half0, visible = self._bw_drag_base
+            dx_hz = (offset_x / max(1.0, float(width))) * visible
+            new_half = half0 + dx_hz if mode == "bw_right" else half0 - dx_hz
+            bw_khz = max(0.5, min(250.0, 2.0 * new_half / 1000.0))
+            mode_name = str(self._spec.get("mode") or self._spec_mode or "nfm").lower()
+            if mode_name not in SPEC_MODES:
+                mode_name = "nfm"
+            self._bandwidth_by_mode[mode_name] = bw_khz
+            self._update_spec_bw_entry()
+            self._refresh_spectrum_labels()
+            self.spec_area.queue_draw()
+            now = time.monotonic()
+            if now - getattr(self, "_last_bw_drag_send", 0.0) >= 0.07:
+                self._last_bw_drag_send = now
+                self._send_bandwidth_for_mode(mode_name)
+            return
+        if mode == "vfo":
+            self._tune_from_spectrum_x(start_x + offset_x, width)
+
+    def _on_spec_drag_end(self, _gesture, _offset_x: float, _offset_y: float) -> None:
+        mode = self._spec_drag_mode
+        if mode == "split":
+            self._save_client_setting(spectrum_split=round(self._spec_split, 4))
+        elif mode == "threshold":
+            self._commit_threshold_now()
+        elif mode in ("bw_left", "bw_right") and self._spec:
+            mode_name = str(self._spec.get("mode") or self._spec_mode or "nfm").lower()
+            if mode_name not in SPEC_MODES:
+                mode_name = "nfm"
+            self._send_bandwidth_for_mode(mode_name)
+            self._refresh_spectrum_labels()
+        elif mode == "vfo":
+            self._flush_offset()
+        self._spec_drag_mode = None
+        self._spec_drag_start = None
+        self._bw_drag_base = None
+        self._split_drag_base = None
+        self.spec_area.queue_draw()
 
     def _on_spec_motion(self, _controller, x: float, y: float) -> None:
         self._spec_hover = (float(x), float(y))
+        self._update_spec_cursor(x, y)
         self.spec_area.queue_draw()
 
     def _on_spec_leave(self, _controller) -> None:
         self._spec_hover = None
+        try:
+            self.spec_area.set_cursor_from_name("crosshair")
+        except Exception:  # noqa: BLE001
+            pass
         self.spec_area.queue_draw()
+
+    def _on_spec_scroll(self, _controller, _dx: float, dy: float) -> bool:
+        if not self._spec or dy == 0:
+            return False
+        _width, _height, spec_h, wf_top = self._spec_geometry()
+        hover = self._spec_hover
+        y = hover[1] if hover is not None else wf_top
+        if y <= spec_h:
+            # Mouse wheel over the top spectrum changes the SNR threshold (0.5 dB).
+            self._threshold_step(0.5 if dy < 0 else -0.5, commit=False)
+        else:
+            # Mouse wheel over the waterfall zooms the display (1x ... 8x).
+            step = 0.25 if dy < 0 else -0.25
+            self._zoom = max(1.0, min(8.0, round((self._zoom + step) * 100.0) / 100.0))
+            self._sync_spec_scales()
+            self._refresh_spectrum_labels()
+            self.spec_area.queue_draw()
+            self._save_client_setting(display_zoom=self._zoom)
+        return True
 
     def _tune_from_spectrum_x(self, x: float, width: int) -> None:
         spec = self._spec
@@ -2551,16 +3339,17 @@ class Window(Gtk.ApplicationWindow):
         self._flush_offset()
         return False
 
-    def _threshold_step(self, delta: float):
+    def _threshold_step(self, delta: float, commit: bool = True):
         self._squelch = min(60.0, max(0.0, round((self._squelch + delta) * 2.0) / 2.0))
-        if not self._entry_has_focus(self.squelch_entry):
+        if hasattr(self, "squelch_entry") and not self._entry_has_focus(self.squelch_entry):
             self.squelch_entry.set_text(f"{self._squelch:.1f}")
         self._refresh_spectrum_labels()
-        self.spec_area.queue_draw()
-        if self.connected:
-            profile = self._profile_payload()
-            profile["squelch_db"] = self._squelch
-            self.backend.send({"type": "profile", "profile": profile})
+        if hasattr(self, "spec_area"):
+            self.spec_area.queue_draw()
+        if commit:
+            self._commit_threshold_now()
+        else:
+            self._queue_threshold_commit()
 
     def _on_spectrum(self, message: dict):
         try:
@@ -2637,14 +3426,19 @@ class Window(Gtk.ApplicationWindow):
         hi = float(spec.get("hi", 30.0))
         if hi <= lo:
             hi = lo + 40.0
-        spec_h = max(60, int(height * 0.42))
-        wf_top = spec_h + 8
+        gap = 8
+        usable = max(120.0, float(height) - gap)
+        spec_h = int(round(usable * self._spec_split))
+        spec_h = max(60, min(int(usable) - 40, spec_h))
+        wf_top = spec_h + gap
         wf_h = max(0, height - wf_top)
         lut = analysis.build_lut(self._contrast, self._offset)
         zoom = max(0.1, self._zoom)
         sr = float(spec.get("sr") or self._state_sample_rate or 240000.0)
         visible = sr / zoom
         lo_freq = float(spec.get("freq") or 0.0)
+        offset_hz = float(spec.get("offset") or 0.0)
+        mode = str(spec.get("mode") or self._spec_mode or "nfm").lower()
 
         # spectrum plot grid
         cr.set_source_rgb(0.12, 0.16, 0.22)
@@ -2666,6 +3460,36 @@ class Window(Gtk.ApplicationWindow):
         cr.stroke()
         cr.set_dash([])
         self._draw_spectrum_slices(cr, width, spec_h, lo_freq, visible)
+
+        # scan tile range highlight (cyan) from server state
+        tile = self._scan_tile
+        if isinstance(tile, dict) and lo_freq > 0 and visible > 0:
+            try:
+                t_lo = float(tile.get("low_hz") or 0.0)
+                t_hi = float(tile.get("high_hz") or 0.0)
+            except (TypeError, ValueError):
+                t_lo = t_hi = 0.0
+            if t_hi > t_lo > 0:
+                view_lo = lo_freq - visible / 2.0
+                x1 = (t_lo - view_lo) / visible * width
+                x2 = (t_hi - view_lo) / visible * width
+                if x2 > 0 and x1 < width:
+                    x1c = max(0.0, min(width, x1))
+                    x2c = max(0.0, min(width, x2))
+                    cr.set_source_rgba(0.38, 0.75, 1.0, 0.10)
+                    cr.rectangle(x1c, 0, max(1.0, x2c - x1c), spec_h)
+                    cr.fill()
+                    cr.set_source_rgba(0.62, 0.86, 1.0, 0.75)
+                    cr.set_line_width(1.0)
+                    for bx in (x1c, x2c):
+                        cr.move_to(bx, 0)
+                        cr.line_to(bx, spec_h)
+                        cr.move_to(bx, wf_top)
+                        cr.line_to(bx, height)
+                    cr.stroke()
+                    cr.set_source_rgba(0.38, 0.75, 1.0, 0.85)
+                    cr.rectangle(x1c, 0, max(1.0, x2c - x1c), 2.5)
+                    cr.fill()
 
         # spectrum trace with horizontal zoom around centre
         points: list[tuple[float, float]] = []
@@ -2709,7 +3533,7 @@ class Window(Gtk.ApplicationWindow):
         cr.stroke()
         cr.set_dash([])
         self._draw_canvas_text(
-            cr, f"Поріг SNR {self._squelch:.1f} дБ", 8, max(12.0, min(spec_h - 4.0, ty - 4)),
+            cr, f"Поріг SNR {self._squelch:.1f} дБ", 8, max(38.0, min(spec_h - 26.0, ty - 4)),
             10.0, (1.0, 0.82, 0.4),
         )
 
@@ -2737,9 +3561,46 @@ class Window(Gtk.ApplicationWindow):
             except Exception:  # noqa: BLE001
                 pass
 
+        # active channels overlay (candidate/recording markers)
+        labels_drawn: list[float] = []
+        for item in self._active_channels or []:
+            try:
+                freq = float(item.get("freq") or 0.0)
+            except (TypeError, ValueError):
+                continue
+            if freq <= 0 or lo_freq <= 0 or visible <= 0:
+                continue
+            frac = 0.5 + (freq - lo_freq) / visible
+            if not (-0.01 <= frac <= 1.01):
+                continue
+            x = max(0.0, min(width, frac * width))
+            recording = str(item.get("state") or "").lower() == "recording"
+            color = (1.0, 0.62, 0.62) if recording else (1.0, 0.85, 0.54)
+            cr.set_source_rgba(color[0], color[1], color[2], 0.9)
+            cr.set_line_width(1.3 if recording else 1.0)
+            cr.set_dash([4, 3] if not recording else [])
+            cr.move_to(x, 0)
+            cr.line_to(x, spec_h)
+            cr.move_to(x, wf_top)
+            cr.line_to(x, max(wf_top, height))
+            cr.stroke()
+            cr.set_dash([])
+            if len(labels_drawn) < 8 and all(abs(x - lx) > 70 for lx in labels_drawn):
+                name = str(item.get("name") or "").strip()
+                snr_val = item.get("spectral_snr")
+                if snr_val is None:
+                    snr_val = item.get("snr")
+                label = name or f"{freq / 1e6:.3f}"
+                if snr_val is not None:
+                    try:
+                        label += f" {float(snr_val):.1f} дБ"
+                    except (TypeError, ValueError):
+                        pass
+                lx = max(4.0, min(width - 110.0, x + 4.0))
+                self._draw_canvas_text(cr, label[:24], lx, 42, 9.0, color)
+                labels_drawn.append(x)
+
         # VFO / pass-band overlay (white VFO, orange bandwidth edges)
-        offset_hz = float(spec.get("offset") or 0.0)
-        mode = str(spec.get("mode") or self._spec_mode or "nfm").lower()
         half_bw = self._current_bandwidth_khz(mode) * 500.0
         for delta, color, line_w in (
             (-half_bw, (1.0, 0.69, 0.125), 1.2),
@@ -2751,54 +3612,66 @@ class Window(Gtk.ApplicationWindow):
                 x = frac * width
                 cr.set_source_rgb(*color)
                 cr.set_line_width(line_w)
+                if delta != 0.0:
+                    cr.set_dash([4, 3])
+                else:
+                    cr.set_dash([])
                 cr.move_to(x, 0)
                 cr.line_to(x, spec_h)
                 cr.move_to(x, wf_top)
                 cr.line_to(x, height)
                 cr.stroke()
+        cr.set_dash([])
 
-        # frequency scale over the lower part of the waterfall
-        if wf_h > 24 and visible > 0:
-            cr.set_source_rgba(0.03, 0.045, 0.07, 0.78)
-            cr.rectangle(0, height - 18, width, 18)
-            cr.fill()
-            ticks = 6
-            decimals = 3 if visible >= 1_000_000 else 4
-            for i in range(ticks + 1):
-                frac = i / float(ticks)
-                x = frac * width
-                cr.set_source_rgb(0.36, 0.42, 0.49)
-                cr.set_line_width(1)
-                cr.move_to(x, height - 18)
-                cr.line_to(x, height - 14)
-                cr.stroke()
-                offset = (frac - 0.5) * visible
-                if lo_freq > 0:
-                    text = f"{(lo_freq + offset) / 1e6:.{decimals}f}"
-                else:
-                    text = f"{offset / 1000.0:+.1f} кГц"
-                if i == 0:
-                    self._draw_canvas_text(cr, text, 4, height - 5, 9, (0.66, 0.72, 0.78), "left")
-                elif i == ticks:
-                    self._draw_canvas_text(cr, text, width - 4, height - 5, 9, (0.66, 0.72, 0.78), "right")
-                else:
-                    self._draw_canvas_text(cr, text, x, height - 5, 9, (0.66, 0.72, 0.78), "center")
+        # splitter handle between spectrum and waterfall
+        cr.set_source_rgba(0.03, 0.045, 0.07, 0.95)
+        cr.rectangle(0, spec_h, width, gap)
+        cr.fill()
+        cr.set_source_rgb(0.14, 0.20, 0.27)
+        cr.rectangle(0, wf_top - 2, width, 2)
+        cr.fill()
+        grip_w = 46.0
+        cr.set_source_rgb(0.24, 0.32, 0.42)
+        cr.rectangle((width - grip_w) / 2.0, spec_h + gap / 2.0 - 1.0, grip_w, 2.0)
+        cr.fill()
 
-        # labels
-        self._draw_canvas_text(
-            cr, f"Панорама · {mode.upper()} · BW {self._current_bandwidth_khz(mode):g} кГц",
-            8, 14, 10, (0.66, 0.72, 0.78),
-        )
-        if lo_freq > 0:
-            self._draw_canvas_text(
-                cr, f"LO {lo_freq / 1e6:.4f} МГц", width / 2.0, 14, 10,
-                (0.66, 0.72, 0.78), "center",
-            )
+        # dB labels, signal readout + bar, centre marker (Windows-style)
+        self._draw_canvas_text(cr, "+30 дБ", 8, 13, 9.0, (0.72, 0.78, 0.84))
+        self._draw_canvas_text(cr, "−10…+30 дБ над шумом", 8, 26, 9.0, (0.72, 0.78, 0.84))
         signal_text = self.spec_signal.get_text() if hasattr(self, "spec_signal") else ""
         if signal_text:
+            self._draw_canvas_text(cr, signal_text, width - 8, 14, 10, (0.224, 0.851, 0.541), "right")
+            state = getattr(self, "last_state", {}) or {}
+            try:
+                rssi_val = max(-120.0, min(0.0, float(state.get("rssi", -100.0))))
+            except (TypeError, ValueError):
+                rssi_val = -100.0
+            bar_w = min(170.0, max(80.0, width * 0.16))
+            bx = width - 8 - bar_w
+            cr.set_source_rgba(0.11, 0.16, 0.22, 0.95)
+            cr.rectangle(bx, 19, bar_w, 5)
+            cr.fill()
+            cr.set_source_rgb(0.224, 0.851, 0.541)
+            cr.rectangle(bx, 19, bar_w * (rssi_val + 120.0) / 120.0, 5)
+            cr.fill()
+        if lo_freq > 0:
             self._draw_canvas_text(
-                cr, signal_text, width - 8, 14, 10, (0.224, 0.851, 0.541), "right"
+                cr, f"центр (LO) {lo_freq / 1e6:.4f} МГц", width / 2.0, spec_h - 26,
+                10, (0.72, 0.78, 0.84), "center",
             )
+
+        # waterfall span text and hover readout
+        if wf_h > 8:
+            if visible > 0:
+                self._draw_canvas_text(
+                    cr, f"-{visible / 2000.0:.1f} кГц ... +{visible / 2000.0:.1f} кГц",
+                    8, wf_top + 14, 10, (0.72, 0.78, 0.84),
+                )
+            if lo_freq > 0 or visible > 0:
+                self._draw_canvas_text(
+                    cr, f"Панорама · {mode.upper()} · BW {self._current_bandwidth_khz(mode):g} кГц",
+                    8, max(spec_h - 30, 36), 9, (0.5, 0.58, 0.66),
+                )
         hover = self._spec_hover
         if hover is not None and width > 0:
             hx, hy = hover
@@ -2809,14 +3682,48 @@ class Window(Gtk.ApplicationWindow):
             else:
                 text = f"{offset / 1000.0:+.1f} кГц"
             self._draw_canvas_text(
-                cr, text, width - 8, 28 if signal_text else 14, 10,
-                (0.95, 0.96, 0.98), "right",
+                cr, text, width - 8, wf_top + 14, 10, (0.224, 0.851, 0.541), "right",
             )
             cr.set_source_rgba(0.66, 0.72, 0.78, 0.35)
             cr.set_line_width(1)
             cr.move_to(hx, 0)
-            cr.line_to(hx, spec_h)
+            cr.line_to(hx, height)
             cr.stroke()
+
+        # frequency scale inside the bottom of the spectrum pane, so it sits
+        # between the spectrum and the waterfall (same as WPF SpecScaleCanvas).
+        if spec_h > 28 and visible > 0:
+            scale_h = 22
+            sy = spec_h - scale_h
+            cr.set_source_rgba(0.03, 0.045, 0.07, 0.90)
+            cr.rectangle(0, sy, width, scale_h)
+            cr.fill()
+            cr.set_source_rgb(0.14, 0.20, 0.27)
+            cr.set_line_width(1)
+            cr.move_to(0, sy + 0.5)
+            cr.line_to(width, sy + 0.5)
+            cr.stroke()
+            ticks = 8
+            decimals = 3 if visible >= 1_000_000 else 4
+            for i in range(ticks + 1):
+                frac = i / float(ticks)
+                x = frac * width
+                cr.set_source_rgb(0.36, 0.42, 0.49)
+                cr.set_line_width(1)
+                cr.move_to(x, sy + 3)
+                cr.line_to(x, sy + 8)
+                cr.stroke()
+                offset = (frac - 0.5) * visible
+                if lo_freq > 0:
+                    text = f"{(lo_freq + offset) / 1e6:.{decimals}f}"
+                else:
+                    text = f"{offset / 1000.0:+.1f} кГц"
+                if i == 0:
+                    self._draw_canvas_text(cr, text, 4, spec_h - 5, 9, (0.66, 0.72, 0.78), "left")
+                elif i == ticks:
+                    self._draw_canvas_text(cr, text, width - 4, spec_h - 5, 9, (0.66, 0.72, 0.78), "right")
+                else:
+                    self._draw_canvas_text(cr, text, x, spec_h - 5, 9, (0.66, 0.72, 0.78), "center")
 
         cr.set_source_rgb(0.24, 0.32, 0.42)
         cr.set_line_width(1)
@@ -2911,6 +3818,42 @@ class Window(Gtk.ApplicationWindow):
             bw_row.append(entry)
             self.bw_entries[mode] = entry
 
+        wb_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        wb_caption = Gtk.Label(label="Широкосмуговий скан:")
+        wb_caption.add_css_class("muted")
+        wb_row.append(wb_caption)
+        wb_row.append(Gtk.Label(label="Каналів"))
+        self.wb_channels_entry = Gtk.Entry()
+        self.wb_channels_entry.set_width_chars(3)
+        self.wb_channels_entry.set_max_width_chars(4)
+        self.wb_channels_entry.set_text("3")
+        self.wb_channels_entry.set_tooltip_text(
+            "Скільки частот одночасно записувати в одній смузі приймача (1–32). "
+            "Для Fobos SDR на 50 МГц можна ставити 10 і більше."
+        )
+        wb_row.append(self.wb_channels_entry)
+        wb_row.append(Gtk.Label(label="Ширина плитки, %"))
+        self.wb_tile_entry = Gtk.Entry()
+        self.wb_tile_entry.set_width_chars(4)
+        self.wb_tile_entry.set_max_width_chars(5)
+        self.wb_tile_entry.set_text("0")
+        self.wb_tile_entry.set_tooltip_text(
+            "Ширина однієї плитки широкосмугового сканування у відсотках від поточної "
+            "смуги приймача. 0 — авто (84 % смуги, але не більше 16.8 МГц); 5–100 — "
+            "відсоток смуги. Застосовується кнопкою «Застосувати»."
+        )
+        wb_row.append(self.wb_tile_entry)
+        self.wb_tile_hint = Gtk.Label(label="")
+        self.wb_tile_hint.add_css_class("hint")
+        wb_row.append(self.wb_tile_hint)
+        self.wb_nearest_peak_check = Gtk.CheckButton(label="Частота найближче до піка")
+        self.wb_nearest_peak_check.set_tooltip_text(
+            "Увімкнено — з кількох точок профілю на одному видимому піку брати "
+            "найближчу до центру піка; вимкнено — найнижчу частоту плато (як було)."
+        )
+        self.wb_nearest_peak_check.connect("toggled", self._on_wideband_controls_changed)
+        wb_row.append(self.wb_nearest_peak_check)
+
         params = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.squelch_entry = Gtk.Entry(); self.squelch_entry.set_width_chars(4)
         self.squelch_entry.set_text("8.5")
@@ -2948,6 +3891,7 @@ class Window(Gtk.ApplicationWindow):
         card.append(add_row)
         card.append(self.proscan_status_label)
         card.append(bw_row)
+        card.append(wb_row)
         card.append(params)
         card.append(apply_row)
         return card
@@ -3073,6 +4017,12 @@ class Window(Gtk.ApplicationWindow):
         self.min_entry.set_text(str(profile.get("min_signal_ms", 400)))
         self.hang_entry.set_text(str(profile.get("hang_ms", 1200)))
         self.max_record_entry.set_text(str(profile.get("max_record_seconds", 0)))
+        ignored_raw = profile.get("ignored_freqs")
+        if isinstance(ignored_raw, list):
+            self._ignored_freqs = {
+                int(x) for x in ignored_raw if str(x).lstrip("-").isdigit() and int(x) > 0
+            }
+            self._update_ignored_freqs_btn()
         try:
             self._squelch = float(profile.get("squelch_db", self._squelch))
         except (TypeError, ValueError):
@@ -3101,6 +4051,7 @@ class Window(Gtk.ApplicationWindow):
         return {
             "name": str(self.profile.get("name") or "default"),
             "entries": self.editor.collect(),
+            "ignored_freqs": sorted(int(x) for x in self._ignored_freqs if int(x) > 0),
             "squelch_db": squelch,
             "min_signal_ms": min_signal,
             "hang_ms": hang,
@@ -3264,9 +4215,9 @@ class Window(Gtk.ApplicationWindow):
         )
 
     def _stop_scanning(self) -> None:
-        self._manual_recording = False
-        self._update_manual_record_button()
-        self.backend.send({"type": "stop"})
+        # Only stop the frequency scanner; the server keeps streaming
+        # spectrum for the waterfall and leaves manual listening untouched.
+        self.backend.send({"type": "stop_scan"})
 
     def _sync_tuning_from_state(self, state: dict) -> None:
         try:
@@ -3551,6 +4502,7 @@ class Window(Gtk.ApplicationWindow):
             if isinstance(device, dict):
                 self._hello_device = dict(device)
             self._apply_profile_form(message.get("profile", self.profile))
+            self._apply_record_filter_config(message)
             self._apply_state(message.get("state", {}))
             self._status_error = False
             self._status("підключено")
@@ -3566,6 +4518,8 @@ class Window(Gtk.ApplicationWindow):
         elif kind == "profile":
             self._apply_profile_form(message.get("profile", self.profile))
             self._status("профіль застосовано")
+        elif kind == "record_filter":
+            self._apply_record_filter_config(message)
         elif kind == "spectrum":
             self._on_spectrum(message)
         elif kind == "uvd":
@@ -3609,12 +4563,23 @@ class Window(Gtk.ApplicationWindow):
         if hasattr(self, "conn_dot"):
             self.conn_dot.set_css_classes(["accent"] if connected else ["error"])
         self.connect_button.set_label("Відключитись" if connected else "Підключитись")
+        self._sys_poll_generation += 1
+        self._sys_poll_busy = False
+        if connected:
+            self._poll_system_async()
+        else:
+            self._apply_system_snapshot(None)
         if not connected:
             self._manual_recording = False
             self._update_manual_record_button()
             self._iq_recording_active = False
             self._iq_record_started = 0.0
             self._apply_uvd(None)
+            self._scan_tile = None
+            self._active_channels = []
+            self._update_scan_info()
+            if hasattr(self, "spec_area"):
+                self.spec_area.queue_draw()
         if hasattr(self, "iq_record_button"):
             try:
                 self.iq_record_button.set_sensitive(connected)
@@ -3681,6 +4646,8 @@ class Window(Gtk.ApplicationWindow):
         if not self.connected:
             self._status("немає з'єднання")
             return
+        if not self._send_wideband_config(show_errors=True):
+            return
         self.backend.send({"type": "profile", "profile": profile})
         self._send_all_bandwidths()
         self.profile_status_label.set_text("Профіль застосовано")
@@ -3689,7 +4656,218 @@ class Window(Gtk.ApplicationWindow):
             self.spec_area.queue_draw()
         self._status("профіль надіслано")
 
+    # -- server CPU/RAM/traffic indicator + task manager -----------------
+    def _system_poll_tick(self) -> bool:
+        if self.connected and not self._sys_poll_busy:
+            self._poll_system_async()
+        elif not self.connected:
+            self._apply_system_snapshot(None)
+        return True
+
+    def _poll_system_async(self) -> None:
+        if self._sys_poll_busy:
+            return
+        self._sys_poll_busy = True
+        generation = self._sys_poll_generation
+
+        def worker() -> None:
+            snapshot = None
+            try:
+                snapshot = self.backend.system_snapshot()
+            except Exception:  # noqa: BLE001
+                snapshot = None
+            GLib.idle_add(self._finish_system_poll, generation, snapshot)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_system_poll(self, generation: int, snapshot) -> bool:
+        if generation != self._sys_poll_generation:
+            return False
+        self._sys_poll_busy = False
+        if self.connected:
+            self._apply_system_snapshot(snapshot if isinstance(snapshot, dict) else None)
+        return False
+
+    def _apply_system_snapshot(self, snapshot: dict | None) -> None:
+        if not hasattr(self, "sys_monitor_button"):
+            return
+        self._sys_snapshot = snapshot
+        if not self.connected or not isinstance(snapshot, dict):
+            self.sys_monitor_button.set_label("CPU — · RAM — · ↓— ↑—")
+            self.sys_monitor_button.set_sensitive(False)
+            self.sys_monitor_button.set_tooltip_text(
+                "Диспетчер задач сервера — натисніть, щоб відкрити"
+            )
+            return
+        try:
+            cpu = float(snapshot.get("cpu_percent") or 0.0)
+            mem = float(snapshot.get("mem_percent") or 0.0)
+        except (TypeError, ValueError):
+            cpu = mem = 0.0
+        rx = tx = 0.0
+        has_traffic = False
+        for proc in snapshot.get("processes") or []:
+            if not isinstance(proc, dict):
+                continue
+            prx, ptx = proc.get("net_rx_mbps"), proc.get("net_tx_mbps")
+            if prx is None or ptx is None:
+                continue
+            try:
+                rx += max(0.0, float(prx))
+                tx += max(0.0, float(ptx))
+                has_traffic = True
+            except (TypeError, ValueError):
+                continue
+        traffic = f"↓{rx:.2f} ↑{tx:.2f}" if has_traffic else "↓— ↑—"
+        self.sys_monitor_button.set_label(f"CPU {cpu:.0f}% · RAM {mem:.0f}% · {traffic}")
+        self.sys_monitor_button.set_sensitive(True)
+        host = str(snapshot.get("hostname") or "сервер").strip() or "сервер"
+        tip = (
+            "Диспетчер задач сервера — натисніть, щоб відкрити\n"
+            f"{host}: CPU {cpu:.1f}% · RAM {mem:.1f}%"
+        )
+        if has_traffic:
+            tip += f"\nТрафік SDR Scan Server: ↓ {rx:.2f} · ↑ {tx:.2f} Мбіт/с"
+        else:
+            tip += "\nТрафік SDR Scan Server: —"
+        self.sys_monitor_button.set_tooltip_text(tip)
+
+    def _open_task_manager(self) -> None:
+        if not self.connected:
+            self._status("немає з'єднання")
+            return
+        if TaskManagerWindow is None:
+            self._message("Диспетчер задач", "Модуль діалогів недоступний.", warn=True)
+            return
+        if self._task_manager_window is not None:
+            try:
+                self._task_manager_window.present()
+                return
+            except Exception:  # noqa: BLE001
+                self._task_manager_window = None
+        window = TaskManagerWindow(self, self.backend.url)
+        self._task_manager_window = window
+        window.connect("destroy", lambda *_: setattr(self, "_task_manager_window", None))
+        window.present()
+
     # -- state -----------------------------------------------------------
+    def _update_scan_info(self) -> None:
+        if not hasattr(self, "scan_info"):
+            return
+        tile = self._scan_tile if isinstance(self._scan_tile, dict) else None
+        channels = [c for c in (self._active_channels or []) if isinstance(c, dict)]
+        parts: list[str] = []
+        if tile:
+            try:
+                tlo = float(tile.get("low_hz") or 0.0)
+                thi = float(tile.get("high_hz") or 0.0)
+            except (TypeError, ValueError):
+                tlo = thi = 0.0
+            name = str(tile.get("name") or "").strip()
+            tag = f" ({name})" if name else ""
+            if thi > tlo > 0:
+                kind = "Пошук по смузі" if tile.get("band_search") else "Плитка"
+                parts.append(f"{kind} {tlo / 1e6:.3f}–{thi / 1e6:.3f} МГц{tag}")
+            elif tile.get("center_hz"):
+                try:
+                    parts.append(f"Плитка {float(tile['center_hz']) / 1e6:.3f} МГц{tag}")
+                except (TypeError, ValueError):
+                    pass
+        recording = [c for c in channels if str(c.get("state") or "") == "recording"]
+        candidates = [c for c in channels if str(c.get("state") or "") != "recording"]
+        if candidates:
+            names = []
+            for c in candidates[:4]:
+                try:
+                    freq = float(c.get("freq") or 0.0) / 1e6
+                except (TypeError, ValueError):
+                    freq = 0.0
+                label = str(c.get("name") or f"{freq:.4f}")
+                snr = c.get("spectral_snr")
+                if snr is None:
+                    snr = c.get("snr")
+                if snr is not None:
+                    try:
+                        label += f" {float(snr):.1f} дБ"
+                    except (TypeError, ValueError):
+                        pass
+                names.append(label)
+            more = f" +{len(candidates) - 4}" if len(candidates) > 4 else ""
+            parts.append("Кандидати: " + ", ".join(names) + more)
+        if recording:
+            names = []
+            for c in recording[:4]:
+                try:
+                    freq = float(c.get("freq") or 0.0) / 1e6
+                except (TypeError, ValueError):
+                    freq = 0.0
+                names.append(str(c.get("name") or f"{freq:.4f}"))
+            parts.append("Запис: " + ", ".join(names))
+        self.scan_info.set_text("   •   ".join(parts))
+        self.scan_info.set_visible(bool(parts))
+
+    def _sync_wideband_from_state(self, state: dict) -> None:
+        if not hasattr(self, "wb_channels_entry"):
+            return
+        self._syncing_wideband = True
+        try:
+            channels = state.get("wideband_scan_channels")
+            if isinstance(channels, (int, float)) and not self._entry_has_focus(self.wb_channels_entry):
+                value = max(1, min(32, int(channels)))
+                if self.wb_channels_entry.get_text() != str(value):
+                    self.wb_channels_entry.set_text(str(value))
+            tile = state.get("wideband_tile_percent")
+            if isinstance(tile, (int, float)) and not self._entry_has_focus(self.wb_tile_entry):
+                value = float(tile)
+                text = "0" if value < 5 else f"{round(value, 1):g}"
+                if self.wb_tile_entry.get_text() != text:
+                    self.wb_tile_entry.set_text(text)
+            nearest = state.get("wideband_nearest_peak")
+            if isinstance(nearest, bool) and not self._wb_dirty:
+                if self.wb_nearest_peak_check.get_active() != nearest:
+                    self.wb_nearest_peak_check.set_active(nearest)
+            tile_hz = state.get("wideband_tile_hz")
+            if isinstance(tile_hz, (int, float)) and tile_hz > 0:
+                self.wb_tile_hint.set_text(f"≈ {float(tile_hz) / 1e6:.2f} МГц")
+            else:
+                self.wb_tile_hint.set_text("")
+        finally:
+            self._syncing_wideband = False
+
+    def _sync_spectrum_controls_from_state(self, state: dict) -> None:
+        if "channel_filter_window" in state:
+            value = _normalize_filter_window(state.get("channel_filter_window"))
+            if value != self._channel_filter_window:
+                self._channel_filter_window = value
+            keys = [key for key, _label in FILTER_WINDOW_CHOICES]
+            if hasattr(self, "spec_channel_filter_dd") and value in keys:
+                idx = keys.index(value)
+                if self.spec_channel_filter_dd.get_selected() != idx:
+                    self.spec_channel_filter_dd.set_selected(idx)
+        if "channel_filter_order" in state:
+            value = _normalize_filter_order(state.get("channel_filter_order"))
+            if value != self._channel_filter_order:
+                self._channel_filter_order = value
+            values = [item for item, _label in FILTER_ORDER_CHOICES]
+            if hasattr(self, "spec_order_dd") and value in values:
+                idx = values.index(value)
+                if self.spec_order_dd.get_selected() != idx:
+                    self.spec_order_dd.set_selected(idx)
+        if "filter_audio" in state:
+            value = bool(state.get("filter_audio"))
+            self._filter_audio = value
+            if hasattr(self, "spec_audio_filter_check") and self.spec_audio_filter_check.get_active() != value:
+                self.spec_audio_filter_check.set_active(value)
+        if "spectrum_fps" in state:
+            value = _normalize_spectrum_fps(state.get("spectrum_fps"))
+            self._spectrum_fps = value
+            if hasattr(self, "spec_fps_dd"):
+                label = "Авто" if value == "auto" else value
+                if label in SPECTRUM_FPS_CHOICES:
+                    idx = SPECTRUM_FPS_CHOICES.index(label)
+                    if self.spec_fps_dd.get_selected() != idx:
+                        self.spec_fps_dd.set_selected(idx)
+
     def _apply_state(self, state: dict) -> None:
         if not state:
             return
@@ -3697,6 +4875,14 @@ class Window(Gtk.ApplicationWindow):
         name = state.get("state", "idle")
         self.state_label.set_text(name)
         self.state_label.set_css_classes(["pill", name])
+        tile = state.get("scan_tile")
+        self._scan_tile = dict(tile) if isinstance(tile, dict) else None
+        channels = state.get("active_channels")
+        self._active_channels = (
+            [dict(item) for item in channels if isinstance(item, dict)]
+            if isinstance(channels, list) else []
+        )
+        self._update_scan_info()
         freq = state.get("freq", 0) or 0
         self.freq_label.set_text(f"{freq / 1e6:.4f} MHz" if freq else "—")
         self.mode_label.set_text(str(state.get("mode", "")).upper())
@@ -3781,6 +4967,9 @@ class Window(Gtk.ApplicationWindow):
                 self._flatten = bool(state["spectrum_flatten"])
             if state.get("squelch_db") is not None:
                 self._squelch = float(state["squelch_db"])
+                if hasattr(self, "squelch_entry") and not self._entry_has_focus(self.squelch_entry):
+                    self.squelch_entry.set_text(f"{self._squelch:.1f}")
+            self._sync_wideband_from_state(state)
             gain = None
             device = state.get("device")
             if isinstance(device, dict) and device.get("gain_db") is not None:
@@ -3795,6 +4984,7 @@ class Window(Gtk.ApplicationWindow):
                     self.spec_fft_dd.set_selected(FFT_OPTIONS.index(self._fft))
                 if self._avg in AVG_OPTIONS and self.avg_dd.get_selected() != AVG_OPTIONS.index(self._avg):
                     self.avg_dd.set_selected(AVG_OPTIONS.index(self._avg))
+                self._sync_spectrum_controls_from_state(state)
             finally:
                 self._syncing_ui = False
             topology_key = repr((

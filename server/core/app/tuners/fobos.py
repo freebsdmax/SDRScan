@@ -132,6 +132,44 @@ _LIMITS: dict[int, dict] = {
     },
 }
 
+# USB 2.x links cannot sustain Fobos streams above 20 MS/s: the receiver
+# hangs on all operating systems when asked for 25+ MS/s on a USB 2 port.
+FOBOS_USB2_MAX_RATE = 20_000_000
+
+
+def usb_link_is_usb2(speed: int, bcd_usb: int) -> bool:
+    """True when libusb reports a USB 2.x (or slower) link speed.
+
+    libusb speeds: 0 unknown, 1 low, 2 full, 3 high (USB 2), 4 super
+    (USB 3), 5 super+.  If the speed is unknown, a USB <3.0 device
+    descriptor is treated as USB 2.
+    """
+    try:
+        sp = int(speed)
+    except (TypeError, ValueError):
+        sp = 0
+    if sp in (1, 2, 3):
+        return True
+    if sp <= 0:
+        try:
+            return int(bcd_usb) < 0x0300
+        except (TypeError, ValueError):
+            return False
+    return False
+
+
+def limits_for_usb_link(limits: dict, speed: int, bcd_usb: int) -> dict:
+    """Cap Fobos sample rate to 20 MS/s on a USB 2.x link."""
+    if not usb_link_is_usb2(speed, bcd_usb):
+        return limits
+    out = dict(limits)
+    out["max_rate"] = min(int(out.get("max_rate", FOBOS_USB2_MAX_RATE)), FOBOS_USB2_MAX_RATE)
+    rates = tuple(
+        int(r) for r in (out.get("rates") or ()) if 0 < int(r) <= out["max_rate"]
+    )
+    out["rates"] = rates
+    return out
+
 
 # ---------------------------------------------------------------------------
 # libusb binding
@@ -229,6 +267,9 @@ def _bind_libusb(lib) -> None:
         C.c_void_p, C.POINTER(_DeviceDescriptor)
     ]
     lib.libusb_get_device_descriptor.restype = C.c_int
+    if hasattr(lib, "libusb_get_device_speed"):
+        lib.libusb_get_device_speed.argtypes = [C.c_void_p]
+        lib.libusb_get_device_speed.restype = C.c_int
     lib.libusb_open.argtypes = [C.c_void_p, C.POINTER(C.c_void_p)]
     lib.libusb_open.restype = C.c_int
     lib.libusb_close.argtypes = [C.c_void_p]
@@ -471,6 +512,8 @@ class FobosDevice(RtltcpDevice):
         self._manufacturer = "RigExpert"
         self._product = "Fobos SDR"
         self._limits = _LIMITS[3]
+        self._usb_speed = 0
+        self._usb2_limited = False
         self.min_sample_rate = 8_000_000
         self.max_sample_rate = 50_000_000
         self._gain_db = float(gain) if gain is not None else None
@@ -508,6 +551,7 @@ class FobosDevice(RtltcpDevice):
         self._conv_words = np.empty((0, 2), dtype=np.uint16)
         self._conv_f = np.empty((0, 2), dtype=np.float32)
         self.want_iq_cu8 = False
+        self._wideband_iq = False
         self._set_rate_sizes(rate)
 
     # -- geometry / rate helpers ----------------------------------------
@@ -532,7 +576,10 @@ class FobosDevice(RtltcpDevice):
         except (TypeError, ValueError):
             value = self._limits["min_rate"]
         value = max(int(self._limits["min_rate"]), min(int(self._limits["max_rate"]), value))
-        rates = tuple(self._limits.get("rates") or ())
+        max_rate = int(self._limits["max_rate"])
+        rates = tuple(
+            int(r) for r in (self._limits.get("rates") or ()) if int(r) <= max_rate
+        )
         if rates:
             return min(rates, key=lambda r: abs(r - value))
         return value
@@ -648,6 +695,7 @@ class FobosDevice(RtltcpDevice):
             raise RuntimeError(f"libusb init failed: {_usb_error(lib, rc)}")
         handle = C.c_void_p()
         chosen_desc: _DeviceDescriptor | None = None
+        chosen_speed = 0
         found = False
         stock = False
         serial_seen = ""
@@ -679,6 +727,10 @@ class FobosDevice(RtltcpDevice):
                     if rc != 0:
                         raise RuntimeError(f"Fobos open failed: {_usb_error(lib, rc)}")
                     chosen_desc = desc
+                    try:
+                        chosen_speed = int(lib.libusb_get_device_speed(lst[i]))
+                    except Exception:  # noqa: BLE001
+                        chosen_speed = 0
                     break
             finally:
                 lib.libusb_free_device_list(lst, 1)
@@ -707,6 +759,18 @@ class FobosDevice(RtltcpDevice):
                     lib, handle, chosen_desc.iProduct
                 ) or self._product
             self._read_info_values()
+            self._usb_speed = int(chosen_speed)
+            bcd_usb = int(chosen_desc.bcdUSB) if chosen_desc is not None else 0
+            if usb_link_is_usb2(self._usb_speed, bcd_usb):
+                self._limits = limits_for_usb_link(
+                    self._limits, self._usb_speed, bcd_usb
+                )
+                self._usb2_limited = True
+                log.info(
+                    "Fobos SDR on USB 2 link (speed=%s, bcdUSB=0x%04x): "
+                    "limiting IQ sample rate to %.1f MS/s",
+                    self._usb_speed, bcd_usb, self._limits["max_rate"] / 1e6,
+                )
             if serial_seen:
                 self._serial = serial_seen
             self.info.id = f"fobos-{self._serial}" if self._serial else self.info.id
@@ -1113,6 +1177,10 @@ class FobosDevice(RtltcpDevice):
     def set_iq_recording_enabled(self, enabled: bool) -> None:
         self.want_iq_cu8 = bool(enabled)
 
+    def set_wideband_iq_enabled(self, enabled: bool) -> None:
+        """Let the wideband scanner reuse this receiver's complex IQ blocks."""
+        self._wideband_iq = bool(enabled)
+
     def _convert_raw_chunk(self, raw: bytes, dc_remove: bool = True) -> np.ndarray:
         """Hot-path raw conversion reusing scratch buffers (no per-block allocs)."""
         words = np.frombuffer(raw, dtype="<u2")
@@ -1251,8 +1319,18 @@ class FobosDevice(RtltcpDevice):
                     _iq_to_cu8(iq * np.float32(1.0 / _ADC_MIDSCALE))
                     if self.want_iq_cu8 else None
                 )
+                # Wideband mode: the main receiver only computes the shared
+                # panorama; the scanner's virtual channels demodulate this
+                # same raw IQ block.  Copy it out of the reusable conversion
+                # scratch buffer before the next USB transfer overwrites it.
+                raw_iq = iq.copy() if self._wideband_iq else None
                 chunk = self._demod_iq(iq)
                 chunk.iq_cu8 = cu8
+                if raw_iq is not None:
+                    chunk.raw_iq = raw_iq
+                    chunk.raw_iq_scale = float(
+                        getattr(self, "_input_iq_scale", 1.0) or 1.0
+                    )
                 return chunk
 
             try:
@@ -1305,7 +1383,27 @@ class FobosDevice(RtltcpDevice):
         self._reset_iq_state()
         if changed:
             self._reset_spectrum_filters()
-            await asyncio.to_thread(self._send_u64, _CMD_SET_FREQUENCY, new_freq)
+            await self._set_frequency_with_retry(new_freq)
+
+    async def _set_frequency_with_retry(self, freq: int) -> None:
+        """Send SET_FREQUENCY, retrying transient libusb I/O / busy errors.
+
+        The first control transfer right after streaming starts can fail
+        transiently with LIBUSB_ERROR_IO on real Fobos SDR hardware.
+        """
+        for attempt in range(8):
+            try:
+                await asyncio.to_thread(self._send_u64, _CMD_SET_FREQUENCY, freq)
+                return
+            except RuntimeError as exc:
+                message = str(exc)
+                transient = (
+                    "LIBUSB_ERROR_IO" in message or "LIBUSB_ERROR_BUSY" in message
+                )
+                if attempt < 7 and transient:
+                    await asyncio.sleep(0.04)
+                    continue
+                raise
 
     async def set_gain(self, db: float | None) -> bool:
         if db is None:

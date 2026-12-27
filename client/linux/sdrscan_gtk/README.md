@@ -31,9 +31,14 @@ Targets: Ubuntu 22.04+, Debian 12+, Fedora 39+.
 
 ## Window and tabs
 
-The dark GTK4 window mirrors the Windows client: header with logo, three
-tabs (**Сканер**, **Спектр**, **Аналіз записів**), server host/port fields,
-connect button, online/offline indicator and the update button.
+The dark GTK4 window mirrors the Windows client: header with the same app icon
+and logo, tabs (**Сканер**, **Спектр**, **Пристрої**, **UVD-декодер**,
+**Аналіз записів**), server host/port fields, connect button, online/offline
+indicator, server monitor (`CPU · RAM · ↓ ↑`; click opens the GTK server Task
+Manager) and the update button. Dialogs for ignored frequencies and the
+recording filter, the spectrum/waterfall splitter, draggable VFO/bandwidth/
+threshold lines, mouse-wheel zoom/threshold, scan-tile overlay and the compact
+Windows-style Analysis tab with waveform/spectrogram splitter are included.
 
 - **Сканер** - scan state card, frequency/mode, RSSI/SNR bars, decoder status
   (P25/DMR/NXDN), `▶ Сканувати`/`■ Стоп`, `Live` audio, manual tuning with

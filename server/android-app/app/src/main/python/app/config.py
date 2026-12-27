@@ -8,6 +8,7 @@ locally (or via server/<os>/configure.*).
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
 import sys
@@ -61,7 +62,17 @@ DEFAULTS: dict = {
     # Prototype wideband scanner: monitor up to N profile frequencies inside
     # the current receiver span at once (0/1 disables the parallel path).
     "wideband_scan_channels": 3,
-    "wideband_scan_dwell_ms": 1200,
+    "wideband_scan_dwell_ms": 120,
+    # Experimental: inspect the full-span PSD first and only demodulate
+    # channels above the squelch; observation window per tuning tile.
+    "wideband_peak_scan": True,
+    "wideband_peak_observe_ms": 500,
+    # Wideband tuning tile width as % of the current receiver span.
+    # 0 = legacy auto rule min(span * 0.84, 16.8 MHz); 5..100 = that share.
+    # Peak-mode channel picking: True = use the profile frequency closest to
+    # the visible peak centre; False = legacy lowest-frequency tie.
+    "wideband_tile_percent": 0.0,
+    "wideband_nearest_peak": False,
     "data_dir": "",
     "iq_recordings_dir": "",
     "retention_hours": 72,
@@ -84,13 +95,20 @@ DEFAULTS: dict = {
     # "uvd" dedicates one receiver to the 740 MHz UVD decoder.
     "device_roles": {},
     "device_rates": {},
+    "device_gains": {},
+    # Scanner recording filter ("Фільтр запису…"): which signal types are
+    # recorded and how strict each detector is; see app.analysis.
+    "record_filter": {},
+    "record_filter_presets": {},
 }
 
 
 def _load() -> dict:
     try:
         if CONFIG_PATH.exists():
-            raw = json.loads(CONFIG_PATH.read_text("utf-8"))
+            # utf-8-sig tolerates a UTF-8 BOM (e.g. config.json re-saved by
+            # Windows Notepad); plain json.loads would reject it.
+            raw = json.loads(CONFIG_PATH.read_text("utf-8-sig"))
             if isinstance(raw, dict):
                 return {**DEFAULTS, **raw}
     except Exception as exc:  # noqa: BLE001
@@ -170,7 +188,7 @@ def save_gain(db: float | None) -> None:
     try:
         data: dict = {}
         if CONFIG_PATH.exists():
-            raw = json.loads(CONFIG_PATH.read_text("utf-8"))
+            raw = json.loads(CONFIG_PATH.read_text("utf-8-sig"))
             if isinstance(raw, dict):
                 data = raw
         data["rtl_gain"] = "auto" if db is None else round(float(db), 1)
@@ -226,14 +244,46 @@ try:
     )
 except (TypeError, ValueError):
     WIDEBAND_SCAN_CHANNELS = 3
-WIDEBAND_SCAN_CHANNELS = max(0, min(16, WIDEBAND_SCAN_CHANNELS))
+WIDEBAND_SCAN_CHANNELS = max(0, min(32, WIDEBAND_SCAN_CHANNELS))
 try:
     WIDEBAND_SCAN_DWELL_MS = int(
-        float(str(_get("SDRSCAN_WIDEBAND_SCAN_DWELL_MS", "wideband_scan_dwell_ms") or 1200))
+        float(str(_get("SDRSCAN_WIDEBAND_SCAN_DWELL_MS", "wideband_scan_dwell_ms") or 120))
     )
 except (TypeError, ValueError):
-    WIDEBAND_SCAN_DWELL_MS = 1200
-WIDEBAND_SCAN_DWELL_MS = max(300, min(10_000, WIDEBAND_SCAN_DWELL_MS))
+    WIDEBAND_SCAN_DWELL_MS = 120
+WIDEBAND_SCAN_DWELL_MS = max(50, min(10_000, WIDEBAND_SCAN_DWELL_MS))
+WIDEBAND_PEAK_SCAN = _parse_bool(
+    _get("SDRSCAN_WIDEBAND_PEAK_SCAN", "wideband_peak_scan"), True
+)
+try:
+    WIDEBAND_PEAK_OBSERVE_MS = int(
+        float(str(
+            _get("SDRSCAN_WIDEBAND_PEAK_OBSERVE_MS", "wideband_peak_observe_ms")
+            or 500
+        ))
+    )
+except (TypeError, ValueError):
+    WIDEBAND_PEAK_OBSERVE_MS = 500
+WIDEBAND_PEAK_OBSERVE_MS = max(100, min(5000, WIDEBAND_PEAK_OBSERVE_MS))
+
+
+def normalize_tile_percent(raw: object) -> float:
+    """Wideband tile width in % of span: <5 (or invalid) = legacy auto (0)."""
+    try:
+        value = float(str(raw).replace(",", ".")) if isinstance(raw, str) else float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(value) or value < 5.0:
+        return 0.0
+    return round(min(100.0, value) * 10.0) / 10.0
+
+
+WIDEBAND_TILE_PERCENT = normalize_tile_percent(
+    _get("SDRSCAN_WIDEBAND_TILE_PERCENT", "wideband_tile_percent")
+)
+WIDEBAND_NEAREST_PEAK = _parse_bool(
+    _get("SDRSCAN_WIDEBAND_NEAREST_PEAK", "wideband_nearest_peak"), False
+)
 
 # Digital voice decoder (DSD-FME) / trunking options.
 DSD_TRUNKING = _parse_bool(_get("SDRSCAN_DSD_TRUNKING", "dsd_trunking"), True)
@@ -352,6 +402,24 @@ def receiver_settings() -> dict:
             hz = _as_int(value, 0)
             if isinstance(key, str) and key.strip() and 240_000 <= hz <= 64_000_000:
                 rates[key.strip()] = hz
+    raw_gains = _config.get("device_gains")
+    gains: dict[str, float | None] = {}
+    if isinstance(raw_gains, dict):
+        for key, value in raw_gains.items():
+            if not isinstance(key, str) or not key.strip():
+                continue
+            if value is None or (
+                isinstance(value, str)
+                and value.strip().lower() in ("", "auto")
+            ):
+                gains[key.strip()] = None
+                continue
+            try:
+                db = float(str(value).replace(",", "."))
+            except (TypeError, ValueError):
+                continue
+            if db == db and 0.0 <= db <= 50.0:
+                gains[key.strip()] = round(db, 1)
     return {
         "fft": fft,
         "sample_rate": sample_rate,
@@ -364,6 +432,7 @@ def receiver_settings() -> dict:
         "filter_audio": filter_audio,
         "device_roles": roles,
         "device_rates": rates,
+        "device_gains": gains,
     }
 
 
@@ -375,7 +444,7 @@ def save_receiver_settings(patch: dict) -> None:
     try:
         data: dict = {}
         if CONFIG_PATH.exists():
-            raw = json.loads(CONFIG_PATH.read_text("utf-8"))
+            raw = json.loads(CONFIG_PATH.read_text("utf-8-sig"))
             if isinstance(raw, dict):
                 data = raw
         data.update(patch)
@@ -388,6 +457,73 @@ def save_receiver_settings(patch: dict) -> None:
         print(f"[config] cannot save receiver settings to {CONFIG_PATH}: {exc}")
     if "noise_gate" in patch:
         NOISE_GATE = _parse_bool(patch["noise_gate"], NOISE_GATE)
+
+
+_record_filter_cache: dict | None = None
+
+
+def record_filter() -> dict:
+    """Current recording-filter settings (normalized, cached)."""
+    global _record_filter_cache
+    if _record_filter_cache is None:
+        from .analysis import normalize_record_filter
+
+        _record_filter_cache = normalize_record_filter(_config.get("record_filter"), None)
+    return _record_filter_cache
+
+
+def save_record_filter(patch: dict) -> dict:
+    """Merge a partial recording-filter change, persist and return it."""
+    global _record_filter_cache
+    from .analysis import normalize_record_filter
+
+    if not isinstance(patch, dict):
+        raise ValueError("record_filter must be an object")
+    merged = normalize_record_filter(patch, base=record_filter())
+    save_receiver_settings({"record_filter": merged})
+    _record_filter_cache = merged
+    return merged
+
+
+def record_filter_builtins() -> dict:
+    from .analysis import builtin_record_filters
+
+    return builtin_record_filters()
+
+
+def record_filter_presets() -> dict[str, dict]:
+    """User-saved custom presets (name -> filter)."""
+    from .analysis import normalize_record_filter
+
+    raw = _config.get("record_filter_presets")
+    out: dict[str, dict] = {}
+    if isinstance(raw, dict):
+        for name, value in raw.items():
+            key = str(name or "").strip()[:40]
+            if key and isinstance(value, dict):
+                out[key] = normalize_record_filter(value, None)
+    return out
+
+
+def save_record_filter_preset(name: str, patch: dict) -> dict[str, dict]:
+    key = str(name or "").strip()[:40]
+    if not key:
+        raise ValueError("preset name is empty")
+    from .analysis import normalize_record_filter
+
+    presets = record_filter_presets()
+    presets[key] = normalize_record_filter(patch, None)
+    save_receiver_settings({"record_filter_presets": presets})
+    return presets
+
+
+def delete_record_filter_preset(name: str) -> dict[str, dict]:
+    key = str(name or "").strip()[:40]
+    presets = record_filter_presets()
+    if key in presets:
+        presets.pop(key, None)
+        save_receiver_settings({"record_filter_presets": presets})
+    return presets
 
 _data_dir = _get("SDRSCAN_DATA", "data_dir")
 DATA_DIR = (

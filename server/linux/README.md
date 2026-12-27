@@ -1,8 +1,9 @@
 # SDR Scan server - Linux
 
 The server core is shared with the Windows/Android server; on Linux it can be
-run headless (`./run.sh`, systemd) or controlled from the native GTK4 window
-(`./run-gui.sh`, see «Server window (GTK4)» below).
+run headless (`./run.sh`, systemd) or controlled from the native Qt 6 window
+(`./run-gui.sh`, see «Server window (Qt 6)» below; the legacy GTK4 window is
+still available with `SDRSCAN_SERVER_GUI=gtk` / `--gtk`).
 
 ## Install the SDR tools and Python dependencies
 
@@ -88,27 +89,31 @@ HackRF One only: `./run-hackrf.sh` (or `SDRSCAN_BACKEND=hackrf`). Optional
 Open the native Linux client or enter the printed LAN IP and port (default
 `47391`) in any client.
 
-## Server window (GTK4)
+## Server window (Qt 6 / PySide6)
 
 The native server window mirrors the Windows server GUI (dark theme, rounded
 cards, header logo/status, tabs «Сервер», «Сканування», «Пристрої»,
-«Налаштування»):
+«UVD-декодер», «Налаштування»). The main version is built with PySide6 / Qt 6
+Widgets (X11 and Wayland, no GTK/PyGObject dependency); the GTK4 window from
+`sdrscan_server_gtk/` stays as a fallback:
 
 - «Сервер» — start/stop buttons, current signal card, connected clients,
   client addresses and the journal in a two-column card layout;
 - «Сканування» — scan state, profile view, ProScan import/export, clear list;
 - «Пристрої» — automatically discovered SDRs (RTL-SDR, SDRplay RSP, Fobos SDR,
   HackRF One) with driver/status/role/panorama details;
+- «UVD-декодер» — decoder status and decoded messages;
 - «Налаштування» — separate cards for network, signal source (explicit demo
   mode), RTL-SDR `rtl_tcp` port/gain/multi-overlap, Fobos serial/sample rate,
   HackRF serial/sample rate, recordings/data folders, and startup; saves
   `config.json` and login autostart.
 
 ```bash
-sudo apt install python3-gi gir1.2-gtk-4.0    # or ./install-gui.sh
-./install-gui.sh        # installs GTK4/PyGObject + desktop entry and icon
-./run-gui.sh            # opens the window; starts the server automatically
+./install-gui.sh        # Qt 6: system Qt libs + local .venv (PySide6) + desktop entry/icon
+./run-gui.sh            # opens the Qt window; starts the server automatically
 ./run-gui.sh --start    # starts the server immediately (used by autostart)
+# legacy GTK4 fallback:
+./install-gui.sh --gtk && SDRSCAN_SERVER_GUI=gtk ./run-gui.sh
 ```
 
 The window starts the same core (`core/app/main.py`) from `server/linux/.venv`
@@ -118,7 +123,8 @@ saved to `data/profile.json` and loaded on the next start; when running they
 are applied through `POST /api/profile`. Window settings are kept in
 `~/.config/sdrscan/server-gui.json`; login autostart creates
 `~/.config/autostart/sdrscan-server-gui.desktop`. Details:
-`sdrscan_server_gtk/README.md`.
+`sdrscan_server_qt/README.md` (and `sdrscan_server_gtk/README.md` for the
+fallback).
 
 ## Configure locally
 

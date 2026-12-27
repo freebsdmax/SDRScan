@@ -1,0 +1,1316 @@
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
+//! RTL-SDR backend speaking the rtl_tcp protocol (port of tuners/rtltcp.py).
+//! Raw cu8 IQ arrives over TCP; decimation, channel/audio filtering, demodulation
+//! and the Welch panorama are implemented in pure Rust.
+use super::base::{default_bandwidth, is_digital, now_ts, AudioChunk, SdrDevice, SPECTRUM_HI_DB, SPECTRUM_LO_DB};
+use crate::analysis::percentile;
+use crate::models::SdrInfo;
+use async_trait::async_trait;
+use num_complex::Complex32;
+use std::collections::HashMap;
+use std::f64::consts::PI;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+const OUT_SR: f64 = 16_000.0;
+const DEMOD_SR: f64 = 240_000.0;
+const WFM_DEVIATION: f64 = 75_000.0;
+const DEEMPH_TAU: f64 = 50e-6;
+const MAX_SAMPLE_RATE: u32 = 3_200_000;
+const DECIM_TAPS_PER_PHASE: usize = 56;
+const SPECTRUM_SEGMENTS: usize = 8;
+const FAST_DECIM_MIN_SR: f64 = 4_000_000.0;
+const FAST_DECIM_STOP_DB: f64 = 70.0;
+const FAST_DECIM_FC: f64 = 105_000.0;
+
+fn kaiser(n: usize, beta: f64) -> Vec<f64> {
+    fn i0(x: f64) -> f64 {
+        let mut sum = 1.0;
+        let mut term = 1.0;
+        for k in 1..60 {
+            term *= (x / (2.0 * k as f64)).powi(2);
+            sum += term;
+            if term < 1e-16 * sum {
+                break;
+            }
+        }
+        sum
+    }
+    if n <= 1 {
+        return vec![1.0; n];
+    }
+    let denom = i0(beta);
+    (0..n)
+        .map(|k| {
+            let x = 2.0 * k as f64 / (n as f64 - 1.0) - 1.0;
+            i0(beta * (1.0 - x * x).max(0.0).sqrt()) / denom
+        })
+        .collect()
+}
+
+fn sinc(x: f64) -> f64 {
+    if x.abs() < 1e-12 {
+        1.0
+    } else {
+        (PI * x).sin() / (PI * x)
+    }
+}
+
+fn window_values(name: &str, n: usize) -> Vec<f64> {
+    if n <= 1 {
+        return vec![1.0; n.max(1)];
+    }
+    let name = name.trim().to_lowercase();
+    if name == "none" {
+        return vec![1.0; n];
+    }
+    let x = |k: usize| 2.0 * PI * k as f64 / (n as f64 - 1.0);
+    match name.as_str() {
+        "hamming" => (0..n).map(|k| 0.54 - 0.46 * x(k).cos()).collect(),
+        "hann" => (0..n).map(|k| 0.5 - 0.5 * x(k).cos()).collect(),
+        "blackman" => (0..n).map(|k| 0.42 - 0.5 * x(k).cos() + 0.08 * (2.0 * x(k)).cos()).collect(),
+        "blackman-harris-7" => {
+            let coeffs = [0.27105140069342, 0.43329793923448, 0.21812299954311, 0.06592544638803, 0.01081174209837, 0.00077658482522, 0.00001388721735];
+            (0..n)
+                .map(|k| {
+                    let xx = x(k);
+                    let mut w = coeffs[0];
+                    for (i, c) in coeffs.iter().enumerate().skip(1) {
+                        w += if i % 2 == 1 { -c } else { *c } * (i as f64 * xx).cos();
+                    }
+                    w
+                })
+                .collect()
+        }
+        _ => (0..n)
+            .map(|k| {
+                let xx = x(k);
+                0.35875 - 0.48829 * xx.cos() + 0.14128 * (2.0 * xx).cos() - 0.01168 * (3.0 * xx).cos()
+            })
+            .collect(),
+    }
+}
+
+fn rolling_minmax(values: &[f32], window: usize, want_max: bool) -> Vec<f32> {
+    let n = values.len();
+    let pad = window / 2;
+    let mut out = vec![0.0f32; n];
+    for i in 0..n {
+        let lo = i.saturating_sub(pad);
+        let hi = (i + pad + 1).min(n);
+        let mut m = values[lo];
+        for v in &values[lo + 1..hi] {
+            if want_max {
+                if *v > m {
+                    m = *v;
+                }
+            } else if *v < m {
+                m = *v;
+            }
+        }
+        out[i] = m;
+    }
+    out
+}
+
+fn flatten_baseline(db: &[f32]) -> Vec<f32> {
+    let n = db.len();
+    if n < 8 {
+        return db.to_vec();
+    }
+    let mut window = ((n / 8) | 1).max(5);
+    window = window.min(if n % 2 == 1 { n } else { n - 1 });
+    if window < 3 {
+        return db.to_vec();
+    }
+    let low = rolling_minmax(db, window, false);
+    rolling_minmax(&low, window, true)
+}
+
+fn fftshift_psd(iq: &[Complex32], n: usize) -> Option<Vec<f64>> {
+    if iq.len() < n || n == 0 {
+        return None;
+    }
+    let segments = (iq.len() / n).min(SPECTRUM_SEGMENTS);
+    let win = super::fastdecim::cached_hanning(n);
+    let cg: f64 = win.iter().sum::<f64>() / n as f64;
+    let fft = super::fastdecim::cached_fft_plan(n);
+    let mut psd = vec![0.0f64; n];
+    let mut buf = vec![Complex32::new(0.0, 0.0); n];
+    for seg in 0..segments {
+        let data = &iq[seg * n..(seg + 1) * n];
+        for k in 0..n {
+            buf[k] = data[k] * win[k] as f32;
+        }
+        fft.process(&mut buf);
+        let scale = (n as f64) * cg;
+        for k in 0..n {
+            let j = (k + n / 2) % n;
+            let amp = (buf[k].norm() as f64) / scale;
+            psd[j] += amp * amp;
+        }
+    }
+    for v in psd.iter_mut() {
+        *v /= segments as f64;
+    }
+    Some(psd)
+}
+
+fn percentile_f32(values: &[f64], q: f64) -> f64 {
+    percentile(values, q)
+}
+
+/// Convert interleaved offset-binary cu8 IQ bytes to complex64 in +-1.
+pub(crate) fn parse_cu8_iq(raw: &[u8]) -> Vec<Complex32> {
+    let n_samples = raw.len() / 2;
+    let mut iq: Vec<Complex32> = Vec::with_capacity(n_samples);
+    for c in raw[..n_samples * 2].chunks_exact(2) {
+        let re = (c[0] as f32 - 127.5) / 127.5;
+        let im = (c[1] as f32 - 127.5) / 127.5;
+        iq.push(Complex32::new(re, im));
+    }
+    iq
+}
+
+struct Conn {
+    stream: TcpStream,
+}
+
+pub(crate) struct Dsp {
+    pub(crate) sample_rate: u32,
+    pub(crate) freq: u64,
+    pub(crate) mode: String,
+    pub(crate) offset_hz: i64,
+    pub(crate) bandwidth: Option<u32>,
+    pub(crate) bins: usize,
+    pub(crate) wf_avg: u32,
+    pub(crate) wf_flatten: bool,
+    pub(crate) filter_window: String,
+    pub(crate) filter_order: i64,
+    pub(crate) filter_audio: bool,
+    pub(crate) deemph: f64,
+    pub(crate) mix_phase: f64,
+    pub(crate) iq_tail: Vec<Complex32>,
+    pub(crate) decim_tail: Vec<Complex32>,
+    pub(crate) base_tail: Vec<f32>,
+    pub(crate) audio_tail: Vec<f32>,
+    pub(crate) decim_pos: u64,
+    pub(crate) fused_tail: Vec<f32>,
+    pub(crate) fused_pos: u64,
+    pub(crate) avg_psd: Option<Vec<f64>>,
+    pub(crate) filter_cache: HashMap<(i64, i64, i64, String), Vec<f32>>,
+    pub(crate) audio_cache: HashMap<(i64, i64), Vec<f32>>,
+    pub(crate) decim_phases: HashMap<usize, Vec<Vec<f32>>>,
+    pub(crate) fast_key: Option<(f64, usize, f64, f64)>,
+    pub(crate) fast_stages: Vec<FastStage>,
+    pub(crate) last_spectrum_emit: Option<Instant>,
+    pub(crate) spectrum_min_interval: f64,
+    pub(crate) spectrum_chunk_index: usize,
+    pub(crate) spectrum_emit_every: usize,
+    pub(crate) last_noise_db: Option<f64>,
+    /// "full" (audio + spectrum), "spectrum" (PSD only) or "skip".
+    /// Only the direct librtlsdr backend changes this; rtl_tcp keeps "full".
+    pub(crate) compute_mode: String,
+    /// Populate `AudioChunk.psd_db`/`psd_span_hz` (direct librtlsdr backend);
+    /// rtl_tcp keeps its historical chunk shape.
+    pub(crate) emit_psd_db: bool,
+    /// Input IQ normalization: raw blocks converted to Complex32 are divided
+    /// by this in the demodulator (Fobos attaches 8192-scaled counts).
+    pub(crate) input_iq_scale: f64,
+}
+
+impl Dsp {
+    pub(crate) fn effective_bandwidth(&self) -> u32 {
+        self.bandwidth.unwrap_or_else(|| default_bandwidth(&self.mode))
+    }
+    pub(crate) fn effective_order(&self) -> usize {
+        let mut order = self.filter_order;
+        if order <= 0 {
+            order = if self.mode == "wfm" { 250 } else { 1000 };
+        }
+        order.clamp(31, 4096) as usize
+    }
+    pub(crate) fn reset_filters(&mut self) {
+        self.avg_psd = None;
+    }
+    pub(crate) fn reset_tails(&mut self) {
+        self.iq_tail.clear();
+        self.decim_tail.clear();
+        self.base_tail.clear();
+        self.audio_tail.clear();
+        self.fused_tail.clear();
+        self.fused_pos = 0;
+        self.mix_phase = 0.0;
+        for stage in self.fast_stages.iter_mut() {
+            stage.reset();
+        }
+    }
+    fn filter_taps(&mut self, cutoff_hz: f64, rate: f64) -> Vec<f32> {
+        let cutoff = cutoff_hz.max(500.0).min(rate * 0.45);
+        let order = self.effective_order();
+        let window = self.filter_window.clone();
+        let key = ((cutoff / 50.0).round() as i64, rate.round() as i64, order as i64, window.clone());
+        if let Some(t) = self.filter_cache.get(&key) {
+            return t.clone();
+        }
+        let fc = key.0 as f64 * 50.0 / rate;
+        let n = order;
+        let w = window_values(&window, n);
+        let mut taps: Vec<f32> = (0..n)
+            .map(|i| (2.0 * fc * sinc(2.0 * fc * (i as f64 - (n as f64 - 1.0) / 2.0)) * w[i]) as f32)
+            .collect();
+        let sum: f64 = taps.iter().map(|t| *t as f64).sum();
+        let sum = if sum.abs() < 1e-12 { 1e-12 } else { sum };
+        for t in taps.iter_mut() {
+            *t = (*t as f64 / sum) as f32;
+        }
+        if self.filter_cache.len() > 64 {
+            self.filter_cache.clear();
+        }
+        self.filter_cache.insert(key, taps.clone());
+        taps
+    }
+    fn audio_taps(&mut self, cutoff_hz: f64, rate: f64) -> Vec<f32> {
+        let cutoff = cutoff_hz.max(300.0).min(rate * 0.45);
+        let key = ((cutoff / 50.0).round() as i64, rate.round() as i64);
+        if let Some(t) = self.audio_cache.get(&key) {
+            return t.clone();
+        }
+        let fc = key.0 as f64 * 50.0 / rate;
+        let n = 1024usize;
+        let w = window_values("blackman-harris-4", n);
+        let mut taps: Vec<f32> = (0..n)
+            .map(|i| (2.0 * fc * sinc(2.0 * fc * (i as f64 - (n as f64 - 1.0) / 2.0)) * w[i]) as f32)
+            .collect();
+        let sum: f64 = taps.iter().map(|t| *t as f64).sum();
+        let sum = if sum.abs() < 1e-12 { 1e-12 } else { sum };
+        for t in taps.iter_mut() {
+            *t = (*t as f64 / sum) as f32;
+        }
+        if self.audio_cache.len() > 32 {
+            self.audio_cache.clear();
+        }
+        self.audio_cache.insert(key, taps.clone());
+        taps
+    }
+}
+
+const CMD_SET_FREQ: u8 = 0x01;
+const CMD_SET_SAMPLE_RATE: u8 = 0x02;
+const CMD_SET_GAIN_MODE: u8 = 0x03;
+const CMD_SET_GAIN: u8 = 0x04;
+const CMD_SET_PPM: u8 = 0x05;
+
+pub(crate) use super::fastdecim::{split_fast_decim, FastStage};
+
+fn choose_ratio(sr: f64) -> usize {
+    let base_ratio = (sr / DEMOD_SR).round().max(1.0) as i64;
+    let mut candidates: Vec<i64> = ((base_ratio - 3).max(1)..=base_ratio + 3).collect();
+    let low_ratio = (sr / 400_000.0).ceil().max(1.0) as i64;
+    let high_ratio = (sr / 200_000.0).floor() as i64;
+    if high_ratio - low_ratio <= 256 && high_ratio >= low_ratio {
+        for c in low_ratio..=high_ratio {
+            if !candidates.contains(&c) {
+                candidates.push(c);
+            }
+        }
+    }
+    let mut best: Option<(f64, i64)> = None;
+    for c in candidates {
+        let work = sr / c as f64;
+        if !(200_000.0..=400_000.0).contains(&work) {
+            continue;
+        }
+        let steps = (work / OUT_SR).round();
+        if steps < 1.0 || (work / steps - OUT_SR).abs() >= 1e-3 {
+            continue;
+        }
+        let mut distance = (c - base_ratio).abs() as f64;
+        if c > base_ratio + 3 || c < base_ratio - 3 {
+            distance = 1000.0 + (work - DEMOD_SR).abs();
+        }
+        if best.map(|b| distance < b.0).unwrap_or(true) {
+            best = Some((distance, c));
+        }
+    }
+    best.map(|b| b.1).unwrap_or(base_ratio) as usize
+}
+
+fn mix_residual(buf: &mut [Complex32], first_rate: f64, offset: f64, phase: &mut f64) {
+    let res_hz = ((offset + first_rate / 2.0) % first_rate) - first_rate / 2.0;
+    if res_hz.abs() < 1e-6 || buf.is_empty() {
+        return;
+    }
+    let delta = -2.0 * PI * res_hz / first_rate;
+    let start = *phase;
+    let (sd, cd) = delta.sin_cos();
+    let (mut sr, mut si) = start.sin_cos();
+    for x in buf.iter_mut() {
+        let (xr, xi) = (x.re as f64, x.im as f64);
+        x.re = (xr * sr - xi * si) as f32;
+        x.im = (xr * si + xi * sr) as f32;
+        let nr = sr * cd - si * sd;
+        let ni = sr * sd + si * cd;
+        sr = nr;
+        si = ni;
+    }
+    let mut end = (start + delta * buf.len() as f64) % (2.0 * PI);
+    if end < 0.0 {
+        end += 2.0 * PI;
+    }
+    *phase = end;
+}
+
+fn mix_iq(iq: &mut [Complex32], sr: f64, offset: f64, phase: &mut f64) {
+    if offset == 0.0 || iq.is_empty() {
+        return;
+    }
+    let delta = -2.0 * PI * offset / sr;
+    let (sd, cd) = delta.sin_cos();
+    let (mut sr_, mut si_) = phase.sin_cos();
+    for x in iq.iter_mut() {
+        let (xr, xi) = (x.re as f64, x.im as f64);
+        x.re = (xr * sr_ - xi * si_) as f32;
+        x.im = (xr * si_ + xi * sr_) as f32;
+        let nr = sr_ * cd - si_ * sd;
+        let ni = sr_ * sd + si_ * cd;
+        sr_ = nr;
+        si_ = ni;
+    }
+    let mut end = (*phase + delta * iq.len() as f64) % (2.0 * PI);
+    if end < 0.0 {
+        end += 2.0 * PI;
+    }
+    *phase = end;
+}
+
+fn fir_complex_valid(tail: &mut Vec<Complex32>, taps_rev: &[f32], input: &[Complex32]) -> Vec<Complex32> {
+    super::fastdecim::fir_complex_real_valid(tail, taps_rev, input)
+}
+
+fn fir_real_valid(tail: &mut Vec<f32>, taps_rev: &[f32], input: &[f32]) -> Vec<f32> {
+    let order = taps_rev.len();
+    if input.is_empty() {
+        return Vec::new();
+    }
+    if tail.len() != order - 1 {
+        *tail = vec![0.0f32; order - 1];
+    }
+    let mut buf = Vec::with_capacity(tail.len() + input.len());
+    buf.extend_from_slice(tail);
+    buf.extend_from_slice(input);
+    let mut out = Vec::with_capacity(input.len());
+    for n in 0..input.len() {
+        let mut s = 0.0f32;
+        let win = &buf[n..n + order];
+        for (k, c) in taps_rev.iter().enumerate() {
+            s += win[k] * c;
+        }
+        out.push(s);
+    }
+    let start = buf.len() - (order - 1);
+    *tail = buf[start..].to_vec();
+    out
+}
+
+impl Dsp {
+    pub(crate) fn new(sample_rate: u32) -> Self {
+        Self {
+            sample_rate,
+            freq: 0,
+            mode: "nfm".into(),
+            offset_hz: 0,
+            bandwidth: None,
+            bins: 1024,
+            wf_avg: 2,
+            wf_flatten: true,
+            filter_window: "blackman-harris-4".into(),
+            filter_order: 0,
+            filter_audio: true,
+            deemph: 0.0,
+            mix_phase: 0.0,
+            iq_tail: Vec::new(),
+            decim_tail: Vec::new(),
+            base_tail: Vec::new(),
+            audio_tail: Vec::new(),
+            decim_pos: 0,
+            fused_tail: Vec::new(),
+            fused_pos: 0,
+            avg_psd: None,
+            filter_cache: HashMap::new(),
+            audio_cache: HashMap::new(),
+            decim_phases: HashMap::new(),
+            fast_key: None,
+            fast_stages: Vec::new(),
+            last_spectrum_emit: None,
+            spectrum_min_interval: 0.0,
+            spectrum_chunk_index: 0,
+            spectrum_emit_every: 1,
+            last_noise_db: None,
+            compute_mode: "full".into(),
+            emit_psd_db: false,
+            input_iq_scale: 1.0,
+        }
+    }
+
+    fn decimate(&mut self, iq: &[Complex32], offset: f64, want_spectrum_shift: Option<(f64, f64)>) -> (Vec<Complex32>, f64) {
+        let sr = self.sample_rate as f64;
+        let ratio = choose_ratio(sr);
+        if ratio <= 1 {
+            return (iq.to_vec(), sr);
+        }
+        if sr >= FAST_DECIM_MIN_SR {
+            let fc = FAST_DECIM_FC.min((sr / ratio as f64) * 0.45);
+            let key = (sr, ratio, fc, offset);
+            if self.fast_key != Some(key) || self.fast_stages.is_empty() {
+                let split = split_fast_decim(sr, ratio, fc);
+                let mut stage_sr = sr;
+                let mut stages = Vec::new();
+                for (i, (factor, _h, _tpp)) in split.into_iter().enumerate() {
+                    stages.push(FastStage::new(stage_sr, factor, fc, if i == 0 { offset } else { 0.0 }));
+                    stage_sr /= factor as f64;
+                }
+                self.fast_stages = stages;
+                self.fast_key = Some(key);
+            }
+            let _t_fast = crate::prof::Timer::start(crate::prof::WB_FASTDECIM);
+            let mut out: Vec<Complex32> = Vec::new();
+            let mut first_rate = sr;
+            let mut first = true;
+            for (i, stage) in self.fast_stages.iter_mut().enumerate() {
+                let next = stage.process(if first { iq } else { &out });
+                first = false;
+                out = next;
+                if i == 0 {
+                    first_rate /= stage.factor() as f64;
+                    if offset != 0.0 {
+                        mix_residual(&mut out, first_rate, offset, &mut self.mix_phase);
+                    }
+                }
+            }
+            let _ = want_spectrum_shift;
+            return (out, sr / ratio as f64);
+        }
+        let phases = self.decim_phases.entry(ratio).or_insert_with(|| {
+            let cutoff = 105_000.0f64.min((sr / ratio as f64) * 0.45);
+            let fc = cutoff / sr;
+            let length = ratio * DECIM_TAPS_PER_PHASE;
+            let w = kaiser(length, 9.0);
+            let mut h: Vec<f64> = (0..length)
+                .map(|i| 2.0 * fc * sinc(2.0 * fc * (i as f64 - (length as f64 - 1.0) / 2.0)) * w[i])
+                .collect();
+            let sum: f64 = h.iter().sum();
+            for v in h.iter_mut() {
+                *v /= sum;
+            }
+            (0..ratio).map(|p| h[p..].iter().step_by(ratio).map(|v| *v as f32).collect()).collect()
+        });
+        let total_taps = ratio * phases.iter().map(|p| p.len()).max().unwrap_or(0);
+        let mut buf = Vec::with_capacity(self.decim_tail.len() + iq.len());
+        buf.extend_from_slice(&self.decim_tail);
+        buf.extend_from_slice(&iq);
+        let out_len = iq.len() / ratio;
+        let mut out = Vec::with_capacity(out_len);
+        for n in 0..out_len {
+            let mut re = 0.0f32;
+            let mut im = 0.0f32;
+            for (p, hp) in phases.iter().enumerate() {
+                let base = ratio * n + p;
+                for (k, c) in hp.iter().enumerate() {
+                    let idx = base + ratio * k;
+                    if idx < buf.len() {
+                        re += buf[idx].re * c;
+                        im += buf[idx].im * c;
+                    }
+                }
+            }
+            out.push(Complex32::new(re, im));
+        }
+        let keep = total_taps.saturating_sub(1);
+        let start = buf.len().saturating_sub(keep);
+        self.decim_tail = buf[start..].to_vec();
+        (out, sr / ratio as f64)
+    }
+
+    fn downconvert_decimate(&mut self, iq: &[Complex32]) -> (Vec<Complex32>, f64) {
+        let sr = self.sample_rate as f64;
+        let offset = self.offset_hz as f64;
+        let (mut out, rate) = if sr < FAST_DECIM_MIN_SR || offset == 0.0 {
+            if offset != 0.0 {
+                let mut data = iq.to_vec();
+                mix_iq(&mut data, sr, offset, &mut self.mix_phase);
+                self.decimate(&data, 0.0, None)
+            } else {
+                self.decimate(iq, 0.0, None)
+            }
+        } else {
+            self.decimate(iq, offset, None)
+        };
+        let scale = if self.input_iq_scale.is_finite() && self.input_iq_scale != 0.0 {
+            self.input_iq_scale
+        } else {
+            1.0
+        };
+        if scale != 1.0 {
+            let inv = (1.0 / scale) as f32;
+            for c in out.iter_mut() {
+                c.re *= inv;
+                c.im *= inv;
+            }
+        }
+        (out, rate)
+    }
+
+    pub(crate) fn spectrum(&mut self, iq: &[Complex32]) -> (Vec<u8>, Option<f64>, Option<Vec<f32>>) {
+        let n = self.bins;
+        let Some(mut psd) = fftshift_psd(iq, n) else { return (Vec::new(), None, None) };
+        let segments = (iq.len() / n).min(SPECTRUM_SEGMENTS);
+        let win = super::fastdecim::cached_hanning(n);
+        let cg = win.iter().sum::<f64>() / n as f64;
+        let noise_db;
+        {
+            let p_low = percentile_f32(&psd, 3.0);
+            let noise_factor = win.iter().map(|w| w * w).sum::<f64>() / n as f64 / (cg * cg);
+            let bandwidth = self.effective_bandwidth() as f64;
+            let df = (2.0 * segments as f64).max(2.0);
+            let z_low = -1.8807936081512509;
+            let base_q = 1.0 - 2.0 / (9.0 * df) + z_low * (2.0 / (9.0 * df)).sqrt();
+            let q_low = df * base_q * base_q * base_q;
+            let noise_mean_bin = p_low * (df / q_low.max(1e-9));
+            let noise_power = noise_mean_bin * (bandwidth * n as f64 / self.sample_rate as f64) / noise_factor.max(1e-9);
+            noise_db = Some(10.0 * (noise_power + 1e-18).log10());
+        }
+        let avg = self.wf_avg.max(1);
+        let disp: Vec<f64> = if avg > 1 {
+            match self.avg_psd.as_mut() {
+                Some(a) if a.len() == n => {
+                    for (x, p) in a.iter_mut().zip(psd.iter()) {
+                        *x += (*p - *x) / avg as f64;
+                    }
+                    a.clone()
+                }
+                _ => {
+                    self.avg_psd = Some(psd.clone());
+                    psd.clone()
+                }
+            }
+        } else {
+            self.avg_psd = None;
+            psd.clone()
+        };
+        let db: Vec<f32> = disp.iter().map(|p| (10.0 * (p + 1e-18).log10()) as f32).collect();
+        let rel: Vec<f32> = if self.wf_flatten {
+            let base = flatten_baseline(&db);
+            let mut r: Vec<f32> = db.iter().zip(base.iter()).map(|(a, b)| a - b).collect();
+            let med = percentile(&r.iter().map(|v| *v as f64).collect::<Vec<_>>(), 50.0) as f32;
+            for v in r.iter_mut() {
+                *v -= med;
+            }
+            r
+        } else {
+            let med = percentile(&db.iter().map(|v| *v as f64).collect::<Vec<_>>(), 50.0) as f32;
+            db.iter().map(|v| *v - med).collect()
+        };
+        let span = (SPECTRUM_HI_DB - SPECTRUM_LO_DB) as f32;
+        let pano: Vec<u8> = rel
+            .iter()
+            .map(|r| (((*r - SPECTRUM_LO_DB as f32) / span) * 255.0).clamp(0.0, 255.0) as u8)
+            .collect();
+        let _ = &mut psd;
+        (pano, noise_db, Some(db))
+    }
+
+    /// Parse one interleaved cu8 IQ block into normalized complex samples.
+    pub(crate) fn demod(&mut self, raw: &[u8]) -> AudioChunk {
+        if self.compute_mode == "skip" {
+            return AudioChunk { pcm: Vec::new(), rssi: -100.0, ts: now_ts(), ..Default::default() };
+        }
+        let iq = parse_cu8_iq(raw);
+        self.demod_iq_owned(&iq, true)
+    }
+
+    /// Demodulate one shared/baseband IQ block (port of `_demod_iq`).
+    /// `compute_spectrum=false` skips the panorama/PSD work for virtual
+    /// wideband channels.  Borrows the shared block (no per-channel copy).
+    pub(crate) fn demod_iq(&mut self, iq: &[Complex32], compute_spectrum: bool) -> AudioChunk {
+        if self.compute_mode == "skip" {
+            return AudioChunk { pcm: Vec::new(), rssi: -100.0, ts: now_ts(), ..Default::default() };
+        }
+        self.demod_iq_owned(iq, compute_spectrum)
+    }
+
+    fn demod_iq_owned(&mut self, iq: &[Complex32], compute_spectrum: bool) -> AudioChunk {
+        let sr = self.sample_rate as f64;
+        // spectrum gating
+        let mut spectrum: Vec<u8> = Vec::new();
+        let mut noise_db: Option<f64> = None;
+        let mut psd_db_raw: Option<Vec<f32>> = None;
+        if compute_spectrum {
+            let mut due = true;
+            if self.spectrum_emit_every > 1 {
+                due = self.spectrum_chunk_index % self.spectrum_emit_every == 0;
+                self.spectrum_chunk_index = (self.spectrum_chunk_index + 1) % self.spectrum_emit_every;
+            }
+            if due && self.spectrum_min_interval > 0.0 {
+                if let Some(last) = self.last_spectrum_emit {
+                    if last.elapsed().as_secs_f64() < self.spectrum_min_interval {
+                        due = false;
+                    } else {
+                        self.last_spectrum_emit = Some(Instant::now());
+                    }
+                } else {
+                    self.last_spectrum_emit = Some(Instant::now());
+                }
+            } else if due {
+                self.last_spectrum_emit = Some(Instant::now());
+            }
+            if due {
+                let (pano, nd, pd) = self.spectrum(iq);
+                spectrum = pano;
+                noise_db = nd;
+                psd_db_raw = pd;
+                self.last_noise_db = noise_db;
+            } else {
+                noise_db = self.last_noise_db;
+            }
+        }
+        let psd_db = if self.emit_psd_db { psd_db_raw } else { None };
+        let psd_span_hz = if self.emit_psd_db { sr } else { 0.0 };
+        if self.compute_mode == "spectrum" {
+            let power = if iq.is_empty() {
+                0.0
+            } else {
+                iq.iter().map(|c| (c.re * c.re + c.im * c.im) as f64).sum::<f64>() / iq.len() as f64
+            };
+            let rssi = 10.0 * (power + 1e-12).log10();
+            return AudioChunk {
+                pcm: Vec::new(),
+                rssi,
+                ts: now_ts(),
+                spectrum: if spectrum.is_empty() { None } else { Some(spectrum) },
+                spectrum_bins: 0,
+                spectrum_span_hz: sr,
+                noise_db,
+                psd_db: psd_db.clone(),
+                psd_span_hz,
+                raw_iq: Some(std::sync::Arc::new(iq.to_vec())),
+                raw_iq_scale: 1.0,
+                ..Default::default()
+            };
+        }
+
+        let (mut iq_dec, work_rate) = self.downconvert_decimate(iq);
+        let bandwidth = self.effective_bandwidth();
+        let cutoff = bandwidth as f64 / 2.0;
+        if cutoff < work_rate * 0.44 {
+            let taps = self.filter_taps(cutoff, work_rate);
+            let taps_rev: Vec<f32> = taps.iter().rev().cloned().collect();
+            let _t_fir = crate::prof::Timer::start(crate::prof::WB_FIR);
+            iq_dec = fir_complex_valid(&mut self.iq_tail, &taps_rev, &iq_dec);
+        }
+        let power = if iq_dec.is_empty() {
+            0.0
+        } else {
+            iq_dec.iter().map(|c| c.re * c.re + c.im * c.im).sum::<f32>() as f64 / iq_dec.len() as f64
+        };
+        let rssi = 10.0 * (power + 1e-12).log10();
+        let ts = now_ts();
+        if is_digital(&self.mode) {
+            let disc = self.discriminator_pcm(&iq_dec, work_rate);
+            return AudioChunk {
+                pcm: Vec::new(),
+                rssi,
+                ts,
+                spectrum: if spectrum.is_empty() { None } else { Some(spectrum) },
+                spectrum_bins: 0,
+                spectrum_span_hz: sr,
+                noise_db,
+                psd_db: psd_db.clone(),
+                psd_span_hz,
+                digital_pcm: Some(disc),
+                digital_mode: Some(self.mode.clone()),
+                ..Default::default()
+            };
+        }
+        let n = iq_dec.len();
+        let mut base: Vec<f32> = Vec::with_capacity(n.saturating_sub(1));
+        match self.mode.as_str() {
+            "wfm" => {
+                let scale = (work_rate / (2.0 * PI * WFM_DEVIATION)) as f32;
+                for i in 0..n.saturating_sub(1) {
+                    let d = iq_dec[i + 1] * iq_dec[i].conj();
+                    base.push(d.im.atan2(d.re) * scale);
+                }
+            }
+            "am" => {
+                for c in &iq_dec {
+                    base.push(c.norm());
+                }
+                if !base.is_empty() {
+                    let mean = base.iter().sum::<f32>() / base.len() as f32;
+                    for v in base.iter_mut() {
+                        *v -= mean;
+                    }
+                }
+            }
+            _ => {
+                let scale = 2.0f32 / std::f32::consts::PI;
+                for i in 0..n.saturating_sub(1) {
+                    let d = iq_dec[i + 1] * iq_dec[i].conj();
+                    base.push(d.im.atan2(d.re) * scale);
+                }
+            }
+        }
+        let decim = ((work_rate / OUT_SR).round() as usize).max(1);
+        let mut audio: Vec<f32>;
+        if self.filter_audio && !base.is_empty() && base.len() + self.audio_tail.len() >= decim {
+            let acut = (bandwidth as f64 * 0.45).clamp(2700.0, 7200.0);
+            let taps = self.audio_taps(acut, work_rate);
+            let taps_rev: Vec<f32> = taps.iter().rev().cloned().collect();
+            let order = taps_rev.len();
+            if self.fused_tail.len() != order - 1 {
+                self.fused_tail = vec![0.0f32; order - 1];
+            }
+            let mut buf = Vec::with_capacity(self.fused_tail.len() + base.len());
+            buf.extend_from_slice(&self.fused_tail);
+            buf.extend_from_slice(&base);
+            let start_pos = self.fused_pos;
+            audio = Vec::new();
+            for j in 0..base.len() {
+                let g = start_pos + j as u64;
+                if g % decim as u64 == 0 && j + order <= buf.len() {
+                    let mut s = 0.0f32;
+                    let win = &buf[j..j + order];
+                    for (k, c) in taps_rev.iter().enumerate() {
+                        s += win[k] * c;
+                    }
+                    audio.push(s);
+                }
+            }
+            let keep = order - 1;
+            let st = buf.len().saturating_sub(keep);
+            self.fused_tail = buf[st..].to_vec();
+            self.fused_pos = start_pos + base.len() as u64;
+            // when the filter history restarts, discard fused state in reset
+        } else {
+            if self.filter_audio && !base.is_empty() {
+                let acut = (bandwidth as f64 * 0.45).clamp(2700.0, 7200.0);
+                let taps = self.audio_taps(acut, work_rate);
+                let taps_rev: Vec<f32> = taps.iter().rev().cloned().collect();
+                base = fir_real_valid(&mut self.audio_tail, &taps_rev, &base);
+            }
+            let mut full = std::mem::take(&mut self.base_tail);
+            full.extend_from_slice(&base);
+            let take = (full.len() / decim) * decim;
+            audio = full[..take].iter().step_by(decim).cloned().collect();
+            self.base_tail = full[take..].to_vec();
+        }
+        if audio.is_empty() {
+            return AudioChunk {
+                pcm: Vec::new(), rssi, ts,
+                spectrum: if spectrum.is_empty() { None } else { Some(spectrum) },
+                spectrum_bins: 0, spectrum_span_hz: sr, noise_db,
+                psd_db: psd_db.clone(), psd_span_hz, ..Default::default()
+            };
+        }
+        let mean = audio.iter().sum::<f32>() / audio.len() as f32;
+        for v in audio.iter_mut() {
+            *v -= mean;
+        }
+        if self.mode == "wfm" {
+            let alpha = 1.0 - (-1.0 / (OUT_SR * DEEMPH_TAU)).exp();
+            let mut s = self.deemph;
+            for v in audio.iter_mut() {
+                s += alpha * (*v as f64 - s);
+                let y = (s * 0.9).clamp(-1.0, 1.0);
+                *v = y as f32;
+            }
+            self.deemph = s;
+        } else {
+            for v in audio.iter_mut() {
+                *v = (*v * 1.5).clamp(-1.0, 1.0);
+            }
+        }
+        let mut pcm = Vec::with_capacity(audio.len() * 2);
+        for v in &audio {
+            pcm.extend_from_slice(&((*v * 32767.0) as i16).to_le_bytes());
+        }
+        AudioChunk {
+            pcm,
+            rssi,
+            ts,
+            spectrum: if spectrum.is_empty() { None } else { Some(spectrum) },
+            spectrum_bins: 0,
+            spectrum_span_hz: sr,
+            noise_db,
+            psd_db,
+            psd_span_hz,
+            ..Default::default()
+        }
+    }
+
+    fn discriminator_pcm(&self, iq: &[Complex32], work_rate: f64) -> Vec<u8> {
+        let n = iq.len();
+        if n < 2 {
+            return Vec::new();
+        }
+        let mut inst: Vec<f64> = Vec::with_capacity(n - 1);
+        for i in 0..n - 1 {
+            let d = iq[i + 1] * iq[i].conj();
+            inst.push((d.im as f64).atan2(d.re as f64));
+        }
+        let src_n = inst.len();
+        let n16 = ((n as f64 * 16000.0 / work_rate).round() as usize).max(1);
+        let mut freqs = Vec::with_capacity(n16);
+        let scale = work_rate / (2.0 * PI) * 1.5;
+        for i in 0..n16 {
+            let pos = (i as f64 * (src_n as f64 / n16 as f64)).min((src_n - 1) as f64);
+            let lo = pos.floor() as usize;
+            let hi = (lo + 1).min(src_n - 1);
+            let frac = pos - lo as f64;
+            let v = inst[lo] * (1.0 - frac) + inst[hi] * frac;
+            freqs.push(v * scale);
+        }
+        let n48 = n16 * 3;
+        let mut out = Vec::with_capacity(n48 * 2);
+        for i in 0..n48 {
+            let pos = i as f64 / 3.0;
+            let lo = pos.floor() as usize;
+            let hi = (lo + 1).min(n16 - 1);
+            let frac = pos - lo as f64;
+            let v = (freqs[lo] * (1.0 - frac) + freqs[hi] * frac).clamp(-32767.0, 32767.0);
+            out.extend_from_slice(&(v as i16).to_le_bytes());
+        }
+        out
+    }
+}
+
+pub struct RtltcpDevice {
+    host: String,
+    port: u16,
+    info: Mutex<SdrInfo>,
+    gain_tenths: Mutex<Option<i32>>,
+    ppm: i32,
+    dsp: Arc<Mutex<Dsp>>,
+    conn: tokio::sync::Mutex<Option<Conn>>,
+    last_error: Mutex<String>,
+    block_bytes: Mutex<usize>,
+    sr_atomic: AtomicU64,
+    restart_source: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
+}
+
+fn block_bytes(sr: u32) -> usize {
+    ((sr as f64 * 0.068).round() as usize * 2).max(32_768)
+}
+
+impl RtltcpDevice {
+    pub fn new(host: &str, port: u16, dev_id: &str, sample_rate: u32, gain_tenths: Option<i32>, ppm: i32) -> Self {
+        let sr = sample_rate.max(240_000);
+        let info = SdrInfo {
+            id: dev_id.into(),
+            name: format!("RTL-SDR @ {host}:{port}"),
+            driver: "rtltcp".into(),
+            min_freq: 24_000_000,
+            max_freq: 1_766_000_000,
+            sample_rate: sr as u64,
+            connected: false,
+            tuner: String::new(),
+            max_sample_rate: MAX_SAMPLE_RATE as u64,
+            gain_db: gain_tenths.map(|g| (g as f64 / 10.0 * 10.0).round() / 10.0),
+        };
+        Self {
+            host: host.into(),
+            port,
+            info: Mutex::new(info),
+            gain_tenths: Mutex::new(gain_tenths),
+            ppm,
+            dsp: Arc::new(Mutex::new(Dsp::new(sr))),
+            conn: tokio::sync::Mutex::new(None),
+            last_error: Mutex::new(String::new()),
+            block_bytes: Mutex::new(block_bytes(sr)),
+            sr_atomic: AtomicU64::new(sr as u64),
+            restart_source: Mutex::new(None),
+        }
+    }
+
+    /// Port of `RtltcpDevice.set_compute_mode`: "full" (audio + spectrum),
+    /// "spectrum" (spectrum/PSD only) or "skip" (no DSP at all).
+    pub fn set_compute_mode(&self, mode: &str) {
+        let value = {
+            let m = mode.trim().to_lowercase();
+            if m == "spectrum" || m == "skip" { m } else { "full".to_string() }
+        };
+        let mut dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
+        // MultiDevice needs the unflattened raw PSD for panorama stitching;
+        // enabling it here keeps single-device rtl_tcp chunks unchanged.
+        dsp.emit_psd_db = true;
+        if dsp.compute_mode == value {
+            return;
+        }
+        dsp.compute_mode = value.clone();
+        if value == "full" {
+            dsp.reset_tails();
+        }
+    }
+
+    /// Callback invoked by `notify_failure()` (automatic discovery restarts
+    /// a stuck local rtl_tcp helper through it).
+    pub fn set_restart_source<F: Fn() + Send + Sync + 'static>(&self, callback: F) {
+        *self.restart_source.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(callback));
+    }
+
+    pub fn endpoint(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+
+    async fn send_cmd(cmd: u8, param: u32) -> Result<(), String> {
+        let _ = (cmd, param);
+        Ok(())
+    }
+}
+
+async fn write_cmd(stream: &mut TcpStream, cmd: u8, param: u32) -> Result<(), String> {
+    let mut buf = [0u8; 5];
+    buf[0] = cmd;
+    buf[1..5].copy_from_slice(&param.to_be_bytes());
+    stream.write_all(&buf).await.map_err(|e| e.to_string())?;
+    stream.flush().await.map_err(|e| e.to_string())
+}
+
+#[async_trait]
+impl SdrDevice for RtltcpDevice {
+    fn info(&self) -> SdrInfo {
+        self.info.lock().unwrap().clone()
+    }
+    fn sample_rate(&self) -> u32 {
+        self.sr_atomic.load(Ordering::Relaxed) as u32
+    }
+    fn last_error(&self) -> String {
+        self.last_error.lock().unwrap().clone()
+    }
+    fn set_compute_mode(&self, mode: &str) {
+        RtltcpDevice::set_compute_mode(self, mode);
+    }
+    fn notify_failure(&self) {
+        let cb = self.restart_source.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(cb) = cb {
+            cb();
+        }
+    }
+    fn rtl_endpoint(&self) -> Option<String> {
+        Some(self.endpoint())
+    }
+
+    async fn open(&self) -> Result<(), String> {
+        let res: Result<(), String> = async {
+            let addr = format!("{}:{}", self.host, self.port);
+            let mut stream = tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(&addr))
+                .await
+                .map_err(|_| "rtl_tcp connect timeout".to_string())?
+                .map_err(|e| e.to_string())?;
+            let mut header = [0u8; 12];
+            tokio::time::timeout(Duration::from_millis(1500), stream.read_exact(&mut header))
+                .await
+                .map_err(|_| "rtl_tcp header timeout".to_string())?
+                .map_err(|e| e.to_string())?;
+            if &header[0..4] != b"RTL0" {
+                return Err("not an rtl_tcp server".into());
+            }
+            let tuner_id = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+            let (tuner, max_rate): (&str, u32) = match tuner_id {
+                1 => ("E4000", 2_400_000),
+                2 => ("FC0012", 1_200_000),
+                3 => ("FC0013", 1_200_000),
+                4 => ("FC2580", 1_200_000),
+                5 => ("R820T", 3_200_000),
+                6 => ("R828D", 3_200_000),
+                _ => ("", 1_200_000),
+            };
+            let sr = self.sample_rate();
+            write_cmd(&mut stream, CMD_SET_SAMPLE_RATE, sr).await?;
+            let gain = *self.gain_tenths.lock().unwrap();
+            match gain {
+                Some(g) => {
+                    write_cmd(&mut stream, CMD_SET_GAIN_MODE, 1).await?;
+                    write_cmd(&mut stream, CMD_SET_GAIN, g as u32).await?;
+                }
+                None => write_cmd(&mut stream, CMD_SET_GAIN_MODE, 0).await?,
+            }
+            if self.ppm != 0 {
+                write_cmd(&mut stream, CMD_SET_PPM, self.ppm as u32).await?;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            {
+                let mut info = self.info.lock().unwrap();
+                info.tuner = tuner.into();
+                info.max_sample_rate = (MAX_SAMPLE_RATE.min(sr.max(max_rate))) as u64;
+                info.connected = true;
+            }
+            *self.conn.lock().await = Some(Conn { stream });
+            Ok(())
+        }
+        .await;
+        if let Err(e) = res {
+            *self.last_error.lock().unwrap() = e.clone();
+            return Err(e);
+        }
+        self.last_error.lock().unwrap().clear();
+        Ok(())
+    }
+
+    async fn close(&self) -> Result<(), String> {
+        {
+            let mut conn = self.conn.lock().await;
+            *conn = None;
+        }
+        {
+            let mut dsp = self.dsp.lock().unwrap();
+            dsp.freq = 0;
+            dsp.offset_hz = 0;
+            dsp.reset_tails();
+            dsp.reset_filters();
+        }
+        self.info.lock().unwrap().connected = false;
+        Ok(())
+    }
+
+    async fn tune(&self, freq: u64, mode: &str) -> Result<(), String> {
+        let changed = {
+            let mut dsp = self.dsp.lock().unwrap();
+            if dsp.mode != mode {
+                dsp.deemph = 0.0;
+                dsp.base_tail.clear();
+                dsp.fused_tail.clear();
+                dsp.fused_pos = 0;
+                dsp.mode = mode.to_string();
+            }
+            let changed = freq != dsp.freq || dsp.freq == 0;
+            if !changed && dsp.offset_hz == 0 {
+                return Ok(());
+            }
+            dsp.freq = freq;
+            dsp.offset_hz = 0;
+            dsp.mix_phase = 0.0;
+            dsp.iq_tail.clear();
+            dsp.decim_tail.clear();
+            dsp.fused_tail.clear();
+            dsp.fused_pos = 0;
+            dsp.base_tail.clear();
+            if changed {
+                dsp.reset_filters();
+            }
+            changed
+        };
+        if changed {
+            let mut conn = self.conn.lock().await;
+            if let Some(c) = conn.as_mut() {
+                write_cmd(&mut c.stream, CMD_SET_FREQ, freq as u32).await?;
+            }
+        }
+        Ok(())
+    }
+
+    fn set_spectrum_bins(&self, bins: usize) {
+        let mut dsp = self.dsp.lock().unwrap();
+        if (128..=4096).contains(&bins) && bins.is_power_of_two() && bins != dsp.bins {
+            dsp.bins = bins;
+            dsp.reset_filters();
+        }
+    }
+    fn set_waterfall_config(&self, avg: Option<u32>, flatten: Option<bool>) {
+        let mut dsp = self.dsp.lock().unwrap();
+        if let Some(a) = avg {
+            let v = a.clamp(1, 12);
+            if v != dsp.wf_avg {
+                dsp.wf_avg = v;
+            }
+        }
+        if let Some(f) = flatten {
+            dsp.wf_flatten = f;
+        }
+    }
+    fn set_spectrum_fps(&self, fps: &str) {
+        let mut dsp = self.dsp.lock().unwrap();
+        let text = fps.trim().to_lowercase();
+        if text.is_empty() || text == "auto" || text == "0" || text == "none" || text == "off" {
+            dsp.spectrum_min_interval = 0.0;
+        } else if let Ok(v) = text.parse::<f64>() {
+            if v > 0.0 {
+                dsp.spectrum_min_interval = (1.0 / v - 0.006).max(0.010);
+            }
+        }
+    }
+    fn set_channel_filter(&self, window: Option<&str>, order: Option<i64>, audio: Option<bool>) {
+        let mut dsp = self.dsp.lock().unwrap();
+        let mut changed = false;
+        if let Some(w) = window {
+            let nw = crate::config::normalize_filter_window(w);
+            if nw != dsp.filter_window {
+                dsp.filter_window = nw;
+                changed = true;
+            }
+        }
+        if let Some(o) = order {
+            let no = crate::config::normalize_filter_order(Some(&serde_json::json!(o)));
+            if no != dsp.filter_order {
+                dsp.filter_order = no;
+                changed = true;
+            }
+        }
+        if let Some(a) = audio {
+            if a != dsp.filter_audio {
+                dsp.filter_audio = a;
+                changed = true;
+            }
+        }
+        if changed {
+            dsp.filter_cache.clear();
+            dsp.audio_cache.clear();
+            dsp.iq_tail.clear();
+            dsp.audio_tail.clear();
+            dsp.base_tail.clear();
+            dsp.fused_tail.clear();
+            dsp.fused_pos = 0;
+        }
+    }
+    fn set_bandwidth(&self, hz: Option<u32>) {
+        let mut dsp = self.dsp.lock().unwrap();
+        match hz {
+            None => {
+                dsp.bandwidth = None;
+                dsp.iq_tail.clear();
+            }
+            Some(v) if (500..=250_000).contains(&v) => {
+                dsp.bandwidth = Some(v);
+                dsp.iq_tail.clear();
+            }
+            _ => {}
+        }
+    }
+    fn set_offset(&self, hz: i64) -> bool {
+        let mut dsp = self.dsp.lock().unwrap();
+        let sr = dsp.sample_rate as f64;
+        if hz.abs() as f64 > sr * 0.47 {
+            return false;
+        }
+        dsp.offset_hz = hz;
+        dsp.mix_phase = 0.0;
+        true
+    }
+    async fn set_gain(&self, db: Option<f64>) -> bool {
+        let tenths = db.map(|v| (v * 10.0).round() as i32);
+        let res = async {
+            let mut conn = self.conn.lock().await;
+            let c = conn.as_mut().ok_or_else(|| "device is not open".to_string())?;
+            match tenths {
+                Some(t) => {
+                    write_cmd(&mut c.stream, CMD_SET_GAIN_MODE, 1).await?;
+                    write_cmd(&mut c.stream, CMD_SET_GAIN, t as u32).await?;
+                }
+                None => write_cmd(&mut c.stream, CMD_SET_GAIN_MODE, 0).await?,
+            }
+            Ok::<(), String>(())
+        }
+        .await;
+        if res.is_err() {
+            return false;
+        }
+        *self.gain_tenths.lock().unwrap() = tenths;
+        self.info.lock().unwrap().gain_db = tenths.map(|t| (t as f64 / 10.0 * 10.0).round() / 10.0);
+        true
+    }
+    async fn set_sample_rate(&self, hz: u32) -> bool {
+        if !(240_000..=3_200_000).contains(&hz) {
+            return false;
+        }
+        let res = async {
+            let mut conn = self.conn.lock().await;
+            let c = conn.as_mut().ok_or_else(|| "device is not open".to_string())?;
+            write_cmd(&mut c.stream, CMD_SET_SAMPLE_RATE, hz).await?;
+            Ok::<(), String>(())
+        }
+        .await;
+        if res.is_err() {
+            return false;
+        }
+        {
+            let mut dsp = self.dsp.lock().unwrap();
+            dsp.sample_rate = hz;
+            dsp.reset_tails();
+            dsp.reset_filters();
+            dsp.fast_key = None;
+            dsp.fast_stages.clear();
+        }
+        self.sr_atomic.store(hz as u64, Ordering::Relaxed);
+        *self.block_bytes.lock().unwrap() = block_bytes(hz);
+        self.info.lock().unwrap().sample_rate = hz as u64;
+        true
+    }
+    async fn skip(&self) -> Result<(), String> {
+        let block = *self.block_bytes.lock().unwrap();
+        let mut conn = self.conn.lock().await;
+        let c = conn.as_mut().ok_or_else(|| "device is not open".to_string())?;
+        let mut buf = vec![0u8; block];
+        tokio::time::timeout(Duration::from_millis(500), c.stream.read_exact(&mut buf))
+            .await
+            .map_err(|_| "rtl_tcp stream timeout".to_string())?
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    async fn drain(&self) -> Result<usize, String> {
+        // Drain whatever is already pending on the socket, bounded by 80 ms total.
+        let deadline = Instant::now() + Duration::from_millis(80);
+        let mut total = 0usize;
+        loop {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let mut conn = self.conn.lock().await;
+            let c = conn.as_mut().ok_or_else(|| "device is not open".to_string())?;
+            let mut buf = [0u8; 8192];
+            match tokio::time::timeout(Duration::from_millis(15), c.stream.read(&mut buf)).await {
+                Ok(Ok(0)) => break,
+                Ok(Ok(n)) => total += n,
+                Ok(Err(e)) => return Err(e.to_string()),
+                Err(_) => break,
+            }
+        }
+        Ok(total)
+    }
+
+    async fn read(&self) -> Result<AudioChunk, String> {
+        let block = *self.block_bytes.lock().unwrap();
+        let mut raw = vec![0u8; block];
+        {
+            let mut conn = self.conn.lock().await;
+            let c = conn.as_mut().ok_or_else(|| "device is not open".to_string())?;
+            tokio::time::timeout(Duration::from_secs(1), c.stream.read_exact(&mut raw))
+                .await
+                .map_err(|_| "rtl_tcp stream timeout".to_string())?
+                .map_err(|e| e.to_string())?;
+        }
+        let dsp = self.dsp.clone();
+        let raw_for_chunk = raw.clone();
+        let mut chunk = tokio::task::spawn_blocking(move || {
+            let mut guard = dsp.lock().unwrap();
+            guard.demod(&raw)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let bins = self.dsp.lock().unwrap().bins;
+        if chunk.spectrum.is_some() {
+            chunk.spectrum_bins = bins;
+        }
+        chunk.iq_cu8 = Some(raw_for_chunk);
+        Ok(chunk)
+    }
+}
+
+// Keep AtomicU64 import used
+#[allow(dead_code)]
+fn _unused() {
+    let _ = AtomicU64::new(0);
+}

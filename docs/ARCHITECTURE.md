@@ -17,8 +17,8 @@
                                                   │  JSON + бінарні аудіокадри
                               ┌───────────────────┼───────────────────┐
                               ▼                   ▼                   ▼
-                     Android (Kotlin)      Windows (C#/WPF)      Linux (GTK4)
-                     foreground service    NAudio, аналіз        GStreamer
+                     Android (Kotlin)      Windows (C#/WPF)      Linux (PySide6/Qt 6)
+                     foreground service    NAudio, аналіз        QtMultimedia, аналіз
                      локальний WAV         локальний WAV          локальний WAV
 ```
 
@@ -41,7 +41,8 @@
 | `tuners/sdrplay.py` | native SDRplay API 3.x backend (RSP1/1A/1B/2/duo/dx/dxR2; Windows `sdrplay_api.dll`, Linux `libsdrplay_api.so`), перелік RSP через API |
 | `tuners/discovery.py` | режим `auto`: пошук RTL-SDR (PnP/VID або перебір індексів), автозапуск і нагляд `rtl_tcp` на кожен донгл, пошук SDRplay, вибір single/multi; `AutoDiscovery` кожні 2 с додає нові приймачі в працюючий `MultiDevice` |
 | `tuners/multi.py` | `MultiDevice`: планування ділянок приймачів, фонові pump-задачі, перемикання активного приймача за VFO, зшивання PSD з перекриттям і вирівнюванням рівня |
-| `scan.py` | планування, очищення IQ, вимірювання, squelch, фільтр шуму, утримання, запис, ручний прийом, IQ-запис |
+| `scan.py` | планування, очищення IQ, вимірювання, squelch, фільтр шуму, утримання, запис, ручний прийом, IQ-запис; активність сканера (`scan_tile`, `active_channels`), `band_search`-плитки |
+| `wideband.py` | багатоканальний широкосмуговий сканер: плитки (`tile_width_for`/`wideband_tile_percent`), піковий пошук по відображуваній панорамі (`spectrum_channel_scores`, `band_search_peaks` з уточненням частоти по IQ), віртуальні VFO на спільному IQ-потоці, запис кандидатів, `spectral_snr` |
 | `decoder.py` | інтеграція DSD-FME (цифровий голос і транкинг) |
 | `iq.py` | читання/запис IQ (cu8/cs16/cf32/wav), спектр, водоспад, демодуляція, скан IQ-файлів |
 | `recorder.py` | потоковий WAV-писач PCM16 16 кГц |
@@ -51,6 +52,25 @@
 
 Android-сервер використовує копію цього ж Python-ядра (`server/android-app/app/src/main/python/app`)
 і додає Kotlin-обгортку для USB/rtl_tcp, foreground service та автозапуску.
+
+### Rust-сервер (`rust-server/`)
+
+Автономний порт серверного ядра на Rust (crate `sdrscan-server`, бінарник
+`sdrscan-server.exe` у Windows / `sdrscan-server` у Linux), сумісний із тим самим
+REST/WebSocket-протоколом, `config.json`, `profile.json` і `state.json`. Реалізує ті самі
+бекенди (`mock`, `rtl_tcp`, прямий `librtlsdr`, Fobos через libusb, HackRF, SDRplay 3.x),
+wideband-сканер (`wideband_tile_percent`, `band_search`, піковий режим) і ті самі поля стану
+(`scan_tile`, `active_channels`). Швидший за Python-ядро (DSP на AVX2 + кеш FFT-планів,
+менше RAM), але Python-ядро лишається типовим і спільним для Android (Chaquopy).
+
+Збірка: `cargo build --release --locked --manifest-path rust-server/Cargo.toml`.
+Windows-інсталятор кладе поруч обидва ядра — `sdrscan-server.exe` (Python, типово) і
+`sdrscan-server-rust.exe` (Rust); у вікні сервера на вкладці «Налаштування» є галочка
+**«Ядро сервера: Rust»** (`server_engine: "rust"` у `config.json`), а окремий ярлик
+«SDR Scan Server (Rust, console)» запускає Rust-ядро напряму. Офіційні Linux-пакети
+(збірка CI) додають `sdrscan-server-rust` і `linux/run-rust.sh`; локальна збірка
+`tools/make_linux_packages.py` включає Rust-бінарник, якщо покласти його в
+`dist/linux/rust/sdrscan-server-rust`. Rust-сервер не використовується в Android-APK.
 
 ## Алгоритм сканування
 
@@ -151,7 +171,8 @@ data/
   `SDRplayAPIService`, `sdrplay_api.dll` та підписані драйвери RSP; WinUSB через
   Zadig потрібен лише для RTL-SDR.
 - **Клієнти нативні під кожну ОС:** Windows — C#/WPF (.NET 8) + NAudio; Linux — Python +
-  GTK4 + GStreamer; Android — Kotlin/Compose + AudioTrack + foreground service.
+  PySide6 / Qt 6 Widgets + QtMultimedia (GTK4 + GStreamer — запасний); Android —
+  Kotlin/Compose + AudioTrack + foreground service.
 - **Спільний контракт** — REST/WebSocket (`docs/PROTOCOL.md`).
 
 ## Безпека

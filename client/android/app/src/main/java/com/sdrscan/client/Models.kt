@@ -19,6 +19,7 @@ data class ScanEntry(
 data class Profile(
     val name: String = "default",
     val entries: List<ScanEntry> = emptyList(),
+    val ignoredFreqs: List<Long> = emptyList(),
     val squelchDb: Double = 8.5,
     val minSignalMs: Int = 400,
     val hangMs: Int = 1200,
@@ -52,9 +53,13 @@ data class Profile(
             array.put(json)
         }
 
+        val ignored = JSONArray()
+        ignoredFreqs.forEach { ignored.put(it) }
+
         return JSONObject()
             .put("name", name)
             .put("entries", array)
+            .put("ignored_freqs", ignored)
             .put("squelch_db", squelchDb)
             .put("min_signal_ms", minSignalMs)
             .put("hang_ms", hangMs)
@@ -82,9 +87,16 @@ data class Profile(
                 )
             }
 
+            val ignored = mutableListOf<Long>()
+            val ignoredArray = json.optJSONArray("ignored_freqs") ?: JSONArray()
+            for (index in 0 until ignoredArray.length()) {
+                ignored.add(ignoredArray.optLong(index))
+            }
+
             return Profile(
                 name = json.optString("name", "default"),
                 entries = entries,
+                ignoredFreqs = ignored,
                 squelchDb = json.optDouble("squelch_db", 8.5),
                 minSignalMs = json.optInt("min_signal_ms", 400),
                 hangMs = json.optInt("hang_ms", 1200),

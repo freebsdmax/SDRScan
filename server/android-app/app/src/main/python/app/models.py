@@ -22,6 +22,10 @@ class ScanEntry(BaseModel):
     mode: Mode = "nfm"
     name: str | None = None
     enabled: bool = True
+    # Full-span "band search": for a single-frequency entry, park the LO on
+    # `freq`, observe the whole receiver span around it and record any signal
+    # found there at its real frequency.  Range entries ignore the flag.
+    band_search: bool = False
 
     @model_validator(mode="after")
     def _validate(self) -> "ScanEntry":
@@ -33,12 +37,15 @@ class ScanEntry(BaseModel):
                 raise ValueError("start and end are required for kind=range")
             if self.end <= self.start:
                 raise ValueError("end must be greater than start")
+            self.band_search = False
         return self
 
 
 class ScanProfile(BaseModel):
     name: str = "default"
     entries: list[ScanEntry] = Field(default_factory=list)
+    # Frequencies still scanned/visible but never recorded (exact Hz values).
+    ignored_freqs: list[int] = Field(default_factory=list)
     # squelch is expressed in dB above the tracked noise floor
     squelch_db: float = Field(default=8.5, ge=0.0, le=60.0)
     min_signal_ms: int = Field(default=400, ge=0, le=60_000)

@@ -129,6 +129,7 @@ public partial class MainWindow
         (0, "Авто"), (250, "250"), (500, "500"), (1000, "1000"), (2000, "2000"),
     };
     private DispatcherTimer? _displaySaveTimer;
+    private DispatcherTimer? _thresholdWheelTimer;
     private readonly byte[] _displayLut = new byte[256];
 
     // RF gain (dongle hardware gain) slider state
@@ -442,6 +443,10 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>Focused scanner (recording/scanning) owns the receiver; moving
+    /// the waterfall must not turn it into manual listening.</summary>
+    private bool ScannerActive => _serverState is "scanning" or "recording";
+
     private double VisibleSpan => _spectrumSpan / Math.Max(0.1, _displayZoom);
 
     /// <summary>Shows the live signal level (dBFS) and SNR on the Spectrum tab.</summary>
@@ -656,6 +661,18 @@ public partial class MainWindow
     }
 
     private void DisplaySlider_MouseUp(object sender, MouseButtonEventArgs e) => SaveSettings();
+
+    /// <summary>Mouse wheel over the waterfall zooms the panorama in/out.</summary>
+    private void WaterfallImage_MouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (!_spectrumReady || ZoomSlider == null) return;
+        e.Handled = true;
+        var step = e.Delta > 0 ? 0.25 : -0.25;
+        var target = Math.Clamp(Math.Round((_displayZoom + step) * 100.0) / 100.0, 1.0, 8.0);
+        if (Math.Abs(target - _displayZoom) < 1e-9) return;
+        ApplyDisplayValues(target, _displayContrast, _displayOffset);
+        SaveSettings();
+    }
 
     private void DisplayReset_Click(object sender, RoutedEventArgs e)
     {
@@ -1565,6 +1582,7 @@ public partial class MainWindow
     private void UpdateBandwidthOverlay()
     {
         if (!IsInitialized) return;
+        UpdateScanOverlay();
         if (_spectrumSpan <= 1 || _bandwidthHz <= 0)
         {
             SpecBwLeft.Visibility = SpecBwRight.Visibility = Visibility.Collapsed;
@@ -1667,6 +1685,34 @@ public partial class MainWindow
         SetStatus(string.Format(CultureInfo.InvariantCulture,
             "поріг SNR {0:0.#} дБ над шумом", _squelchDb));
         _ = SendProfileFromEditorAsync("збереження порогу…");
+    }
+
+    /// <summary>Mouse wheel over the spectrum changes the SNR threshold (0.5 dB steps).</summary>
+    private void SpectrumImage_MouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (!_spectrumReady) return;
+        e.Handled = true;
+        var step = e.Delta > 0 ? 0.5 : -0.5;
+        var next = Math.Clamp(Math.Round((_squelchDb + step) * 2.0) / 2.0, 0.0, 60.0);
+        if (Math.Abs(next - _squelchDb) < 1e-9) return;
+        _squelchDb = next;
+        if (SquelchBox != null)
+            SquelchBox.Text = _squelchDb.ToString("0.#", CultureInfo.InvariantCulture);
+        UpdateThresholdOverlay();
+        SetStatus(string.Format(CultureInfo.InvariantCulture,
+            "поріг SNR {0:0.#} дБ над шумом", _squelchDb));
+        // Debounce profile saves while the wheel is spinning.
+        if (_thresholdWheelTimer == null)
+        {
+            _thresholdWheelTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+            _thresholdWheelTimer.Tick += (_, _) =>
+            {
+                _thresholdWheelTimer?.Stop();
+                CommitThreshold();
+            };
+        }
+        _thresholdWheelTimer.Stop();
+        _thresholdWheelTimer.Start();
     }
 
     private void ApplySquelchFromState(double squelch)
@@ -1925,6 +1971,7 @@ public partial class MainWindow
     /// pass-band) to the clicked frequency; the panorama itself does not move.</summary>
     private async Task TuneFromSpectrumAsync(double fraction)
     {
+        if (ScannerActive) return;
         fraction = Math.Clamp(fraction, 0, 1);
         if (_spectrumFreq <= 0 || _spectrumSpan <= 0) return;
         var visible = VisibleSpan;
@@ -2022,12 +2069,18 @@ public partial class MainWindow
             var bandwidth = (int)Math.Round(offsetHz * 2.0 / 100.0) * 100;
             var mode = SpecModeBox?.SelectedItem as string ?? TuneMode?.SelectedItem as string ?? "nfm";
             var minBandwidth = 1000;
-            if (BandwidthChoices.TryGetValue(mode, out var choices) && choices.Length > 0)
-                minBandwidth = Math.Max(minBandwidth, (int)Math.Round(choices.Min() * 1000.0));
-            // At wide spans (e.g. HackRF 20 MHz) a 200 kHz pass-band is only a
-            // few pixels wide; use a tighter grab radius so clicks near the VFO
-            // tune instead of accidentally dragging the channel width.
             var maxBandwidth = (int)Math.Min(250_000, visible * 0.98);
+            if (BandwidthChoices.TryGetValue(mode, out var choices) && choices.Length > 0)
+            {
+                minBandwidth = Math.Max(minBandwidth, (int)Math.Round(choices.Min() * 1000.0));
+                // Dragging the pass-band edge must stay within the mode's
+                // selectable widths: otherwise an accidental drag in NFM
+                // could persist e.g. 104 kHz and make the scanner listen to
+                // eight times more noise than the channel actually occupies.
+                maxBandwidth = Math.Min(
+                    maxBandwidth,
+                    Math.Max(minBandwidth, (int)Math.Round(choices.Max() * 1000.0)));
+            }
             bandwidth = Math.Max(minBandwidth, Math.Min(maxBandwidth, bandwidth));
             if (bandwidth != _bandwidthHz)
             {
@@ -2041,6 +2094,16 @@ public partial class MainWindow
         if (_pointerMode == PointerClickPending || _pointerMode == PointerPan)
         {
             var dx = x - _pointerStartX;
+            if (ScannerActive)
+            {
+                // While the scanner is running, dragging the waterfall must
+                // not switch the receiver to manual listen or stop the scan.
+                _pointerMode = PointerNone;
+                EndPanVisual();
+                if (element.IsMouseCaptured) element.ReleaseMouseCapture();
+                element.Cursor = Cursors.Cross;
+                return;
+            }
             if (_pointerMode == PointerClickPending)
             {
                 if (Math.Abs(dx) < 5.0) return;
@@ -2106,7 +2169,8 @@ public partial class MainWindow
         }
         else if (mode == PointerClickPending)
         {
-            await TuneFromSpectrumAsync(_clickFraction);
+            if (!ScannerActive)
+                await TuneFromSpectrumAsync(_clickFraction);
         }
     }
 
@@ -2208,6 +2272,7 @@ public partial class MainWindow
 
     private void SendPanTune(long centerHz, double offsetHz)
     {
+        if (ScannerActive) return;
         var mode = SpecModeBox.SelectedItem as string ?? TuneMode.SelectedItem as string ?? "nfm";
         var off = (long)Math.Round(offsetHz / 100.0) * 100;
         _offsetHz = off;

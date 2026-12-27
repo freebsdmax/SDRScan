@@ -146,13 +146,22 @@ jobs:
           server/linux/.venv/bin/python tests/test_uvd.py
           server/linux/.venv/bin/python tests/test_panorama_slices.py
 
+      - name: Test and build Rust server
+        run: |
+          cargo test --release --locked --manifest-path rust-server/Cargo.toml
+          mkdir -p dist/linux/rust
+          cp rust-server/target/release/sdrscan-server dist/linux/rust/sdrscan-server-rust
+          chmod +x dist/linux/rust/sdrscan-server-rust
+
       - name: Pack Linux tarballs
         run: python3 tools/make_linux_packages.py dist/linux
 
       - name: Verify tarball contents
         run: |
           tar -tzf dist/linux/sdrscan-server-linux.tar.gz | head -n 20
+          tar -tzf dist/linux/sdrscan-server-linux.tar.gz | grep -q 'sdrscan-server-rust'
           tar -tzf dist/linux/sdrscan-client-linux.tar.gz
+          tar -tzf dist/linux/sdrscan-client-linux-qt.tar.gz | grep -q 'sdrscan_qt/qt_update.py'
 
       - name: Upload Linux packages
         uses: actions/upload-artifact@v4
@@ -161,6 +170,7 @@ jobs:
           path: |
             dist/linux/sdrscan-server-linux.tar.gz
             dist/linux/sdrscan-client-linux.tar.gz
+            dist/linux/sdrscan-client-linux-qt.tar.gz
           if-no-files-found: error
 
   android:
@@ -297,7 +307,8 @@ jobs:
             --server-no-sdrplay-apk ci-apks/SdrScan-Server-no-sdrplay.apk \
             --client-apk ci-apks/SdrScan-Client.apk \
             --linux-server-tar ci-linux/sdrscan-server-linux.tar.gz \
-            --linux-client-tar ci-linux/sdrscan-client-linux.tar.gz
+            --linux-client-tar ci-linux/sdrscan-client-linux.tar.gz \
+            --linux-qt-client-tar ci-linux/sdrscan-client-linux-qt.tar.gz
 
       - name: Pack distribution zip and stage release assets
         run: |
@@ -308,6 +319,7 @@ jobs:
           cp dist/windows/SDRScan-Client-Setup.exe release/
           cp "Дистрибутив/Сервер/Linux/sdrscan-server-linux.tar.gz" release/
           cp "Дистрибутив/Клієнт/Linux/sdrscan-client-linux.tar.gz" release/
+          cp "Дистрибутив/Клієнт/Linux/sdrscan-client-linux-qt.tar.gz" release/
           cp ci-apks/SdrScan-Server.apk release/
           cp ci-apks/SdrScan-Server-no-sdrplay.apk release/
           cp ci-apks/SdrScan-Client.apk release/

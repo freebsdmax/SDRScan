@@ -14,8 +14,10 @@ import logging
 import math
 import os
 import struct
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 
@@ -39,48 +41,169 @@ _FAST_DSP_READY = False
 _DSP_POOL: ThreadPoolExecutor | None = None
 
 
+def _available_cpu_count() -> int:
+    """Number of CPU cores this process may actually run on."""
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        pass
+    try:
+        return max(1, int(os.cpu_count() or 1))
+    except (TypeError, ValueError):
+        return 1
+
+
+_DSP_WORKERS = _available_cpu_count()
+
+
 def _dsp_pool() -> ThreadPoolExecutor:
     global _DSP_POOL
     if _DSP_POOL is None:
-        _DSP_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="sdr-dsp")
+        _DSP_POOL = ThreadPoolExecutor(
+            max_workers=_DSP_WORKERS, thread_name_prefix="sdr-dsp"
+        )
     return _DSP_POOL
 
 
+_DSP_MIN_CHUNK_TOTAL = 4096
+_DSP_MIN_CHUNK_SAMPLES = 256
+
+
+def _dsp_ranges(total: int) -> list[tuple[int, int]]:
+    """Split an output range into cache-sized chunks for every CPU core."""
+    if total < _DSP_MIN_CHUNK_TOTAL:
+        return [(0, total)] if total > 0 else []
+    parts = min(_DSP_WORKERS, max(1, total // _DSP_MIN_CHUNK_SAMPLES))
+    if parts <= 1:
+        return [(0, total)]
+    bounds = [(total * i) // parts for i in range(parts + 1)]
+    return [
+        (bounds[i], bounds[i + 1])
+        for i in range(parts)
+        if bounds[i + 1] > bounds[i]
+    ]
+
+
+def _run_dsp_chunks(total: int, call) -> None:
+    """Run one FIR stage across all available CPU cores.
+
+    The calling thread computes one chunk itself and submits the remaining
+    chunks to the shared worker pool.  Both the ctypes C kernels and NumPy's
+    convolve/correlate release the GIL, so the chunks really execute
+    concurrently on separate cores; the output values are identical to a
+    single whole-range call.
+    """
+    ranges = _dsp_ranges(total)
+    if len(ranges) <= 1:
+        if ranges:
+            call(0, total)
+        return
+    pool = _dsp_pool()
+    futures = [
+        pool.submit(call, start, end - start)
+        for start, end in ranges[:-1]
+    ]
+    start, end = ranges[-1]
+    call(start, end - start)
+    for future in futures:
+        future.result()
+
+
+def _dsp_library_candidates() -> list[str]:
+    """Locate the optional native DSP library (Android / Windows desktop)."""
+    out: list[str] = []
+    env = os.environ.get("SDRSCAN_DSP_LIB", "").strip()
+    if env:
+        out.append(env)
+    names = ("sdr_dsp.dll",) if os.name == "nt" else ("libsdr_dsp.so", "sdr_dsp.so")
+    dirs: list[Path] = []
+    try:
+        if getattr(sys, "executable", ""):
+            dirs.append(Path(sys.executable).resolve().parent)
+        if sys.argv and sys.argv[0]:
+            dirs.append(Path(sys.argv[0]).resolve().parent)
+        dirs.append(Path.cwd())
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            dirs.append(Path(meipass))
+        repo = Path(__file__).resolve().parents[4]
+        dirs.append(repo / "vendor" / "windows-dsp")
+        dirs.append(repo / "android-dsp")
+        install_dir = Path(os.environ.get("SDRSCAN_HOME", "")) if os.environ.get("SDRSCAN_HOME") else None
+        if install_dir:
+            dirs.append(install_dir)
+    except Exception:  # noqa: BLE001
+        pass
+    seen: set[str] = set()
+    for directory in dirs:
+        key = str(directory).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        for name in names:
+            candidate = directory / name
+            if candidate.is_file():
+                out.append(str(candidate))
+    return out
+
+
 def _fast_dsp() -> ctypes.CDLL | None:
-    """Optional native DSP kernels (Android APK); NumPy remains the fallback."""
+    """Optional native DSP kernels (Android APK / Windows desktop)."""
     global _FAST_DSP, _FAST_DSP_READY
     if _FAST_DSP_READY:
         return _FAST_DSP
     _FAST_DSP_READY = True
-    path = os.environ.get("SDRSCAN_DSP_LIB", "")
-    if not path or not os.path.isfile(path):
+    paths = _dsp_library_candidates()
+    if not paths:
         return None
-    try:
-        lib = ctypes.CDLL(path)
-        vp = ctypes.c_void_p
-        lib.sdr_cu8_to_cf32.argtypes = [ctypes.c_char_p, ctypes.c_int, vp]
-        lib.sdr_cu8_to_cf32.restype = None
-        lib.sdr_fir_cf32.argtypes = [vp, ctypes.c_int, vp, ctypes.c_int, vp, ctypes.c_int]
-        lib.sdr_fir_cf32.restype = None
-        lib.sdr_fir_decimate_cf32.argtypes = [
-            vp, ctypes.c_int, vp, ctypes.c_int, ctypes.c_int, vp, ctypes.c_int,
-        ]
-        lib.sdr_fir_decimate_cf32.restype = None
-        lib.sdr_fir_f32.argtypes = [vp, ctypes.c_int, vp, ctypes.c_int, vp, ctypes.c_int]
-        lib.sdr_fir_f32.restype = None
-        lib.sdr_fir_f32_strided.argtypes = [
-            vp, ctypes.c_int, vp, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, vp,
-        ]
-        lib.sdr_fir_f32_strided.restype = None
-        lib.sdr_deemph_f32.argtypes = [vp, ctypes.c_int, ctypes.c_float, vp]
-        lib.sdr_deemph_f32.restype = None
-        lib.sdr_morph_open_f32.argtypes = [vp, ctypes.c_int, ctypes.c_int, vp]
-        lib.sdr_morph_open_f32.restype = None
-        _FAST_DSP = lib
-    except Exception:  # noqa: BLE001
-        log.exception("fast DSP library unavailable")
-        _FAST_DSP = None
-    return _FAST_DSP
+    for path in paths:
+        if not path or not os.path.isfile(path):
+            continue
+        try:
+            lib = ctypes.CDLL(path)
+            vp = ctypes.c_void_p
+            lib.sdr_cu8_to_cf32.argtypes = [ctypes.c_char_p, ctypes.c_int, vp]
+            lib.sdr_cu8_to_cf32.restype = None
+            lib.sdr_fir_cf32.argtypes = [vp, ctypes.c_int, vp, ctypes.c_int, vp, ctypes.c_int]
+            lib.sdr_fir_cf32.restype = None
+            lib.sdr_fir_decimate_cf32.argtypes = [
+                vp, ctypes.c_int, vp, ctypes.c_int, ctypes.c_int, vp, ctypes.c_int,
+            ]
+            lib.sdr_fir_decimate_cf32.restype = None
+            lib.sdr_fir_f32.argtypes = [vp, ctypes.c_int, vp, ctypes.c_int, vp, ctypes.c_int]
+            lib.sdr_fir_f32.restype = None
+            lib.sdr_fir_f32_strided.argtypes = [
+                vp, ctypes.c_int, vp, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, vp,
+            ]
+            lib.sdr_fir_f32_strided.restype = None
+            lib.sdr_deemph_f32.argtypes = [vp, ctypes.c_int, ctypes.c_float, vp]
+            lib.sdr_deemph_f32.restype = None
+            lib.sdr_morph_open_f32.argtypes = [vp, ctypes.c_int, ctypes.c_int, vp]
+            lib.sdr_morph_open_f32.restype = None
+            try:
+                lib.sdr_polyphase_decim_cf32.argtypes = [
+                    vp, ctypes.c_int, vp, ctypes.c_int, ctypes.c_int,
+                    ctypes.c_int, ctypes.c_int, vp, vp,
+                ]
+                lib.sdr_polyphase_decim_cf32.restype = None
+                lib.sdr_mix_residual_cf32.argtypes = [
+                    vp, ctypes.c_int, ctypes.c_double, ctypes.POINTER(ctypes.c_double),
+                ]
+                lib.sdr_mix_residual_cf32.restype = None
+            except AttributeError:
+                pass  # older native library: NumPy fast stages remain
+            _FAST_DSP = lib
+            log.info("native DSP library loaded: %s", path)
+            return _FAST_DSP
+        except Exception:  # noqa: BLE001
+            log.debug("native DSP library unavailable at %s", path, exc_info=True)
+    return None
+
+
+def native_channel_parallel() -> bool:
+    """True when the native DSP library can run channel threads in parallel."""
+    lib = _fast_dsp()
+    return lib is not None and getattr(lib, "sdr_polyphase_decim_cf32", None) is not None
 
 
 def _dsp_ptr(arr: np.ndarray):
@@ -244,6 +367,25 @@ class _FastDecimStage:
         m0 = (prev + a - 1) // a
         m1 = (prev + n - 1) // a
         count = m1 - m0 + 1
+        lib = _fast_dsp()
+        native = (
+            getattr(lib, "sdr_polyphase_decim_cf32", None)
+            if lib is not None else None
+        )
+        if native is not None:
+            # C polyphase decimator: ctypes releases the GIL for this call,
+            # so multiple channel threads truly execute on separate cores.
+            if x.dtype != np.complex64 or not x.flags.c_contiguous:
+                x = np.ascontiguousarray(x, dtype=np.complex64)
+            out = np.empty(max(0, count), dtype=np.complex64)
+            rel = m0 * a - prev
+            native(
+                _dsp_ptr(x), n, _dsp_ptr(self._coeffs), a, tpp,
+                int(rel), int(max(0, count)),
+                _dsp_ptr(self.tail), _dsp_ptr(out),
+            )
+            self.n_total = prev + n
+            return out if count > 0 else np.zeros(0, dtype=np.complex64)
         if count <= 0:
             self._update_tail(x)
             self.n_total += n
@@ -889,23 +1031,38 @@ class RtltcpDevice(SdrDevice):
         if lib is not None:
             out = np.empty(len(iq), dtype=np.complex64)
             taps_rev = np.ascontiguousarray(taps[::-1])
-            if len(iq) >= 4096:
-                mid = len(iq) // 2
-                fut = _dsp_pool().submit(
-                    lib.sdr_fir_cf32,
-                    _dsp_ptr(buf), len(buf), _dsp_ptr(taps_rev), len(taps),
-                    _dsp_ptr(out), mid,
-                )
-                lib.sdr_fir_cf32(
-                    _dsp_ptr(buf[mid:]), len(buf) - mid, _dsp_ptr(taps_rev), len(taps),
-                    _dsp_ptr(out[mid:]), len(iq) - mid,
-                )
-                fut.result()
+            # Splitting a ~13 ms channel block into 12 tiny pool tasks costs
+            # far more than it saves (AVX2 FIR: 0.13 ms whole, 0.7 ms split),
+            # so only split really large buffers.
+            if len(iq) >= 16384 and bool(getattr(self, "_dsp_chunk_split", True)):
+                taps_len = len(taps)
+
+                def run_chunk(offset: int, count: int) -> None:
+                    lib.sdr_fir_cf32(
+                        _dsp_ptr(buf[offset:]), len(buf) - offset,
+                        _dsp_ptr(taps_rev), taps_len,
+                        _dsp_ptr(out[offset:]), count,
+                    )
+
+                _run_dsp_chunks(len(iq), run_chunk)
             else:
                 lib.sdr_fir_cf32(
                     _dsp_ptr(buf), len(buf), _dsp_ptr(taps_rev), len(taps),
                     _dsp_ptr(out), len(out),
                 )
+            return out
+        if len(iq) >= 16384 and bool(getattr(self, "_dsp_chunk_split", True)):
+            # NumPy convolve releases the GIL; run slices on all CPU cores.
+            out = np.empty(len(iq), dtype=np.complex64)
+            taps_len = len(taps)
+
+            def run_numpy_chunk(offset: int, count: int) -> None:
+                part = np.convolve(
+                    buf[offset:offset + count + taps_len - 1], taps, mode="valid"
+                )
+                out[offset:offset + count] = part[:count]
+
+            _run_dsp_chunks(len(iq), run_numpy_chunk)
             return out
         return np.convolve(buf, taps, mode="valid")
 
@@ -1025,24 +1182,52 @@ class RtltcpDevice(SdrDevice):
         if lib is not None and fast_entry is not None:
             out = np.empty(out_len, dtype=np.complex64)
             taps_combined, h_len = fast_entry
-            if out_len >= 4096:
-                mid = out_len // 2
-                fut = _dsp_pool().submit(
-                    lib.sdr_fir_decimate_cf32,
-                    _dsp_ptr(buf), len(buf), _dsp_ptr(taps_combined), h_len, ratio,
-                    _dsp_ptr(out), mid,
-                )
-                skip = mid * ratio
-                lib.sdr_fir_decimate_cf32(
-                    _dsp_ptr(buf[skip:]), len(buf) - skip, _dsp_ptr(taps_combined), h_len, ratio,
-                    _dsp_ptr(out[mid:]), out_len - mid,
-                )
-                fut.result()
+            if out_len >= 4096 and bool(getattr(self, "_dsp_chunk_split", True)):
+                taps_ptr = _dsp_ptr(taps_combined)
+
+                def run_chunk(offset: int, count: int) -> None:
+                    in_off = offset * ratio
+                    lib.sdr_fir_decimate_cf32(
+                        _dsp_ptr(buf[in_off:]), len(buf) - in_off,
+                        taps_ptr, h_len, ratio,
+                        _dsp_ptr(out[offset:]), count,
+                    )
+
+                _run_dsp_chunks(out_len, run_chunk)
             else:
                 lib.sdr_fir_decimate_cf32(
                     _dsp_ptr(buf), len(buf), _dsp_ptr(taps_combined), h_len, ratio,
                     _dsp_ptr(out), out_len,
                 )
+            self._decim_tail = buf[-(total_taps - 1):].copy()
+            return out, sr / ratio
+
+        if out_len >= 4096 and bool(getattr(self, "_dsp_chunk_split", True)):
+            # NumPy correlate also releases the GIL: decimate output ranges
+            # concurrently on every available CPU core.
+            out = np.empty(out_len, dtype=np.complex64)
+
+            def run_numpy_decim(offset: int, count: int) -> None:
+                acc = None
+                for p, hp in enumerate(phases):
+                    hp_len = len(hp)
+                    start = p + ratio * offset
+                    stop = p + ratio * (offset + count + hp_len - 1)
+                    phase = buf[start:stop:ratio]
+                    need = count + hp_len - 1
+                    if len(phase) < need:
+                        phase = np.concatenate(
+                            [phase, np.zeros(need - len(phase), dtype=phase.dtype)]
+                        )
+                    # Correlation (not convolution): phase hp[k] = h[p + ratio*k]
+                    # must line up with buf[ratio*n + p + ratio*k] so the
+                    # combined response is the real anti-alias prototype.
+                    part = np.correlate(phase, hp, mode="valid")[:count]
+                    acc = part if acc is None else acc + part
+                if acc is not None:
+                    out[offset:offset + count] = acc
+
+            _run_dsp_chunks(out_len, run_numpy_decim)
             self._decim_tail = buf[-(total_taps - 1):].copy()
             return out, sr / ratio
 
@@ -1124,18 +1309,20 @@ class RtltcpDevice(SdrDevice):
         noise_db: float | None = None
         noise_bin_db: float | None = None
         try:
-            p10 = float(np.percentile(psd, 10.0))
+            p_low = float(np.percentile(psd, 3.0))
             noise_factor = float(np.mean(window * window)) / (coherent_gain * coherent_gain)
             bandwidth = float(self._effective_bandwidth())
             # The Welch PSD is averaged over `segments` FFTs, so each bin
             # follows a chi-square distribution with df=2*segments degrees of
-            # freedom. Correct its 10th percentile up to the mean with the
-            # Wilson-Hilferty quantile approximation.
+            # freedom. Use the 3rd percentile so a crowded band (e.g. a 2.4 MHz
+            # span full of strong FM stations) still finds the true noise
+            # floor instead of lifting it with signal bins. Correct it up to
+            # the mean with the Wilson-Hilferty quantile approximation.
             df = max(2.0, 2.0 * segments)
-            z10 = -1.2815515655446004
-            base_q = 1.0 - 2.0 / (9.0 * df) + z10 * math.sqrt(2.0 / (9.0 * df))
-            q10 = df * base_q * base_q * base_q
-            noise_mean_bin = p10 * (df / max(q10, 1e-9))
+            z_low = -1.8807936081512509  # 3rd percentile of N(0,1)
+            base_q = 1.0 - 2.0 / (9.0 * df) + z_low * math.sqrt(2.0 / (9.0 * df))
+            q_low = df * base_q * base_q * base_q
+            noise_mean_bin = p_low * (df / max(q_low, 1e-9))
             noise_bin_db = float(10.0 * np.log10(noise_mean_bin + 1e-18))
             noise_power = noise_mean_bin * (bandwidth * n / float(self.sample_rate)) / max(noise_factor, 1e-9)
             noise_db = float(10.0 * np.log10(noise_power + 1e-18))
@@ -1207,6 +1394,14 @@ class RtltcpDevice(SdrDevice):
                 return buf
             delta = -2.0 * math.pi * res_hz / first_rate
             phase = state["phase"]
+            lib = _fast_dsp()
+            native_mix = getattr(lib, "sdr_mix_residual_cf32", None) if lib else None
+            if native_mix is not None:
+                data = buf if (buf.dtype == np.complex64 and buf.flags.c_contiguous) else np.ascontiguousarray(buf, dtype=np.complex64)
+                ph = ctypes.c_double(phase)
+                native_mix(_dsp_ptr(data), int(len(data)), float(delta), ctypes.byref(ph))
+                state["phase"] = float(ph.value)
+                return data
             phases = phase + delta * np.arange(len(buf), dtype=np.float64)
             rot = np.empty(len(buf), dtype=np.complex64)
             rot.real = np.cos(phases)

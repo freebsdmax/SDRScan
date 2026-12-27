@@ -10,6 +10,9 @@ public sealed class ServerConfig
     public string Host { get; set; } = "0.0.0.0";
     public int Port { get; set; } = 47391;
     public string Backend { get; set; } = "auto";
+    // Server core binary: "python" (sdrscan-server.exe, default) or "rust"
+    // (sdrscan-server-rust.exe). Both are installed next to the GUI.
+    public string ServerEngine { get; set; } = "python";
     public string RtlTcpHost { get; set; } = "127.0.0.1";
     public int RtlTcpPort { get; set; } = 1234;
     public int RtlSampleRate { get; set; } = 240000;
@@ -38,6 +41,11 @@ public sealed class ServerConfig
         ["dmr"] = 12500,
         ["nxdn"] = 8000,
         ["nxdn96"] = 12500,
+        ["nfm"] = 12500,
+        ["am"] = 9000,
+        ["usb"] = 3000,
+        ["lsb"] = 3000,
+        ["p25"] = 12500,
     };
     public int SpectrumAvg { get; set; } = 8;
     public bool SpectrumFlatten { get; set; } = true;
@@ -48,6 +56,15 @@ public sealed class ServerConfig
     // Per-receiver work roles and IQ rates assigned from clients in multi-SDR.
     public Dictionary<string, string> DeviceRoles { get; set; } = new();
     public Dictionary<string, int> DeviceRates { get; set; } = new();
+    public Dictionary<string, double?> DeviceGains { get; set; } = new();
+    // Wideband scanner options owned by the server/client; round-tripped so
+    // the GUI never erases them from config.json.
+    public int WidebandScanChannels { get; set; } = 3;
+    public int WidebandScanDwellMs { get; set; } = 120;
+    public bool WidebandPeakScan { get; set; } = true;
+    public int WidebandPeakObserveMs { get; set; } = 500;
+    public string RtlTcpEndpoints { get; set; } = "";
+    public double NoiseFlatness { get; set; } = 0.5;
     public bool NoiseGate { get; set; } = true;
     public bool DsdTrunking { get; set; } = true;
     public string DsdChannelMap { get; set; } = "";
@@ -101,17 +118,22 @@ public sealed class ScanEntryDto
     public string Mode { get; set; } = "nfm";
     public string? Name { get; set; }
     public bool Enabled { get; set; } = true;
+    // Full-span band search for a single-frequency entry; must be preserved
+    // when the GUI rewrites profile entries (ProScan import/export etc.).
+    public bool BandSearch { get; set; }
 }
 
 public sealed class ScanProfileDto
 {
     public string Name { get; set; } = "default";
     public List<ScanEntryDto> Entries { get; set; } = new();
+    public List<long> IgnoredFreqs { get; set; } = new();
     public double SquelchDb { get; set; } = 6;
     public int MinSignalMs { get; set; } = 400;
     public int HangMs { get; set; } = 1200;
     public int SettleMs { get; set; } = 60;
     public int MeasureMs { get; set; } = 80;
+    public int MaxRecordSeconds { get; set; }
 }
 
 public static class AppPaths

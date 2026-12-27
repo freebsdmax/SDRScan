@@ -1,6 +1,6 @@
 ﻿#define MyAppName "SDR Scan Server"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.5e"
+  #define MyAppVersion "0.2.6a"
 #endif
 #define MyAppExe "sdrscan-server.exe"
 #define MyAppId "8F2A1C64-7B3E-4D2A-9E51-3C6B0A1D5E71"
@@ -21,11 +21,15 @@ SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=admin
 ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=yes
+RestartApplications=no
 UninstallDisplayIcon={app}\SdrScanServerGui.exe
 
 [Files]
 Source: "..\..\dist\windows\server-gui-build\SdrScanServerGui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\windows\build\sdrscan-server.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\windows\build\sdrscan-server-rust.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\windows\build\sdr_dsp.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\..\vendor\windows-sdrplay\SDRplay_RSP_API-Windows-3.15.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Tasks: sdrplay
 Source: "..\..\vendor\windows-rtlsdr\*"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\vendor\windows-hackrf\*"; DestDir: "{app}"; Flags: ignoreversion
@@ -37,6 +41,7 @@ Source: "server\README.txt"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{group}\SDR Scan Server"; Filename: "{app}\SdrScanServerGui.exe"; WorkingDir: "{app}"
 Name: "{group}\SDR Scan Server (console)"; Filename: "{app}\sdrscan-server.exe"; WorkingDir: "{app}"
+Name: "{group}\SDR Scan Server (Rust, console)"; Filename: "{app}\sdrscan-server-rust.exe"; WorkingDir: "{app}"
 Name: "{group}\Zadig (драйвер RTL-SDR)"; Filename: "{app}\zadig.exe"; WorkingDir: "{app}"
 Name: "{group}\Uninstall SDR Scan Server"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\SDR Scan Server"; Filename: "{app}\SdrScanServerGui.exe"; WorkingDir: "{app}"; Tasks: desktopicon
@@ -53,3 +58,12 @@ Filename: "{sys}\cmd.exe"; Parameters: "/c sc.exe failure SDRplayAPIService rese
 Filename: "{sys}\cmd.exe"; Parameters: "/c sc.exe start SDRplayAPIService >nul 2>&1 || exit /b 0"; StatusMsg: "Запуск служби SDRplayAPIService…"; Flags: runhidden waituntilterminated; Tasks: sdrplay
 Filename: "{app}\zadig.exe"; Description: "Встановити драйвер RTL-SDR (Zadig: виберіть донгл → WinUSB → Replace Driver)"; Flags: postinstall nowait skipifsilent
 Filename: "{app}\SdrScanServerGui.exe"; Description: "Start SDR Scan Server"; Flags: nowait postinstall skipifsilent
+; Silent self-update from the client (installer /UPDATE=1): restart the
+; server GUI after the files have been replaced.
+Filename: "{app}\SdrScanServerGui.exe"; Parameters: "--start"; Flags: nowait runasoriginaluser; Check: IsUpdate
+
+[Code]
+function IsUpdate(): Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;

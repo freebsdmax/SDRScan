@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SDR Scan (Qt)
+Comment=Remote SDR scanner client (Qt 6)
+Exec=/opt/sdrscan/client/linux/sdrscan_qt/run.sh
+Icon=sdrscan
+Terminal=false
+Categories=Network;AudioVideo;
+StartupWMClass=sdrscan-qt

@@ -56,6 +56,38 @@ public static class Json
     };
 }
 
+/// <summary>Server CPU/RAM/network/disk snapshot from GET /api/system.</summary>
+public sealed class SystemSnapshot
+{
+    public long Ts { get; set; }
+    public string Hostname { get; set; } = "";
+    public string Os { get; set; } = "";
+    public int CpuCount { get; set; }
+    public double CpuPercent { get; set; }
+    public long MemTotal { get; set; }
+    public long MemUsed { get; set; }
+    public double MemPercent { get; set; }
+    public double NetRxMbps { get; set; }
+    public double NetTxMbps { get; set; }
+    public double DiskReadMbps { get; set; }
+    public double DiskWriteMbps { get; set; }
+    public List<SystemProcessInfo> Processes { get; set; } = new();
+}
+
+/// <summary>One process row from GET /api/system (speeds in Mbps / MB/s).</summary>
+public sealed class SystemProcessInfo
+{
+    public int Pid { get; set; }
+    public string Name { get; set; } = "";
+    public double CpuPercent { get; set; }
+    public long MemBytes { get; set; }
+    public double MemPercent { get; set; }
+    public double DiskReadMbps { get; set; }
+    public double DiskWriteMbps { get; set; }
+    public double? NetRxMbps { get; set; }
+    public double? NetTxMbps { get; set; }
+}
+
 public sealed class SdrDevice
 {
     public string Id { get; set; } = "";
@@ -98,6 +130,40 @@ public sealed class SpanChoice
     public long SpanHz { get; set; }
 }
 
+/// <summary>Tile/range currently being scanned (server "scan_tile", optional: old servers omit it).</summary>
+public sealed class ScanTile
+{
+    /// <summary>Receiver LO (the spectrum/waterfall centre).</summary>
+    public double CenterHz { get; set; }
+    /// <summary>Receiver sample-rate span shown on the waterfall x-axis.</summary>
+    public double SpanHz { get; set; }
+    /// <summary>Actual frequency window being searched/observed in this tile.</summary>
+    public double LowHz { get; set; }
+    public double HighHz { get; set; }
+    /// <summary>True for a per-frequency band search (full receiver span around the entry).</summary>
+    public bool BandSearch { get; set; }
+    public double? EntryFreq { get; set; }
+    public string? Name { get; set; }
+    public string Mode { get; set; } = "";
+}
+
+/// <summary>Wideband virtual channel being verified ("candidate") or recorded ("recording").</summary>
+public sealed class ActiveChannel
+{
+    public double Freq { get; set; }
+    public string Mode { get; set; } = "";
+    public string? Name { get; set; }
+    /// <summary>"candidate" or "recording".</summary>
+    public string State { get; set; } = "";
+    /// <summary>Demodulated-block SNR updated every block (may be 0/low right after creation).</summary>
+    public double? Snr { get; set; }
+    /// <summary>Spectral selection SNR that picked this candidate (null for legacy non-peak batches).</summary>
+    public double? SpectralSnr { get; set; }
+    public bool BandSearch { get; set; }
+    /// <summary>"profile" or "peak".</summary>
+    public string Kind { get; set; } = "";
+}
+
 public sealed class ScanEntry
 {
     public string Kind { get; set; } = "freq";
@@ -108,12 +174,16 @@ public sealed class ScanEntry
     public string Mode { get; set; } = "nfm";
     public string? Name { get; set; }
     public bool Enabled { get; set; } = true;
+    /// <summary>For kind "freq": also scan the whole current receiver span around
+    /// <see cref="Freq"/> and record any nearby signal (server default false).</summary>
+    public bool BandSearch { get; set; }
 }
 
 public sealed class ScanProfile
 {
     public string Name { get; set; } = "default";
     public List<ScanEntry> Entries { get; set; } = new();
+    public List<long> IgnoredFreqs { get; set; } = new();
     public double SquelchDb { get; set; } = 8.5;
     public int MinSignalMs { get; set; } = 400;
     public int HangMs { get; set; } = 1200;
@@ -215,6 +285,14 @@ public sealed class StateMsg
     public int? ChannelFilterOrder { get; set; }
     public bool? FilterAudio { get; set; }
     public double? SquelchDb { get; set; }
+    public int? WidebandScanChannels { get; set; }
+    public int? WidebandScanDwellMs { get; set; }
+    /// <summary>0 = legacy auto (84 % of span, capped at 16.8 MHz); 5..100 = % of the current receiver span.</summary>
+    public double? WidebandTilePercent { get; set; }
+    /// <summary>Pick the profile frequency nearest to the visible peak centre.</summary>
+    public bool? WidebandNearestPeak { get; set; }
+    /// <summary>Effective tile width in Hz reported by the server.</summary>
+    public double? WidebandTileHz { get; set; }
     public bool? NoiseGate { get; set; }
     public bool? Multi { get; set; }
     public int? ConnectedDevices { get; set; }
@@ -223,6 +301,32 @@ public sealed class StateMsg
     public List<PanoramaSlice>? PanoramaSlices { get; set; }
     public List<SdrDevice>? Devices { get; set; }
     public UvdState? Uvd { get; set; }
+    /// <summary>Tile/range currently being scanned; null when not scanning.</summary>
+    public ScanTile? ScanTile { get; set; }
+    /// <summary>Wideband channels currently being verified or recorded (may be empty).</summary>
+    public List<ActiveChannel>? ActiveChannels { get; set; }
+}
+
+public sealed class RecordFilter
+{
+    public bool VoiceEnabled { get; set; } = true;
+    public double VoiceStdDb { get; set; } = 3.2;
+    public double VoiceJitterDb { get; set; } = 1.8;
+    public double VoiceWindowMs { get; set; } = 320;
+    public bool WeakEnabled { get; set; } = true;
+    public double WeakMinCorr { get; set; } = 0.10;
+    public double WeakMinShare { get; set; } = 0.50;
+    public double WeakWindowMs { get; set; } = 760;
+    public double WeakMaxPeak { get; set; } = 0.30;
+    public double WeakMinStdDb { get; set; } = 1.2;
+    public double WeakWaitMs { get; set; } = 1300;
+    public double WeakMinLevelDbfs { get; set; }
+    public bool ToneEnabled { get; set; } = true;
+    public double TonePurity { get; set; } = 0.94;
+    public double ToneFlatness { get; set; } = 0.025;
+    public int ConfirmPercent { get; set; } = 33;
+
+    public RecordFilter Clone() => (RecordFilter)MemberwiseClone();
 }
 
 public sealed class HelloMsg
@@ -233,6 +337,9 @@ public sealed class HelloMsg
     public ScanProfile Profile { get; set; } = new();
     public StateMsg State { get; set; } = new();
     public int RecordingsTotal { get; set; }
+    public RecordFilter RecordFilter { get; set; } = new();
+    public Dictionary<string, RecordFilter> RecordFilterBuiltins { get; set; } = new();
+    public Dictionary<string, RecordFilter> RecordFilterPresets { get; set; } = new();
 }
 
 public sealed class AudioMeta

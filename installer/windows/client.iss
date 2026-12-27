@@ -1,6 +1,6 @@
 ﻿#define MyAppName "SDR Scan Client"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.5e"
+  #define MyAppVersion "0.2.6a"
 #endif
 #define MyAppExe "SdrScan.exe"
 #define MyAppId "C41B7E92-5A6D-4F18-8B27-9D0E4A6C2F53"
@@ -21,6 +21,8 @@ SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=admin
 ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=yes
+RestartApplications=no
 UninstallDisplayIcon={app}\{#MyAppExe}
 
 [Files]
@@ -41,3 +43,11 @@ Name: "autostart"; Description: "Start the client automatically with Windows"; G
 
 [Run]
 Filename: "{app}\{#MyAppExe}"; Description: "Start SDR Scan Client"; Flags: nowait postinstall skipifsilent
+; Silent self-update (/UPDATE=1): start the updated client again.
+Filename: "{app}\{#MyAppExe}"; Flags: nowait runasoriginaluser; Check: IsUpdate
+
+[Code]
+function IsUpdate(): Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;

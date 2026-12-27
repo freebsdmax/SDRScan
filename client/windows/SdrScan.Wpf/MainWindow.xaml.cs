@@ -35,6 +35,10 @@ public partial class MainWindow : Window
 
     private readonly ObservableCollection<SignalRow> _signals = new();
     private readonly ObservableCollection<LocalRow> _local = new();
+    private HashSet<long> _ignoredFreqs = new();
+    private RecordFilter _recordFilter = new();
+    private Dictionary<string, RecordFilter> _recordFilterBuiltins = new();
+    private Dictionary<string, RecordFilter> _recordFilterPresets = new();
 
     private readonly object _recLock = new();
     private readonly HashSet<string> _autoDownloading = new();
@@ -58,8 +62,12 @@ public partial class MainWindow : Window
     private List<SpanChoice> _stateSpanChoices = new();
     private double _multiOverlapPercent = 25;
     private int _connectedDevices;
+    // Last wideband tile width text mirrored from the server (or applied) to the
+    // settings box; differs from WidebandTileBox.Text while the user has edits.
+    private string _widebandTileSyncedText = "0";
+    // Checkbox has unapplied edits (kept across state pushes until «Застосувати»).
+    private bool _widebandNearestDirty;
     private string _spanTopologyKey = "";
-    private UpdateInfo? _updateInfo;
     private bool _checkingUpdate;
     private readonly DispatcherTimer _recordingTicker = new() { Interval = TimeSpan.FromMilliseconds(500) };
 
@@ -69,6 +77,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         UpdateMaximizeButton();
+        UpdateTopBarDensity();
         DataContext = this;
 
         SignalsList.ItemsSource = _signals;
@@ -81,6 +90,7 @@ public partial class MainWindow : Window
         _client.SignalStarted += OnSignalStarted;
         _client.SignalEnded += OnSignalEnded;
         _client.SignalDiscarded += OnSignalDiscarded;
+        _client.RecordFilterUpdated += OnRecordFilter;
         _client.AudioReceived += OnAudio;
         _client.UvdReceived += OnUvd;
         _client.ConnectionChanged += OnConnectionChanged;
@@ -108,66 +118,47 @@ public partial class MainWindow : Window
         Loaded += (_, _) => UpdateMaximizeButton();
         Loaded += (_, _) => UpdatePauseButtons();
         Loaded += async (_, _) => await ToggleConnectionAsync(interactive: false);
-        Loaded += async (_, _) => await CheckUpdatesAsync(silent: true);
+        Loaded += async (_, _) => await CheckUpdatesAsync();
     }
 
     /* ------------------------------------------------------------------ */
     /* updates                                                             */
     /* ------------------------------------------------------------------ */
 
-    private async void Update_Click(object sender, RoutedEventArgs e)
+    private void Update_Click(object sender, RoutedEventArgs e)
     {
-        if (_updateInfo != null)
+        var dialog = new UpdateDialog(_client, this);
+        dialog.ShowDialog();
+        if (dialog.ClientUpdateStarted) return;
+
+        // Reflect the client release found by the dialog in the update button.
+        if (dialog.ClientUpdateVersion is { } version)
         {
-            OpenUrl(_updateInfo.DownloadUrl);
-            return;
+            UpdateBtn.Content = $"⬇ Доступна версія {version}";
+            UpdateBtn.Foreground = Green;
+            UpdateBtn.BorderBrush = Green;
         }
-        await CheckUpdatesAsync(silent: false);
+        else if (dialog.ClientCheckSucceeded)
+        {
+            UpdateBtn.Content = "⟳ Оновлення";
+            UpdateBtn.ClearValue(Control.ForegroundProperty);
+            UpdateBtn.ClearValue(Control.BorderBrushProperty);
+        }
     }
 
-    private static void OpenUrl(string url)
-    {
-        try
-        {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
-        }
-        catch
-        {
-            // no browser available
-        }
-    }
-
-    private async Task CheckUpdatesAsync(bool silent)
+    private async Task CheckUpdatesAsync()
     {
         if (_checkingUpdate) return;
         _checkingUpdate = true;
-        if (silent) UpdateBtn.IsEnabled = false;
+        UpdateBtn.IsEnabled = false;
         try
         {
             var info = await Task.Run(() => UpdateChecker.CheckAsync("SDRScan-Client-Setup.exe"));
             if (info != null)
             {
-                _updateInfo = info;
                 UpdateBtn.Content = $"⬇ Доступна версія {info.Version}";
                 UpdateBtn.Foreground = Green;
                 UpdateBtn.BorderBrush = Green;
-                if (!silent)
-                {
-                    var text = $"Доступна нова версія SDR Scan {info.Version} " +
-                               $"(у вас {UpdateChecker.CurrentVersion}).";
-                    if (!string.IsNullOrWhiteSpace(info.Notes)) text += "\n\n" + info.Notes;
-                    text += "\n\nВідкрити сторінку завантаження?";
-                    var answer = MessageBox.Show(this, text, "Оновлення SDR Scan",
-                        MessageBoxButton.YesNo, MessageBoxImage.Information);
-                    if (answer == MessageBoxResult.Yes) OpenUrl(info.DownloadUrl);
-                }
-            }
-            else if (!silent)
-            {
-                MessageBox.Show(this,
-                    $"У вас остання версія ({UpdateChecker.CurrentVersion}) або не вдалося " +
-                    $"зв'язатися з GitHub.\n\nСторінка релізів: https://github.com/{UpdateChecker.Repo}/releases",
-                    "Оновлення SDR Scan", MessageBoxButton.OK, MessageBoxImage.Information);
             }
         }
         finally
@@ -393,7 +384,11 @@ public partial class MainWindow : Window
 
     private async Task ToggleConnectionAsync(bool interactive)
     {
-        if (_client.Connected)
+        // Only an explicit user click on the "Disconnect" button may set
+        // _manualDisconnect.  Auto-reconnect attempts must never toggle an
+        // apparently connected/stale socket back into "disconnected" state,
+        // otherwise one failed retry permanently disables reconnects.
+        if (interactive && _client.Connected)
         {
             _manualDisconnect = true;
             await _client.DisconnectAsync();
@@ -401,19 +396,23 @@ public partial class MainWindow : Window
         }
 
         _manualDisconnect = false;
+        await ConnectAttemptAsync(interactive);
+    }
 
+    private async Task<bool> ConnectAttemptAsync(bool interactive)
+    {
         var host = HostBox.Text.Trim();
         if (host.Length == 0)
         {
             SetStatus("Вкажіть IP або ім'я сервера");
-            return;
+            return false;
         }
 
         var port = TryParsePort();
         if (port == null)
         {
             SetStatus("Некоректний порт (1–65535)");
-            return;
+            return false;
         }
 
         ConnectBtn.IsEnabled = false;
@@ -445,6 +444,7 @@ public partial class MainWindow : Window
                 await SendSpectrumSettingsAsync();
             await LoadSignalsAsync();
             _ = SyncAsync(silent: true);
+            return true;
         }
         catch (Exception ex)
         {
@@ -458,6 +458,7 @@ public partial class MainWindow : Window
             {
                 _ = AutoReconnectAsync();
             }
+            return false;
         }
         finally
         {
@@ -467,26 +468,31 @@ public partial class MainWindow : Window
 
     private void OnConnectionChanged(bool online)
     {
+        // May be raised from the WebSocket receive thread or from a
+        // disconnect attempt.  Marshal everything to the UI thread so
+        // AutoReconnectAsync is always started and UI controls are only
+        // touched by their owning thread.
         Dispatcher.BeginInvoke(new Action(() =>
         {
             ConnDot.Fill = online ? Green : Red;
             ConnText.Text = online ? "online" : "offline";
             ConnectBtn.Content = online ? "Відключитись" : "Підключитись";
-        }));
 
-        OnIqConnectionChanged(online);
-        if (!online)
-            UpdateUvdTab(null);
+            OnIqConnectionChanged(online);
+            OnSystemConnectionChanged(online);
+            if (!online)
+                UpdateUvdTab(null);
 
-        if (!online)
-        {
-            FinishRecording(null, partial: true);
-            if (!_manualDisconnect)
+            if (!online)
             {
-                SetStatus("Зв'язок із сервером втрачено — перепідключення через 5 с…");
-                _ = AutoReconnectAsync();
+                FinishRecording(null, partial: true);
+                if (!_manualDisconnect)
+                {
+                    SetStatus("Зв'язок із сервером втрачено — перепідключення через 5 с…");
+                    _ = AutoReconnectAsync();
+                }
             }
-        }
+        }));
     }
 
     private async Task AutoReconnectAsync()
@@ -504,13 +510,13 @@ public partial class MainWindow : Window
                 try
                 {
                     SetStatus("Сервер недоступний — спроба перепідключення…");
-                    // InvokeAsync returns Task<Task> because the lambda
-                    // returns the async Task. Await the inner task too,
+                    // InvokeAsync returns Task<Task<bool>> because the lambda
+                    // returns the async Task<bool>. Await the inner task too,
                     // otherwise reconnect attempts overlap and can stall
                     // after the server comes back.
-                    var connectTask = await Dispatcher.InvokeAsync(
-                        () => ToggleConnectionAsync(false));
-                    if (connectTask != null) await connectTask;
+                    var attempt = await Dispatcher.InvokeAsync(
+                        () => ConnectAttemptAsync(false));
+                    if (attempt != null) await attempt;
                 }
                 catch { /* keep trying */ }
             }
@@ -557,6 +563,13 @@ public partial class MainWindow : Window
                 _ => Muted,
             };
 
+            // Scan tile + active wideband channels (candidates / recordings):
+            // repaint overlays and the info strip right away — they can change
+            // between spectrum frames (new candidate, recording started, idle).
+            _scanTile = state.ScanTile;
+            _activeChannels = state.ActiveChannels ?? new List<ActiveChannel>();
+            UpdateScanOverlay();
+
             // Multi-SDR panorama changes shape when receivers are plugged or
             // unplugged, when the user picks a span/overlap, or when overlap
             // is changed from another client. Remember the latest topology
@@ -594,6 +607,36 @@ public partial class MainWindow : Window
                 ApplySquelchFromState(stateSquelch);
             else
                 UpdateThresholdOverlay();
+            if (state.WidebandScanChannels is int stateWbChannels && WidebandChannelsBox != null &&
+                !WidebandChannelsBox.IsKeyboardFocusWithin)
+            {
+                WidebandChannelsBox.Text = Math.Clamp(stateWbChannels, 1, 32)
+                    .ToString(CultureInfo.InvariantCulture);
+            }
+            if (state.WidebandTilePercent is double stateWbTile && WidebandTileBox != null)
+            {
+                var tileText = FormatWidebandTilePercent(stateWbTile);
+                if (WidebandTileBox.Text == tileText)
+                {
+                    // The box already matches the server (applied or untouched).
+                    _widebandTileSyncedText = tileText;
+                }
+                else if (!WidebandTileBox.IsKeyboardFocusWithin &&
+                         WidebandTileBox.Text == _widebandTileSyncedText)
+                {
+                    // No unapplied edits in the box: mirror the server value.
+                    _widebandTileSyncedText = tileText;
+                    WidebandTileBox.Text = tileText;
+                }
+                // Otherwise the box holds edits the user has not applied yet; keep
+                // them so a state push that arrives while the «Застосувати» button
+                // takes keyboard focus cannot silently discard the typed value.
+            }
+            if (state.WidebandNearestPeak is bool stateNearest &&
+                WidebandNearestPeakBox != null && !_widebandNearestDirty)
+            {
+                WidebandNearestPeakBox.IsChecked = stateNearest;
+            }
 
             if (state.ManualRecord != _manualRecording)
             {
@@ -657,6 +700,7 @@ public partial class MainWindow : Window
     {
         Dispatcher.BeginInvoke(new Action(() =>
         {
+            _ignoredFreqs = new HashSet<long>(profile.IgnoredFreqs ?? new List<long>());
             Entries.Clear();
             foreach (var entry in profile.Entries)
                 Entries.Add(ScanEntryVm.FromDto(entry));
@@ -668,7 +712,106 @@ public partial class MainWindow : Window
             HangBox.Text = profile.HangMs.ToString(CultureInfo.InvariantCulture);
             MaxRecordBox.Text = profile.MaxRecordSeconds.ToString(CultureInfo.InvariantCulture);
             ProfileStatus.Text = $"профіль «{profile.Name}», точок: {profile.Entries.Count}";
+            UpdateIgnoredFreqsButton();
+            UpdateIgnoreFreqButton();
         }));
+    }
+
+    private void UpdateIgnoredFreqsButton()
+    {
+        if (IgnoredFreqsTopBtn != null)
+        {
+            IgnoredFreqsTopBtn.Content = _ignoredFreqs.Count > 0
+                ? $"Пропущені частоти ({_ignoredFreqs.Count})…"
+                : "Пропущені частоти…";
+        }
+    }
+
+    private void OnRecordFilter(
+        RecordFilter filter,
+        Dictionary<string, RecordFilter> builtins,
+        Dictionary<string, RecordFilter> presets)
+    {
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            _recordFilter = filter ?? new RecordFilter();
+            _recordFilterBuiltins = builtins ?? new Dictionary<string, RecordFilter>();
+            _recordFilterPresets = presets ?? new Dictionary<string, RecordFilter>();
+        }));
+    }
+
+    private void RecordFilter_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new RecordFilterDialog(
+            _recordFilter,
+            _recordFilterBuiltins,
+            _recordFilterPresets,
+            payload => SendSafe(payload),
+            this);
+        dialog.ShowDialog();
+        if (dialog.AppliedFilter != null)
+        {
+            _recordFilter = dialog.AppliedFilter;
+            SetStatus("Фільтр запису застосовано");
+        }
+        if (dialog.LatestPresets != null)
+            _recordFilterPresets = dialog.LatestPresets;
+    }
+
+    private async void IgnoredFreqs_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new IgnoredFreqsDialog(_ignoredFreqs, this);
+        if (dialog.ShowDialog() != true) return;
+        var after = new HashSet<long>(dialog.ResultFreqs);
+        var toAdd = after.Where(freq => !_ignoredFreqs.Contains(freq)).OrderBy(freq => freq).ToList();
+        var toRemove = _ignoredFreqs.Where(freq => !after.Contains(freq)).OrderBy(freq => freq).ToList();
+        foreach (var freq in toAdd)
+            await SendSafe(new { type = "ignore_freq", freq, ignored = true });
+        foreach (var freq in toRemove)
+            await SendSafe(new { type = "ignore_freq", freq, ignored = false });
+        _ignoredFreqs = after;
+        UpdateIgnoredFreqsButton();
+        UpdateIgnoreFreqButton();
+        if (_client.Connected)
+            SetStatus($"Пропущені частоти для запису: {_ignoredFreqs.Count}");
+    }
+
+    private void SignalsList_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        UpdateIgnoreFreqButton();
+
+    private void UpdateIgnoreFreqButton()
+    {
+        if (IgnoreFreqBtn == null) return;
+        if (SignalsList?.SelectedItem is SignalRow row)
+        {
+            var ignored = _ignoredFreqs.Contains(row.Rec.Freq);
+            IgnoreFreqBtn.IsEnabled = true;
+            IgnoreFreqBtn.Content = ignored ? "Знову записувати" : "Не записувати частоту";
+        }
+        else
+        {
+            IgnoreFreqBtn.IsEnabled = false;
+            IgnoreFreqBtn.Content = "Не записувати частоту";
+        }
+    }
+
+    private async void IgnoreSignalFreq_Click(object sender, RoutedEventArgs e)
+    {
+        if (SignalsList.SelectedItem is not SignalRow row)
+        {
+            SetStatus("Виберіть запис у списку сервера");
+            return;
+        }
+        var freq = row.Rec.Freq;
+        var ignored = !_ignoredFreqs.Contains(freq);
+        await SendSafe(new { type = "ignore_freq", freq, ignored });
+        if (ignored) _ignoredFreqs.Add(freq);
+        else _ignoredFreqs.Remove(freq);
+        UpdateIgnoredFreqsButton();
+        UpdateIgnoreFreqButton();
+        SetStatus(ignored
+            ? $"Частоту {freq / 1e6:0.0000} МГц пропущено для запису (сканування лишається)"
+            : $"Частоту {freq / 1e6:0.0000} МГц знову записуємо");
     }
 
     /// <summary>Stores the latest multi-SDR topology; returns true if the
@@ -941,9 +1084,46 @@ public partial class MainWindow : Window
     private void RefreshLocal()
     {
         _store.Reconcile();
-        _local.Clear();
-        foreach (var rec in _store.All())
-            _local.Add(new LocalRow { Rec = rec });
+        var items = _store.All();
+        // Keep the user's selection on the same recording.  New server
+        // recordings arrive every few seconds and used to trigger
+        // _local.Clear(), which dropped the highlight (and focus) while the
+        // mouse was already on the way to the "Відтворити" button.
+        var selectedId = (LocalList.SelectedItem as LocalRow)?.Rec.Id;
+        var rowsById = new Dictionary<string, LocalRow>(StringComparer.Ordinal);
+        foreach (var row in _local)
+            rowsById[row.Rec.Id] = row;
+        var keep = new HashSet<string>(items.Select(r => r.Id), StringComparer.Ordinal);
+        for (var i = _local.Count - 1; i >= 0; i--)
+        {
+            if (!keep.Contains(_local[i].Rec.Id))
+            {
+                rowsById.Remove(_local[i].Rec.Id);
+                _local.RemoveAt(i);
+            }
+        }
+        for (var i = 0; i < items.Count; i++)
+        {
+            var rec = items[i];
+            if (!rowsById.TryGetValue(rec.Id, out var row))
+            {
+                row = new LocalRow { Rec = rec };
+                rowsById[rec.Id] = row;
+                _local.Insert(i, row);
+                continue;
+            }
+            var at = _local.IndexOf(row);
+            if (at != i) _local.Move(at, i);
+        }
+        while (_local.Count > items.Count)
+            _local.RemoveAt(_local.Count - 1);
+
+        if (selectedId != null &&
+            (LocalList.SelectedItem as LocalRow)?.Rec.Id != selectedId)
+        {
+            var row = _local.FirstOrDefault(r => r.Rec.Id == selectedId);
+            if (row != null) LocalList.SelectedItem = row;
+        }
     }
 
     /* ------------------------------------------------------------------ */
@@ -953,18 +1133,10 @@ public partial class MainWindow : Window
 
     private async void Stop_Click(object sender, RoutedEventArgs e)
     {
-        _manualRecording = false;
-        ApplyRecordButton();
-        // Stop must silence audio immediately (including the 3 s jitter
-        // buffer) and drop queued waterfall frames, not only stop the
-        // server-side scanner.  The button on the Scanner tab is the global
-        // Stop for every live tab.
-        SetLive(false);
-        _audio.StopAll();
-        UpdatePauseButtons();
-        lock (_spectrumLock)
-            _spectrumPending.Clear();
-        await SendSafe(new { type = "stop" });
+        // Only stop the frequency scanner.  The server keeps the receiver open
+        // and continues streaming spectrum frames, so the waterfall keeps
+        // scrolling; manual Live/listening audio is left untouched as well.
+        await SendSafe(new { type = "stop_scan" });
     }
 
     private void SetLive(bool live)
@@ -1332,6 +1504,7 @@ public partial class MainWindow : Window
         {
             Name = "default",
             Entries = Entries.Select(entry => entry.ToDto()).ToList(),
+            IgnoredFreqs = _ignoredFreqs.OrderBy(freq => freq).ToList(),
             SquelchDb = TryParseDouble(SquelchBox.Text, out var squelch) ? squelch : 8.5,
             MinSignalMs = TryParseDouble(MinBox.Text, out var min) ? (int)min : 400,
             HangMs = TryParseDouble(HangBox.Text, out var hang) ? (int)hang : 1200,
@@ -1346,11 +1519,61 @@ public partial class MainWindow : Window
         await SendSafe(new { type = "profile", profile });
     }
 
+    /// <summary>Same rule as the server: 0 = auto, 5..100 = % of span, rounded to 0.1.</summary>
+    private static double NormalizeWidebandTilePercent(double raw)
+    {
+        if (!double.IsFinite(raw) || raw < 5.0) return 0.0;
+        return Math.Round(Math.Min(raw, 100.0), 1, MidpointRounding.AwayFromZero);
+    }
+
+    private static string FormatWidebandTilePercent(double value) =>
+        NormalizeWidebandTilePercent(value).ToString("0.#", CultureInfo.InvariantCulture);
+
+    private void WidebandNearestPeak_Click(object sender, RoutedEventArgs e)
+    {
+        _widebandNearestDirty = true;
+    }
+
     private async void ApplyProfile_Click(object sender, RoutedEventArgs e)
     {
         if (!ApplyBandwidthFieldsFromEditor()) return;
+        double? tilePercent = null;
+        if (WidebandTileBox != null)
+        {
+            if (!TryParseDouble(WidebandTileBox.Text, out var rawTile) || !double.IsFinite(rawTile))
+            {
+                ProfileStatus.Text = "некоректна ширина плитки: 0 (авто) або 5…100 %";
+                SetStatus("Некоректна ширина плитки ШС (0 — авто або 5…100 %)");
+                WidebandTileBox.Focus();
+                WidebandTileBox.SelectAll();
+                return;
+            }
+            tilePercent = NormalizeWidebandTilePercent(rawTile);
+            WidebandTileBox.Text = FormatWidebandTilePercent(tilePercent.Value);
+        }
         await SendProfileFromEditorAsync("надсилаю…");
         await SendAllBandwidthsAsync();
+        bool? nearestPeak = WidebandNearestPeakBox != null
+            ? WidebandNearestPeakBox.IsChecked == true
+            : null;
+        if (WidebandChannelsBox != null && TryParseDouble(WidebandChannelsBox.Text, out var wbChannels))
+        {
+            var value = Math.Clamp((int)Math.Round(wbChannels), 1, 32);
+            WidebandChannelsBox.Text = value.ToString(CultureInfo.InvariantCulture);
+            if (tilePercent is double tile)
+                await SendSafe(new { type = "wideband_config", channels = value, tile_percent = tile, nearest_peak = nearestPeak });
+            else
+                await SendSafe(new { type = "wideband_config", channels = value, nearest_peak = nearestPeak });
+        }
+        else if (tilePercent is double tileOnly)
+        {
+            await SendSafe(new { type = "wideband_config", tile_percent = tileOnly, nearest_peak = nearestPeak });
+        }
+        else if (nearestPeak is bool nearestOnly && WidebandNearestPeakBox != null)
+        {
+            await SendSafe(new { type = "wideband_config", nearest_peak = nearestOnly });
+        }
+        _widebandNearestDirty = false;
         ProfileStatus.Text = "налаштування застосовано";
     }
 
@@ -1377,7 +1600,12 @@ public partial class MainWindow : Window
         {
             SyncStatus.Text = "синхронізація…";
             var items = await _client.GetRecordingsAsync(0);
-            var deleteAfter = DeleteAfterSyncCheck.IsChecked == true;
+            // Deleting server copies is destructive: only do it when the user
+            // explicitly clicks "Синхронізувати".  The silent sync that runs
+            // on every reconnect (including after a server restart) must only
+            // download missing recordings and leave the server copies in place;
+            // otherwise every server restart looked like it wiped the list.
+            var deleteAfter = !silent && DeleteAfterSyncCheck.IsChecked == true;
             var added = 0;
             var removed = 0;
 
@@ -1665,6 +1893,8 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        StopSystemPolling();
+        CloseTaskManagerWindow();
         CleanupAnalysis();
         _audio.Dispose();
         _ = _client.DisposeAsync().AsTask();

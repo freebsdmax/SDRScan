@@ -34,7 +34,8 @@ ASSETS = [
     ("SDRScan-Server-Setup.exe", "Сервер · Windows 10/11 x64 (інсталятор)"),
     ("SDRScan-Client-Setup.exe", "Клієнт · Windows 10/11 x64 (інсталятор)"),
     ("sdrscan-server-linux.tar.gz", "Сервер · Linux (tar.gz, Python + rtl_tcp)"),
-    ("sdrscan-client-linux.tar.gz", "Клієнт · Linux (GTK4 + GStreamer)"),
+    ("sdrscan-client-linux-qt.tar.gz", "Клієнт · Linux (Qt 6 / PySide6, X11 + Wayland)"),
+    ("sdrscan-client-linux.tar.gz", "Клієнт · Linux (GTK4 + GStreamer, запасний)"),
     ("SdrScan-Server.apk", "Сервер · Android 8+ (APK, arm64-v8a/x86_64, з підтримкою SDRplay RSP)"),
     ("SdrScan-Server-no-sdrplay.apk", "Сервер · Android 8+ (APK, armeabi-v7a, без підтримки SDRplay RSP)"),
     ("SdrScan-Client.apk", "Клієнт · Android 8+ (APK)"),
@@ -173,7 +174,8 @@ def main() -> None:
                  "вкладка «Сервер» → «Запустити». Для автозапуску після перезавантаження "
                  "увімкніть «Автозапуск при старті системи» та «Автопідтвердження USB».")
     lines.append("- **Клієнти:** встановіть `SDRScan-Client-Setup.exe` (Windows), "
-                 "`sdrscan-client-linux.tar.gz` (`./install.sh && ./run.sh`) або "
+                 "`sdrscan-client-linux-qt.tar.gz` (`./install.sh && ./run.sh`; запасний GTK: "
+                 "`sdrscan-client-linux.tar.gz`) або "
                  "`SdrScan-Client.apk` (Android). У клієнті введіть **IP-адресу сервера** і "
                  "**порт 47391** окремими полями (без `http://`) і натисніть «Підключитись» / «On».")
     lines.append("")

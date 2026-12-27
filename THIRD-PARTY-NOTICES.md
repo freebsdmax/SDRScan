@@ -86,8 +86,11 @@ Copyright (C) 2026 freebsdmax (SDR Scan).
 - **Android-клієнт і сервер:** AndroidX, Jetpack Compose, Kotlin, Kotlin Coroutines,
   OkHttp та інші залежності Gradle — переважно Apache-2.0; повні тексти містяться
   в артефактах відповідних бібліотек.
-- **Linux-клієнт і сервер:** GTK4, PyGObject, GStreamer, NumPy та системні бібліотеки
-  дистрибутива — під власними ліцензіями (LGPL, MIT, BSD тощо).
+- **Linux-клієнт і сервер:** PySide6 / Qt 6 (Qt Widgets, QtMultimedia, Qt Network) — за
+  ліцензією **LGPL v3** (компоненти Qt під іншими відкритими ліцензіями, переважно
+  BSD/Apache-2.0; тексти містяться в пакеті PySide6); запасний GTK-клієнт і GTK-вікно
+  сервера — GTK4, PyGObject, GStreamer; NumPy та системні бібліотеки дистрибутива — під
+  власними ліцензіями (LGPL, MIT, BSD тощо).
 
 ## Майбутні компоненти
 

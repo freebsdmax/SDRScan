@@ -2,13 +2,13 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:sys="clr-namespace:System;assembly=System.Runtime"
-        Title="SDR Scan" Height="720" Width="1040" MinWidth="1000" MinHeight="600"
+        Title="SDR Scan" Height="720" Width="1340" MinWidth="1340" MinHeight="600"
         Icon="pack://application:,,,/app.ico"
         WindowStyle="None" ResizeMode="CanResize"
         WindowStartupLocation="CenterScreen" WindowState="Maximized"
         Background="{StaticResource Bg}" Foreground="{StaticResource Text}"
         FontFamily="Segoe UI" FontSize="13"
-        StateChanged="Window_StateChanged"
+        StateChanged="Window_StateChanged" SizeChanged="Window_SizeChanged"
         PreviewKeyDown="Window_PreviewKeyDown">
 
     <!-- Custom title bar: keeps native resize, snap, drag and double-click maximize
@@ -348,6 +348,116 @@
             <Setter Property="VerticalAlignment" Value="Center"/>
         </Style>
 
+        <!-- Themed checkbox matching the Linux Qt client: dark Card2 box with
+             rounded corners, Line border, solid Accent fill + dark check glyph
+             when checked. Used for inline options and the analysis filter card. -->
+        <Style x:Key="ThemedCheck" TargetType="CheckBox">
+            <Setter Property="Foreground" Value="{StaticResource Text}"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Grid x:Name="Root" Background="Transparent">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name="Box" Width="15" Height="15" CornerRadius="4"
+                                    Background="{StaticResource Card2}"
+                                    BorderBrush="#2C3D50" BorderThickness="1"
+                                    VerticalAlignment="Center">
+                                <Viewbox x:Name="CheckGlyph" Width="9" Height="7"
+                                         HorizontalAlignment="Center" VerticalAlignment="Center"
+                                         Visibility="Collapsed">
+                                    <Path Data="M 0,3.7 L 3,6.7 L 8.4,0.9"
+                                          Stroke="#0B1016" StrokeThickness="2"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                          StrokeLineJoin="Round"/>
+                                </Viewbox>
+                            </Border>
+                            <ContentPresenter Grid.Column="1" Margin="6,0,0,0" VerticalAlignment="Center"
+                                              RecognizesAccessKey="True"
+                                              TextElement.Foreground="{TemplateBinding Foreground}"
+                                              TextElement.FontSize="{TemplateBinding FontSize}"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Box" Property="BorderBrush" Value="#3A5068"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Box" Property="BorderBrush" Value="#2F6F4E"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Box" Property="Background" Value="{StaticResource Accent}"/>
+                                <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                                <Setter TargetName="CheckGlyph" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Root" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Horizontal slider matching the Linux Qt client (analysis filters:
+             STFT denoise strength and the 10-band EQ): 4 px dark groove,
+             Accent filled part, round light thumb. -->
+        <Style x:Key="DarkSlider" TargetType="Slider">
+            <Setter Property="Height" Value="18"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Grid Background="Transparent" Height="18">
+                            <Track x:Name="PART_Track" Orientation="Horizontal" VerticalAlignment="Center"
+                                   IsDirectionReversed="False">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="{x:Static Slider.DecreaseLarge}" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="4" CornerRadius="2"
+                                                        Background="{StaticResource Accent}"
+                                                        VerticalAlignment="Center"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.DecreaseRepeatButton>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="{x:Static Slider.IncreaseLarge}" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="4" CornerRadius="2"
+                                                        Background="#2B3A4B"
+                                                        VerticalAlignment="Center"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.IncreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Width="14" Height="14" Focusable="False">
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Ellipse Width="14" Height="14" Fill="#F2F6FA"
+                                                         Stroke="#8898A8" StrokeThickness="1"/>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- Main tab headers rendered inside the custom window title bar. -->
         <Style x:Key="TitleTab" TargetType="RadioButton">
             <Setter Property="Foreground" Value="{StaticResource Muted}"/>
@@ -452,7 +562,7 @@
     </Window.Resources>
 
     <DockPanel>
-        <!-- ====== title bar: brand + tabs | centered connection | update | window buttons ====== -->
+        <!-- ====== title bar: brand + tabs | centered connection | CPU/RAM | update | window buttons ====== -->
         <Border DockPanel.Dock="Top" Height="44" Background="{StaticResource Card}"
                 BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
             <Grid>
@@ -460,6 +570,7 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
@@ -496,13 +607,13 @@
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
                             HorizontalAlignment="Center">
-                    <TextBlock Text="Сервер" Style="{StaticResource Label}"
+                    <TextBlock x:Name="ServerLabel" Text="Сервер" Style="{StaticResource Label}"
                                FontSize="11" Margin="0,0,6,0"/>
                     <TextBox x:Name="HostBox" Width="110" Text="127.0.0.1"
                              Style="{StaticResource CompactTextBox}" FontSize="12" Padding="0"
                              WindowChrome.IsHitTestVisibleInChrome="True"
                              ToolTip="IP-адреса або ім'я хоста"/>
-                    <TextBlock Text="Порт" Style="{StaticResource Label}"
+                    <TextBlock x:Name="PortLabel" Text="Порт" Style="{StaticResource Label}"
                                FontSize="11" Margin="5,0,4,0"/>
                     <TextBox x:Name="PortBox" Width="54" Text="47391"
                              Style="{StaticResource CompactTextBox}" FontSize="12" Padding="0"
@@ -520,13 +631,20 @@
                     </StackPanel>
                 </StackPanel>
 
-                <Button Grid.Column="3" x:Name="UpdateBtn" Content="⟳ Оновлення" Click="Update_Click"
+                <Button Grid.Column="3" x:Name="SysMonitorBtn" Content="CPU — · RAM — · ↓— ↑—" Click="SysMonitor_Click"
+                        Width="216" Height="28" Padding="8,3" FontSize="11" Margin="6,0,0,0"
+                        VerticalAlignment="Center"
+                        Foreground="{StaticResource Muted}" IsEnabled="False"
+                        ToolTip="Диспетчер задач сервера — натисніть, щоб відкрити"
+                        WindowChrome.IsHitTestVisibleInChrome="True"/>
+
+                <Button Grid.Column="4" x:Name="UpdateBtn" Content="⟳ Оновлення" Click="Update_Click"
                         Height="28" Padding="8,3" FontSize="11" Margin="4,0,6,0"
                         VerticalAlignment="Center"
                         ToolTip="Перевірити, чи є нова версія SDR Scan на GitHub"
                         WindowChrome.IsHitTestVisibleInChrome="True"/>
 
-                <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center"
+                <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center"
                             WindowChrome.IsHitTestVisibleInChrome="True">
                     <Button x:Name="MinBtn" Content="&#xE921;" Style="{StaticResource CaptionButton}"
                             Click="WindowMinimize_Click" ToolTip="Згорнути"/>
@@ -696,8 +814,16 @@
                 </Border>
 
                 <!-- collapsible frequency settings -->
-                <Button Grid.Row="1" x:Name="SettingsToggle" Content="▸  Налаштування частот"
-                        Click="SettingsToggle_Click" HorizontalAlignment="Left" Margin="14,8,14,0"/>
+                <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="14,8,14,0">
+                    <Button x:Name="SettingsToggle" Content="▸  Налаштування частот"
+                            Click="SettingsToggle_Click"/>
+                    <Button x:Name="IgnoredFreqsTopBtn" Content="Пропущені частоти…"
+                            Click="IgnoredFreqs_Click" Margin="8,0,0,0"
+                            ToolTip="Редагувати список частот, які сканер бачить, але не записує"/>
+                    <Button x:Name="RecordFilterTopBtn" Content="Фільтр запису…"
+                            Click="RecordFilter_Click" Margin="8,0,0,0"
+                            ToolTip="Що саме записувати: голос/музику, слабкий голос у шумі, тон/несучу — та пороги кожного детектора"/>
+                </StackPanel>
 
                 <Border Grid.Row="2" x:Name="SettingsPanel" Style="{StaticResource CardBorder}"
                         Margin="14,6,14,14" Visibility="Collapsed">
@@ -777,6 +903,19 @@
                                                                     UpdateSourceTrigger=PropertyChanged}"/>
                                                     <TextBlock Text="MHz" Style="{StaticResource Label}"
                                                                Margin="4,0,0,0" VerticalAlignment="Center"/>
+                                                    <!-- Per-frequency band search: scan the entire current receiver
+                                                         span around this frequency. It lives in the freq-only
+                                                         StackPanel, so it is visible on the frequency row next to
+                                                         the MHz input and hidden for range rows (ranges always
+                                                         send band_search=false). New entries start unchecked. -->
+                                                    <CheckBox x:Name="BandSearchBox"
+                                                              Content="Пошук по смузі (ширина приймача)"
+                                                              IsChecked="{Binding BandSearch, Mode=TwoWay}"
+                                                              Style="{StaticResource ThemedCheck}"
+                                                              Margin="14,0,0,0"
+                                                              AutomationProperties.AutomationId="BandSearchBox"
+                                                              AutomationProperties.Name="Пошук по смузі (ширина приймача)"
+                                                              ToolTip="Для частоти: слухати всю поточну смугу приймача (50/20/2.4 МГц) навколо цієї частоти і записувати будь-який сигнал поруч, навіть якщо на самій частоті сигналу немає. Вимкнено — слухати лише цю частоту."/>
                                                 </StackPanel>
 
                                                 <StackPanel Orientation="Horizontal">
@@ -910,8 +1049,26 @@
                             </StackPanel>
                         </WrapPanel>
 
-                        <StackPanel Grid.Row="4" Orientation="Horizontal" Margin="0,10,0,0">
-                            <TextBlock Text="Поріг SNR, дБ" Style="{StaticResource Label}"
+                        <WrapPanel Grid.Row="4" Orientation="Horizontal" Margin="0,10,0,0">
+                            <TextBlock Text="Каналів ШС" Style="{StaticResource Label}"
+                                       VerticalAlignment="Center"
+                                       ToolTip="Скільки частот одночасно записувати в одній смузі приймача (1–32). Для Fobos SDR на 50 МГц можна ставити 10 і більше."/>
+                            <TextBox x:Name="WidebandChannelsBox" Width="54" Margin="8,0,20,0" Text="3"
+                                     Style="{StaticResource NumberBox}"
+                                     ToolTip="Кількість одночасних каналів широкосмугового запису в межах смуги одного приймача (1–32)."/>
+                            <TextBlock Text="Ширина плитки, %" Style="{StaticResource Label}"
+                                       VerticalAlignment="Center"
+                                       ToolTip="Ширина однієї плитки широкосмугового сканування у відсотках від поточної смуги приймача. 0 — авто (84 % смуги, але не більше 16.8 МГц); 5–100 — відсоток смуги (наприклад, 84 при 50 МГц → 42 МГц, при 20 МГц → 16.8 МГц). Застосовується кнопкою «Застосувати»."/>
+                            <TextBox x:Name="WidebandTileBox" Width="54" Margin="8,0,20,0" Text="0"
+                                     Style="{StaticResource NumberBox}"
+                                     ToolTip="Відсоток поточної смуги приймача для однієї плитки широкосмугового сканування: 0 — авто (84 % смуги, але не більше 16.8 МГц), 5–100 — частка смуги. Набуває чинності після натискання «Застосувати»."/>
+                            <CheckBox x:Name="WidebandNearestPeakBox"
+                                      Content="Частота найближче до піка"
+                                      Style="{StaticResource ThemedCheck}"
+                                      VerticalAlignment="Center" Margin="0,0,20,0"
+                                      Click="WidebandNearestPeak_Click"
+                                      ToolTip="Увімкнено: для кожного видимого піка брати частоту профілю, найближчу до центру піка (менше пропусків слабких станцій біля краю біна). Вимкнено: попередня поведінка (найнижча частота плато). Набуває чинності після натискання «Застосувати»."/>
+                            <TextBlock Text="Поріг SNR, дБ" Style="{StaticResource Label}" VerticalAlignment="Center"
                                        ToolTip="Перевищення сигналу над шумовою доріжкою в дБ (не абсолютна потужність). Можна тягнути жовту лінію порогу на вкладці «Спектр»"/>
                             <TextBox x:Name="SquelchBox" Width="78" Margin="8,0,20,0" Text="8.5"
                                      Style="{StaticResource NumberBox}"
@@ -928,12 +1085,15 @@
                                      Style="{StaticResource NumberBox}"/>
                             <TextBlock Text="(0 — як на сервері)" Style="{StaticResource Label}"
                                        VerticalAlignment="Center" Margin="8,0,0,0"/>
-                        </StackPanel>
+                        </WrapPanel>
 
                         <StackPanel Grid.Row="5" Orientation="Horizontal" Margin="0,12,0,0">
                             <Button Content="Застосувати" Click="ApplyProfile_Click"
                                     Background="#2AA76B" BorderBrush="#2AA76B" Foreground="#04110A"
                                     FontWeight="SemiBold" Padding="16,8"/>
+                            <Button Content="Пропущені частоти…" Click="IgnoredFreqs_Click"
+                                    Margin="10,0,0,0" Padding="12,8"
+                                    ToolTip="Редагувати список частот, які сканер бачить, але не записує"/>
                             <TextBlock x:Name="ProfileStatus" Style="{StaticResource Label}"
                                        Margin="12,0,0,0"/>
                         </StackPanel>
@@ -960,6 +1120,7 @@
                             <TextBlock Grid.Row="0" Style="{StaticResource Section}" Text="ЗАПИСИ (СЕРВЕР)"
                                        Margin="0,0,0,6"/>
                             <ListBox Grid.Row="1" x:Name="SignalsList" MinHeight="50"
+                                     SelectionChanged="SignalsList_SelectionChanged"
                                      ScrollViewer.VerticalScrollBarVisibility="Auto"
                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                                 <ListBox.ItemTemplate>
@@ -979,6 +1140,11 @@
                                 <Button Content="⬇  Зберегти як…" Click="SaveSignal_Click"
                                         Height="28" Padding="8,3" FontSize="11" Margin="6,0,0,0"
                                         ToolTip="Завантажити вибраний запис із сервера у файл"/>
+                                <Button x:Name="IgnoreFreqBtn" Content="Не записувати частоту"
+                                        Click="IgnoreSignalFreq_Click"
+                                        Height="28" Padding="8,3" FontSize="11" Margin="6,0,0,0"
+                                        IsEnabled="False"
+                                        ToolTip="Частота вибраного запису лишається у скануванні та на спектрі, але більше не записується. Повторне натискання повертає запис."/>
                             </StackPanel>
                         </Grid>
                     </Border>
@@ -1152,11 +1318,14 @@
                                    MouseLeftButtonDown="SpectrumPointerDown"
                                    MouseLeftButtonUp="SpectrumPointerUp"
                                    MouseMove="SpectrumPointerMove" MouseLeave="Spectrum_MouseLeave"
+                                   MouseWheel="SpectrumImage_MouseWheel"
                                    LostMouseCapture="SpectrumPointerLost"
                                    SizeChanged="SpectrumImage_SizeChanged"
                                    RenderOptions.BitmapScalingMode="NearestNeighbor"/>
                             <Canvas x:Name="SpecSliceOverlay" Visibility="Collapsed"
                                     IsHitTestVisible="False"/>
+                            <!-- scan tile range + active channel markers/labels (drawn under the VFO / threshold overlays) -->
+                            <Canvas x:Name="SpecScanOverlay" IsHitTestVisible="False"/>
                             <Canvas IsHitTestVisible="False">
                                 <Line x:Name="SpecVfoLine" Stroke="#F2F6FA" StrokeThickness="1.2"
                                       Visibility="Collapsed"/>
@@ -1170,6 +1339,8 @@
                                            FontSize="10" FontWeight="SemiBold" Visibility="Collapsed"
                                            IsHitTestVisible="False"/>
                             </Canvas>
+                            <!-- persistent label controls for scan tile / active channels (above the VFO & threshold lines) -->
+                            <Canvas x:Name="SpecScanLabelCanvas" IsHitTestVisible="False"/>
                             <TextBlock x:Name="SpecDbHigh" Text="+30 дБ" Foreground="#B8C7D6" FontSize="10" Margin="8,4,0,0"
                                        HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False"/>
                             <TextBlock x:Name="SpecDbLow" Text="−10…+30 дБ над шумом" Foreground="#B8C7D6" FontSize="10"
@@ -1214,9 +1385,12 @@
                                    MouseLeftButtonDown="SpectrumPointerDown"
                                    MouseLeftButtonUp="SpectrumPointerUp"
                                    MouseMove="SpectrumPointerMove" MouseLeave="Spectrum_MouseLeave"
+                                   MouseWheel="WaterfallImage_MouseWheel"
                                    LostMouseCapture="SpectrumPointerLost"
                                    SizeChanged="SpectrumImage_SizeChanged"
                                    RenderOptions.BitmapScalingMode="Linear"/>
+                            <!-- scan tile edges + active channel lines over the waterfall -->
+                            <Canvas x:Name="WfScanOverlay" IsHitTestVisible="False"/>
                             <Canvas IsHitTestVisible="False">
                                 <Line x:Name="WfVfoLine" Stroke="#F2F6FA" StrokeThickness="1.2"
                                       Visibility="Collapsed"/>
@@ -1236,6 +1410,38 @@
                     </Border>
 
                     <StackPanel Grid.Row="4" Grid.Column="0" Margin="4,6,4,2">
+                        <!-- scan tile / active channels info strip (hidden when idle/listening).
+                             Columns keep the recording indicator always visible: only the
+                             candidates list in the middle column is ellipsized when narrow. -->
+                        <Border x:Name="ScanInfoBar" Visibility="Collapsed" Background="#16212D"
+                                BorderBrush="#2B3E52" BorderThickness="1" CornerRadius="6"
+                                Padding="8,4,8,5" Margin="0,0,0,4">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="ScanInfoScan" Grid.Column="0" FontSize="11"
+                                           Foreground="#A6DAFF" TextWrapping="NoWrap"
+                                           VerticalAlignment="Center"/>
+                                <TextBlock x:Name="ScanInfoSep1" Grid.Column="1" FontSize="11"
+                                           Foreground="#64768A" Text="   •   " TextWrapping="NoWrap"
+                                           VerticalAlignment="Center" Visibility="Collapsed"/>
+                                <TextBlock x:Name="ScanInfoCandidates" Grid.Column="2" FontSize="11"
+                                           Foreground="#FFD98A" TextTrimming="CharacterEllipsis"
+                                           TextWrapping="NoWrap" VerticalAlignment="Center"
+                                           Visibility="Collapsed"/>
+                                <TextBlock x:Name="ScanInfoSep2" Grid.Column="3" FontSize="11"
+                                           Foreground="#64768A" Text="   •   " TextWrapping="NoWrap"
+                                           VerticalAlignment="Center" Visibility="Collapsed"/>
+                                <TextBlock x:Name="ScanInfoRecordings" Grid.Column="4" FontSize="11"
+                                           Foreground="#FF9E9E" FontWeight="SemiBold" TextWrapping="NoWrap"
+                                           VerticalAlignment="Center" Visibility="Collapsed"/>
+                            </Grid>
+                        </Border>
                         <TextBlock x:Name="SpecInfo" Foreground="{StaticResource Text}" FontSize="11"
                                    Text="очікування даних…"/>
                     </StackPanel>
@@ -1731,18 +1937,73 @@
                         </Grid>
                     </Border>
 
-                    <Border Grid.Row="0" Grid.RowSpan="7" Grid.Column="2" Width="256" Margin="8,0,0,0"
-                            Style="{StaticResource CardBorder}" VerticalAlignment="Stretch">
+                    <!-- Sound filters: same total width as the Linux Qt client's
+                         ФІЛЬТРИ ЗВУКУ card (268 DIP), with compact inner padding so
+                         the 10-band EQ rows (30+150+38 = 218 DIP) are never clipped by
+                         the vertical scrollbar. -->
+                    <Border Grid.Row="0" Grid.RowSpan="7" Grid.Column="2" Width="268" Padding="0"
+                            Margin="8,0,0,0" Style="{StaticResource CardBorder}"
+                            VerticalAlignment="Stretch">
+                        <Border.Resources>
+                            <!-- Same dark/green checkboxes as the Linux Qt client. -->
+                            <Style TargetType="CheckBox" BasedOn="{StaticResource ThemedCheck}"/>
+                        </Border.Resources>
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                            <StackPanel Margin="2,2,4,4">
+                            <ScrollViewer.Resources>
+                                <!-- Thin dark scrollbar like the Qt client (no Aero light bar). -->
+                                <Style TargetType="ScrollBar">
+                                    <Setter Property="Width" Value="10"/>
+                                    <Setter Property="Background" Value="Transparent"/>
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="ScrollBar">
+                                                <Grid Background="Transparent">
+                                                    <Track x:Name="PART_Track" Orientation="Vertical"
+                                                           IsDirectionReversed="True">
+                                                        <Track.DecreaseRepeatButton>
+                                                            <RepeatButton Command="ScrollBar.PageUpCommand" Focusable="False">
+                                                                <RepeatButton.Template>
+                                                                    <ControlTemplate TargetType="RepeatButton">
+                                                                        <Border Background="Transparent"/>
+                                                                    </ControlTemplate>
+                                                                </RepeatButton.Template>
+                                                            </RepeatButton>
+                                                        </Track.DecreaseRepeatButton>
+                                                        <Track.IncreaseRepeatButton>
+                                                            <RepeatButton Command="ScrollBar.PageDownCommand" Focusable="False">
+                                                                <RepeatButton.Template>
+                                                                    <ControlTemplate TargetType="RepeatButton">
+                                                                        <Border Background="Transparent"/>
+                                                                    </ControlTemplate>
+                                                                </RepeatButton.Template>
+                                                            </RepeatButton>
+                                                        </Track.IncreaseRepeatButton>
+                                                        <Track.Thumb>
+                                                            <Thumb>
+                                                                <Thumb.Template>
+                                                                    <ControlTemplate TargetType="Thumb">
+                                                                        <Border Background="#3A4B5E" CornerRadius="4"
+                                                                                Margin="2,2,2,2"/>
+                                                                    </ControlTemplate>
+                                                                </Thumb.Template>
+                                                            </Thumb>
+                                                        </Track.Thumb>
+                                                    </Track>
+                                                </Grid>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                            </ScrollViewer.Resources>
+                            <StackPanel Margin="6,2,6,6">
                                 <TextBlock Style="{StaticResource Section}" Text="ФІЛЬТРИ ЗВУКУ" HorizontalAlignment="Center"/>
 
                                 <CheckBox x:Name="AnalysisBypassCheck" Content="Обхід (без фільтрів)"
-                                          Foreground="{StaticResource Text}" FontSize="11" Margin="0,4,0,0"
+                                          Foreground="{StaticResource Text}" FontSize="11" Margin="0,2,0,0"
                                           Checked="AnalysisFilter_Changed" Unchecked="AnalysisFilter_Changed"
                                           ToolTip="A/B: вимкнути всі фільтри й почути оригінал (файл не змінюється)"/>
 
-                                <StackPanel Orientation="Horizontal" Margin="0,6,0,0" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Margin="0,4,0,0" VerticalAlignment="Center">
                                     <TextBlock Text="Пресет" Foreground="{StaticResource Muted}" FontSize="10"
                                                Width="44" VerticalAlignment="Center"/>
                                     <ComboBox x:Name="AnalysisPresetBox" Width="184" Height="24" FontSize="11"
@@ -1750,7 +2011,7 @@
                                               ToolTip="Готові смуги для мови, авіації та FM-мовлення"/>
                                 </StackPanel>
 
-                                <StackPanel Orientation="Horizontal" Margin="0,5,0,0" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Margin="0,3,0,0" VerticalAlignment="Center">
                                     <TextBlock Text="HP, Гц" Foreground="{StaticResource Muted}" FontSize="10"
                                                Width="44" VerticalAlignment="Center"/>
                                     <TextBox x:Name="AnalysisHpBox" Width="46" Height="23" FontSize="11" Text="120"
@@ -1769,19 +2030,19 @@
                                 </StackPanel>
 
                                 <CheckBox x:Name="AnalysisNotch50Check" Content="Notch 50 Гц + гармоніки"
-                                          Foreground="{StaticResource Text}" FontSize="11" Margin="0,7,0,0"
+                                          Foreground="{StaticResource Text}" FontSize="11" Margin="0,4,0,0"
                                           Checked="AnalysisFilter_Changed" Unchecked="AnalysisFilter_Changed"
                                           ToolTip="Придушити наведення 50/100/150/200 Гц"/>
                                 <CheckBox x:Name="AnalysisNotch60Check" Content="Notch 60 Гц + гармоніки"
-                                          Foreground="{StaticResource Text}" FontSize="11" Margin="0,4,0,0"
+                                          Foreground="{StaticResource Text}" FontSize="11" Margin="0,2,0,0"
                                           Checked="AnalysisFilter_Changed" Unchecked="AnalysisFilter_Changed"
                                           ToolTip="Придушити наведення 60/120/180/240 Гц"/>
                                 <CheckBox x:Name="AnalysisDeclickCheck" Content="Видалення тріскоту (de-click)"
-                                          Foreground="{StaticResource Text}" FontSize="11" Margin="0,4,0,0"
+                                          Foreground="{StaticResource Text}" FontSize="11" Margin="0,2,0,0"
                                           Checked="AnalysisFilter_Changed" Unchecked="AnalysisFilter_Changed"
                                           ToolTip="Прибрати поодинокі імпульсні клацання лінійною інтерполяцією"/>
 
-                                <StackPanel Orientation="Horizontal" Margin="0,6,0,0" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Margin="0,4,0,0" VerticalAlignment="Center">
                                     <CheckBox x:Name="AnalysisToneNotchCheck" Content="Вузький notch"
                                               Foreground="{StaticResource Text}" FontSize="11" Width="96"
                                               Checked="AnalysisFilter_Changed" Unchecked="AnalysisFilter_Changed"
@@ -1799,28 +2060,29 @@
                                              ToolTip="Добротність notch (10…60; більше — вужче)"/>
                                 </StackPanel>
 
-                                <Border Height="1" Background="{StaticResource Line}" Margin="0,8,0,6"/>
+                                <Border Height="1" Background="{StaticResource Line}" Margin="0,5,0,4"/>
 
                                 <CheckBox x:Name="AnalysisDenoiseCheck" Content="Шумозаглушення (STFT-гейт)"
                                           Foreground="{StaticResource Text}" FontSize="11"
                                           Checked="AnalysisFilter_Changed" Unchecked="AnalysisFilter_Changed"
                                           ToolTip="Спектральний гейт за профілем шуму"/>
                                 <TextBlock x:Name="AnalysisDenoiseStrengthText" Text="сила: середньо (60%)"
-                                           Foreground="{StaticResource Accent}" FontSize="10" Margin="0,4,0,0"/>
+                                           Foreground="{StaticResource Accent}" FontSize="10" Margin="0,2,0,0"/>
                                 <Slider x:Name="AnalysisDenoiseStrengthSlider" Minimum="0" Maximum="1"
-                                        SmallChange="0.05" LargeChange="0.2" Value="0.6" Margin="0,2,0,0"
+                                        SmallChange="0.05" LargeChange="0.2" Value="0.6" Margin="0,0,0,0"
+                                        Style="{StaticResource DarkSlider}"
                                         ValueChanged="AnalysisFilterSlider_Changed"
                                         PreviewMouseLeftButtonUp="AnalysisFilterSlider_MouseUp"
                                         ToolTip="Сила шумозаглушення: м’яко → середньо → сильно"/>
                                 <Grid Margin="0,-2,0,0">
-                                    <TextBlock Text="м’яко" Foreground="{StaticResource Muted}" FontSize="9"
+                                    <TextBlock Text="м’яко" Foreground="{StaticResource Muted}" FontSize="10"
                                                HorizontalAlignment="Left"/>
-                                    <TextBlock Text="середньо" Foreground="{StaticResource Muted}" FontSize="9"
+                                    <TextBlock Text="середньо" Foreground="{StaticResource Muted}" FontSize="10"
                                                HorizontalAlignment="Center"/>
-                                    <TextBlock Text="сильно" Foreground="{StaticResource Muted}" FontSize="9"
+                                    <TextBlock Text="сильно" Foreground="{StaticResource Muted}" FontSize="10"
                                                HorizontalAlignment="Right"/>
                                 </Grid>
-                                <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                                <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
                                     <Button x:Name="AnalysisNoiseCaptureBtn" Content="Запам’ятати шум"
                                             Click="AnalysisNoiseCapture_Click" FontSize="10" Padding="6,2"
                                             ToolTip="Зняти профіль шуму з виділеного фрагмента (або з поточного вікна; без виділення — з найтемніших кадрів)"/>
@@ -1830,19 +2092,19 @@
                                 </StackPanel>
                                 <TextBlock x:Name="AnalysisNoiseProfileText" Text="профіль шуму: авто (тихі кадри)"
                                            Foreground="{StaticResource Muted}" FontSize="10" TextWrapping="Wrap"
-                                           Margin="0,3,0,0"/>
+                                           Margin="0,2,0,0"/>
                                 <TextBlock x:Name="AnalysisSelectionText"
                                            Text="Виділіть мишею фрагмент шуму на графіку"
                                            Foreground="{StaticResource Muted}" FontSize="9" TextWrapping="Wrap"
-                                           Margin="0,2,0,0"/>
+                                           Margin="0,1,0,0"/>
 
-                                <Border Height="1" Background="{StaticResource Line}" Margin="0,8,0,6"/>
+                                <Border Height="1" Background="{StaticResource Line}" Margin="0,5,0,4"/>
 
                                 <CheckBox x:Name="AnalysisAgcCheck" Content="AGC / нормалізатор гучності"
                                           Foreground="{StaticResource Text}" FontSize="11"
                                           Checked="AnalysisFilter_Changed" Unchecked="AnalysisFilter_Changed"
                                           ToolTip="Вирівнює гучність тихих і гучних ділянок; піки обмежуються м’яким лімітером"/>
-                                <StackPanel Orientation="Horizontal" Margin="0,5,0,0" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Margin="0,3,0,0" VerticalAlignment="Center">
                                     <TextBlock Text="Ціль, dBFS" Foreground="{StaticResource Muted}" FontSize="10"
                                                Width="78" VerticalAlignment="Center"/>
                                     <TextBox x:Name="AnalysisAgcTargetBox" Width="44" Height="23" FontSize="11"
@@ -1852,34 +2114,40 @@
                                              ToolTip="Цільовий середньоквадратичний рівень, −40…−3 dBFS"/>
                                 </StackPanel>
                                 <CheckBox x:Name="AnalysisNormalizeCheck" Content="Пік до −1 dBFS"
-                                          Foreground="{StaticResource Text}" FontSize="11" Margin="0,5,0,0"
+                                          Foreground="{StaticResource Text}" FontSize="11" Margin="0,3,0,0"
                                           Checked="AnalysisFilter_Changed" Unchecked="AnalysisFilter_Changed"
                                           ToolTip="Нормалізувати пік обробленого сигналу до −1 dBFS"/>
 
-                                <Border Height="1" Background="{StaticResource Line}" Margin="0,8,0,6"/>
+                                <Border Height="1" Background="{StaticResource Line}" Margin="0,5,0,4"/>
 
                                 <TextBlock Text="Еквалайзер, ±12 дБ" Foreground="{StaticResource Muted}"
-                                           FontSize="10" Margin="0,0,0,3"/>
+                                           FontSize="10" Margin="0,0,0,1"/>
                                 <StackPanel x:Name="AnalysisEqPanel"/>
                                 <Button Content="Рівний EQ" Click="AnalysisEqReset_Click" FontSize="10"
-                                        Padding="6,2" HorizontalAlignment="Left" Margin="0,4,0,0"/>
+                                        Padding="6,2" HorizontalAlignment="Left" Margin="0,2,0,0"/>
 
-                                <Border Height="1" Background="{StaticResource Line}" Margin="0,8,0,6"/>
+                                <Border Height="1" Background="{StaticResource Line}" Margin="0,5,0,4"/>
 
-                                <StackPanel Orientation="Horizontal">
-                                    <Button x:Name="AnalysisExportBtn" Content="💾 Експорт копії…"
-                                            Click="AnalysisExport_Click" FontSize="10" Padding="6,3"
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Button Grid.Column="0" x:Name="AnalysisExportBtn" Content="💾 Експорт копії…"
+                                            Click="AnalysisExport_Click" FontSize="10" Padding="6,2"
+                                            HorizontalAlignment="Stretch" Margin="0,0,2,0"
                                             IsEnabled="False"
                                             ToolTip="Зберегти оброблену копію в новий WAV; оригінал не змінюється"/>
-                                    <Button Content="Скинути фільтри" Click="AnalysisFilterReset_Click"
-                                            FontSize="10" Padding="6,3" Margin="4,0,0,0"/>
-                                </StackPanel>
+                                    <Button Grid.Column="1" Content="Скинути фільтри" Click="AnalysisFilterReset_Click"
+                                            FontSize="10" Padding="6,2"
+                                            HorizontalAlignment="Stretch" Margin="2,0,0,0"/>
+                                </Grid>
 
                                 <TextBlock x:Name="AnalysisClipIndicator" Text="" TextWrapping="Wrap"
-                                           FontSize="10" FontWeight="SemiBold" Margin="0,6,0,0"
+                                           FontSize="10" FontWeight="SemiBold" Margin="0,3,0,0"
                                            Foreground="{StaticResource Muted}"/>
                                 <TextBlock x:Name="AnalysisFilterInfo" Text="Фільтри: відкрийте WAV-файл"
-                                           TextWrapping="Wrap" FontSize="10" Margin="0,4,0,0"
+                                           TextWrapping="Wrap" FontSize="10" Margin="0,2,0,0"
                                            Foreground="{StaticResource Muted}"/>
                             </StackPanel>
                         </ScrollViewer>

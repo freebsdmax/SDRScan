@@ -7,6 +7,7 @@ import contextlib
 import json
 import logging
 import os
+import sys
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -29,7 +30,7 @@ try:
 except ImportError:
     _WS_CLOSED_ERRORS = (WebSocketDisconnect,)
 
-from . import __version__, config
+from . import __version__, config, sysmon, updater
 from . import iq as iq_engine
 from .hub import Client, Hub
 from .models import ScanProfile, default_profile, public_recording
@@ -132,6 +133,19 @@ async def lifespan(_: FastAPI):
     )
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     config.AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    # Silent self-update context: in the frozen Windows build the installer
+    # target is the folder containing sdrscan-server.exe; in source/Linux
+    # checkouts it is the server/install root (next to config.json).
+    install_root = (
+        Path(sys.executable).resolve().parent if config.FROZEN else config.SERVER_DIR
+    )
+    updater.init(
+        install_root=install_root,
+        core_dir=config.CORE_DIR,
+        state_dir=config.STATE_PATH.parent,
+        current_version=__version__,
+        frozen=config.FROZEN,
+    )
 
     state.storage = Storage(config.DB_PATH, config.AUDIO_DIR)
     state.device, state.process_manager = await create_devices(config.BACKEND)
@@ -182,6 +196,55 @@ async def lifespan(_: FastAPI):
             state.process_manager = None
 
 
+class TrafficCounterMiddleware:
+    """Count HTTP body and WebSocket frame bytes for the server's own pid.
+
+    Pure ASGI (no BaseHTTPMiddleware) so it works both on desktop Starlette
+    and on the older Starlette bundled with the Android/Chaquopy build.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+
+        async def counted_receive():
+            message = await receive()
+            kind = message.get("type")
+            if kind == "http.request":
+                body = message.get("body")
+                if body:
+                    sysmon.add_rx(len(body))
+            elif kind == "websocket.receive":
+                text = message.get("text")
+                if text is not None:
+                    sysmon.add_rx(len(text.encode("utf-8")))
+                data = message.get("bytes")
+                if data is not None:
+                    sysmon.add_rx(len(data))
+            return message
+
+        async def counted_send(message):
+            kind = message.get("type")
+            if kind == "http.response.body":
+                body = message.get("body")
+                if body:
+                    sysmon.add_tx(len(body))
+            elif kind == "websocket.send":
+                text = message.get("text")
+                if text is not None:
+                    sysmon.add_tx(len(text.encode("utf-8")))
+                data = message.get("bytes")
+                if data is not None:
+                    sysmon.add_tx(len(data))
+            await send(message)
+
+        await self.app(scope, counted_receive, counted_send)
+
+
 app = FastAPI(
     title="SDR Scan",
     version=__version__,
@@ -196,6 +259,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(TrafficCounterMiddleware)
 
 
 # --------------------------------------------------------------------------
@@ -217,6 +281,47 @@ async def health() -> dict:
         "recordings": state.storage.count(),
         "engine": state.engine.state,
     }
+
+
+@app.get("/api/system")
+async def system_stats() -> dict:
+    """Host and per-process resource usage (unauthenticated, like /api/health)."""
+    return await asyncio.to_thread(sysmon.snapshot)
+
+
+@app.get("/api/update/check")
+async def update_check() -> dict:
+    """Latest stable and beta server releases from GitHub Releases."""
+    try:
+        return await asyncio.to_thread(updater.check_releases, __version__)
+    except updater.UpdateError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/update/status")
+async def update_status() -> dict:
+    """Progress of the current/last silent server self-update."""
+    return updater.get_status()
+
+
+@app.post("/api/update/start")
+async def update_start(request: Request) -> dict:
+    """Start a silent background update ("stable" or "beta" channel)."""
+    try:
+        payload = await request.json()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="invalid JSON body") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="JSON object expected")
+    channel = str(payload.get("channel") or "stable").strip().lower()
+    if channel not in updater.CHANNELS:
+        raise HTTPException(status_code=400, detail="channel must be 'stable' or 'beta'")
+    raw_version = payload.get("version")
+    version = str(raw_version).strip() if raw_version not in (None, "") else None
+    try:
+        return await asyncio.to_thread(updater.start_update, channel, version)
+    except updater.UpdateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.get("/api/status")
@@ -567,6 +672,17 @@ async def iq_scan(iq_id: str, fft: int = 4096, threshold_db: float = 10.0) -> di
 # --------------------------------------------------------------------------
 # WebSocket
 # --------------------------------------------------------------------------
+async def _broadcast_record_filter() -> None:
+    await state.hub.publish_json(
+        {
+            "type": "record_filter",
+            "filter": config.record_filter(),
+            "builtins": config.record_filter_builtins(),
+            "presets": config.record_filter_presets(),
+        }
+    )
+
+
 async def _handle_ws(msg: dict) -> None:
     assert state.engine is not None
     engine = state.engine
@@ -576,6 +692,9 @@ async def _handle_ws(msg: dict) -> None:
         await engine.start()
     elif kind == "stop":
         await engine.stop()
+    elif kind == "stop_scan":
+        await engine.stop_scan()
+        await state.hub.publish_json({"type": "state", **engine.snapshot()})
     elif kind == "tune":
         try:
             freq = int(msg["freq"])
@@ -624,11 +743,69 @@ async def _handle_ws(msg: dict) -> None:
     elif kind == "sample_rate":
         if await engine.set_sample_rate(msg.get("hz")):
             await state.hub.publish_json({"type": "state", **engine.snapshot()})
+    elif kind == "wideband_config":
+        if engine.set_wideband_config(
+            channels=msg.get("channels", msg.get("wideband_scan_channels")),
+            dwell_ms=msg.get("dwell_ms", msg.get("wideband_scan_dwell_ms")),
+            tile_percent=msg.get("tile_percent", msg.get("wideband_tile_percent")),
+            nearest_peak=msg.get("nearest_peak", msg.get("wideband_nearest_peak")),
+        ):
+            await state.hub.publish_json({"type": "state", **engine.snapshot()})
+    elif kind == "ignore_freq":
+        raw_ignored = msg.get("ignored", True)
+        if isinstance(raw_ignored, str):
+            ignored = raw_ignored.strip().lower() not in ("0", "false", "no", "off")
+        else:
+            ignored = bool(raw_ignored)
+        if engine.set_ignored_freq(msg.get("freq"), ignored):
+            save_profile(engine.profile)
+            await state.hub.publish_json(
+                {"type": "profile", "profile": engine.profile.model_dump(mode="json")}
+            )
+        else:
+            await state.hub.publish_json(
+                {"type": "error", "message": "invalid ignore_freq request"}
+            )
     elif kind == "noise_gate":
         value = bool(msg.get("on", True))
         config.NOISE_GATE = value
         config.save_receiver_settings({"noise_gate": value})
         await state.hub.publish_json({"type": "state", **engine.snapshot()})
+    elif kind == "record_filter":
+        data = msg.get("filter")
+        if not isinstance(data, dict):
+            await state.hub.publish_json(
+                {"type": "error", "message": "invalid record_filter request"}
+            )
+            return
+        try:
+            config.save_record_filter(data)
+        except Exception as exc:  # noqa: BLE001
+            await state.hub.publish_json(
+                {"type": "error", "message": f"cannot save record_filter: {exc}"}
+            )
+            return
+        await _broadcast_record_filter()
+        await state.hub.publish_json({"type": "state", **engine.snapshot()})
+    elif kind == "record_filter_preset":
+        name = str(msg.get("name") or "").strip()
+        data = msg.get("filter")
+        if not name or not isinstance(data, dict):
+            await state.hub.publish_json(
+                {"type": "error", "message": "invalid record_filter_preset request"}
+            )
+            return
+        try:
+            config.save_record_filter_preset(name, data)
+        except Exception as exc:  # noqa: BLE001
+            await state.hub.publish_json(
+                {"type": "error", "message": f"cannot save preset: {exc}"}
+            )
+            return
+        await _broadcast_record_filter()
+    elif kind == "record_filter_preset_delete":
+        config.delete_record_filter_preset(str(msg.get("name") or ""))
+        await _broadcast_record_filter()
     elif kind == "offset":
         await engine.set_offset(msg.get("hz"))
     elif kind == "gain":
@@ -678,6 +855,9 @@ async def websocket_endpoint(ws: WebSocket) -> None:
             "profile": state.engine.profile.model_dump(mode="json"),
             "state": state.engine.snapshot(),
             "recordings_total": state.storage.count(),
+            "record_filter": config.record_filter(),
+            "record_filter_builtins": config.record_filter_builtins(),
+            "record_filter_presets": config.record_filter_presets(),
         }
     )
 

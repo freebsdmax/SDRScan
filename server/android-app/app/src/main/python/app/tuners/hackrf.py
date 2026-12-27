@@ -322,6 +322,7 @@ class HackrfDevice(RtltcpDevice):
         self._spectrum_min_interval = _SPECTRUM_MIN_INTERVAL
         self._spectrum_chunk_index = 0
         self.want_iq_cu8 = False
+        self._wideband_iq = False
         self._apply_rate_metadata(rate)
 
     # -- geometry / rate helpers ----------------------------------------
@@ -393,6 +394,10 @@ class HackrfDevice(RtltcpDevice):
 
     def set_iq_recording_enabled(self, enabled: bool) -> None:
         self.want_iq_cu8 = bool(enabled)
+
+    def set_wideband_iq_enabled(self, enabled: bool) -> None:
+        """Let the wideband scanner reuse this receiver's normalized IQ."""
+        self._wideband_iq = bool(enabled)
 
     def set_spectrum_fps(self, fps) -> bool:
         """Waterfall frame-rate target (auto or stable presets)."""
@@ -755,7 +760,11 @@ class HackrfDevice(RtltcpDevice):
             # saturated ~60 kHz white stripe at the centre (and the waterfall
             # burns out), so remove the per-block complex mean before DSP.
             iq -= np.complex64(iq.mean())
+            raw_iq = iq if self._wideband_iq else None
             chunk = self._demod_iq(iq)
+            if raw_iq is not None:
+                chunk.raw_iq = raw_iq
+                chunk.raw_iq_scale = 1.0
             if self.want_iq_cu8:
                 chunk.iq_cu8 = self._signed_to_cu8(raw)
             return chunk

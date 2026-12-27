@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SDR Scan Server
+Comment=SDR Scan server control window (Qt 6)
+Exec=/opt/sdrscan/server/linux/sdrscan_server_qt/run.sh
+Icon=sdrscan-server
+Terminal=false
+Categories=Network;AudioVideo;
+StartupWMClass=sdrscan-server-gui

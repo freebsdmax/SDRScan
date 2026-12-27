@@ -4,7 +4,12 @@ param(
     [string]$Configuration = "Release",
     [switch]$SkipServer,
     [switch]$SkipClient,
-    [switch]$SkipInstaller
+    [switch]$SkipInstaller,
+    [switch]$SkipRust,
+    # Build cargo with --offline (dependencies must already be in the local cargo cache).
+    [switch]$Offline,
+    # Optional local NuGet feed (folder) for offline .NET restore/publish.
+    [string]$NuGetSource = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,18 +42,30 @@ $publishArgs = @(
     "-p:InformationalVersion=$Version"
 )
 
+function Publish-DotnetProject {
+    param([string]$Project, [string]$OutDir, [string]$Label)
+    if ($NuGetSource) {
+        Write-Host "== dotnet restore ($Label, offline feed: $NuGetSource) =="
+        & dotnet restore $Project -r win-x64 --source $NuGetSource `
+            -p:RestoreIgnoreFailedSources=true -p:NuGetAudit=false
+        if ($LASTEXITCODE -ne 0) { throw "$Label restore failed" }
+        & dotnet publish $Project @publishArgs --no-restore -o $OutDir
+    } else {
+        & dotnet publish $Project @publishArgs -o $OutDir
+    }
+    if ($LASTEXITCODE -ne 0) { throw "$Label publish failed" }
+}
+
 if (-not $SkipClient) {
     Write-Host "== dotnet publish: client =="
     Remove-Item (Join-Path $clientOut "*") -Force -Recurse -ErrorAction SilentlyContinue
-    & dotnet publish (Join-Path $root "client\windows\SdrScan.Wpf\SdrScan.Wpf.csproj") @publishArgs -o $clientOut
-    if ($LASTEXITCODE -ne 0) { throw "client publish failed" }
+    Publish-DotnetProject (Join-Path $root "client\windows\SdrScan.Wpf\SdrScan.Wpf.csproj") $clientOut "client"
 }
 
 if (-not $SkipServer) {
     Write-Host "== dotnet publish: server GUI =="
     Remove-Item (Join-Path $serverGuiOut "*") -Force -Recurse -ErrorAction SilentlyContinue
-    & dotnet publish (Join-Path $root "server\windows-gui\SdrScan.ServerGui\SdrScan.ServerGui.csproj") @publishArgs -o $serverGuiOut
-    if ($LASTEXITCODE -ne 0) { throw "server GUI publish failed" }
+    Publish-DotnetProject (Join-Path $root "server\windows-gui\SdrScan.ServerGui\SdrScan.ServerGui.csproj") $serverGuiOut "server GUI"
 
     Write-Host "== PyInstaller: server core =="
     $venvPy = Join-Path $root "server\windows\.venv\Scripts\python.exe"
@@ -60,6 +77,51 @@ if (-not $SkipServer) {
     Remove-Item (Join-Path $serverOut "sdrscan-server.exe") -Force -ErrorAction SilentlyContinue
     & $py -m PyInstaller --noconfirm --clean --distpath $serverOut --workpath $work (Join-Path $root "server\windows\sdrscan-server.spec")
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
+
+    Write-Host "== native DSP DLL =="
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\build_dsp_windows.ps1")
+    $dspDll = Join-Path $root "vendor\windows-dsp\sdr_dsp.dll"
+    if (Test-Path $dspDll) {
+        Copy-Item $dspDll (Join-Path $serverOut "sdr_dsp.dll") -Force
+    } else {
+        Write-Host "warning: sdr_dsp.dll not built; NumPy DSP fallback will be used"
+    }
+
+    if (-not $SkipRust) {
+        Write-Host "== Rust server =="
+        $cargo = $null
+        $cargoCmd = Get-Command cargo.exe -ErrorAction SilentlyContinue
+        if ($cargoCmd) { $cargo = $cargoCmd.Source }
+        if (-not $cargo) {
+            $candidates = @(
+                (Join-Path $env:USERPROFILE ".cargo\bin\cargo.exe"),
+                (Join-Path $env:USERPROFILE ".cargo\bin\cargo")
+            )
+            $candidates += @(
+                Get-ChildItem (Join-Path $env:USERPROFILE ".rustup\toolchains\*\bin\cargo.exe") -ErrorAction SilentlyContinue |
+                    Sort-Object FullName -Descending |
+                    ForEach-Object { $_.FullName }
+            )
+            foreach ($candidate in $candidates) {
+                if ($candidate -and (Test-Path $candidate)) { $cargo = $candidate; break }
+            }
+        }
+        if (-not $cargo) {
+            throw "cargo.exe not found (install the Rust toolchain or pass -SkipRust)"
+        }
+        $cargoArgs = @("build", "--release", "--locked")
+        if ($Offline) { $cargoArgs += "--offline" }
+        Push-Location (Join-Path $root "rust-server")
+        try {
+            & $cargo @cargoArgs
+            if ($LASTEXITCODE -ne 0) { throw "Rust server build failed" }
+        } finally {
+            Pop-Location
+        }
+        $rustExe = Join-Path $root "rust-server\target\release\sdrscan-server.exe"
+        if (-not (Test-Path $rustExe)) { throw "Rust server binary not found: $rustExe" }
+        Copy-Item $rustExe (Join-Path $serverOut "sdrscan-server-rust.exe") -Force
+    }
 }
 
 if (-not $SkipInstaller) {

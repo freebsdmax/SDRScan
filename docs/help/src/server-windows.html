@@ -52,12 +52,13 @@ RTL-SDR-донгла. Не вибирайте мишу, клавіатуру, Bl
   <tr><th style="width:34%">Ярлик</th><th>Призначення</th></tr>
   <tr><td><b>SDR Scan Server</b></td><td>Графічне вікно сервера (основний спосіб).</td></tr>
   <tr><td><b>SDR Scan Server (console)</b></td><td>Запуск <code>sdrscan-server.exe</code> у консолі — зручно для перегляду журналу.</td></tr>
+  <tr><td><b>SDR Scan Server (Rust, console)</b></td><td>Запуск Rust-порту сервера <code>sdrscan-server-rust.exe</code> у консолі (той самий REST/WS-протокол).</td></tr>
   <tr><td><b>Zadig (драйвер RTL-SDR)</b></td><td>Утиліта для драйвера WinUSB.</td></tr>
   <tr><td><b>Uninstall SDR Scan Server</b></td><td>Видалення.</td></tr>
 </table>
 
 <p>Тека програми: <code>C:\Program Files\SDR Scan Server</code> — там лежать
-<code>SdrScanServerGui.exe</code>, <code>sdrscan-server.exe</code>,
+<code>SdrScanServerGui.exe</code>, <code>sdrscan-server.exe</code>, <code>sdrscan-server-rust.exe</code>,
 <code>rtl_tcp.exe</code>, <code>librtlsdr.dll</code>, <code>libusb-1.0.dll</code>,
 <code>libwinpthread-1.dll</code>, <code>zadig.exe</code>.</p>
 
@@ -133,9 +134,10 @@ X.Y.Z»</b> (клік відкриває завантаження у брауз�
 </div>
 <table>
   <tr><th style="width:24%">Група</th><th style="width:28%">Поле</th><th>Що означає</th></tr>
-  <tr><td rowspan="3"><b>СЕРВЕР</b></td>
+  <tr><td rowspan="4"><b>СЕРВЕР</b></td>
       <td>Адреса</td><td><code>0.0.0.0</code> — слухати всі інтерфейси; можна вказати конкретний IP ПК.</td></tr>
   <tr><td>Порт</td><td>Типово <code>47391</code>.</td></tr>
+  <tr><td>Ядро сервера: Rust</td><td>Типово знята — запускається Python-ядро <code>sdrscan-server.exe</code>. Увімкнена — <code>sdrscan-server-rust.exe</code> (Rust-порт; обидва файли встановлені разом).</td></tr>
   <tr><td>Демо-режим (емулятор)</td><td>Єдина галочка режиму. Знята (типово) — сервер завжди автоматично знаходить усі RTL-SDR і SDRplay RSP. Увімкнена — примусово використовується емулятор. Якщо галочка знята, а реальних SDR немає, емулятор вмикається автоматично.</td></tr>
   <tr><td rowspan="3"><b>RTL-SDR / RTL_TCP</b></td>
       <td>Базовий порт</td><td>Типово <code>1234</code>; кожен знайдений RTL-SDR автоматично отримує власний <code>rtl_tcp.exe -d &lt;індекс&gt;</code> на наступному вільному локальному порту.</td></tr>

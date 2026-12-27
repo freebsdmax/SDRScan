@@ -28,6 +28,7 @@ from .fobos import FobosDevice, list_fobos_devices
 from .hackrf import HackrfDevice, list_hackrf_devices
 from .mock import MockDevice
 from .multi import MultiDevice
+from .rtlsdr import RtlSdrDevice, library_path, rtlsdr_direct_count
 from .rtltcp import RtltcpDevice
 from .sdrplay import SdrplayDevice, list_sdrplay_devices
 
@@ -637,6 +638,14 @@ class AutoDiscovery:
         self._task: asyncio.Task | None = None
         self._closing = False
         self._rtl_indices = {entry.index for entry in manager.entries}
+        # Use the direct librtlsdr path for hot-plugged RTL-SDRs whenever the
+        # library is available, even if no RTL dongle was attached at startup
+        # (the old check only looked at existing slots and then sent a newly
+        # plugged RTL to the legacy rtl_tcp helper, so it never appeared).
+        self._direct_rtl = any(
+            str(getattr(getattr(s.device, "info", None), "driver", "") or "") == "rtlsdr"
+            for s in device.slots
+        ) or bool(library_path())
         self._extra_rsp = 0
         self._extra_fobos = 0
         self._extra_hackrf = 0
@@ -660,8 +669,10 @@ class AutoDiscovery:
             await asyncio.sleep(2.0)
             if self._closing:
                 return
-            if getattr(self.device, "_closed", False):
-                # Engine is between close/reopen; keep watching.
+            if getattr(self.device, "_closed", False) and self.device.slots:
+                # Engine is between close/reopen; keep watching.  With zero
+                # slots the engine cannot open yet, so keep scanning for the
+                # first hot-plugged receiver.
                 continue
             try:
                 await self._scan_once()
@@ -673,17 +684,39 @@ class AutoDiscovery:
     async def _scan_once(self) -> None:
         rtl_usb, rsp_usb, fobos_usb, hackrf_usb = await asyncio.to_thread(_enumerate_usb_counts)
         # --- new RTL-SDR dongles ------------------------------------------
-        new_rtl = await self.manager.sync_new(rtl_count=rtl_usb)
-        for host, port, index in new_rtl:
-            if index in self._rtl_indices:
-                continue
-            self._rtl_indices.add(index)
-            rtl = _make_rtl_device(self.manager, host, port, index)
-            if await self.device.add_device(rtl):
-                log.info("auto: hot-added %s", rtl.info.name)
-            else:
-                with contextlib.suppress(Exception):
-                    await rtl.close()
+        if self._direct_rtl:
+            existing_rtl = [
+                s for s in self.device.slots
+                if str(getattr(s.device.info, "driver", "") or "") == "rtlsdr"
+            ]
+            if int(rtl_usb) > len(existing_rtl):
+                used = {
+                    int(getattr(s.device, "_index", -1)) for s in existing_rtl
+                }
+                for index in range(min(int(rtl_usb), MAX_RTL_DEVICES)):
+                    if index in used:
+                        continue
+                    dev = RtlSdrDevice(
+                        dev_id=f"rtlsdr{index}",
+                        index=index,
+                        sample_rate=config.RTL_SAMPLE_RATE,
+                        gain=config.RTL_GAIN,
+                    )
+                    if await self.device.add_device(dev):
+                        used.add(index)
+                        log.info("auto: hot-added %s", dev.info.name)
+        else:
+            new_rtl = await self.manager.sync_new(rtl_count=rtl_usb)
+            for host, port, index in new_rtl:
+                if index in self._rtl_indices:
+                    continue
+                self._rtl_indices.add(index)
+                rtl = _make_rtl_device(self.manager, host, port, index)
+                if await self.device.add_device(rtl):
+                    log.info("auto: hot-added %s", rtl.info.name)
+                else:
+                    with contextlib.suppress(Exception):
+                        await rtl.close()
 
         # --- new SDRplay RSP receivers ------------------------------------
         rsp_slots = [s for s in self.device.slots if s.device.info.driver == "sdrplay"]
@@ -968,13 +1001,30 @@ def _make_rtl_device(manager: RtlProcessManager, host: str, port: int, index: in
 
 async def _build_auto() -> tuple[SdrDevice, AutoDiscovery | None]:
     manager = RtlProcessManager()
-    endpoints: list[tuple[str, int, int]] = []
-    with contextlib.suppress(Exception):
-        endpoints = await manager.start()
-
     candidates: list[SdrDevice] = []
-    for host, port, index in endpoints:
-        candidates.append(_make_rtl_device(manager, host, port, index))
+    direct_rtl = False
+    try:
+        direct_count = await asyncio.to_thread(rtlsdr_direct_count)
+    except Exception:  # noqa: BLE001
+        direct_count = 0
+    if direct_count > 0:
+        for index in range(min(int(direct_count), MAX_RTL_DEVICES)):
+            candidates.append(
+                RtlSdrDevice(
+                    dev_id=f"rtlsdr{index}",
+                    index=index,
+                    sample_rate=config.RTL_SAMPLE_RATE,
+                    gain=config.RTL_GAIN,
+                )
+            )
+        direct_rtl = True
+        log.info("auto: using librtlsdr directly for %d RTL-SDR dongle(s)", direct_count)
+    else:
+        endpoints: list[tuple[str, int, int]] = []
+        with contextlib.suppress(Exception):
+            endpoints = await manager.start()
+        for host, port, index in endpoints:
+            candidates.append(_make_rtl_device(manager, host, port, index))
 
     api_items = await asyncio.to_thread(list_sdrplay_devices)
     for item in api_items:
@@ -1037,10 +1087,14 @@ async def _build_auto() -> tuple[SdrDevice, AutoDiscovery | None]:
         )
 
     if not candidates:
-        # Nothing physical is attached: only now use the built-in demo.
-        log.info("auto: no SDR hardware found; using demo (mock) receiver")
-        await manager.close()
-        return MockDevice(), None
+        # Auto mode waits for a receiver instead of silently switching to the
+        # demo generator: the watcher hot-adds the first dongle plugged in
+        # later (HackRF -> RTL-SDR swap, cable replug, etc.).
+        log.info("auto: no SDR hardware found yet; waiting for hot-plug")
+        multi = MultiDevice([])
+        watcher = AutoDiscovery(multi, manager)
+        watcher.start()
+        return multi, watcher
 
     log.info(
         "auto: detected %d receiver(s): %s",

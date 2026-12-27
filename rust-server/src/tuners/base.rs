@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Abstract SDR device interface (port of tuners/base.py).
+use crate::models::SdrInfo;
+use async_trait::async_trait;
+use serde_json::Value;
+use std::sync::Arc;
+use std::time::Duration;
+
+pub const SPECTRUM_BINS: usize = 1024;
+pub const SPECTRUM_LO_DB: f64 = -10.0;
+pub const SPECTRUM_HI_DB: f64 = 30.0;
+pub const DIGITAL_MODES: [&str; 4] = ["p25", "dmr", "nxdn", "nxdn96"];
+
+pub fn is_digital(mode: &str) -> bool {
+    DIGITAL_MODES.contains(&mode)
+}
+
+pub fn default_bandwidth(mode: &str) -> u32 {
+    match mode {
+        "nfm" => 12_500,
+        "am" => 9_000,
+        "usb" | "lsb" => 3_000,
+        "wfm" => 200_000,
+        "p25" | "dmr" | "nxdn96" => 12_500,
+        "nxdn" => 8_000,
+        _ => 12_500,
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct AudioChunk {
+    pub pcm: Vec<u8>,
+    pub rssi: f64,
+    pub ts: f64,
+    pub spectrum: Option<Vec<u8>>,
+    pub spectrum_bins: usize,
+    pub spectrum_span_hz: f64,
+    pub noise_db: Option<f64>,
+    pub digital_pcm: Option<Vec<u8>>,
+    pub digital_mode: Option<String>,
+    pub iq_cu8: Option<Vec<u8>>,
+    pub raw_iq: Option<std::sync::Arc<Vec<num_complex::Complex32>>>,
+    pub raw_iq_scale: f64,
+    pub psd_db: Option<Vec<f32>>,
+    pub psd_span_hz: f64,
+}
+
+/// Latest stitched panorama frame produced by a multi-receiver device.
+#[derive(Clone, Debug, Default)]
+pub struct PanoramaFrame {
+    pub data: Vec<u8>,
+    pub bins: usize,
+    pub span_hz: f64,
+    pub freq: u64,
+    pub tuned: u64,
+    pub offset: f64,
+    pub mode: String,
+}
+
+/// One receiver slot that may feed the wideband multi-channel scanner.
+#[derive(Clone)]
+pub struct WidebandSlotEntry {
+    pub source: Arc<dyn SdrDevice>,
+    pub slot_key: Option<usize>,
+    pub active: bool,
+    pub connected: bool,
+    pub role: String,
+    pub order: usize,
+}
+
+pub fn now_ts() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+#[async_trait]
+pub trait SdrDevice: Send + Sync {
+    fn info(&self) -> SdrInfo;
+    fn sample_rate(&self) -> u32 {
+        self.info().sample_rate as u32
+    }
+    async fn open(&self) -> Result<(), String>;
+    async fn close(&self) -> Result<(), String>;
+    async fn tune(&self, freq: u64, mode: &str) -> Result<(), String>;
+    async fn read(&self) -> Result<AudioChunk, String>;
+    async fn skip(&self) -> Result<(), String> {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        Ok(())
+    }
+    async fn drain(&self) -> Result<usize, String> {
+        Ok(0)
+    }
+    fn set_spectrum_bins(&self, _bins: usize) {}
+    fn set_waterfall_config(&self, _avg: Option<u32>, _flatten: Option<bool>) {}
+    fn set_spectrum_fps(&self, _fps: &str) {}
+    fn set_channel_filter(&self, _window: Option<&str>, _order: Option<i64>, _audio: Option<bool>) {}
+    fn set_bandwidth(&self, _hz: Option<u32>) {}
+    fn set_offset(&self, _hz: i64) -> bool {
+        false
+    }
+    async fn set_gain(&self, _db: Option<f64>) -> bool {
+        false
+    }
+    async fn set_sample_rate(&self, _hz: u32) -> bool {
+        false
+    }
+    fn set_iq_recording_enabled(&self, _enabled: bool) {}
+    fn last_error(&self) -> String {
+        String::new()
+    }
+    fn notify_failure(&self) {}
+    async fn set_multi_overlap(&self, _percent: f64) -> bool {
+        false
+    }
+    fn describe_devices(&self) -> Option<Vec<Value>> {
+        None
+    }
+    /// Some(true/false) when the device handled the request, None when unsupported.
+    async fn apply_device_config(
+        &self,
+        _id: Option<&str>,
+        _role: Option<&str>,
+        _sample_rate: Option<u32>,
+    ) -> Option<bool> {
+        None
+    }
+    fn analyze_iq_file(&self, _args: &Value) -> Option<Value> {
+        None
+    }
+
+    // -- multi-receiver hooks (default no-ops for single devices) ----------
+    fn is_multi(&self) -> bool {
+        false
+    }
+    /// "full" | "spectrum" | "skip": how much DSP a receiver runs.
+    fn set_compute_mode(&self, _mode: &str) {}
+    fn set_wideband_iq_enabled(&self, _enabled: bool) {}
+    /// Scale of `AudioChunk.raw_iq` samples relative to normalized +-1 IQ
+    /// (used by the wideband virtual channels' demodulator).
+    fn input_iq_scale(&self) -> f64 {
+        1.0
+    }
+    /// MultiDevice slot list for wideband sharding (None for single devices).
+    fn wideband_slot_entries(&self) -> Option<Vec<WidebandSlotEntry>> {
+        None
+    }
+    /// Create a MultiScanSlotView for one slot key of a MultiDevice.
+    fn wideband_slot_view(&self, _key: usize) -> Option<Arc<dyn SdrDevice>> {
+        None
+    }
+    /// Raw receiver behind a MultiScanSlotView facade.
+    fn wideband_raw_source(&self) -> Option<Arc<dyn SdrDevice>> {
+        None
+    }
+    /// Snap a desired sample rate to one accepted by the hardware.
+    fn normalize_sample_rate(&self, hz: u32) -> u32 {
+        hz
+    }
+    /// Route tune/read/bandwidth to the scanner receiver(s) while the
+    /// panorama keeps running on its own receiver group.
+    fn set_scanning(&self, _active: bool) {}
+    /// Per-receiver raw-IQ/spectrum-only mode. Returns true when handled.
+    fn set_scan_spectrum_only(&self, _active: bool) -> bool {
+        false
+    }
+    fn spectrum_source_separate(&self) -> bool {
+        false
+    }
+    fn listen_stream_separate(&self) -> bool {
+        false
+    }
+    async fn listen_read(&self) -> Result<Option<AudioChunk>, String> {
+        Ok(None)
+    }
+    fn panorama_frame(&self) -> Option<PanoramaFrame> {
+        None
+    }
+    fn panorama_slices(&self) -> Vec<Value> {
+        Vec::new()
+    }
+    fn span_choices(&self) -> Vec<Value> {
+        Vec::new()
+    }
+    fn extra_scan_views(&self) -> Vec<Arc<dyn SdrDevice>> {
+        Vec::new()
+    }
+    fn iq_capable(&self) -> bool {
+        let driver = self.info().driver.to_lowercase();
+        matches!(driver.as_str(), "rtltcp" | "rtlsdr" | "sdrplay" | "fobos" | "hackrf")
+    }
+    fn sample_rate_limit(&self) -> u32 {
+        let info = self.info();
+        info.max_sample_rate.max(3_200_000).min(u32::MAX as u64) as u32
+    }
+    fn base_sample_rate(&self) -> u32 {
+        self.info().sample_rate as u32
+    }
+    fn uvd_snapshot(&self) -> Option<Value> {
+        None
+    }
+    /// Hook for the UVD decoder to push `{"type": "uvd", ...}` updates.
+    fn set_uvd_publisher(&self, _publisher: Arc<dyn Fn(Value) + Send + Sync>) {}
+    /// Legacy rtl_tcp endpoint key ("host:port") when this device is a
+    /// network RTL-SDR receiver; used by the Android endpoint watcher.
+    fn rtl_endpoint(&self) -> Option<String> {
+        None
+    }
+}

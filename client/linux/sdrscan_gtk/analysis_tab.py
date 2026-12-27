@@ -63,6 +63,148 @@ def _format_khz(hz: float) -> str:
 
 
 FILTER_SPEC_POINTS = 320
+SPLITTER_GAP = 6
+WAVE_MIN_H = 70
+SPEC_MIN_H = 100
+WAVE_DEFAULT_H = 120
+WAVE_MAX_H = 2000
+FILTER_PANEL_W = 268
+DISPLAY_PANEL_W = 118
+
+# Tab-local styles: mimic the compact WPF "ВИГЛЯД" / "ФІЛЬТРИ ЗВУКУ" cards.
+ANALYSIS_CSS = """
+.analysis-display {
+    padding: 6px 2px 8px 2px;
+}
+.analysis-display label {
+    font-size: 10px;
+}
+.analysis-display .section-title {
+    font-size: 11px;
+}
+.analysis-display scale {
+    min-height: 80px;
+    min-width: 24px;
+    padding: 0;
+    margin: 0;
+}
+.analysis-display scale > trough {
+    min-width: 4px;
+    min-height: 4px;
+}
+.analysis-display scale > trough > slider {
+    min-width: 16px;
+    min-height: 8px;
+    margin: -3px -6px;
+    border-radius: 2px;
+}
+.analysis-display dropdown > button {
+    min-height: 22px;
+    padding: 0 4px;
+    font-size: 11px;
+}
+.analysis-display dropdown arrow {
+    min-width: 10px;
+    min-height: 10px;
+}
+.analysis-display checkbutton {
+    font-size: 10px;
+    min-height: 18px;
+    padding: 0;
+}
+.analysis-display checkbutton > check,
+.analysis-filter checkbutton > check {
+    min-width: 13px;
+    min-height: 13px;
+    margin: 0 5px 0 0;
+    padding: 0;
+    background-color: #1b2632;
+    background-image: none;
+    border: 1px solid #2c3d50;
+    border-radius: 3px;
+    color: #04110a;
+    -gtk-icon-source: none;
+}
+.analysis-display checkbutton > check:checked,
+.analysis-display checkbutton > check:indeterminate,
+.analysis-filter checkbutton > check:checked,
+.analysis-filter checkbutton > check:indeterminate {
+    background-color: #39d98a;
+    border-color: #39d98a;
+    color: #04110a;
+    -gtk-icon-source: -gtk-icontheme("object-select-symbolic");
+}
+.analysis-display button {
+    min-height: 20px;
+    padding: 0 4px;
+    font-size: 9px;
+}
+.analysis-display separator {
+    margin: 2px 0;
+    min-height: 1px;
+    background-color: #24313f;
+}
+.analysis-display .hint {
+    font-size: 9px;
+}
+.analysis-filter {
+    padding: 0;
+}
+.analysis-filter label {
+    font-size: 11px;
+}
+.analysis-filter .section-title {
+    font-size: 11px;
+    padding: 2px 0 2px 0;
+}
+.analysis-filter .hint {
+    font-size: 10px;
+}
+.analysis-filter checkbutton {
+    font-size: 11px;
+    min-height: 20px;
+    padding: 0;
+}
+.analysis-filter entry {
+    min-height: 22px;
+    padding: 0 4px;
+    font-size: 11px;
+}
+.analysis-filter dropdown > button {
+    min-height: 22px;
+    padding: 0 4px;
+    font-size: 11px;
+}
+.analysis-filter button {
+    min-height: 22px;
+    padding: 0 6px;
+    font-size: 11px;
+}
+.analysis-filter scale {
+    min-height: 16px;
+    padding: 0;
+    margin: 0;
+}
+.analysis-filter scale > trough {
+    min-height: 4px;
+}
+.analysis-filter scale > trough > slider {
+    min-width: 10px;
+    min-height: 10px;
+    margin: -4px;
+}
+.analysis-filter separator {
+    margin: 2px 0;
+    min-height: 1px;
+    background-color: #24313f;
+}
+.analysis-warn {
+    color: #ffb020;
+}
+.analysis-ok {
+    color: #8b98a5;
+}
+"""
 
 
 def _client_config_path() -> Path:
@@ -170,6 +312,21 @@ def _format_filter_number(value: float) -> str:
     return f"{float(value):.3f}".rstrip("0").rstrip(".") or "0"
 
 
+def _format_zoom_value(value: float) -> str:
+    text = f"{float(value):.2f}".rstrip("0").rstrip(".")
+    return "×" + (text or "0")
+
+
+def _format_offset_value(value: float) -> str:
+    text = f"{float(value):+.2f}"
+    return "0.00" if text in ("+0.00", "-0.00") else text
+
+
+def _format_eq_value(value: float) -> str:
+    v = int(round(float(value)))
+    return f"{v:+d}" if v else "0"
+
+
 def _denoise_strength_label(value: float) -> str:
     if value < 0.34:
         level = "м’яко"
@@ -184,6 +341,19 @@ class AnalysisPanel:
     def __init__(self, window) -> None:
         self.window = window
         self.wav_loop = bool(_load_client_setting("analysis_loop", False))
+        # Waveform/panorama pane height in px (like WPF AnalysisWaveHeight; 120 default).
+        try:
+            self.wave_height = float(_load_client_setting("analysis_wave_height", WAVE_DEFAULT_H))
+        except (TypeError, ValueError):
+            self.wave_height = float(WAVE_DEFAULT_H)
+        if self.wave_height != self.wave_height:  # NaN
+            self.wave_height = float(WAVE_DEFAULT_H)
+        self.wave_height = max(float(WAVE_MIN_H), min(float(WAVE_MAX_H), self.wave_height))
+        self._splitter_active = False
+        self._splitter_start_h = self.wave_height
+        self._splitter_hover = False
+        self._analysis_css_attached = False
+        self._analysis_css_provider = None
         self.widget = self._build()
 
         # WAV state
@@ -276,6 +446,38 @@ class AnalysisPanel:
         GLib.timeout_add(100, self._playback_tick)
 
     # -- UI construction --------------------------------------------------
+    def _install_analysis_css(self, widget) -> None:
+        provider = Gtk.CssProvider()
+        try:
+            provider.load_from_data(ANALYSIS_CSS.encode("utf-8"))
+        except Exception:  # noqa: BLE001
+            return
+        self._analysis_css_provider = provider
+        display = None
+        try:
+            display = widget.get_display()
+        except Exception:  # noqa: BLE001
+            display = None
+        if display is None:
+            try:
+                display = Gtk.Widget.get_display(widget)
+            except Exception:  # noqa: BLE001
+                display = None
+        if display is not None:
+            self._attach_analysis_css(display)
+
+    def _attach_analysis_css(self, display) -> None:
+        if self._analysis_css_attached or self._analysis_css_provider is None:
+            return
+        self._analysis_css_attached = True
+        try:
+            Gtk.StyleContext.add_provider_for_display(
+                display, self._analysis_css_provider,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            )
+        except Exception:  # noqa: BLE001
+            self._analysis_css_attached = False
+
     def _status(self, text: str) -> None:
         self.window._status(text)
 
@@ -293,10 +495,16 @@ class AnalysisPanel:
         box.set_margin_start(10)
         box.set_margin_end(10)
         box.set_margin_bottom(6)
+        box.set_hexpand(True)
+        box.set_vexpand(True)
+        box.set_valign(Gtk.Align.FILL)
+        box.add_css_class("analysis-root")
+        self._install_analysis_css(box)
 
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         left.set_hexpand(True)
         left.set_vexpand(True)
+        left.set_valign(Gtk.Align.FILL)
 
         # Row 1: open WAV / recent local recording (same order as Windows).
         row0 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -402,7 +610,9 @@ class AnalysisPanel:
         self.area = Gtk.DrawingArea()
         self.area.set_hexpand(True)
         self.area.set_vexpand(True)
+        self.area.set_valign(Gtk.Align.FILL)
         self.area.set_size_request(-1, 300)
+        self.area.add_css_class("analysis-canvas")
         self.area.set_draw_func(self._draw)
         click = Gtk.GestureClick()
         click.connect("pressed", self._on_click)
@@ -419,36 +629,64 @@ class AnalysisPanel:
         left.append(self.area)
 
         self.filter_spec_area = Gtk.DrawingArea()
-        self.filter_spec_area.set_content_height(96)
+        self.filter_spec_area.set_content_height(94)
+        self.filter_spec_area.set_size_request(-1, 94)
         self.filter_spec_area.set_hexpand(True)
+        self.filter_spec_area.set_valign(Gtk.Align.FILL)
         self.filter_spec_area.set_draw_func(self._draw_filter_spectrum)
         left.append(self.filter_spec_area)
 
+        # Right "ВИГЛЯД" card: full-height rounded panel with its own vertical scroller.
+        display_scrolled = Gtk.ScrolledWindow()
+        display_scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        display_scrolled.set_size_request(DISPLAY_PANEL_W, -1)
+        display_scrolled.set_hexpand(False)
+        display_scrolled.set_vexpand(True)
+        display_scrolled.set_valign(Gtk.Align.FILL)
+        display_scrolled.set_halign(Gtk.Align.FILL)
+        display_scrolled.add_css_class("panel")
+        display_scrolled.add_css_class("analysis-display")
+        try:
+            display_scrolled.set_propagate_natural_width(False)
+            display_scrolled.set_propagate_natural_height(False)
+            display_scrolled.set_overlay_scrolling(False)
+        except Exception:  # noqa: BLE001
+            pass
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        panel.add_css_class("panel")
-        panel.set_size_request(118, -1)
-        panel.set_vexpand(True)
-        panel.set_valign(Gtk.Align.FILL)
+        panel.set_halign(Gtk.Align.FILL)
+        panel.set_valign(Gtk.Align.START)
         panel_title = Gtk.Label(label="ВИГЛЯД")
         panel_title.add_css_class("section-title")
+        panel_title.set_halign(Gtk.Align.CENTER)
         panel.append(panel_title)
 
         def add_vscale(name: str, caption: str, lo: float, hi: float, step: float,
                        value: float, digits: int) -> None:
             val = Gtk.Label(label="")
             val.add_css_class("accent")
+            val.set_halign(Gtk.Align.CENTER)
             scale = Gtk.Scale.new_with_range(Gtk.Orientation.VERTICAL, lo, hi, step)
             scale.set_value(value)
             scale.set_digits(digits)
             scale.set_draw_value(False)
-            scale.set_inverted(False)
-            scale.set_size_request(-1, 52)
+            scale.set_inverted(True)  # Windows-style vertical slider: maximum at the top
+            scale.set_hexpand(False)
+            scale.set_vexpand(False)
+            scale.set_halign(Gtk.Align.CENTER)
+            scale.set_valign(Gtk.Align.CENTER)
+            scale.set_size_request(24, 80)  # WPF vertical sliders are 24×80
             scale.connect("value-changed", self._display_slider_changed)
+            block = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            block.set_halign(Gtk.Align.CENTER)
+            block.set_valign(Gtk.Align.CENTER)
+            block.set_margin_top(4)
             cap = Gtk.Label(label=caption)
             cap.add_css_class("hint")
-            panel.append(val)
-            panel.append(scale)
-            panel.append(cap)
+            cap.set_halign(Gtk.Align.CENTER)
+            block.append(val)
+            block.append(scale)
+            block.append(cap)
+            panel.append(block)
             setattr(self, name + "_scale", scale)
             setattr(self, name + "_value", val)
 
@@ -458,31 +696,50 @@ class AnalysisPanel:
         add_vscale("volume", "Гучність", 0.0, 1.0, 0.05, 1.0, 2)
 
         sep = Gtk.Separator()
+        sep.set_margin_top(4)
         panel.append(sep)
         self.avg_dd = Gtk.DropDown.new_from_strings([str(v) for v in IQ_AVG_OPTIONS])
         self.avg_dd.set_selected(IQ_AVG_OPTIONS.index(8))
         self.avg_dd.set_halign(Gtk.Align.CENTER)
+        self.avg_dd.set_size_request(62, -1)
+        self.avg_dd.set_margin_top(4)
+        self.avg_dd.set_tooltip_text(
+            "Усереднення кадрів IQ-водоспаду (1…12): більше — чистіша картинка")
         self.avg_dd.connect("notify::selected", self._iq_wf_opt_changed)
         panel.append(self.avg_dd)
         self.flatten_check = Gtk.CheckButton(label="Рівний шум")
         self.flatten_check.set_active(True)
         self.flatten_check.set_halign(Gtk.Align.CENTER)
+        self.flatten_check.set_margin_top(4)
+        self.flatten_check.set_tooltip_text("Вирівнювати шумову доріжку IQ-водоспаду по кожному біну")
         self.flatten_check.connect("toggled", self._iq_wf_opt_changed)
         panel.append(self.flatten_check)
         opts_buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
-        auto_btn = Gtk.Button(label="Авто")
-        auto_btn.connect("clicked", lambda *_: self._auto_display())
+        opts_buttons.set_halign(Gtk.Align.CENTER)
+        opts_buttons.set_margin_top(4)
+        self.auto_btn = Gtk.Button(label="Авто")
+        self.auto_btn.set_tooltip_text("Автоматично підібрати контраст і зсув під поточний спектр")
+        self.auto_btn.connect("clicked", lambda *_: self._auto_display())
         reset_btn = Gtk.Button(label="Скинути")
+        reset_btn.set_tooltip_text("Скинути зум, контраст, зсув і гучність до типових значень")
         reset_btn.connect("clicked", lambda *_: self._reset_display())
-        opts_buttons.append(auto_btn)
+        opts_buttons.append(self.auto_btn)
         opts_buttons.append(reset_btn)
         panel.append(opts_buttons)
         hint = Gtk.Label(
-            label="зум — час;\nконтраст, зсув,\nгучність — звук;\nIQ-водоспад:\nусередн., шум."
+            label="Зум — час; контраст, зсув, усередн. і шум — IQ-водоспад; гучність — звук."
         )
         hint.add_css_class("hint")
+        hint.set_wrap(True)
         hint.set_justify(Gtk.Justification.CENTER)
+        hint.set_max_width_chars(16)
+        hint.set_halign(Gtk.Align.CENTER)
+        hint.set_margin_top(4)
+        hint.set_margin_start(2)
+        hint.set_margin_end(2)
         panel.append(hint)
+        display_scrolled.set_child(panel)
+        self.display_scrolled = display_scrolled
 
         # Text values kept for drawing overlays / info; not separate widgets now.
         self.range_label = Gtk.Label(label="")
@@ -520,7 +777,7 @@ class AnalysisPanel:
         row3.append(self.seek_scale)
         left.append(row3)
         box.append(left)
-        box.append(panel)
+        box.append(display_scrolled)
         box.append(self._build_filter_panel())
         self._set_iq_controls_enabled(False)
         return box
@@ -528,17 +785,30 @@ class AnalysisPanel:
     def _build_filter_panel(self) -> Gtk.Widget:
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scrolled.set_size_request(262, -1)
+        scrolled.set_size_request(FILTER_PANEL_W, -1)
+        scrolled.set_hexpand(False)
         scrolled.set_vexpand(True)
+        scrolled.set_valign(Gtk.Align.FILL)
+        scrolled.set_halign(Gtk.Align.FILL)
         scrolled.add_css_class("panel")
-        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        scrolled.add_css_class("analysis-filter")
+        try:
+            scrolled.set_propagate_natural_width(False)
+            scrolled.set_propagate_natural_height(False)
+            scrolled.set_overlay_scrolling(False)
+        except Exception:  # noqa: BLE001
+            pass
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        panel.set_halign(Gtk.Align.FILL)
+        panel.set_valign(Gtk.Align.START)
         panel.set_margin_top(6)
         panel.set_margin_bottom(8)
-        panel.set_margin_start(8)
-        panel.set_margin_end(8)
+        panel.set_margin_start(10)
+        panel.set_margin_end(12)
 
         title = Gtk.Label(label="ФІЛЬТРИ ЗВУКУ")
         title.add_css_class("section-title")
+        title.set_halign(Gtk.Align.CENTER)
         panel.append(title)
 
         self.bypass_check = Gtk.CheckButton(label="Обхід (без фільтрів)")
@@ -548,30 +818,37 @@ class AnalysisPanel:
         panel.append(self.bypass_check)
 
         preset_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        cap = Gtk.Label(label="Пресет")
+        cap = Gtk.Label(label="Пресет", xalign=0)
         cap.add_css_class("hint")
+        cap.set_size_request(44, -1)
         preset_row.append(cap)
         self.preset_dd = Gtk.DropDown.new_from_strings([p[1] for p in af.PRESETS])
         self.preset_dd.set_hexpand(True)
+        self.preset_dd.set_tooltip_text("Готові смуги для мови, авіації та FM-мовлення")
         self.preset_dd.connect("notify::selected", self._preset_changed)
         preset_row.append(self.preset_dd)
         panel.append(preset_row)
 
         band_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        cap = Gtk.Label(label="HP, Гц")
+        cap = Gtk.Label(label="HP, Гц", xalign=0)
         cap.add_css_class("hint")
+        cap.set_size_request(44, -1)
         band_row.append(cap)
         self.hp_entry = Gtk.Entry()
-        self.hp_entry.set_width_chars(5)
-        self.hp_entry.set_max_width_chars(6)
+        self.hp_entry.set_width_chars(4)
+        self.hp_entry.set_max_width_chars(5)
+        self.hp_entry.set_size_request(46, 23)
         self.hp_entry.set_tooltip_text("Зріз знизу (high-pass), Гц; 0 — вимкнути")
         band_row.append(self.hp_entry)
-        cap = Gtk.Label(label="LP, Гц")
+        cap = Gtk.Label(label="LP, Гц", xalign=1)
         cap.add_css_class("hint")
+        cap.set_size_request(38, -1)
+        cap.set_margin_start(6)
         band_row.append(cap)
         self.lp_entry = Gtk.Entry()
-        self.lp_entry.set_width_chars(5)
-        self.lp_entry.set_max_width_chars(6)
+        self.lp_entry.set_width_chars(4)
+        self.lp_entry.set_max_width_chars(5)
+        self.lp_entry.set_size_request(46, 23)
         self.lp_entry.set_tooltip_text("Зріз зверху (low-pass), Гц; 0 — вимкнути")
         band_row.append(self.lp_entry)
         panel.append(band_row)
@@ -593,19 +870,22 @@ class AnalysisPanel:
         tone_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         self.tone_check = Gtk.CheckButton(label="Вузький notch")
         self.tone_check.set_tooltip_text("Режекторний фільтр для постійного тону / писку")
+        self.tone_check.set_size_request(98, -1)
         self.tone_check.connect("toggled", self._filter_control_changed)
         tone_row.append(self.tone_check)
         self.tone_hz_entry = Gtk.Entry()
-        self.tone_hz_entry.set_width_chars(5)
-        self.tone_hz_entry.set_max_width_chars(6)
+        self.tone_hz_entry.set_width_chars(4)
+        self.tone_hz_entry.set_max_width_chars(5)
+        self.tone_hz_entry.set_size_request(48, 23)
         self.tone_hz_entry.set_tooltip_text("Частота тону, Гц")
         tone_row.append(self.tone_hz_entry)
-        cap = Gtk.Label(label="Гц Q")
+        cap = Gtk.Label(label="Гц  Q")
         cap.add_css_class("hint")
         tone_row.append(cap)
         self.tone_q_entry = Gtk.Entry()
         self.tone_q_entry.set_width_chars(3)
         self.tone_q_entry.set_max_width_chars(4)
+        self.tone_q_entry.set_size_request(34, 23)
         self.tone_q_entry.set_tooltip_text("Добротність notch (10…60; більше — вужче)")
         tone_row.append(self.tone_q_entry)
         panel.append(tone_row)
@@ -652,10 +932,12 @@ class AnalysisPanel:
         self.noise_profile_label = Gtk.Label(label="профіль шуму: авто (тихі кадри)", xalign=0)
         self.noise_profile_label.add_css_class("hint")
         self.noise_profile_label.set_wrap(True)
+        self.noise_profile_label.set_max_width_chars(36)
         panel.append(self.noise_profile_label)
         self.selection_label = Gtk.Label(label="Виділіть мишею фрагмент шуму на графіку", xalign=0)
         self.selection_label.add_css_class("hint")
         self.selection_label.set_wrap(True)
+        self.selection_label.set_max_width_chars(36)
         panel.append(self.selection_label)
 
         panel.append(Gtk.Separator())
@@ -666,12 +948,14 @@ class AnalysisPanel:
         self.agc_check.connect("toggled", self._filter_control_changed)
         panel.append(self.agc_check)
         agc_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        cap = Gtk.Label(label="Ціль, dBFS")
+        cap = Gtk.Label(label="Ціль, dBFS", xalign=0)
         cap.add_css_class("hint")
+        cap.set_size_request(78, -1)
         agc_row.append(cap)
         self.agc_target_entry = Gtk.Entry()
-        self.agc_target_entry.set_width_chars(5)
-        self.agc_target_entry.set_max_width_chars(6)
+        self.agc_target_entry.set_width_chars(4)
+        self.agc_target_entry.set_max_width_chars(5)
+        self.agc_target_entry.set_size_request(46, 23)
         self.agc_target_entry.set_tooltip_text("Цільовий RMS, −40…−3 dBFS")
         agc_row.append(self.agc_target_entry)
         panel.append(agc_row)
@@ -694,25 +978,29 @@ class AnalysisPanel:
         self._eq_scales = []
         self._eq_value_labels = []
         for label_text in af.EQ_LABELS:
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-            lab = Gtk.Label(label=label_text)
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+            row.set_valign(Gtk.Align.CENTER)
+            lab = Gtk.Label(label=label_text, xalign=0)
             lab.add_css_class("hint")
-            lab.set_size_request(28, -1)
+            lab.set_size_request(30, -1)
             row.append(lab)
             scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -12.0, 12.0, 1.0)
             scale.set_draw_value(False)
             scale.set_hexpand(True)
+            scale.set_valign(Gtk.Align.CENTER)
             scale.connect("value-changed", self._eq_scale_changed)
             row.append(scale)
             val = Gtk.Label(label="0", xalign=1)
             val.add_css_class("accent")
-            val.set_size_request(30, -1)
+            val.set_size_request(32, -1)
+            val.set_valign(Gtk.Align.CENTER)
             row.append(val)
             self._eq_scales.append(scale)
             self._eq_value_labels.append(val)
             panel.append(row)
         eq_reset = Gtk.Button(label="Рівний EQ")
         eq_reset.set_halign(Gtk.Align.START)
+        eq_reset.set_margin_top(2)
         eq_reset.connect("clicked", lambda *_: self._eq_reset_clicked())
         panel.append(eq_reset)
 
@@ -726,6 +1014,7 @@ class AnalysisPanel:
         self.export_btn.set_sensitive(False)
         buttons.append(self.export_btn)
         reset_btn = Gtk.Button(label="Скинути фільтри")
+        reset_btn.set_tooltip_text("Скинути всі фільтри до типових значень")
         reset_btn.connect("clicked", lambda *_: self._reset_filters_clicked())
         buttons.append(reset_btn)
         panel.append(buttons)
@@ -733,13 +1022,17 @@ class AnalysisPanel:
         self.clip_label = Gtk.Label(label="", xalign=0)
         self.clip_label.add_css_class("hint")
         self.clip_label.set_wrap(True)
+        self.clip_label.set_max_width_chars(36)
+        self.clip_label.set_margin_top(2)
         panel.append(self.clip_label)
         self.filter_info_label = Gtk.Label(label="Фільтри: відкрийте WAV-файл", xalign=0)
         self.filter_info_label.add_css_class("hint")
         self.filter_info_label.set_wrap(True)
+        self.filter_info_label.set_max_width_chars(36)
         panel.append(self.filter_info_label)
 
         scrolled.set_child(panel)
+        self.filter_scrolled = scrolled
         return scrolled
 
     # -- generic background helpers --------------------------------------
@@ -866,10 +1159,18 @@ class AnalysisPanel:
         if not hasattr(self, "filter_info_label"):
             return
         self.noise_profile_label.set_text("профіль шуму: " + self.filter_noise_label)
+
+        def set_clip(text: str, *classes: str) -> None:
+            self.clip_label.set_text(text)
+            try:
+                self.clip_label.set_css_classes(list(classes))
+            except Exception:  # noqa: BLE001
+                pass
+
         wav = self.wav_data
         if wav is None or self.iq_info is not None:
             self.filter_info_label.set_text("Фільтри: відкрийте WAV-файл")
-            self.clip_label.set_text("")
+            set_clip("", "hint")
             if self.export_btn is not None:
                 self.export_btn.set_sensitive(False)
             return
@@ -878,7 +1179,7 @@ class AnalysisPanel:
         metrics = self.filter_metrics
         if metrics is None:
             self.filter_info_label.set_text("Фільтри: обробка…")
-            self.clip_label.set_text("")
+            set_clip("обробка фільтрів…", "hint")
             return
         if self.filter_settings.get("bypass") or not metrics.get("active"):
             info = (
@@ -899,7 +1200,11 @@ class AnalysisPanel:
             warnings.append(f"⚠ Лімітер: {metrics['limited']} семп.")
         if metrics.get("clipped_out", 0) > 0:
             warnings.append(f"⚠ Кліпінг виходу: {metrics['clipped_out']} семп.")
-        self.clip_label.set_text("\n".join(warnings) if warnings else "✓ Перевантаження немає")
+        if warnings:
+            set_clip("\n".join(warnings), "hint",
+                     "error" if metrics.get("clipped_out", 0) > 0 else "analysis-warn")
+        else:
+            set_clip("✓ Перевантаження немає", "hint", "analysis-ok")
 
     def _update_selection_label(self) -> None:
         if not hasattr(self, "selection_label"):
@@ -937,7 +1242,7 @@ class AnalysisPanel:
             for i, scale in enumerate(self._eq_scales):
                 value = float(s["eq"][i]) if i < len(s["eq"]) else 0.0
                 scale.set_value(value)
-                self._eq_value_labels[i].set_text(f"{int(round(value)):+d}")
+                self._eq_value_labels[i].set_text(_format_eq_value(value))
         finally:
             self._filter_syncing = False
         self.denoise_value_label.set_text(_denoise_strength_label(float(s["denoise_strength"])))
@@ -1034,7 +1339,7 @@ class AnalysisPanel:
         except ValueError:
             return
         value = float(scale.get_value())
-        self._eq_value_labels[idx].set_text(f"{int(round(value)):+d}")
+        self._eq_value_labels[idx].set_text(_format_eq_value(value))
         if self._filter_syncing:
             return
         self.filter_settings["eq"][idx] = value
@@ -1221,7 +1526,7 @@ class AnalysisPanel:
         try:
             for i, scale in enumerate(self._eq_scales):
                 scale.set_value(0.0)
-                self._eq_value_labels[i].set_text("+0")
+                self._eq_value_labels[i].set_text("0")
         finally:
             self._filter_syncing = False
         self.filter_settings["eq"] = [0.0] * len(af.EQ_FREQS)
@@ -1505,7 +1810,7 @@ class AnalysisPanel:
             self.wav_player.set_volume(self.volume)
             self.wav_player.play(path, start=self.wav_pos)
             self.wav_playing = True
-            self.play_btn.set_label("⏸ Зупинити")
+            self.play_btn.set_label("⏸ Пауза")
             self._status(f"Відтворення: {self.wav_name}")
         except Exception as exc:  # noqa: BLE001
             self.wav_playing = False
@@ -1947,9 +2252,9 @@ class AnalysisPanel:
             self.flatten_check.set_active(self.iq_flatten)
         finally:
             self._syncing = False
-        self.zoom_value.set_text(f"×{self.zoom:.2f}")
+        self.zoom_value.set_text(_format_zoom_value(self.zoom))
         self.contrast_value.set_text(f"{self.contrast:.2f}")
-        self.offset_value.set_text(f"{self.offset:+.2f}")
+        self.offset_value.set_text(_format_offset_value(self.offset))
         self.volume_value.set_text(f"{int(round(self.volume * 100))}%")
         self.wav_player.set_volume(self.volume)
         self.stream_player.set_volume(self.volume)
@@ -1961,9 +2266,9 @@ class AnalysisPanel:
         self.contrast = max(0.5, min(4.0, float(self.contrast_scale.get_value())))
         self.offset = max(-0.5, min(0.9, float(self.offset_scale.get_value())))
         self.volume = max(0.0, min(1.0, float(self.volume_scale.get_value())))
-        self.zoom_value.set_text(f"×{self.zoom:.2f}")
+        self.zoom_value.set_text(_format_zoom_value(self.zoom))
         self.contrast_value.set_text(f"{self.contrast:.2f}")
-        self.offset_value.set_text(f"{self.offset:+.2f}")
+        self.offset_value.set_text(_format_offset_value(self.offset))
         self.volume_value.set_text(f"{int(round(self.volume * 100))}%")
         self.wav_player.set_volume(self.volume)
         self.stream_player.set_volume(self.volume)
@@ -2241,7 +2546,7 @@ class AnalysisPanel:
             self.iq_playing = False
             self._status(f"IQ відтворення: {exc}")
             return
-        self.play_btn.set_label("⏸ Зупинити")
+        self.play_btn.set_label("⏸ Пауза")
         iq_id = str(info.get("iq_id") or "")
         start_pos = self.iq_pos
         vfo = self.iq_vfo
@@ -2643,7 +2948,7 @@ class AnalysisPanel:
                 f"{zoom_text}"
                 + (" · фільтри: обхід" if self.filter_settings.get("bypass") else " · фільтри: увімкнено")
             )
-            self.peak_label.set_text("")
+            self.peak_label.set_text(f"смуга 0…{wav.sample_rate / 2000.0:.1f} кГц")
             self._update_range_label()
             self._update_time_ui()
             return
@@ -2676,19 +2981,67 @@ class AnalysisPanel:
         return center - span / 2.0, span
 
     # -- pointer input ---------------------------------------------------
+    def _max_wave_height(self, height: int) -> int:
+        return max(WAVE_MIN_H, int(height) - SPLITTER_GAP - SPEC_MIN_H)
+
     def _panel_geometry(self, height: int) -> tuple[int, int, int]:
-        wave_h = max(60, int(height * 0.26))
-        gap = 6
-        spec_top = wave_h + gap
+        height = max(1, int(height))
+        max_h = self._max_wave_height(height)
+        try:
+            want = float(self.wave_height)
+        except (TypeError, ValueError):
+            want = float(WAVE_DEFAULT_H)
+        if want != want:  # NaN
+            want = float(WAVE_DEFAULT_H)
+        wave_h = int(round(max(float(WAVE_MIN_H), min(float(max_h), want))))
+        spec_top = wave_h + SPLITTER_GAP
         spec_h = max(20, height - spec_top)
         return wave_h, spec_top, spec_h
 
+    def _near_splitter(self, y: float, height: int | None = None) -> bool:
+        if height is None or height <= 0:
+            try:
+                height = self.area.get_height()
+            except Exception:  # noqa: BLE001
+                height = 0
+        if height <= 0:
+            return False
+        wave_h, spec_top, _spec_h = self._panel_geometry(height)
+        return (wave_h - 1.0) <= float(y) <= (spec_top + 1.0)
+
+    def _set_splitter_cursor(self, active: bool) -> None:
+        if active == self._splitter_hover:
+            return
+        self._splitter_hover = active
+        try:
+            self.area.set_cursor_from_name("ns-resize" if active else None)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _set_wave_height(self, value: float, height: int) -> bool:
+        max_h = self._max_wave_height(height)
+        new_h = max(float(WAVE_MIN_H), min(float(max_h), float(value)))
+        if abs(new_h - self.wave_height) < 0.5:
+            return False
+        self.wave_height = new_h
+        return True
+
+    def _save_wave_height(self) -> None:
+        try:
+            _set_client_setting("analysis_wave_height", int(round(float(self.wave_height))))
+        except Exception:  # noqa: BLE001
+            pass
+
     def _on_motion(self, _controller, x: float, y: float) -> None:
         self._hover = (x, y)
+        if not self._splitter_active:
+            self._set_splitter_cursor(self._near_splitter(y))
         self.area.queue_draw()
 
     def _on_leave(self, _controller) -> None:
         self._hover = None
+        if not self._splitter_active:
+            self._set_splitter_cursor(False)
         self.area.queue_draw()
 
     def _pointer_at(self, x: float, y: float) -> None:
@@ -2731,6 +3084,9 @@ class AnalysisPanel:
                 self._seek_wav_to(target)
 
     def _on_click(self, _gesture, _n_press, x: float, y: float) -> None:
+        height = self.area.get_height()
+        if height > 0 and self._near_splitter(y, height):
+            return  # splitter press: never seek/select
         if self.iq_info is None and self.wav_data is not None:
             width = self.area.get_width()
             if width > 0:
@@ -2745,9 +3101,23 @@ class AnalysisPanel:
 
     def _on_drag_begin(self, _gesture, start_x: float, start_y: float) -> None:
         self._drag_start = (float(start_x), float(start_y))
+        height = self.area.get_height()
+        if height > 0 and self._near_splitter(start_y, height):
+            # Dragging the waveform/spectrogram divider (WPF AnalysisSplitter).
+            self._splitter_active = True
+            self._splitter_start_h = float(self._panel_geometry(height)[0])
+            self._wav_selection_drag = False
+            self._set_splitter_cursor(True)
+            self.area.queue_draw()
+            return
         self._pointer_at(start_x, start_y)
 
     def _on_drag_update(self, _gesture, offset_x: float, offset_y: float) -> None:
+        if self._splitter_active:
+            height = self.area.get_height()
+            if height > 0 and self._set_wave_height(self._splitter_start_h + float(offset_y), height):
+                self.area.queue_draw()
+            return
         if self._drag_start is None:
             return
         x = self._drag_start[0] + offset_x
@@ -2772,6 +3142,12 @@ class AnalysisPanel:
         self._pointer_at(x, y)
 
     def _on_drag_end(self, _gesture, _offset_x: float, _offset_y: float) -> None:
+        if self._splitter_active:
+            self._splitter_active = False
+            self._save_wave_height()
+            hover_y = self._hover[1] if self._hover is not None else -1.0
+            self._set_splitter_cursor(self._near_splitter(hover_y))
+            self.area.queue_draw()
         self._wav_selection_drag = False
 
     # -- drawing ---------------------------------------------------------
@@ -2792,7 +3168,42 @@ class AnalysisPanel:
         except Exception:  # noqa: BLE001
             pass
 
+    def _draw_overlay_text(self, cr, text: str, x: float, y: float, size: float = 10.0,
+                           color=TEXT_MUTED, align: str = "right") -> None:
+        try:
+            cr.select_font_face("Sans")
+            cr.set_font_size(size)
+            ext = cr.text_extents(text)
+            text_w = ext[2] if len(ext) > 2 else 0.0
+            text_h = ext[3] if len(ext) > 3 else size
+            left = x - text_w if align == "right" else (x - text_w / 2.0 if align == "center" else x)
+            cr.set_source_rgba(0.043, 0.059, 0.082, 0.80)
+            cr.rectangle(left - 4.0, y - text_h - 1.0, text_w + 8.0, text_h + 4.0)
+            cr.fill()
+        except Exception:  # noqa: BLE001
+            pass
+        self._draw_text(cr, text, x, y, size, color, align)
+
+    def _draw_splitter(self, cr, width: int, wave_h: int, spec_top: int) -> None:
+        mid = wave_h + (spec_top - wave_h) / 2.0
+        active = bool(self._splitter_active or self._splitter_hover)
+        if active:
+            cr.set_source_rgb(*ACCENT)
+        else:
+            cr.set_source_rgb(0.17, 0.23, 0.30)
+        cr.set_line_width(2.0)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.move_to(6.0, mid)
+        cr.line_to(max(6.0, float(width) - 6.0), mid)
+        cr.stroke()
+        cr.set_line_cap(cairo.LINE_CAP_BUTT)
+
     def _draw(self, area, cr, width: int, height: int) -> None:
+        if not self._analysis_css_attached:
+            try:
+                self._attach_analysis_css(area.get_display())
+            except Exception:  # noqa: BLE001
+                pass
         cr.set_source_rgb(*BG_DARK)
         cr.paint()
         if width <= 2 or height <= 2:
@@ -2811,9 +3222,11 @@ class AnalysisPanel:
         range_text = self.range_label.get_text() if hasattr(self, "range_label") else ""
         peak_text = self.peak_label.get_text() if hasattr(self, "peak_label") else ""
         if range_text:
-            self._draw_text(cr, range_text, width - 8, 14, 10, TEXT_MUTED, "right")
+            self._draw_overlay_text(cr, range_text, width - 8, 16, 10, (0.72, 0.78, 0.84), "right")
         if peak_text:
-            self._draw_text(cr, peak_text, width - 8, spec_top + 14, 10, ACCENT, "right")
+            self._draw_overlay_text(cr, peak_text, width - 8, spec_top + 16, 10,
+                                    (0.72, 0.78, 0.84), "right")
+        self._draw_splitter(cr, width, wave_h, spec_top)
 
     def _draw_panel_frame(self, cr, x: float, y: float, w: float, h: float) -> None:
         cr.set_source_rgb(0.14, 0.19, 0.26)
@@ -2992,10 +3405,12 @@ class AnalysisPanel:
 
         draw_curve(before, (0.545, 0.596, 0.647))
         draw_curve(after, ACCENT)
-        self._draw_text(cr, "Спектр до / після фільтрів", 8, 12, 10, TEXT_MUTED)
-        self._draw_text(cr, f"0…{nyquist / 1000.0:.1f} кГц", 8, height - 2, 9, TEXT_MUTED)
-        self._draw_text(cr, "— до", width - 104, 12, 10, (0.545, 0.596, 0.647), "right")
-        self._draw_text(cr, "— після", width - 8, 12, 10, ACCENT, "right")
+        self._draw_overlay_text(cr, "Спектр до / після фільтрів", 8, 14, 10,
+                                (0.72, 0.78, 0.84), "left")
+        self._draw_overlay_text(cr, f"0…{nyquist / 1000.0:.1f} кГц", 8, height - 4, 9,
+                                (0.72, 0.78, 0.84), "left")
+        self._draw_overlay_text(cr, "— до", width - 104, 14, 10, (0.545, 0.596, 0.647), "right")
+        self._draw_overlay_text(cr, "— після", width - 8, 14, 10, ACCENT, "right")
 
     def _iq_palette_surface(self, width: int, height: int, left: float, span: float,
                             sr: float, lut: list[int]) -> cairo.ImageSurface | None:

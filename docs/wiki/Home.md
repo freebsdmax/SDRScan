@@ -1,6 +1,6 @@
 ﻿# SDR Scan — вікі (повна довідка)
 
-Ласкаво просимо до повної документації **SDR Scan 0.2.5e**.
+Ласкаво просимо до повної документації **SDR Scan 0.2.6a**.
 
 SDR Scan — це система автоматичного сканування радіоефіру на RTL-SDR: **сервер** із
 донглом шукає й записує сигнали, демодулює звук і керує приймачем, а **нативні
@@ -58,8 +58,8 @@ Windows-клієнта та сервера — у [довідці](https://freeb
                                               │
                   ┌───────────────────────────┼───────────────────────────┐
                   ▼                           ▼                           ▼
-          Клієнт Windows (WPF)        Клієнт Linux (GTK4)        Клієнт Android (Compose)
-          NAudio, WAV, аналіз         GStreamer, WAV             AudioTrack, WAV, FGS
+          Клієнт Windows (WPF)        Клієнт Linux (Qt 6)         Клієнт Android (Compose)
+          NAudio, WAV, аналіз         PySide6, QtMultimedia      AudioTrack, WAV, FGS
 ```
 
 - **Сканування виконує сервер** — лише він фізично володіє донглом.
@@ -71,7 +71,7 @@ Windows-клієнта та сервера — у [довідці](https://freeb
 - Сервер пише записи **завжди**, навіть без клієнтів (shadow-режим). Клієнти
   довантажують потрібне через REST і можуть зберігати архів локально.
 
-## Ключові можливості 0.2.5e
+## Ключові можливості 0.2.6a
 
 - **Сканер:** окремі частоти й діапазони з кроком; режими `nfm`, `wfm`, `am`, `usb`,
   `lsb`, `p25`, `dmr`, `nxdn`, `nxdn96`; увімкнення/вимкнення точок; назви точок.
@@ -108,10 +108,10 @@ Windows-клієнта та сервера — у [довідці](https://freeb
 | Компонент | Платформа | Технології |
 |---|---|---|
 | Сервер | Windows 10/11 x64 | Python core (PyInstaller), GUI C#/WPF, `rtl_tcp` |
-| Сервер | Linux | Python 3.10+, FastAPI/uvicorn, numpy, `rtl_tcp`, systemd |
+| Сервер | Linux | Python 3.10+, FastAPI/uvicorn, numpy, `rtl_tcp`, systemd; вікно сервера Qt 6 / PySide6 (GTK4 — запасне) |
 | Сервер | Android 8+ | Kotlin/Compose, Chaquopy, JNI `librtlsdr`, вбудований DSD-FME |
 | Клієнт | Windows 10/11 x64 | C#/WPF (.NET 8), NAudio |
-| Клієнт | Linux | Python, GTK4, GStreamer |
+| Клієнт | Linux | Python, PySide6 / Qt 6, QtMultimedia (GTK4 + GStreamer — запасний) |
 | Клієнт | Android 8+ | Kotlin/Jetpack Compose, AudioTrack, foreground service |
 
 ## Де шукати відповідь

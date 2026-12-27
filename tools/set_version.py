@@ -76,6 +76,16 @@ def main() -> None:
         csproj.write_text(text, encoding="utf-8", newline="\n")
     sub_once(ROOT / "client/linux/sdrscan_gtk/app.py",
              r'^APP_VERSION\s*=\s*"[^"]*"', f'APP_VERSION = "{version}"')
+    sub_once(ROOT / "client/linux/sdrscan_qt/qt_backend.py",
+             r'^APP_VERSION\s*=\s*"[^"]*"', f'APP_VERSION = "{version}"')
+    sub_once(ROOT / "server/linux/sdrscan_server_qt/main.py",
+             r'^    return "\d+\.\d+\.\d+[0-9A-Za-z.-]*"$',
+             f'    return "{version}"')
+    sub_once(ROOT / "rust-server/src/main.rs",
+             r'^const VERSION: &str = "[^"]*";',
+             f'const VERSION: &str = "{version}";')
+    sub_once(ROOT / "rust-server/Cargo.toml",
+             r'^version = "[^"]*"', f'version = "{nuget_version}"')
     for iss in ("installer/windows/server.iss", "installer/windows/client.iss"):
         sub_once(ROOT / iss, r'#define MyAppVersion "[^"]*"', f'#define MyAppVersion "{version}"')
     for ps1 in ("installer/windows/server/install.ps1", "installer/windows/client/install.ps1"):

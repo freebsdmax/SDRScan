@@ -70,6 +70,7 @@
 | `host` | `"0.0.0.0"` | Адреса прослуховування |
 | `port` | `47391` | Порт сервера |
 | `backend` | `"auto"` | `auto` (завжди знаходить усі RTL-SDR + SDRplay, широка панорама для 2+) / `mock` (галочка «Демо-режим (емулятор)» або коли реальних SDR немає) / явні `rtltcp`, `sdrplay` — лише вручну в config.json |
+| `server_engine` | `"python"` | Ядро, яке запускає вікно сервера Windows: `python` (`sdrscan-server.exe`) або `rust` (`sdrscan-server-rust.exe`); перемикається галочкою «Ядро сервера: Rust» у налаштуваннях GUI |
 | `auto_rtl_tcp` | `true` | У режимі `auto` запускати локальний `rtl_tcp` для кожного знайденого RTL-SDR (і перезапускати його) |
 | `multi_overlap_percent` | `25.0` | Перекриття двох внутрішніх ділянок для парної кількості приймачів, 0–50 %. Менше — ширша панорама (0 % → 4.32 МГц для 2×RTL 2.4), але VFO в центрі ближче до краю смуги |
 | `rtl_tcp_exe` | `""` | Шлях до `rtl_tcp.exe` / `rtl_tcp`; порожньо — пошук поруч із сервером, у `vendor/windows-rtlsdr` або в `PATH` |
@@ -81,8 +82,12 @@
 | `rtl_gain` | `"auto"` | `auto` або число дБ |
 | `noise_gate` | `true` | Фільтр спектральної пласкості |
 | `noise_flatness` | `0.50` | Поріг пласкості |
-| `wideband_scan_channels` | `3` | Прототип багатоканального сканера: скільки частот профілю одночасно слухати в поточній смузі RTL-SDR (0/1 — вимкнути) |
-| `wideband_scan_dwell_ms` | `1200` | Скільки мс стояти на смузі, якщо жоден канал не активний |
+| `wideband_scan_channels` | `3` | Багатоканальний широкосмуговий сканер: скільки частот профілю одночасно слухати в поточній смузі RTL-SDR (0…32; 0/1 — вимкнути) |
+| `wideband_scan_dwell_ms` | `120` | Скільки мс стояти на смузі, якщо жоден канал не активний (50…10000) |
+| `wideband_peak_scan` | `true` | Піковий режим: спершу шукати піки PSD по всій плитці, потім демодулювати лише канали вище squelch |
+| `wideband_peak_observe_ms` | `500` | Період оновлення піків PSD у піковому режимі (100…5000 мс) |
+| `wideband_tile_percent` | `0` | Ширина wideband-плитки у % поточної смуги приймача: `0` = авто `min(span·0.84, 16.8 МГц)`; `5…100` = `span·pct/100` (напр. 84 при 50 МГц → 42 МГц); значення <5 нормалізуються в `0` |
+| `wideband_nearest_peak` | `false` | Піковий режим: `true` — серед точок профілю, що бачать один видимий пік, брати найближчу до центру піка (галочка «Частота найближче до піка» в клієнті); `false` — попередня поведінка (найнижча частота плато) |
 | `data_dir` | `""` | Тека даних (порожньо — типова) |
 | `iq_recordings_dir` | `""` | Тека IQ-записів (порожньо — `data/iq_recordings`) |
 | `retention_hours` | `72` | Годин зберігання записів |
@@ -101,7 +106,10 @@
 `SDRSCAN_SDRPLAY_API`,
 `SDRSCAN_RTL_SAMPLE_RATE`, `SDRSCAN_RTL_GAIN`, `SDRSCAN_NOISE_GATE`,
 `SDRSCAN_NOISE_FLATNESS`, `SDRSCAN_WIDEBAND_SCAN_CHANNELS`,
-`SDRSCAN_WIDEBAND_SCAN_DWELL_MS`, `SDRSCAN_DATA`, `SDRSCAN_CONFIG`, `SDRSCAN_STATE`,
+`SDRSCAN_WIDEBAND_SCAN_DWELL_MS`, `SDRSCAN_WIDEBAND_PEAK_SCAN`,
+`SDRSCAN_WIDEBAND_PEAK_OBSERVE_MS`, `SDRSCAN_WIDEBAND_TILE_PERCENT`,
+`SDRSCAN_WIDEBAND_NEAREST_PEAK`,
+`SDRSCAN_DATA`, `SDRSCAN_CONFIG`, `SDRSCAN_STATE`,
 `SDRSCAN_HOME`, `SDRSCAN_MAX_RECORD_SECONDS`, `SDRSCAN_RETENTION_HOURS`,
 `SDRSCAN_DSD_TRUNKING`, `SDRSCAN_DSD_CHANNEL_MAP`, `SDRSCAN_DSD_GROUP_LIST`,
 `SDRSCAN_IQ_RECORDINGS_DIR`.
@@ -112,7 +120,7 @@
 {
   "name": "default",
   "entries": [
-    {"kind": "freq",  "freq": 145500000, "mode": "nfm", "name": "VHF call", "enabled": true, "step": 12500},
+    {"kind": "freq",  "freq": 145500000, "mode": "nfm", "name": "VHF call", "enabled": true, "step": 12500, "band_search": false},
     {"kind": "range", "start": 433050000, "end": 433550000, "step": 25000,
      "mode": "nfm", "name": "PMR446", "enabled": true}
   ],
@@ -127,6 +135,10 @@
 
 Частоти й `step` — у Гц; `max_record_seconds: 0` = серверне значення. Ефективний крок
 діапазону = `min(step, bandwidth(mode) / 2)`, але не менше 1000 Гц.
+`band_search: true` (лише для `kind: "freq"`) — повносмуговий пошук: LO ставиться на `freq`
+запису, сервер знаходить на відображуваній панорамі піки вище `squelch_db` і записує сигнали
+по всьому діапазону приймача `±span/2` на їхніх реальних частотах (уточнених по сирому IQ);
+для діапазонів поле ігнорується.
 
 ## Файли й теки
 
@@ -241,6 +253,13 @@
 
 ### Оновлення
 
-- Кнопка **⟳ Оновлення** звертається до GitHub Releases. Якщо немає інтернету або
-  релізів, з'явиться повідомлення; автоматичного встановлення немає — відкривається
-  сторінка завантаження.
+- Кнопка **⟳ Оновлення** перевіряє GitHub Releases і відкриває діалог вибору:
+  **Клієнт** або **Сервер**, канал **Стабільний реліз** або **Бета (пререліз)**.
+  Без інтернету показується повідомлення про помилку перевірки.
+- Оновлення клієнта виконується автоматично (Windows — тихий інсталятор з одним UAC;
+  Linux Qt — розпакування релізного tar.gz і перезапуск). Якщо клієнт запущено з
+  вихідного коду, автоматичне оновлення недоступне — є кнопка «Сторінка релізу».
+- Оновлення сервера запускається з клієнта по HTTP і виконується сервером у
+  фоновому режимі; після перезапуску сервера клієнт автоматично перепідключається.
+  Серверам старішим за `0.2.6a`, Rust-серверу й Android-серверу віддалене оновлення
+  недоступне (пункт «Сервер» вимкнено).

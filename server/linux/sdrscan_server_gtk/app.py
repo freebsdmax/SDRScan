@@ -964,6 +964,7 @@ class Window(Gtk.ApplicationWindow):
         env["SDRSCAN_BACKEND"] = str(config.get("backend") or "auto")
         env["SDRSCAN_RTL_TCP_PORT"] = str(config.get("rtl_tcp_port") or 1234)
         env["SDRSCAN_AUTO_RTL"] = "1"
+        env["SDRSCAN_GUI_MANAGED"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
         try:
             process = subprocess.Popen(
@@ -1022,11 +1023,34 @@ class Window(Gtk.ApplicationWindow):
     def _on_process_exit(self, process: subprocess.Popen) -> bool:
         if self._process is process:
             self._process = None
+            restart_version = self._consume_update_restart_flag()
+            if restart_version is not None:
+                self._set_status(f"Сервер оновлено до {restart_version} — перезапуск…")
+                self._queue_log(f"Сервер оновлено до {restart_version}, перезапуск…")
+                GLib.timeout_add(500, self._start_server)
+                return False
             self._set_running_ui(False)
             self._set_status("Сервер зупинено (процес завершився)")
             self._queue_log("Сервер завершив роботу")
             self._refresh_state()
         return False
+
+    @staticmethod
+    def _consume_update_restart_flag() -> str | None:
+        """Return the new version when the core exited for a self-update."""
+        flag = STATE_PATH.parent / "update-restart.flag"
+        if not flag.is_file():
+            return None
+        try:
+            data = json.loads(flag.read_text("utf-8"))
+            version = str(data.get("version") or "").strip()
+        except Exception:  # noqa: BLE001
+            version = ""
+        try:
+            flag.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return version or "нової версії"
 
     @staticmethod
     def _terminate_process(process: subprocess.Popen, wait_seconds: float = 3.0) -> None:

@@ -37,7 +37,7 @@
 | Платформа | Файл у дистрибутиві | Запуск |
 |---|---|---|
 | Windows | `Сервер\Windows\SDRScan-Server-Setup.exe` | Пуск → SDR Scan Server → вкладка «Сервер» → **▶ Запустити**. Автоматичне виявлення SDR працює завжди; переконайтеся, що на вкладці «Налаштування» знято галочку «Демо-режим (емулятор)» |
-| Linux | `Сервер\Linux\sdrscan-server-linux.tar.gz` | `tar xzf … && cd sdrscan-server-linux/linux && ./install.sh && ./run.sh` (режим `auto`); вікно сервера: `./install-gui.sh && ./run-gui.sh` |
+| Linux | `Сервер\Linux\sdrscan-server-linux.tar.gz` | `tar xzf … && cd sdrscan-server-linux/linux && ./install.sh && ./run.sh` (режим `auto`); вікно сервера Qt 6: `./install-gui.sh && ./run-gui.sh` (GTK-версія — `./install-gui.sh --gtk`, `SDRSCAN_SERVER_GUI=gtk ./run-gui.sh`) |
 | Android | `Сервер\Android\SdrScan-Server.apk` (arm64-v8a/x86_64, з SDRplay RSP) або `Сервер\Android\SdrScan-Server-no-sdrplay.apk` (armeabi-v7a, без SDRplay RSP) | Вкладка «Пристрої» → режим **B** (для RTL-SDR) → **▶ Запустити USB** → вкладка «Сервер» → **Запустити**; SDRplay RSP (у відповідному APK), Fobos SDR і HackRF One стартують автоматично |
 
 Сервер покаже адресу для клієнтів у вигляді `192.168.x.x:47391`. На Android адреса
@@ -50,7 +50,8 @@
 | Платформа | Файл у дистрибутиві | Запуск |
 |---|---|---|
 | Windows | `Клієнт\Windows\SDRScan-Client-Setup.exe` | Пуск → SDR Scan Client |
-| Linux | `Клієнт\Linux\sdrscan-client-linux.tar.gz` | `tar xzf … && cd sdrscan-client-linux/sdrscan_gtk && ./install.sh && ./run.sh` (вкладки: Сканер, Спектр, Аналіз записів; профіль і записи — у «Сканері») |
+| Linux (основний) | `Клієнт\Linux\sdrscan-client-linux-qt.tar.gz` | `tar xzf … && cd sdrscan-client-linux-qt/sdrscan_qt && ./install.sh && ./run.sh` (Qt 6 / PySide6, X11 + Wayland; вкладки: Сканер, Спектр, Пристрої, UVD-декодер, Аналіз записів) |
+| Linux (запасний GTK) | `Клієнт\Linux\sdrscan-client-linux.tar.gz` | `tar xzf … && cd sdrscan-client-linux/sdrscan_gtk && ./install.sh && ./run.sh` (GTK4 + GStreamer) |
 | Android | `Клієнт\Android\SdrScan-Client.apk` | Відкрити застосунок SDR Scan |
 
 ## 4. Підключіться й увімкніть скан

@@ -74,6 +74,11 @@ class AudioChunk:
     digital_mode: str | None = None
     # Raw interleaved cu8 IQ block from rtl_tcp; used by the IQ recorder.
     iq_cu8: bytes | None = None
+    # Raw complex64 IQ block shared with wideband virtual channels when the
+    # receiver is not an 8-bit rtl_tcp stream (e.g. 16-bit Fobos SDR).
+    # ``raw_iq_scale`` divides its sample values back to the +-1 range.
+    raw_iq: object | None = None
+    raw_iq_scale: float = 1.0
     # Unflattened per-bin PSD in dBFS (numpy float array) plus its span; used
     # by the multi-device panorama stitcher.  Single-device clients only see
     # the mapped uint8 ``spectrum`` above.

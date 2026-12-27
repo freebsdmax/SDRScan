@@ -2,6 +2,7 @@
 """Panorama slice map tests: clients label which receiver owns each range."""
 from __future__ import annotations
 
+import asyncio
 import ctypes
 import math
 import sys
@@ -20,7 +21,9 @@ from app.tuners.base import SdrDevice  # noqa: E402
 
 
 class _FakeSdr(SdrDevice):
-    def __init__(self, dev_id: str, name: str, driver: str, rate: int) -> None:
+    def __init__(
+        self, dev_id: str, name: str, driver: str, rate: int, max_rate: int | None = None
+    ) -> None:
         self.info = SdrInfo(
             id=dev_id,
             name=name,
@@ -28,9 +31,22 @@ class _FakeSdr(SdrDevice):
             min_freq=24_000_000,
             max_freq=6_000_000_000,
             sample_rate=rate,
-            max_sample_rate=rate,
+            max_sample_rate=max_rate or rate,
         )
         self.sample_rate = rate
+        self.gain_db: float | None = None
+        self.gain_calls: list[float | None] = []
+
+    def set_gain(self, db: float | None) -> bool:
+        self.gain_db = db
+        self.gain_calls.append(db)
+        self.info.gain_db = db
+        return True
+
+    def set_sample_rate(self, hz: int) -> bool:
+        self.sample_rate = int(hz)
+        self.info.sample_rate = int(hz)
+        return True
 
     async def open(self) -> None:
         self.info.connected = True
@@ -198,6 +214,144 @@ class PanoramaSliceTests(unittest.TestCase):
         self.assertEqual(rx.ctrlParams.agc.setPoint_dBfs, sdrplay._AGC_SETPOINT_DBFS)
         self.assertEqual(gain.minGr, sdrplay._MIN_GR_NORMAL)
         self.assertEqual(gain.gRdB, int(round(59.0 - 25.0 * 39.0 / 50.0)))
+
+
+class DevicePreferenceTests(unittest.TestCase):
+    def _saved(self) -> dict:
+        return {
+            "sample_rate": 2_400_000,
+            "multi_overlap_percent": 25.0,
+            "device_roles": {},
+            "device_rates": {},
+            "device_gains": {},
+        }
+
+    def test_per_device_rates_are_saved_and_restored(self) -> None:
+        saved = self._saved()
+
+        def save(patch: dict) -> None:
+            saved.update(patch)
+
+        with mock.patch.object(multi.config, "receiver_settings", side_effect=lambda: saved), \
+                mock.patch.object(multi.config, "save_receiver_settings", side_effect=save):
+            fobos = _FakeSdr("fobos-serial", "Fobos SDR", "fobos", 10_000_000)
+            hackrf = _FakeSdr(
+                "hackrf-serial", "HackRF One", "hackrf", 8_000_000, 20_000_000
+            )
+            device = multi.MultiDevice([fobos, hackrf])
+            for slot in device.slots:
+                slot.connected = True
+                slot.desired_rate = int(slot.device.sample_rate)
+            device._opened = True
+            self.assertTrue(asyncio.run(device.set_sample_rate(20_000_000)))
+            self.assertEqual(saved["device_rates"].get("fobos-serial"), 10_000_000)
+            self.assertEqual(saved["device_rates"].get("hackrf-serial"), 10_000_000)
+            self.assertTrue(asyncio.run(
+                device.set_device_config("hackrf-serial", sample_rate=20_000_000)
+            ))
+            self.assertEqual(saved["device_rates"].get("fobos-serial"), 10_000_000)
+            self.assertEqual(saved["device_rates"].get("hackrf-serial"), 20_000_000)
+
+            fobos2 = _FakeSdr("fobos-serial", "Fobos SDR", "fobos", 10_000_000)
+            hackrf2 = _FakeSdr(
+                "hackrf-serial", "HackRF One", "hackrf", 8_000_000, 20_000_000
+            )
+            restored = multi.MultiDevice([fobos2, hackrf2])
+            for slot in restored.slots:
+                slot.connected = True
+            asyncio.run(restored._apply_initial_rates())
+            self.assertEqual(restored.slots[0].desired_rate, 10_000_000)
+            self.assertEqual(restored.slots[1].desired_rate, 20_000_000)
+            self.assertEqual(hackrf2.sample_rate, 20_000_000)
+
+    def test_per_device_gain_is_saved_and_restored(self) -> None:
+        saved = self._saved()
+
+        def save(patch: dict) -> None:
+            saved.update(patch)
+
+        with mock.patch.object(multi.config, "receiver_settings", side_effect=lambda: saved), \
+                mock.patch.object(multi.config, "save_receiver_settings", side_effect=save):
+            fobos = _FakeSdr("fobos-serial", "Fobos SDR", "fobos", 10_000_000)
+            hackrf = _FakeSdr(
+                "hackrf-serial", "HackRF One", "hackrf", 8_000_000, 20_000_000
+            )
+            device = multi.MultiDevice([fobos, hackrf])
+            for slot in device.slots:
+                slot.connected = True
+            self.assertTrue(asyncio.run(device.set_gain(28.0)))
+            self.assertEqual(saved["device_gains"].get("fobos-serial"), 28.0)
+            self.assertEqual(saved["device_gains"].get("hackrf-serial"), 28.0)
+            saved["device_gains"]["hackrf-serial"] = 31.5
+
+            fobos2 = _FakeSdr("fobos-serial", "Fobos SDR", "fobos", 10_000_000)
+            hackrf2 = _FakeSdr(
+                "hackrf-serial", "HackRF One", "hackrf", 8_000_000, 20_000_000
+            )
+            restored = multi.MultiDevice([fobos2, hackrf2])
+            for slot in restored.slots:
+                slot.connected = True
+            asyncio.run(restored._apply_saved_gains())
+            self.assertEqual(fobos2.gain_db, 28.0)
+            self.assertEqual(hackrf2.gain_db, 31.5)
+            # Mixed per-device manual gains -> no single manual value to show.
+            self.assertIsNone(restored.info.gain_db)
+
+            # Single receiver with a remembered manual gain must report it to
+            # clients after a restart (otherwise the UI shows "auto").
+            saved_single = {"device_gains": {"fobos-serial": 19.5}}
+            fobos3 = _FakeSdr("fobos-serial", "Fobos SDR", "fobos", 10_000_000)
+            single = multi.MultiDevice([fobos3])
+            single.slots[0].connected = True
+            with mock.patch.object(
+                multi.config, "receiver_settings", side_effect=lambda: saved_single
+            ):
+                asyncio.run(single._apply_saved_gains())
+            self.assertEqual(fobos3.gain_db, 19.5)
+            self.assertEqual(single.info.gain_db, 19.5)
+
+            saved_zero = {"device_gains": {"fobos-serial": 0.0}}
+            fobos4 = _FakeSdr("fobos-serial", "Fobos SDR", "fobos", 10_000_000)
+            single_zero = multi.MultiDevice([fobos4])
+            single_zero.slots[0].connected = True
+            with mock.patch.object(
+                multi.config, "receiver_settings", side_effect=lambda: saved_zero
+            ):
+                asyncio.run(single_zero._apply_saved_gains())
+            self.assertEqual(fobos4.gain_db, 0.0)
+            self.assertEqual(single_zero.info.gain_db, 0.0)
+
+    def test_empty_multi_device_accepts_hot_add_and_direct_rtl_hotplug(self) -> None:
+        saved = self._saved()
+        with mock.patch.object(multi.config, "receiver_settings", side_effect=lambda: saved):
+            device = multi.MultiDevice([])
+            self.assertEqual(device.slots, [])
+            device._closed = True
+            rtl = _FakeSdr("rtlsdr0", "RTL-SDR", "rtlsdr", 2_400_000, 3_200_000)
+            self.assertTrue(asyncio.run(device.add_device(rtl)))
+            self.assertEqual([s.device.info.id for s in device.slots], ["rtlsdr0"])
+
+            from app.tuners import discovery
+            manager = type("Manager", (), {"entries": []})()
+            with mock.patch.object(
+                discovery, "library_path", return_value="librtlsdr.dll"
+            ):
+                watcher = discovery.AutoDiscovery(multi.MultiDevice([]), manager)
+            self.assertTrue(watcher._direct_rtl)
+            with mock.patch.object(
+                discovery, "_enumerate_usb_counts", return_value=(1, 0, 0, 0)
+            ), mock.patch.object(
+                discovery,
+                "RtlSdrDevice",
+                side_effect=lambda **kw: _FakeSdr(
+                    kw["dev_id"], "RTL-SDR Generic RTL2832U OEM", "rtlsdr",
+                    kw.get("sample_rate") or 2_400_000, 3_200_000,
+                ),
+            ):
+                asyncio.run(watcher._scan_once())
+            self.assertEqual(
+                [s.device.info.id for s in watcher.device.slots], ["rtlsdr0"]
+            )
 
 
 if __name__ == "__main__":

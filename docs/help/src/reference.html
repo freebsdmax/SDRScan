@@ -98,7 +98,11 @@
   <tr><td><code>noise_gate</code></td><td><code>true</code></td><td>Фільтр спектральної пласкості.</td></tr>
   <tr><td><code>noise_flatness</code></td><td><code>0.50</code></td><td>Поріг пласкості (більше — суворіше).</td></tr>
   <tr><td><code>wideband_scan_channels</code></td><td><code>3</code></td><td>Прототип багатоканального сканера: максимум частот профілю в одній смузі RTL-SDR одночасно (<code>0</code>/<code>1</code> — вимкнути).</td></tr>
-  <tr><td><code>wideband_scan_dwell_ms</code></td><td><code>1200</code></td><td>Утримання смуги без активних каналів, мс.</td></tr>
+  <tr><td><code>wideband_scan_dwell_ms</code></td><td><code>120</code></td><td>Утримання смуги без активних каналів, мс (50…10000).</td></tr>
+  <tr><td><code>wideband_peak_scan</code></td><td><code>true</code></td><td>Піковий режим широкосмугового сканера: спочатку шукати піки PSD по плитці, потім демодулювати лише канали вище squelch.</td></tr>
+  <tr><td><code>wideband_peak_observe_ms</code></td><td><code>500</code></td><td>Період оновлення піків PSD, мс (100…5000).</td></tr>
+  <tr><td><code>wideband_tile_percent</code></td><td><code>0</code></td><td>Ширина wideband-плитки у % поточної смуги приймача: <code>0</code> = авто <code>min(span·0.84, 16.8 МГц)</code>; <code>5…100</code> = <code>span·pct/100</code> (напр., 84 при 50 МГц → 42 МГц).</td></tr>
+  <tr><td><code>wideband_nearest_peak</code></td><td><code>false</code></td><td>Піковий режим: <code>true</code> — брати частоту профілю, найближчу до центру видимого піка (галочка «Частота найближче до піка»); <code>false</code> — найнижча частота плато, як раніше.</td></tr>
   <tr><td><code>data_dir</code></td><td><code>""</code></td><td>Тека даних; порожньо — типова.</td></tr>
   <tr><td><code>retention_hours</code></td><td><code>72</code></td><td>Скільки годин зберігати записи.</td></tr>
   <tr><td><code>max_record_seconds</code></td><td><code>30</code></td><td>Стеля тривалості запису.</td></tr>

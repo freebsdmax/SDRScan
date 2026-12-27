@@ -19,10 +19,12 @@ def main() -> None:
 
     server_tar = out / "sdrscan-server-linux.tar.gz"
     client_tar = out / "sdrscan-client-linux.tar.gz"
+    qt_client_tar = out / "sdrscan-client-linux-qt.tar.gz"
     make_distrib.fresh_linux_server_tarball(server_tar)
     make_distrib.fresh_linux_client_tarball(client_tar)
+    make_distrib.fresh_linux_qt_client_tarball(qt_client_tar)
 
-    for path in (server_tar, client_tar):
+    for path in (server_tar, client_tar, qt_client_tar):
         print(f"{path.name}: {path.stat().st_size} bytes")
 
 

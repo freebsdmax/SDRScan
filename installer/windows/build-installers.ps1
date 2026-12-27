@@ -9,6 +9,9 @@ $clientStage = Join-Path $dist "client-stage"
 New-Item -ItemType Directory -Force $serverStage, $clientStage | Out-Null
 
 Copy-Item (Join-Path $dist "build\sdrscan-server.exe") $serverStage -Force
+if (Test-Path (Join-Path $dist "build\sdrscan-server-rust.exe")) {
+    Copy-Item (Join-Path $dist "build\sdrscan-server-rust.exe") $serverStage -Force
+}
 Copy-Item (Join-Path $root "installer\windows\server\install.ps1") $serverStage -Force
 Copy-Item (Join-Path $root "installer\windows\server\uninstall.ps1") $serverStage -Force
 Copy-Item (Join-Path $root "installer\windows\server\install.cmd") $serverStage -Force

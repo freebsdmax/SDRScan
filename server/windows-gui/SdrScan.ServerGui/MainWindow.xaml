@@ -516,6 +516,12 @@
                                             </StackPanel>
                                         </Grid>
 
+                                        <CheckBox x:Name="RustEngineCheck" Margin="0,12,0,0"
+                                                  Content="Ядро сервера: Rust (експериментальне, sdrscan-server-rust.exe)"/>
+                                        <TextBlock Text="Типово запускається Python-ядро (sdrscan-server.exe). Увімкніть цю галочку, щоб працювати на Rust-порті сервера; обидва ядра встановлені разом."
+                                                   Foreground="{StaticResource Muted}" FontSize="10"
+                                                   Margin="0,5,0,0" TextWrapping="Wrap"/>
+
                                         <Border Height="1" Background="{StaticResource Line}" Margin="0,14,0,12"/>
 
                                         <CheckBox x:Name="DemoCheck"

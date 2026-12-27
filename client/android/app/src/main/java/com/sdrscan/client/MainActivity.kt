@@ -1453,6 +1453,7 @@ fun ProfileTab(profile: Profile, status: Status) {
                 val built = Profile(
                     name = "default",
                     entries = entries.mapNotNull { it.toEntry() },
+                    ignoredFreqs = profile.ignoredFreqs,
                     squelchDb = squelch.replace(',', '.').toDoubleOrNull() ?: 8.5,
                     minSignalMs = minSignal.toIntOrNull() ?: 400,
                     hangMs = hang.toIntOrNull() ?: 1200,

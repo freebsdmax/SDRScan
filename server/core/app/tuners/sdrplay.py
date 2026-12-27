@@ -572,7 +572,16 @@ class SdrplayDevice(RtltcpDevice):
         self._fns: _CallbackFnsT | None = None
         self._last_error = ""
         self._api_version = ""
+        self._wideband_iq = False
         self.info.name = "SDRplay RSP"
+
+    def set_iq_recording_enabled(self, enabled: bool) -> None:
+        # SDRplay always attaches cu8 IQ; nothing extra to toggle.
+        pass
+
+    def set_wideband_iq_enabled(self, enabled: bool) -> None:
+        """Let the wideband scanner reuse this receiver's normalized IQ."""
+        self._wideband_iq = bool(enabled)
 
     @staticmethod
     def _calc_block_samples(rate: int) -> int:
@@ -925,8 +934,12 @@ class SdrplayDevice(RtltcpDevice):
             raw = np.empty(n * 2, dtype=np.uint8)
             raw[0::2] = iu
             raw[1::2] = qu
+            raw_iq = iq if self._wideband_iq else None
             chunk = self._demod_iq(iq)
             chunk.iq_cu8 = raw.tobytes()
+            if raw_iq is not None:
+                chunk.raw_iq = raw_iq
+                chunk.raw_iq_scale = 1.0
             return chunk
 
         return await run_dsp_thread(_process)

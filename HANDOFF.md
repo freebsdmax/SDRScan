@@ -10,6 +10,208 @@
 диалога не переносится, но исходники и этот файл — переносятся. Если пользователь указал
 папку с исходниками, сначала прочитать `HANDOFF.md`, затем `git status`, `git log -5`.
 
+> **Оновлення з вибором «клієнт/сервер» і каналу «стабільний/бета» + тихе
+> оновлення сервера (2026-12-27).**
+> - Серверне ядро (`server/core/app/updater.py`, ендпоінти в `main.py`):
+>   `GET /api/update/check` (GitHub Releases `?per_page=30`, канали `stable` = без
+>   `prerelease` і без літерного суфікса тега, `beta` = усі не-draft релізи; 1 запит
+>   повертає обидва канали), `POST /api/update/start` (`{channel, version}`),
+>   `GET /api/update/status` (`checking → downloading → verifying → applying →
+>   restarting → done/error`, статус у `update-status.json` поруч зі `state.json`,
+>   переживає перезапуск). SHA-256 звіряється за `SHA256-distrib.txt` релізу.
+>   Linux `tarball`: безпечне розпакування `sdrscan-server-linux.tar.gz` (без
+>   `..`/symlink), копіювання файлів поверх теки сервера зі збереженням
+>   `config.json`, `.venv` і даних; перезапуск: GUI-керований процес
+>   (`SDRSCAN_GUI_MANAGED=1`, GUI ловить `update-restart.flag` і перезапускає ядро;
+>   Qt/GTK GUI оновлено), systemd (`INVOCATION_ID` → exit 1 під `Restart=on-failure`),
+>   або відокремлений helper `update-restart.py` для `run.sh`. Windows `installer`:
+>   завантажує `SDRScan-Server-Setup.exe`, запускає через `ShellExecuteW runas` з
+>   `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CLOSEAPPLICATIONS
+>   /FORCECLOSEAPPLICATIONS /UPDATE=1 /MERGETASKS="!sdrplay,!desktopicon"`; `[Run]`
+>   installer'а з `Check: IsUpdate` перезапускає `SdrScanServerGui.exe --start`.
+>   Android/джерельний запуск на Windows → `can_update: false` з причиною; Rust
+>   сервер ендпоінтів не має (клієнт показує «не підтримує»). Тести:
+>   `tests/test_updater.py` (10 OK), живий temp-сервер `api_update_live_test.py`;
+>   Python-ядро Windows `dist/windows/build/sdrscan-server.exe` перезібрано з
+>   `updater.py` (PyInstaller через `build-new` → підміна, бо старий exe тримав
+>   запущений mock 47641).
+> - Qt-клієнт: `qt_backend.py` — `check_updates`/`select_release_channel`/
+>   `check_for_update(channel)`, `fetch_server_update_info`/`start_server_update`/
+>   `get_server_update_status`/`fetch_server_health`; новий `qt_update.py` —
+>   темний діалог «Оновлення SDR Scan» (вибір Клієнт/Сервер, Стабільний реліз/Бета
+>   (пререліз), версії/описи, прогрес, «Сторінка релізу»); клієнтське оновлення
+>   розпаковує `sdrscan-client-linux-qt.tar.gz` (перевірка SHA-256, `.venv`
+>   зберігається) і перезапускається; серверне — `POST /api/update/start` + полінг
+>   статусу/health після перезапуску. `main.py`: кнопка «Оновлення» завжди відкриває
+>   діалог, у `hello` зберігається `self.server_version`. Перевірено offscreen:
+>   `render_update_dialog.py`, `qt_update_test.py` (усе OK), прев'ю
+>   `dist/linux-client-preview/qt-update-dialog*.png`. `sdrscan-client-linux-qt.tar.gz`
+>   і `sdrscan-server-linux.tar.gz` перезібрані, 0 розбіжностей; `.github/workflows/
+>   build.yml` тепер кладе Qt-клієнтський tar у реліз і передає його в make_distrib.
+> - Документація оновлена: `docs/PROTOCOL.md` (розділ `/api/update/*`),
+>   `docs/wiki/{Clients,Reference-and-Troubleshooting,Server}.md`,
+>   `client/linux/sdrscan_qt/README.md`, `docs/help/src/description.html`.
+> - WPF-клієнт: `shared/UpdateChecker.cs` — `CheckChannelsAsync` (обидва канали,
+>   `SDRSCAN_UPDATE_API_URL` для тестів; старий `CheckAsync` лишився сумісним для
+>   Windows-сервера), `DownloadFileAsync`/`GetExpectedChecksumAsync`/`ComputeSha256Async`;
+>   `SdrClient.cs` — `GetUpdateCheckAsync`/`StartServerUpdateAsync`/
+>   `GetUpdateStatusAsync`/`GetHealthAsync` + DTO; новий `UpdateDialog.cs` (59 КБ,
+>   темний frameless-діалог 620×600: Клієнт/Сервер, Стабільний реліз/Бета (пререліз),
+>   версії/описи, прогрес, «Сторінка релізу», «Оновити»/«Скасувати»; сервер опитується
+>   кожні 350 мс + `/api/health` після перезапуску; клієнт тихо ставить
+>   `SDRScan-Client-Setup.exe` з перевіркою SHA-256, `Verb=runas` і `/VERYSILENT ...
+>   /UPDATE=1`, потім закриває застосунок); `MainWindow.xaml.cs` — `Update_Click`
+>   завжди відкриває `UpdateDialog` і оновлює напис кнопки за результатом; стартовий
+>   тихий чек лишився. WPF publish і server GUI publish `--no-restore` пройшли.
+>   Наживо перевірено: обидва діалоги на фейковому GitHub API
+>   (`fake_update_api.py`, порт 47820) — скріншоти
+>   `C:\Users\Max\AppData\Local\Temp\opencode\wpf_update_dialog*.png`.
+> - Інсталятори `installer/windows/{client,server}.iss`: додано
+>   `CloseApplications=yes`, `RestartApplications=no`, `[Code] IsUpdate` і `[Run]`-
+>   записи для тихого `/UPDATE=1` (перезапуск `SdrScan.exe` / `SdrScanServerGui.exe
+>   --start` від імені оригінального користувача); ISCC зібрав обидва setup-и
+>   (`SDRScan-Server-Setup.exe` 161 641 169 Б, `SDRScan-Client-Setup.exe` 67 243 062 Б),
+>   вони тихо встановлені в `C:\Program Files\SDR Scan{ Server, Client}` (конфіг
+>   користувача не чіпали); новий WPF-клієнт запущено (pid 8736).
+> - Демо-mock на 47641 перезапущено з новим `sdrscan-server.exe` (frozen, тепер має
+>   `/api/update/*`; env `SDRSCAN_UPDATE_API_URL` більше не заданий для нього —
+>   звичайний GitHub), Qt-клієнт на ньому працює; Qt-сервер на 47691 (source,
+>   temp config) теж живий. Фейковий API на 47820 зупинено. Перевірено: фейковий
+>   /api/update/check на mock 47641 повертає `mode=installer can=True beta=0.2.7a`.
+
+> **GUI сервера Linux на Qt 6 / PySide6 + фільтр звуку WPF (2026-12-27).**
+> - **Серверне вікно Qt:** `server/linux/sdrscan_server_qt/` (`main.py` ~1820 рядків,
+>   `qt_theme.py`, `install.sh`, `run.sh`, `sdrscan-server-gui.desktop`,
+>   `sdrscan-server.png`, `README.md`) — повний паритет із GTK-вікном
+>   (`../sdrscan_server_gtk/app.py`): шапка `⌁ SDR Scan SERVER ● працює/зупинено` +
+>   «⟳ Оновлення», вкладки Сервер / Сканування / Пристрої / UVD-декодер / Налаштування,
+>   запуск/зупинка ядра `core/app/main.py` (env `PYTHONPATH`, `SDRSCAN_CONFIG/STATE/
+>   BACKEND/RTL_TCP_PORT/AUTO_RTL`, `_server_python` через `SDRSCAN_SERVER_PYTHON` →
+>   `server/linux/.venv/bin/python` → `sys.executable`; POSIX `killpg` TERM→KILL, на
+>   Windows `CREATE_NEW_PROCESS_GROUP` + `terminate`/`taskkill`), журнал із потоку
+>   через Qt Signal, полінг `state.json` що 1 с + адреси кожні 5 с, ProScan
+>   імпорт/експорт/очищення (запущене ядро — `POST /api/profile`, зупинене — атомарний
+>   запис `data/profile.json`), `logic.py` береться з `../sdrscan_server_gtk`,
+>   `proscan` — з `../common|../../shared`; налаштування в `~/.config/sdrscan/server-gui.json`,
+>   автозапуск `~/.config/autostart/sdrscan-server-gui.desktop` → `linux/run-gui.sh --start`
+>   (тест-перевизначення `SDRSCAN_AUTOSTART`), `--start` або `auto_start`. Оновлення:
+>   `UPDATE_ASSET = "sdrscan-server-linux.tar.gz"`. Перевірено на Windows/qtvenv:
+>   `py_compile` OK; 153 функціональних + 22 env/fake-core + 31 з реальним ядром
+>   (mock, порт 47681, старт/стоп/закриття без залишків) OK; рендер 13 екранів
+>   (`C:\Users\Max\AppData\Local\Temp\opencode\server_qt_shots\`), зокрема з
+>   розпакованого тарболу. На реальному Linux X11/Wayland ще не запускалось.
+>   Вікно без системної рамки: темна шапка сама править за title bar (перетягування
+>   через `startSystemMove()`, подвійний клік — maximize, кнопки `─`/`□`/`✕` справа,
+>   `QSizeGrip` у статус-барі) — білої системної смуги немає, як у Qt-клієнта;
+>   стартове вікно центрується на екрані.
+>   Далі за відгуками (2026-12-27): вкладки перенесено в самий верх вікна, в один
+>   рядок заголовка як у Windows-сервері (лого · SERVER · вкладки · по центру
+>   `● працює` · «⟳ Оновлення» · `─ □ ✕`; окремий TabBar прибрано; мін. ширина
+>   1060). Вкладка «Сканування» — як у Windows-сервері: одна картка, зверху стан,
+>   ряд кнопок «Імпорт ProScan…» / «Експорт ProScan…» / «Очистити список» зі
+>   статусом ProScan поруч, нижче темне моно-поле профілю. «Налаштування» — як у
+>   Windows-сервері: заголовок «Налаштування сервера» 20px, версія, підзаголовок,
+>   дві колонки карток (ліворуч СЕРВЕР + RTL-SDR / RTL_TCP + FOBOS SDR + HACKRF ONE,
+>   праворуч ЗБЕРІГАННЯ + АВТОЗАПУСК), знизу зелена кнопка «Зберегти налаштування»
+>   + «📂 Конфіг». Поля «Частота дискретизації, Гц» для Fobos і HackRF прибрано з
+>   GUI (лишились серійні номери; значення далі зберігаються в `config.json`, бо
+>   `logic.build_config` бере їх із поточного конфігу). Чекбокси — темні з зеленою
+>   заливкою (`assets/check.png`). Виправлено обрізання тексту активної вкладки
+>   (жирний шрифт не вміщався) і в сервері, і в Qt-клієнті: однакова вага шрифту
+>   600 для звичайного й активного стану (`qt_theme.py` обох). Виправлено
+>   unscoped `setStyleSheet("background: transparent")` на контейнері налаштувань,
+>   який з'їдав фон кнопки збереження/індикаторів чекбоксів.
+>   Уточнення від користувача: картки «FOBOS SDR (LIBUSB)» і «HACKRF ONE
+>   (LIBHACKRF)» прибрано з вкладки «Налаштування» повністю (не лише поля Fs);
+>   `fobos_serial` / `fobos_sample_rate` / `hackrf_serial` / `hackrf_sample_rate`
+>   лишаються в `config.json` і зберігаються `logic.build_config` без змін.
+>   На вкладці «Налаштування» тепер лише 4 картки, як у Windows-сервері:
+>   СЕРВЕР + RTL-SDR / RTL_TCP ліворуч, ЗБЕРІГАННЯ + АВТОЗАПУСК праворуч.
+>   За відгуком користувача (2026-12-27): діалоги Qt-клієнта «Пропущені частоти»
+>   й «Фільтр запису» теж зроблено темними без світлої системної рамки —
+>   `_DialogTitleBar` / `_setup_themed_dialog` у `client/linux/sdrscan_qt/
+>   qt_dialogs.py` (рамка 40 px `#141c26`, іконка, назва, `✕` з червоним hover;
+>   у «Диспетчері задач» ще `─ □`; перетягування через `startSystemMove()`).
+>   `qt_dialogs_exec_test.py` і `qt_dialogs_inflight_test.py` проходять; прев'ю
+>   `dist/linux-client-preview/qt-ignored-dialog.png`, `qt-filter-dialog.png`
+>   оновлено.
+> - **Інтеграція:** `server/linux/install-gui.sh` і `run-gui.sh` тепер за замовчуванням
+>   запускають Qt-версію (`--gtk` / `SDRSCAN_SERVER_GUI=gtk` — запасна GTK4);
+>   `tools/make_distrib.py` (`fresh_linux_server_tarball`) пакує обидві
+>   `sdrscan_server_gtk` і `sdrscan_server_qt` у `sdrscan-server-linux.tar.gz`
+>   (перевірено: 64 записи, `run.sh`/`install.sh` 0755, розпаковане вікно
+>   стартує); оновлено `README.md`, `THIRD-PARTY-NOTICES.md`, `docs/wiki/{Server,
+>   Quick-Start,Home}.md`, `server/linux/README.md`; прев'ю:
+>   `dist/linux-client-preview/server-qt-{overview,server,scan,devices,uvd,settings,log}.png`.
+> - **WPF «Аналіз записів» → «ФІЛЬТРИ ЗВУКУ»:** панель приведена до вигляду Linux
+>   Qt-клієнта: ширина 268 DIP, `Padding=0`, внутрішні поля 6/2/6/6 DIP; чекбокси —
+>   `ThemedCheck` (темний Card2 15×15 із зеленою заливкою `Accent` і темною галочкою,
+>   тепер і в Сканері) через implicit-стиль у ресурсах картки; горизонтальні слайдери
+>   (STFT-гейт і 10 смуг EQ) — новий `DarkSlider` (темна колія 4 px, зелена
+>   заповнена частина, круглий бігунок 14 px, висота 18 DIP); кнопки «Експорт копії…»
+>   і «Скинути фільтри» — на всю ширину в 2 колонки; компактні відступи (щоб при
+>   максимальному вікні 1536×834 DIP прокрутка не з'являлася: UIA
+>   `VerticallyScrollable=False`, запас ~84 DIP навіть до завантаження WAV).
+>   Збірка WPF: якщо `tools/build_windows.ps1` зависає на `dotnet restore` (мережа) —
+>   `dotnet publish ... --no-restore` (obj/project.assets.json уже є). Перезібрано
+>   `dist/windows/client-build/SdrScan.exe` і `dist/windows/SDRScan-Client-Setup.exe`,
+>   оновлено `C:\Program Files\SDR Scan Client\SdrScan.exe`, клієнт перезапущено на
+>   вкладці «Аналіз записів»; перевірено скріншотом
+>   `C:\Users\Max\AppData\Local\Temp\opencode\wpf_analysis_noscroll.png`.
+
+> **Linux-клиент на Qt 6 / PySide6 (2026-12-26).** Добавлен второй (основной)
+> Linux-клиент `client/linux/sdrscan_qt/` на PySide6 / Qt 6 Widgets + QPainter +
+> QtMultimedia, рядом с готовым GTK-клиентом (fallback): безрамковое тёмное окно
+> (`startSystemMove()`/`startSystemResize()`, `QSizeGrip`, двойной клик по заголовку),
+> вкладки «Сканер», «Спектр», «Пристрої», «UVD-декодер», «Аналіз записів»; заголовок
+> с сервером/портом, `online`, `CPU · RAM · ↓ ↑` и Qt-«Диспетчер задач сервера»;
+> Spectrum: VFO/полоса/порог/сплиттер, колесо (водоспад — зум, спектр — порог),
+> шкала частот между панелями, оверлеи плитки/кандидатов, панель «ВИГЛЯД» 118 px;
+> Scanner: профиль (включая «Пошук по смузі»), широкосмуговий скан, «Пропущені
+> частоти…», «Фільтр запису…», ProScan, записи сервера/локальные (воспроизведение
+> через `QMediaPlayer`, пауза/продовжити); Analysis: WAV/IQ, сплиттер, панели 118/268 px,
+> фильтры/AGC/EQ/шум/экспорт/IQ-скан/демодуляция; Live-звук через `QAudioSink` +
+> `live_filter`. Общие не-GUI модули берутся из `client/linux/sdrscan_gtk/`
+> (`analysis.py`, `audio_filter.py`, `iq_api.py`, `local_iq.py`, `live_filter.py`,
+> `span_menu.py`) и `shared/proscan.py`. Файлы: `main.py`, `qt_backend.py`,
+> `qt_theme.py`, `qt_widgets.py`, `qt_spectrum.py`, `qt_scanner.py`, `qt_dialogs.py`,
+> `qt_analysis.py`, `qt_players.py`, `assets/`, `install.sh`, `run.sh`,
+> `sdrscan-qt.desktop`, `README.md`. Упаковка: `tools/make_distrib.py`
+> (`fresh_linux_qt_client_tarball`, `--linux-qt-client-tar`), `tools/make_linux_packages.py`
+> → `dist/linux/sdrscan-client-linux-qt.tar.gz` (в `Клієнт/Linux`), `release_notes.py`,
+> `UPDATE_ASSET = "sdrscan-client-linux-qt.tar.gz"`. Документация: `docs/wiki/Clients.md`,
+> `Home.md`, `Quick-Start.md`, `docs/ARCHITECTURE.md`, `tools/make_distrib.py`
+> (README/START_HERE). Проверено на Windows с `qtvenv` (PySide6 6.12.1): запуск,
+> подключение к mock-серверу `127.0.0.1:47641`, все вкладки, Spectrum (клик/VFO-драг,
+> drag зума, splitter), Ignored/RecordFilter диалоги, TaskManager, WAV-анализ и
+> воспроизведение, локальные/серверные записи, Live, отключение/переподключение,
+> перетаскивание/максимизация окна, распакованный tarball; `py_compile` OK;
+> `tests/test_linux_helpers.py` — 68 OK. Не проверялось: реальный Linux/X11/Wayland
+> (apt-зависимости `install.sh`, Qt Wayland plugin, GStreamer нет — QtMultimedia
+> использует FFmpeg), реальное железо SDR/IQ-запись и звук на Linux; GTK-клиент
+> оставлен как запасной. Доработки по отзывам (2026-12-27): в заголовке блок
+> сервер/порт/підключитись/online сдвинут к центру (stretch 1:3, отделён от
+> индикатора CPU/RAM); в «Спектрі» убраны кнопки −0.5/+0.5 дБ и нижняя строка
+> «Поріг SNR…» (порог рисуется на жёлтой линии в графике, график тянется до низа);
+> панель «ВИГЛЯД» теперь на всю высоту страницы от уровня тулбара (как в WPF),
+> размеры/отступы/слайдеры приведены к WPF maximized (24×68 DIP, светлый трек
+> #bec2c4 и прямоугольный бегунок 18×11, заголовок 12px, поля 12 DIP, интервалы
+> 5–8 DIP, combo 58×26/72×25 — контент занимает ~640 DIP из 724, как в WPF);
+> вертикальные слайдеры в `#SidePanel` и `#analysisDisplayCard` — в стиле WPF;
+> добавлен автоподключ к сохранённому серверу при старте (как в WPF
+> `ToggleConnectionAsync(interactive:false)`). Проверено в максимизированном окне
+> (1920×1042, DPR 1.25) рядом со снимком WPF-клиента в том же режиме.
+> Вкладки «Пристрої» і «UVD-декодер» переведены на WPF-вёрстку: карточка-заголовок
+> «Пристрої та розподіл роботи» с summary и пояснением ролей, карточки устройств
+> (имя 13px, драйвер · id, цветной статус активности, «центр · смуга · Fs»; справа
+> колонки 250/150 DIP: «Роль у мульти-SDR» — 4 варианта как в WPF, «Смуга (Fs), MS/s»
+> — MS/s, выключена при ≤1 варианте/offline/UVD; пересборка только при смене ключа,
+> activity/центр обновляются на месте; статусы «Роль приймача змінено…» / «Смугу
+> приймача змінено на … MS/s»); UVD: карточка «UVD-декодер · 740 МГц» (статус, подсказка),
+> строка колонок ЧАС/ТИП/ДАНІ/СИРИЙ КОД и таблица сообщений (time/type/details/raw,
+> моно-шрифт, пересборка по (messages_total, top_id, count)). Добавлен необязательный
+> `SDRSCAN_START_TAB=0..4` для стартовой вкладки (скриншоты/тесты).
+
 > **Фильтр звука для живого прослушивания в «Спектре» (2026-12-23).**
 > В верхнюю панель вкладки «Спектр» добавлен список «Фільтр звуку» (типово
 > **Вимкнено**, выбор сохраняется в `settings.json`/`client.json`/SharedPreferences,
@@ -514,11 +716,23 @@ udev rules, systemd `sdrplay.service` active. `lsusb`: `1df7:2500 SDRplay RSP1`.
   - `server_launcher.py` принимает `rtl_endpoints`, выставляет
     `SDRSCAN_RTL_TCP_ENDPOINTS`, `SDRSCAN_RTL_TCP_ENDPOINTS_FILE` и патчит
     одноимённые поля `app.config` (Chaquopy переиспользует модуль между стартами).
-  - `discovery.py`: `parse_rtl_endpoints`, `AndroidEndpointWatcher` — читает
-    `filesDir/rtl_endpoints.txt` каждую секунду и добавляет/удаляет слоты
-    `MultiDevice` (без перезапуска сервера). `create_devices("rtltcp")` при
+  - `discovery.py` (Android-версия, **не перезаписывать десктопной из
+    `server/core/app/tuners/discovery.py`**): `parse_android_endpoints`,
+    `AndroidEndpoint`, `_make_android_endpoint_device`,
+    `_build_android_endpoints`, `AndroidEndpointWatcher` — читает
+    `filesDir/rtl_endpoints.txt` (строки вида `fobos 127.0.0.1:1234`,
+    `sdrplay ...`, `hackrf ...`, `rtl ...`) каждую секунду и добавляет/удаляет
+    слоты `MultiDevice` с нужным типом устройства (например, `fobos` →
+    `FobosDevice`, а не `RtltcpDevice`; без этого сервер падает с
+    `Connect call failed ('127.0.0.1', 1234)`). `create_devices("rtltcp")` при
     непустом `RTL_TCP_ENDPOINTS` всегда создаёт `MultiDevice` (даже с одним
     endpoint) и watcher. `MultiDevice.remove_device(dev_id)` добавлен в общее ядро.
+  - `models.py` (Android-версия): обязательно сохранять
+    `from . import _pydantic_compat` до импорта `pydantic` (иначе на Chaquopy
+    pydantic v1 падает на `model_validator` и сервер не стартует).
+  - Также только в Android-зеркале: `_pydantic_compat.py`,
+    `tuners/sdrplay_bridge.py`; `tuners/rtlsdr.py` (десктопный direct-rtlsdr)
+    в APK не нужен.
 - **Мульти-SDR на Android (RTL-SDR) реализован:**
   - `UsbSdr.kt` переписан на список `ActiveStream` / `UsbStreamInfo`: один
     `UsbDeviceConnection`, отдельный порт (`base`, `base+1`, …) и отдельный

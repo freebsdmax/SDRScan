@@ -352,8 +352,6 @@ class MultiDevice(SdrDevice):
     is_multi = True
 
     def __init__(self, devices: list[SdrDevice], *, preopened: bool = False) -> None:
-        if not devices:
-            raise ValueError("MultiDevice needs at least one receiver")
         saved = config.receiver_settings()
         saved_roles = saved.get("device_roles") or {}
         self.slots: list[_Slot] = [
@@ -395,6 +393,7 @@ class MultiDevice(SdrDevice):
         # the panorama keeps its own centre, mode and stitched spectrum.
         self._scanning = False
         self._scan_spectrum_only = False
+        self._wideband_scan_slots: set[int] = set()
         self._scan_target: tuple[int, str] | None = None
         self._scan_active: _Slot | None = None
         self._extra_scan_slots: set[int] = set()
@@ -426,12 +425,18 @@ class MultiDevice(SdrDevice):
             id="multi",
             name=f"{len(self.slots)} SDR",
             driver="multi",
-            min_freq=max(int(getattr(s.device.info, "min_freq", 0) or 0) for s in self.slots),
-            max_freq=min(int(getattr(s.device.info, "max_freq", 9_000_000_000) or 9_000_000_000) for s in self.slots),
+            min_freq=max(
+                (int(getattr(s.device.info, "min_freq", 0) or 0) for s in self.slots),
+                default=0,
+            ),
+            max_freq=min(
+                (int(getattr(s.device.info, "max_freq", 9_000_000_000) or 9_000_000_000) for s in self.slots),
+                default=0,
+            ),
             sample_rate=0,
             tuner="",
             max_sample_rate=0,
-            gain_db=self.slots[0].device.info.gain_db,
+            gain_db=self.slots[0].device.info.gain_db if self.slots else None,
         )
         self._layout(silent=True)
         self._update_info()
@@ -756,6 +761,47 @@ class MultiDevice(SdrDevice):
         self._layout()
         self._update_info()
 
+    async def _apply_saved_gain(self, slot: _Slot) -> bool:
+        """Restore the per-device RF gain remembered for this receiver id.
+
+        Also refreshes the multi-device manual gain reported to clients, so a
+        remembered gain shows up after a server restart / reconnect instead of
+        falling back to "auto" in the UI.
+        """
+        saved_gains = config.receiver_settings().get("device_gains") or {}
+        slot_id = str(slot.device.info.id)
+        if slot_id not in saved_gains:
+            return False
+        setter = getattr(slot.device, "set_gain", None)
+        if not callable(setter):
+            return False
+        value = saved_gains[slot_id]
+        try:
+            result = setter(value)
+            if inspect.isawaitable(result):
+                result = await result
+            if result is False:
+                return False
+        except Exception as exc:  # noqa: BLE001
+            log.warning("multi: cannot restore gain on %s: %s", slot.name, exc)
+            return False
+        if value is not None:
+            numeric = float(value)
+            if self._gain_db is None:
+                self._gain_db = numeric
+            elif abs(float(self._gain_db) - numeric) > 0.01:
+                # Different receivers remember different manual gains: there
+                # is no single multi-device value to report as "auto".
+                self._gain_db = None
+            self.info.gain_db = self._gain_db
+        return True
+
+    async def _apply_saved_gains(self) -> None:
+        for slot in self.slots:
+            if slot.connected:
+                await self._apply_saved_gain(slot)
+        self.info.gain_db = self._gain_db
+
     @staticmethod
     def _drain_queue(queue: asyncio.Queue) -> None:
         while True:
@@ -793,6 +839,8 @@ class MultiDevice(SdrDevice):
         """
         if not slot.connected:
             return "skip"
+        if self._scanning and id(slot) in self._wideband_scan_slots:
+            return "spectrum"
         if (
             self._scan_spectrum_only
             and self._scanning
@@ -892,6 +940,7 @@ class MultiDevice(SdrDevice):
             self._drain_queue(slot.queue)
 
         await self._apply_initial_rates()
+        await self._apply_saved_gains()
         self._layout()
         await self._apply_receiver_settings()
         self._opened = True
@@ -925,7 +974,7 @@ class MultiDevice(SdrDevice):
 
     async def add_device(self, device: SdrDevice, sample_rate: int | None = None) -> bool:
         """Hot-add a newly plugged receiver to this virtual device."""
-        if self._closed:
+        if self._closed and self.slots:
             return False
         dev_id = str(device.info.id or "")
         if any(s.device.info.id == dev_id for s in self.slots):
@@ -1012,7 +1061,7 @@ class MultiDevice(SdrDevice):
         return (
             len(connected) == 1
             and str(connected[0].device.info.driver or "").lower()
-            in ("rtltcp", "sdrplay", "fobos", "hackrf")
+            in ("rtltcp", "rtlsdr", "sdrplay", "fobos", "hackrf")
         )
 
     def span_choices(self, percents: tuple[float, ...] = (0.0, 10.0, 25.0, 50.0)) -> list[dict]:
@@ -1096,6 +1145,7 @@ class MultiDevice(SdrDevice):
                                 except Exception as exc:  # noqa: BLE001
                                     log.warning("multi: cannot set %s sample rate on reconnect: %s", slot.name, exc)
                         # Re-apply settings lost by the reconnect.
+                        await self._apply_saved_gain(slot)
                         self._sync_call(slot, "set_spectrum_bins", self.spectrum_bins)
                         self._sync_call(slot, "set_waterfall_config", avg=self.spectrum_avg, flatten=self.spectrum_flatten)
                         slot_bw = slot.bandwidth_hz
@@ -1341,11 +1391,19 @@ class MultiDevice(SdrDevice):
         computes its panorama spectrum (no single-VFO demodulation)."""
         self._scan_spectrum_only = bool(active)
 
+    def set_wideband_scan_slot(self, slot: _Slot, active: bool) -> None:
+        """Per-receiver wideband mode so several dongles can scan at once."""
+        if active and self._scanning and slot.connected:
+            self._wideband_scan_slots.add(id(slot))
+        else:
+            self._wideband_scan_slots.discard(id(slot))
+
     def set_scanning(self, active: bool) -> None:
         """Route tune/read/bandwidth to a scan receiver while panorama keeps running."""
         active = bool(active)
         if active == self._scanning:
             return
+        self._wideband_scan_slots.clear()
         self._scanning = active
         if active:
             self._extra_scan_slots.clear()
@@ -1848,13 +1906,12 @@ class MultiDevice(SdrDevice):
         self._drain_queue(slot.queue)
 
     async def scan_drain(self, slot: _Slot, quiet: float = 0.02, budget: float = 0.08) -> int:
+        # The MultiDevice pump is the ONLY reader of slot.device.  Calling
+        # device.drain() here raced with its in-flight read() on the same
+        # socket/buffer (concurrent StreamReader reads raised and tore the
+        # receiver down after a few wideband batches).  Tuning already
+        # drains the device under slot.io_lock; clearing the queue is enough.
         self._drain_queue(slot.queue)
-        drain = getattr(slot.device, "drain", None)
-        if callable(drain):
-            with contextlib.suppress(Exception):
-                result = drain(quiet=quiet, budget=budget)
-                if inspect.isawaitable(result):
-                    await result
         return 1
 
     async def scan_read(self, slot: _Slot) -> AudioChunk:
@@ -2050,6 +2107,8 @@ class MultiDevice(SdrDevice):
                 return False
             value = max(0.0, min(50.0, value))
         ok = False
+        saved_gains = dict(config.receiver_settings().get("device_gains") or {})
+        saved_gains_changed = False
         for slot in self.slots:
             setter = getattr(slot.device, "set_gain", None)
             if not callable(setter):
@@ -2060,8 +2119,13 @@ class MultiDevice(SdrDevice):
                     result = await result
                 if result:
                     ok = True
+                    if slot.connected:
+                        saved_gains[str(slot.device.info.id)] = value
+                        saved_gains_changed = True
             except Exception as exc:  # noqa: BLE001
                 log.warning("multi: set gain on %s failed: %s", slot.name, exc)
+        if saved_gains_changed:
+            config.save_receiver_settings({"device_gains": saved_gains})
         if ok:
             self._gain_db = value
             self.info.gain_db = value
@@ -2087,6 +2151,7 @@ class MultiDevice(SdrDevice):
         active_count = max(1, len(pano))
         per = hz / active_count
         changed = False
+        applied_rates: list[tuple[_Slot, int]] = []
         async with self._topo_lock:
             for slot in pano:
                 target = _device_rate_target(slot.device, per)
@@ -2101,11 +2166,20 @@ class MultiDevice(SdrDevice):
                         result = setter(target)
                         if inspect.isawaitable(result):
                             result = await result
+                    if result:
+                        applied_rates.append((slot, int(target)))
                     changed = bool(result) or changed
                 except Exception as exc:  # noqa: BLE001
                     log.warning("multi: sample rate on %s failed: %s", slot.name, exc)
             if not changed:
                 return False
+            if applied_rates:
+                saved_rates = dict(
+                    config.receiver_settings().get("device_rates") or {}
+                )
+                for slot, rate in applied_rates:
+                    saved_rates[str(slot.device.info.id)] = rate
+                config.save_receiver_settings({"device_rates": saved_rates})
             rates = [int(s.desired_rate or 0) for s in pano]
             self._base_sample_rate = int(round(sum(rates) / max(1, len(rates))))
             self._layout()
@@ -2188,6 +2262,14 @@ class MultiScanSlotView(SdrDevice):
         self._slot = slot
         self.info = slot.device.info
 
+    @property
+    def raw_device(self):
+        """Underlying receiver backend feeding this slot."""
+        return self._slot.device
+
+    def set_scan_spectrum_only(self, active: bool) -> None:
+        self._multi.set_wideband_scan_slot(self._slot, bool(active))
+
     async def open(self) -> None:
         if not self._slot.connected:
             raise ConnectionError(f"{self._slot.name} is not connected")
@@ -2195,6 +2277,7 @@ class MultiScanSlotView(SdrDevice):
 
     async def close(self) -> None:
         self._multi.register_extra_scan_slot(self._slot, False)
+        self._multi.set_wideband_scan_slot(self._slot, False)
         self._multi._drain_queue(self._slot.queue)
 
     async def tune(self, freq: int, mode: str) -> None:

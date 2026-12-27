@@ -62,3 +62,7 @@ android-usb/*.deb
 *.suo
 Thumbs.db
 .DS_Store
+
+# --- Rust server build output ---------------------------------------------
+rust-server/target/
+

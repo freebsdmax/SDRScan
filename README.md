@@ -4,7 +4,7 @@
 **сервер** із приймачами шукає, демодулює й записує сигнали, а **нативні клієнти** для Windows,
 Linux і Android слухають ефір, керують сервером, аналізують записи й зберігають архів.
 
-- Версія: `0.2.5e` (файл [`VERSION`](VERSION))
+- Версія: `0.2.6a` (файл [`VERSION`](VERSION))
 - Релізи та готові інсталятори: [GitHub Releases](../../releases/latest)
 - **Вікі-довідка (Markdown):** [GitHub Wiki](https://github.com/freebsdmax/SDRScan/wiki)
 - **Онлайн-довідка (HTML):** [freebsdmax.github.io/SDRScan](https://freebsdmax.github.io/SDRScan/)
@@ -76,6 +76,13 @@ Linux і Android слухають ефір, керують сервером, а�
   продовжує запис, коли сигнал повертається.
 - **Розумний запис:** відносний поріг SNR над шумовою дорожкою, pre-roll, мінімальна
   тривалість, стеля тривалості, відкидання рівного шуму.
+- **Широкосмуговий сканер:** кілька частот профілю в межах смуги приймача записуються
+  одночасно (`wideband_scan_channels`, до 32); ширина плитки — `wideband_tile_percent`
+  (0 = авто `min(span·0.84, 16.8 МГц)`, 5…100 = частка поточної смуги); для окремої
+  частоти можна увімкнути **«Пошук по смузі»** (`band_search`) — сервер знаходить і
+  записує сигнали на їхніх реальних частотах по всьому діапазону приймача. На спектрі й
+  водоспаді клієнт показує смугу сканування та активні кандидати/записи
+  (`scan_tile`, `active_channels`).
 - **Цифровий голос і транкинг:** P25 Phase 1/2, DMR, NXDN48/96 через DSD-FME; у ручному
   режимі — перемикання VFO на голосові канали. На Android-сервері DSD-FME вбудований.
 - **SDRplay RSP (native API 3.x):** сервер працює з SDRplay RSP1/RSP1A/RSP1B/RSP2/RSPduo/
@@ -90,6 +97,8 @@ Linux і Android слухають ефір, керують сервером, а�
   реалізовано напряму через `libusb-1.0`; підтримуються апаратні ревізії 2.x/3.x
   (8–50 MS/s, до 6 ГГц) і 4.x/Fobos PRO (8–64 MS/s, до 8.8 ГГц), вбудоване керування
   LNA/VGA (0–50 дБ з клієнта), вибір частоти дискретизації в «Огляд» і IQ-запис.
+  На USB 2.x (швидкість з'єднання ≤ High Speed) частота дискретизації автоматично
+  обмежується **20 MS/s** (вище прилад зависає на всіх ОС); на USB 3.x доступні 50/64 MS/s.
   `config.json`: `fobos_serial`, `fobos_sample_rate`; явний режим `"backend": "fobos"`
   (`run-fobos.sh` / `run-fobos.ps1`). У Windows `libusb-1.0.dll` уже в інсталяторі
   разом із `rtl_tcp`; у Linux потрібні `libusb-1.0-0` та udev-правило
@@ -199,7 +208,8 @@ Linux і Android слухають ефір, керують сервером, а�
    Android APK) і запустіть. Windows: вкладка «Сервер» → **▶ Запустити**. Автоматичне
    виявлення всіх RTL-SDR і SDRplay RSP працює завжди; на вкладці «Налаштування» має бути
    знята єдина галочка «Демо-режим (емулятор)». Linux: `./run.sh` (або вікно сервера
-   `./install-gui.sh` → `./run-gui.sh`). Демо-режим вмикається
+   Qt 6: `./install-gui.sh` → `./run-gui.sh`; GTK-версія — `./install-gui.sh --gtk` /
+   `SDRSCAN_SERVER_GUI=gtk ./run-gui.sh`). Демо-режим вмикається
    лише цією галочкою або коли реальних SDR немає; склад приймачів і що кожен робить зараз
    видно на вкладці **«Пристрої»**.
 3. **Клієнт:** встановіть `Клієнт\Windows\SDRScan-Client-Setup.exe` (або Linux/Android),
@@ -219,21 +229,22 @@ Linux і Android слухають ефір, керують сервером, а�
 
 | Компонент | Платформа | Технології |
 |---|---|---|
-| Сервер | Windows 10/11 x64 | Python core (PyInstaller), GUI C#/WPF, `rtl_tcp` + native SDRplay API 3.15 |
-| Сервер | Linux | Python 3.10+, FastAPI/uvicorn, numpy, `rtl_tcp` / SDRplay API, systemd; вікно сервера GTK4 |
+| Сервер | Windows 10/11 x64 | Python core (PyInstaller) + Rust core (`sdrscan-server-rust.exe`, експериментальний), GUI C#/WPF, `rtl_tcp` + native SDRplay API 3.15 |
+| Сервер | Linux | Python 3.10+, FastAPI/uvicorn, numpy (офіційні збірки також містять Rust core `sdrscan-server-rust` + `linux/run-rust.sh`), `rtl_tcp` / SDRplay API, systemd; вікно сервера PySide6 / Qt 6 (GTK4 — запасне) |
 | Сервер | Android 8+ | Kotlin/Compose, Chaquopy, JNI `librtlsdr`, вбудований DSD-FME |
 | Клієнт | Windows 10/11 x64 | C#/WPF (.NET 8), NAudio |
-| Клієнт | Linux | Python, GTK4, GStreamer, NumPy (повний набір функцій Windows-клієнта) |
+| Клієнт | Linux | Python, PySide6 / Qt 6 Widgets, QtMultimedia, NumPy (основний; повний набір функцій Windows-клієнта); GTK4 + GStreamer — запасний |
 | Клієнт | Android 8+ | Kotlin/Jetpack Compose, AudioTrack, foreground service |
 
 ## Структура репозиторію
 
 ```
+rust-server/           Rust-порт ядра сервера (crate sdrscan-server; той самий REST/WS-протокол)
 server/
   core/app/            Python-ядро сервера (REST, WebSocket, сканер, RTL-SDR/SDRplay, IQ, DSD, записи)
   windows-gui/         GUI сервера Windows (C#/WPF)
   android-app/         Android-сервер (Kotlin + Chaquopy + JNI librtlsdr + DSD-FME)
-  linux/               скрипти встановлення/запуску/systemd + вікно сервера GTK4 (sdrscan_server_gtk/)
+  linux/               скрипти встановлення/запуску/systemd + вікна сервера Qt 6 (sdrscan_server_qt/) і GTK4 (sdrscan_server_gtk/)
 client/
   windows/SdrScan.Wpf/ Windows-клієнт (C#/WPF + NAudio)
   linux/sdrscan_gtk/   Linux-клієнт (Python/GTK4/GStreamer, аналіз WAV/IQ, ProScan)
@@ -246,15 +257,21 @@ installer/windows/     Inno Setup інсталятори
 
 ## Збірка
 
-Потрібні: .NET 8 SDK, Python 3.11+ (для Windows — 3.13), Node.js 22+, Inno Setup 6,
-JDK 17 + Android SDK (API 34) для APK, Edge для PDF, PyMuPDF для build_docs.
+Потрібні: .NET 8 SDK, Python 3.11+ (для Windows — 3.13), Rust stable (cargo) для
+Rust-сервера, Node.js 22+, Inno Setup 6, JDK 17 + Android SDK (API 34) для APK,
+Edge для PDF, PyMuPDF для build_docs. Офлайн-збірка Rust: `-Offline` (залежності
+мають бути в локальному кеші cargo).
 
 ```powershell
 # версія в усіх файлах
-python tools\set_version.py 0.2.5e
+python tools\set_version.py 0.2.6a
 
-# Windows: клієнт, сервер GUI, PyInstaller-сервер, інсталятори
+# Windows: клієнт, сервер GUI, PyInstaller-сервер, Rust-сервер (sdrscan-server-rust.exe), інсталятори
 powershell -ExecutionPolicy Bypass -File tools\build_windows.ps1
+# офлайн-варіант збірки (cargo --offline): додати -Offline
+
+# Rust-сервер окремо (Windows/Linux)
+cargo build --release --locked --manifest-path rust-server\Cargo.toml
 
 # Android (release підписується через env KEYSTORE_FILE/KEYSTORE_PASSWORD/KEY_ALIAS/KEY_PASSWORD)
 cd client\android && .\gradlew.bat assembleRelease

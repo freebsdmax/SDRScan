@@ -14,6 +14,7 @@ public sealed class ScanEntryVm : INotifyPropertyChanged
     private string _mode = "nfm";
     private string? _name;
     private bool _enabled = true;
+    private bool _bandSearch;
 
     public string Kind
     {
@@ -37,7 +38,9 @@ public sealed class ScanEntryVm : INotifyPropertyChanged
     public double StepKhz { get => _stepKhz; set { _stepKhz = value; Raise(); } }
     public string Mode { get => _mode; set { _mode = value; Raise(); } }
     public string? Name { get => _name; set { _name = value; Raise(); } }
-    public bool Enabled { get => _enabled; set { _enabled = value; Raise(); } }
+    public bool Enabled { get => _enabled; set { if (_enabled == value) return; _enabled = value; Raise(); } }
+    /// <summary>Scan the entire receiver span around a single frequency (freq entries only).</summary>
+    public bool BandSearch { get => _bandSearch; set { if (_bandSearch == value) return; _bandSearch = value; Raise(); } }
 
     public ScanEntry ToDto() => new()
     {
@@ -49,6 +52,7 @@ public sealed class ScanEntryVm : INotifyPropertyChanged
         Mode = Mode,
         Name = string.IsNullOrWhiteSpace(Name) ? null : Name,
         Enabled = Enabled,
+        BandSearch = Kind == "freq" && BandSearch,
     };
 
     public static ScanEntryVm FromDto(ScanEntry entry) => new()
@@ -61,6 +65,7 @@ public sealed class ScanEntryVm : INotifyPropertyChanged
         Mode = entry.Mode,
         Name = entry.Name,
         Enabled = entry.Enabled,
+        BandSearch = entry.Kind == "freq" && entry.BandSearch,
     };
 
     public event PropertyChangedEventHandler? PropertyChanged;

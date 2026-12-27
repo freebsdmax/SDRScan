@@ -86,6 +86,20 @@ def _allocate_scan_shards(
     return shards
 
 
+class _ActivityGuard:
+    """Clears ``scan_tile`` + ``active_channels`` on every exit path."""
+
+    def __init__(self, engine: "ScanEngine") -> None:
+        self._engine = engine
+
+    def __enter__(self) -> "_ActivityGuard":
+        return self
+
+    def __exit__(self, *_exc) -> bool:
+        self._engine.clear_activity()
+        return False
+
+
 class ScanEngine:
     def __init__(
         self,
@@ -113,12 +127,14 @@ class ScanEngine:
 
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
+        self._scan_paused = False
         self._manual: tuple[int, str] | None = None
         self._reload = False
         self._plan_override: list[tuple[int, str, str | None]] | None = None
         self._opened = False
         self._floor_init = False
         self._pre: deque[tuple[float, bytes, float]] = deque(maxlen=30)
+        self._gate = analysis.AudioWindow(filter_getter=config.record_filter)
         self._manual_record = False
         self._manual_wav: WavWriter | None = None
         self._manual_info: RecordingInfo | None = None
@@ -173,6 +189,11 @@ class ScanEngine:
         self._iq_record_started_mono = 0.0
         self._last_pano_emit = 0.0
         self._pano_loop_active = False
+        # Live scanner activity exposed in the status snapshot: the tuning
+        # tile / pass being scanned and the wideband candidates/recordings.
+        self._scan_tile_info: dict | None = None
+        self._active_channels_info: list[dict] = []
+        self._activity_last_emit = 0.0
 
     # -- digital decoder ------------------------------------------------
     def _decoder_snapshot(self) -> dict:
@@ -301,8 +322,60 @@ class ScanEngine:
                     pcm = await decoder.read_pcm16(target)
         return replace(chunk, pcm=pcm, digital_pcm=None, digital_mode=None)
 
+    # -- scanner activity (status overlay) -------------------------------
+    def set_scan_tile(self, info: dict | None) -> None:
+        """Publish the tuning tile / band-search pass being scanned now."""
+        self._scan_tile_info = dict(info) if info else None
+
+    def clear_activity(self) -> None:
+        """Clear the current tile and every active candidate/recording."""
+        self._scan_tile_info = None
+        self._active_channels_info = []
+
+    def update_active_channels(self, channels: list[dict]) -> bool:
+        """Replace the live wideband candidate/recording list.
+
+        Returns True when the visible set changed (frequency/mode/name/
+        state/kind), False for SNR-only refreshes so state broadcasts are
+        not spammed.
+        """
+        ordered = sorted(
+            (dict(item) for item in channels),
+            key=lambda c: (
+                int(c.get("freq", 0) or 0),
+                str(c.get("mode") or ""),
+                str(c.get("state") or ""),
+            ),
+        )
+
+        def _sig(items: list[dict]) -> list[tuple]:
+            return sorted(
+                (
+                    int(c.get("freq", 0) or 0),
+                    str(c.get("mode") or ""),
+                    str(c.get("name") or ""),
+                    str(c.get("state") or ""),
+                    bool(c.get("band_search")),
+                    str(c.get("kind") or ""),
+                )
+                for c in items
+            )
+
+        changed = _sig(self._active_channels_info) != _sig(ordered)
+        self._active_channels_info = ordered
+        return changed
+
+    def activity_emit_due(self, min_interval: float = 0.15) -> bool:
+        """True when an activity-triggered state broadcast is allowed now."""
+        now = time.monotonic()
+        if now - self._activity_last_emit >= float(min_interval):
+            self._activity_last_emit = now
+            return True
+        return False
+
     # -- public control -------------------------------------------------
     def snapshot(self) -> dict:
+        device_rate = int(getattr(self.device.info, "sample_rate", 0) or 0)
         return {
             "sdr": self.device.info.id,
             "state": self.state,
@@ -325,10 +398,25 @@ class ScanEngine:
             "channel_filter_window": self.filter_window,
             "channel_filter_order": self.filter_order,
             "filter_audio": self.filter_audio,
+            "wideband_scan_channels": int(config.WIDEBAND_SCAN_CHANNELS),
+            "wideband_scan_dwell_ms": int(config.WIDEBAND_SCAN_DWELL_MS),
+            "wideband_peak_scan": bool(config.WIDEBAND_PEAK_SCAN),
+            "wideband_peak_observe_ms": int(config.WIDEBAND_PEAK_OBSERVE_MS),
+            "wideband_tile_percent": float(
+                getattr(config, "WIDEBAND_TILE_PERCENT", 0.0) or 0.0
+            ),
+            "wideband_nearest_peak": bool(
+                getattr(config, "WIDEBAND_NEAREST_PEAK", False)
+            ),
+            "wideband_tile_hz": float(
+                wideband.tile_width_hz(float(max(240_000, device_rate)))
+            ),
             "squelch_db": round(float(self.profile.squelch_db), 1),
             "noise_gate": bool(config.NOISE_GATE),
             "lo_freq": self.lo_freq,
             "offset_hz": self._offset_hz,
+            "scan_tile": dict(self._scan_tile_info) if self._scan_tile_info else None,
+            "active_channels": [dict(item) for item in self._active_channels_info],
             "decoder": self._decoder_snapshot(),
             "uvd": self.uvd_snapshot(),
             **self.devices_snapshot(),
@@ -572,6 +660,104 @@ class ScanEngine:
             except Exception:  # noqa: BLE001
                 log.exception("cannot apply bandwidth for mode %s", mode)
 
+    def is_ignored_freq(self, freq: object) -> bool:
+        try:
+            value = int(freq)
+        except (TypeError, ValueError):
+            return False
+        try:
+            ignored = {int(item) for item in (self.profile.ignored_freqs or [])}
+        except Exception:  # noqa: BLE001
+            return False
+        return value in ignored
+
+    def set_ignored_freq(self, freq: object, ignored: bool = True) -> bool:
+        """Add/remove an exact frequency from the no-record skip list."""
+        try:
+            value = int(freq)
+        except (TypeError, ValueError):
+            return False
+        if value <= 0:
+            return False
+        current = []
+        with contextlib.suppress(Exception):
+            current = sorted({int(item) for item in (self.profile.ignored_freqs or [])})
+        if ignored:
+            if value not in current:
+                current.append(value)
+                current.sort()
+        else:
+            current = [item for item in current if item != value]
+        self.profile.ignored_freqs = current
+        return True
+
+    def set_wideband_config(
+        self,
+        channels: object = None,
+        dwell_ms: object = None,
+        tile_percent: object = None,
+        nearest_peak: object = None,
+    ) -> bool:
+        """Change the wideband recorder channel limit / idle dwell / tile width live."""
+        changed = False
+        patch: dict[str, object] = {}
+        if nearest_peak is not None:
+            if isinstance(nearest_peak, str):
+                text = nearest_peak.strip().lower()
+                if text in ("1", "true", "yes", "on"):
+                    value = True
+                elif text in ("0", "false", "no", "off"):
+                    value = False
+                else:
+                    return False
+            elif isinstance(nearest_peak, (bool, int, float)):
+                value = bool(nearest_peak)
+            else:
+                return False
+            if value != bool(getattr(config, "WIDEBAND_NEAREST_PEAK", False)):
+                config.WIDEBAND_NEAREST_PEAK = value
+                patch["wideband_nearest_peak"] = value
+                changed = True
+        if tile_percent is not None:
+            try:
+                raw_pct = (
+                    float(str(tile_percent).replace(",", "."))
+                    if isinstance(tile_percent, str)
+                    else float(tile_percent)
+                )
+            except (TypeError, ValueError):
+                return False
+            if not math.isfinite(raw_pct) or raw_pct < 0.0 or raw_pct > 100.0:
+                return False
+            pct = config.normalize_tile_percent(raw_pct)
+            current_pct = float(getattr(config, "WIDEBAND_TILE_PERCENT", 0.0) or 0.0)
+            if abs(pct - current_pct) > 1e-9:
+                config.WIDEBAND_TILE_PERCENT = pct
+                patch["wideband_tile_percent"] = pct
+                changed = True
+        if channels is not None:
+            try:
+                value = max(1, min(32, int(float(channels))))
+            except (TypeError, ValueError):
+                return False
+            if value != int(config.WIDEBAND_SCAN_CHANNELS):
+                config.WIDEBAND_SCAN_CHANNELS = value
+                patch["wideband_scan_channels"] = value
+                changed = True
+        if dwell_ms is not None:
+            try:
+                dwell = max(50, min(10_000, int(float(dwell_ms))))
+            except (TypeError, ValueError):
+                return False
+            if dwell != int(config.WIDEBAND_SCAN_DWELL_MS):
+                config.WIDEBAND_SCAN_DWELL_MS = dwell
+                patch["wideband_scan_dwell_ms"] = dwell
+                changed = True
+        if patch:
+            config.save_receiver_settings(patch)
+            self._reload = True
+        return changed
+
     async def set_sample_rate(self, hz: int) -> bool:
         """Dongle IQ sample rate requested by the client (waterfall span)."""
         try:
@@ -616,6 +802,14 @@ class ScanEngine:
         try:
             value = int(hz)
         except (TypeError, ValueError):
+            return False
+        if (
+            not self._scan_paused
+            and self.state in ("scanning", "recording")
+        ):
+            # Clicking/dragging inside the waterfall while scanning must not
+            # turn the receiver into manual listening and stop the scanner.
+            log.debug("offset ignored while scanner is active")
             return False
         setter = getattr(self.device, "set_offset", None)
         if not callable(setter):
@@ -765,6 +959,8 @@ class ScanEngine:
         self._write_last_tune()
 
     async def start(self, clear_manual: bool = True) -> None:
+        was_paused = self._scan_paused
+        self._scan_paused = False
         if clear_manual:
             # "Scan" must leave manual listening even though the engine task
             # itself is already running for the whole server lifetime.
@@ -775,12 +971,35 @@ class ScanEngine:
                 self._tune_save_handle = None
             config.clear_last_tune()
         if self._task is not None and not self._task.done():
+            if was_paused:
+                self._reload = True
             return
         self._apply_device_receiver_settings()
         self._stop = asyncio.Event()
         self._task = asyncio.create_task(self._run(), name=f"scan-{self.device.info.id}")
 
+    async def stop_scan(self) -> bool:
+        """Stop frequency scanning only; keep the SDR open for the waterfall.
+
+        The engine task stays alive in an idle spectrum-streaming mode.  If the
+        scanner is not running (idle or manual listening), this is a no-op.
+        """
+        if self._scan_paused:
+            return False
+        if self._task is None or self._task.done():
+            return False
+        if self.state not in ("scanning", "recording"):
+            return False
+        self._scan_paused = True
+        self._reload = True
+        for _ in range(100):
+            if self.state == "idle":
+                break
+            await asyncio.sleep(0.02)
+        return True
+
     async def stop(self) -> None:
+        self._scan_paused = False
         self._stop.set()
         if self._tune_save_handle is not None:
             self._tune_save_handle.cancel()
@@ -830,7 +1049,7 @@ class ScanEngine:
 
     def start_iq_recording(self, seconds: float | None = None) -> dict:
         driver = str(getattr(self.device.info, "driver", "") or "")
-        capable = driver in ("rtltcp", "sdrplay", "fobos", "hackrf")
+        capable = driver in ("rtltcp", "rtlsdr", "sdrplay", "fobos", "hackrf")
         if getattr(self.device, "is_multi", False):
             checker = getattr(self.device, "iq_capable", None)
             capable = bool(checker()) if callable(checker) else False
@@ -913,6 +1132,15 @@ class ScanEngine:
     async def tune(self, freq: int, mode: str = "nfm") -> None:
         if self._task is None or self._task.done():
             await self.start(clear_manual=False)
+        if (
+            not self._scan_paused
+            and self.state in ("scanning", "recording")
+        ):
+            # Moving/dragging the waterfall while the scanner is running must
+            # not abandon the sweep or switch the receiver to manual listen.
+            log.debug("tune ignored while scanner is active")
+            return
+        self._scan_paused = False
         was_same = self._manual == (freq, mode)
         self._offset_hz = 0
         self._manual = (freq, mode)
@@ -1035,6 +1263,7 @@ class ScanEngine:
             return
 
         warned = False
+        last_notify = 0.0
         while not self._stop.is_set():
             try:
                 await asyncio.wait_for(
@@ -1058,9 +1287,16 @@ class ScanEngine:
                 self.device.info.connected = False
                 with contextlib.suppress(Exception):
                     setattr(self.device, "last_error", str(exc))
-                if not getattr(self.device, "is_multi", False):
-                    notify = getattr(self.device, "notify_failure", None)
-                    if callable(notify):
+                notify = getattr(self.device, "notify_failure", None)
+                if callable(notify):
+                    now = time.monotonic()
+                    is_multi = bool(getattr(self.device, "is_multi", False))
+                    # A multi-SDR open failure means every receiver's helper
+                    # (e.g. rtl_tcp stuck after its single client closed) may
+                    # need a restart.  Throttle so a missing dongle does not
+                    # churn processes, but do not wait forever.
+                    if not is_multi or now - last_notify >= 5.0:
+                        last_notify = now
                         with contextlib.suppress(Exception):
                             notify()
                 if not warned:
@@ -1099,12 +1335,25 @@ class ScanEngine:
                         await self._listen(*self._manual)
                         continue
 
+                    if self._scan_paused:
+                        # Scanner stopped by the user: keep the receiver open
+                        # and stream spectrum frames for the waterfall until
+                        # Start is pressed again.
+                        self._reload = False
+                        if self.state != "idle":
+                            self.state = "idle"
+                            await self._emit_state()
+                        await self._idle_waterfall()
+                        continue
+
                     plan = self._build_plan()
-                    if not plan:
+                    band_tiles = self._build_band_search_tiles()
+                    if not plan and not band_tiles:
                         # Clear the reload flag here too: set_profile() sets it
                         # at startup, and with an empty profile it must not make
                         # the idle loop spin without yielding.
                         self._reload = False
+                        self.clear_activity()
                         if self.state != "idle":
                             self.state = "idle"
                             await self._emit_state()
@@ -1113,6 +1362,7 @@ class ScanEngine:
 
                     self._reload = False
                     self.state = "scanning"
+                    self.clear_activity()
                     await self._emit_state()
                     self._set_scanning(True)
                     listen_task = None
@@ -1130,65 +1380,192 @@ class ScanEngine:
                         )
                     extra_workers: list[ScanEngine] = []
                     try:
-                        entry_tasks = (
-                            None if self._plan_override is not None
-                            else self._build_entry_tasks()
-                        )
-                        extra_views = self._extra_scan_views() if entry_tasks else []
-                        if entry_tasks and extra_views:
-                            # Ranges get dedicated dongles (one entry per
-                            # dongle); discrete frequencies are spread only
-                            # over scanner dongles that are not busy with a
-                            # range.  The waterfall/spectrum receiver never
-                            # participates because it has role=spectrum.
-                            range_groups = [items for kind, items in entry_tasks if kind == "range"]
-                            freq_groups = [items for kind, items in entry_tasks if kind != "range"]
-                            shards = _allocate_scan_shards(
-                                range_groups, freq_groups, len(extra_views) + 1
+                        wideband_multi = False
+                        wb_slot_entries: list[tuple[object, object]] = []
+                        if config.WIDEBAND_SCAN_CHANNELS >= 2:
+                            wb_slot_entries = wideband.wideband_slots(self.device)
+                            wideband_multi = (
+                                self._plan_override is None
+                                and len(wb_slot_entries) >= 2
                             )
-                            if len(shards) > 1:
+                        entry_tasks = None
+                        extra_views: list = []
+                        if wideband_multi:
+                            # Several wideband-capable dongles: form groups
+                            # with the widest span, then assign whole groups
+                            # to dongles that can cover them and run them
+                            # concurrently (each dongle still records several
+                            # virtual channels inside its group).
+                            spans = [
+                                wideband.wideband_span_hz(src, self)
+                                for _slot, src in wb_slot_entries
+                            ]
+                            shards = wideband.plan_slot_shards(
+                                plan, spans, config.WIDEBAND_SCAN_CHANNELS
+                            )
+                            if shards:
                                 plan = shards[0]
-                                for view, shard in zip(extra_views, shards[1:]):
-                                    if shard:
-                                        extra_workers.append(
-                                            await self._start_scan_worker(view, shard)
-                                        )
-                        wideband_groups: list[list[tuple[int, str, str | None]]] | None = None
-                        if (
-                            not extra_workers
-                            and config.WIDEBAND_SCAN_CHANNELS >= 2
-                        ):
-                            wb_source = wideband.wideband_source(self)
-                            if wb_source is not None:
-                                wb_span = wideband.wideband_span_hz(wb_source, self)
-                                wideband_groups = wideband.group_plan(
-                                    plan, config.WIDEBAND_SCAN_CHANNELS, wb_span
+                            for index in range(1, len(shards)):
+                                shard = shards[index]
+                                if not shard:
+                                    continue
+                                slot, _src = wb_slot_entries[index]
+                                view = wideband.slot_view(self.device, slot)
+                                if view is None:
+                                    continue
+                                extra_workers.append(
+                                    await self._start_scan_worker(view, shard)
                                 )
-                                log.info(
-                                    "wideband scan: %d receiver(s), %d group(s) in %.2f MHz span",
-                                    config.WIDEBAND_SCAN_CHANNELS,
-                                    len(wideband_groups),
-                                    wb_span / 1e6,
-                                )
-                        if wideband_groups is not None:
-                            for group in wideband_groups:
-                                if (
-                                    self._stop.is_set()
-                                    or self._reload
-                                    or self._manual is not None
-                                ):
-                                    break
-                                if len(group) <= 1:
-                                    await self._channel(*group[0])
-                                else:
-                                    await wideband.scan_group(self, group)
                         else:
-                            for freq, mode, name in plan:
-                                # A manual tune (or the waterfall click) must interrupt
-                                # the sweep right away, not after the whole plan.
-                                if self._stop.is_set() or self._reload or self._manual is not None:
-                                    break
-                                await self._channel(freq, mode, name)
+                            entry_tasks = (
+                                None if self._plan_override is not None
+                                else self._build_entry_tasks()
+                            )
+                            extra_views = self._extra_scan_views() if entry_tasks else []
+                            if entry_tasks and extra_views:
+                                # Ranges get dedicated dongles (one entry per
+                                # dongle); discrete frequencies are spread only
+                                # over scanner dongles that are not busy with a
+                                # range.  The waterfall/spectrum receiver never
+                                # participates because it has role=spectrum.
+                                range_groups = [items for kind, items in entry_tasks if kind == "range"]
+                                freq_groups = [items for kind, items in entry_tasks if kind != "range"]
+                                shards = _allocate_scan_shards(
+                                    range_groups, freq_groups, len(extra_views) + 1
+                                )
+                                if len(shards) > 1:
+                                    plan = shards[0]
+                                    for view, shard in zip(extra_views, shards[1:]):
+                                        if shard:
+                                            extra_workers.append(
+                                                await self._start_scan_worker(view, shard)
+                                            )
+                        # No wideband-capable receiver (mock backend, etc.):
+                        # band-search entries gracefully fall back to normal
+                        # single-channel scans at their configured frequency.
+                        wb_source = wideband.wideband_source(self)
+                        if wb_source is None and band_tiles:
+                            for tile in band_tiles:
+                                plan.append((tile.freq, tile.mode, tile.name))
+                            band_tiles = []
+                        wb_span = (
+                            wideband.wideband_span_hz(wb_source, self)
+                            if wb_source is not None
+                            else 0
+                        )
+                        wideband_groups: list[object] | None = None
+                        if (
+                            plan
+                            and (not extra_workers or wideband_multi)
+                            and config.WIDEBAND_SCAN_CHANNELS >= 2
+                            and wb_source is not None
+                        ):
+                            wideband_groups = wideband.tile_groups(
+                                plan, config.WIDEBAND_SCAN_CHANNELS, wb_span
+                            )
+                            unique_tiles = len({g.center_hz for g in wideband_groups})
+                            log.info(
+                                "wideband scan: up to %d channel(s), %d batch(es) "
+                                "of profile freqs in %d tuning tile(s), span %.2f MHz",
+                                config.WIDEBAND_SCAN_CHANNELS,
+                                len(wideband_groups),
+                                unique_tiles,
+                                wb_span / 1e6,
+                            )
+                        if band_tiles:
+                            log.info(
+                                "band search: %d full-span tile(s) of %.2f MHz",
+                                len(band_tiles),
+                                wb_span / 1e6,
+                            )
+
+                        # One sweep over all tiles: normal wideband/sequential
+                        # entries and band-search passes are visited in
+                        # ascending center order.
+                        work: list[tuple[int, str, object]] = []
+                        normal_tiles = 0
+                        if wideband_groups is not None:
+                            normal_tiles = len(
+                                {g.center_hz for g in wideband_groups}
+                            )
+                            index = 0
+                            while index < len(wideband_groups):
+                                wb_group = wideband_groups[index]
+                                tile_batches: list[object] = []
+                                while (
+                                    index < len(wideband_groups)
+                                    and wideband_groups[index].center_hz
+                                    == wb_group.center_hz
+                                ):
+                                    tile_batches.append(wideband_groups[index])
+                                    index += 1
+                                work.append((
+                                    int(wb_group.center_hz),
+                                    "tile",
+                                    (wb_group.center_hz, [
+                                        item.items for item in tile_batches
+                                    ]),
+                                ))
+                        else:
+                            for item in plan:
+                                work.append((int(item[0]), "seq", item))
+                        for tile in band_tiles:
+                            work.append((int(tile.freq), "band", tile))
+                        normal_units = normal_tiles if wideband_groups is not None else (
+                            1 if plan else 0
+                        )
+                        total_tiles = normal_units + len(band_tiles)
+                        single_tile = total_tiles <= 1
+                        normal_persistent = (
+                            single_tile
+                            and not band_tiles
+                            and normal_tiles <= 1
+                        )
+                        normal_visit = (
+                            None
+                            if normal_persistent or normal_tiles <= 0
+                            else max(1.0, min(1.5, 4.0 / normal_tiles))
+                        )
+                        band_visit = (
+                            None
+                            if single_tile
+                            else max(1.5, min(2.0, 4.0 / max(1, total_tiles)))
+                        )
+                        work.sort(key=lambda entry: entry[0])
+                        for _center, work_kind, payload in work:
+                            # A manual tune (or the waterfall click) must
+                            # interrupt the sweep right away, not after the
+                            # whole plan.
+                            if (
+                                self._stop.is_set()
+                                or self._reload
+                                or self._manual is not None
+                            ):
+                                break
+                            if work_kind == "band":
+                                await wideband.scan_band_search(
+                                    self,
+                                    payload,
+                                    persistent=single_tile,
+                                    visit_seconds=band_visit,
+                                )
+                            elif work_kind == "tile":
+                                tile_center, tile_batches = payload
+                                if (
+                                    len(tile_batches) == 1
+                                    and len(tile_batches[0]) <= 1
+                                ):
+                                    await self._channel(*tile_batches[0][0])
+                                else:
+                                    await wideband.scan_tile(
+                                        self,
+                                        tile_batches,
+                                        center_hz=tile_center,
+                                        persistent=normal_persistent,
+                                        visit_seconds=normal_visit,
+                                    )
+                            else:
+                                await self._channel(*payload)
                     finally:
                         if pano_task is not None:
                             pano_task.cancel()
@@ -1246,7 +1623,11 @@ class ScanEngine:
 
     def _entry_plan(self, entry) -> list[tuple[int, str, str | None]]:
         items: list[tuple[int, str, str | None]] = []
-        if entry.kind == "freq" and entry.freq is not None:
+        if (
+            entry.kind == "freq"
+            and entry.freq is not None
+            and not bool(getattr(entry, "band_search", False))
+        ):
             items.append((entry.freq, entry.mode, entry.name))
         elif entry.kind == "range" and entry.start is not None and entry.end is not None:
             freq = entry.start
@@ -1283,6 +1664,35 @@ class ScanEngine:
         for group in self._build_entry_plans():
             plan.extend(group)
         return plan
+
+    def _build_band_search_tiles(self) -> list[wideband.BandSearchTile]:
+        """Enabled single-frequency entries with ``band_search: true``.
+
+        Range entries ignore the flag.  Worker engines with an override plan
+        have none.
+        """
+        if getattr(self, "_plan_override", None) is not None:
+            return []
+        tiles: list[wideband.BandSearchTile] = []
+        for entry in self.profile.entries:
+            if (
+                not entry.enabled
+                or entry.kind != "freq"
+                or not bool(getattr(entry, "band_search", False))
+            ):
+                continue
+            if entry.freq is None:
+                continue
+            tiles.append(
+                wideband.BandSearchTile(
+                    int(entry.freq),
+                    str(entry.mode or "nfm"),
+                    entry.name,
+                )
+            )
+            if len(tiles) >= 64:
+                break
+        return tiles
 
     def _extra_scan_views(self) -> list:
         getter = getattr(self.device, "extra_scan_views", None)
@@ -1390,7 +1800,7 @@ class ScanEngine:
                 await self._emit_state()
             if snr_chunk >= self.profile.squelch_db and (
                     digital or not config.NOISE_GATE
-                    or analysis.is_signal(analysis.classify(chunk.pcm))):
+                    or analysis.is_signal(self._gate.push(chunk.pcm))):
                 await self._emit_state()
                 return True, peak
         return False, peak
@@ -1403,6 +1813,25 @@ class ScanEngine:
         return chunk.rssi - self.noise_floor, None
 
     async def _channel(self, freq: int, mode: str, name: str | None) -> None:
+        """Legacy single-channel step: publishes the scan tile, then clears it."""
+        with _ActivityGuard(self):
+            tile_mode = str(mode or "nfm")
+            device_rate = int(getattr(self.device.info, "sample_rate", 0) or 0)
+            span_hz = float(max(240_000, device_rate))
+            bw_hz = float(max(1, self._mode_bandwidth_hz(tile_mode)))
+            self.set_scan_tile({
+                "center_hz": int(freq),
+                "span_hz": span_hz,
+                "low_hz": max(0.0, float(freq) - bw_hz / 2.0),
+                "high_hz": float(freq) + bw_hz / 2.0,
+                "band_search": False,
+                "entry_freq": int(freq),
+                "name": name,
+                "mode": tile_mode,
+            })
+            await self._channel_step(freq, mode, name)
+
+    async def _channel_step(self, freq: int, mode: str, name: str | None) -> None:
         self.current_freq = freq
         self.lo_freq = freq
         self._offset_hz = 0
@@ -1416,23 +1845,53 @@ class ScanEngine:
         await self.device.tune(freq, mode)
         await asyncio.sleep(self.profile.settle_ms / 1000.0)
         self._pre.clear()
-        # Flush IQ buffered for the previous frequency before measuring.
-        await self._flush_stale_iq()
 
+        rf = config.record_filter() if (config.NOISE_GATE and not digital) else None
+        confirm_pct = int(rf.get("confirm_percent", 33)) if rf is not None else 33
         measure_s = max(0.08, self.profile.measure_ms / 1000.0)
-        deadline = time.monotonic() + measure_s
-        hard_deadline = deadline + 0.25
+        gate_wait = 0.0
+        if rf is not None:
+            # The clear-voice detector needs its loudness/modulation window
+            # (320 ms by default) plus the 100 ms spectral buffer and block
+            # rounding; a faint voice buried in loud static only shows up
+            # through the co-modulation window (weak_window_ms), so give the
+            # channel that long to reveal it when the weak detector is on.
+            voice_wait = (
+                float(rf.get("voice_window_ms", 320.0)) / 1000.0 + 0.5
+                if rf.get("voice_enabled", True) else 0.0
+            )
+            measure_s = max(measure_s, 0.30, voice_wait)
+            if rf.get("weak_enabled", True):
+                gate_wait = max(0.40, float(rf.get("weak_wait_ms", 1300.0)) / 1000.0)
+        started = time.monotonic()
+        deadline = started + measure_s
+        weak_deadline = started + max(measure_s, gate_wait) if gate_wait else deadline
+        hard_deadline = weak_deadline + 0.25
         peak = -120.0
         chunks = 0
+        eval_chunks = 0
         signal_chunks = 0
+        eval_recent: deque[bool] = deque(maxlen=16)
         noise_values: list[float] = []
         last_signal_at: float | None = None
+
+        def _recent_ok() -> bool:
+            return (
+                len(eval_recent) >= 2
+                and sum(eval_recent) * 100 >= len(eval_recent) * confirm_pct
+            )
+        # Flush IQ buffered for the previous frequency before measuring and
+        # reset the stable classification window (short Fobos blocks must be
+        # accumulated for ~100 ms before the noise gate is meaningful).
+        await self._flush_stale_iq()
+        self._gate.reset()
         # Measure at least two audio blocks: one block (~68 ms) can be a
         # noisy or transitional fragment and miss a short transmission.
         while not self._stop.is_set():
             now = time.monotonic()
-            if chunks >= 2 and now >= deadline:
-                break
+            if chunks >= 2 and eval_chunks >= 2 and now >= deadline:
+                if not gate_wait or _recent_ok() or now >= weak_deadline:
+                    break
             if now >= hard_deadline:
                 break
             chunk = await self._read()
@@ -1452,9 +1911,21 @@ class ScanEngine:
             await self._emit_spectrum(chunk)
 
             chunks += 1
-            if snr_chunk >= self.profile.squelch_db:
-                if (digital or not config.NOISE_GATE
-                        or analysis.is_signal(analysis.classify(chunk.pcm))):
+            if config.NOISE_GATE and not digital:
+                kind = self._gate.push(chunk.pcm)
+                if not self._gate.ready:
+                    continue
+                eval_chunks += 1
+                ok = snr_chunk >= self.profile.squelch_db and analysis.is_signal(kind)
+                eval_recent.append(ok)
+                if ok:
+                    signal_chunks += 1
+                    last_signal_at = time.monotonic()
+            else:
+                eval_chunks += 1
+                ok = snr_chunk >= self.profile.squelch_db
+                eval_recent.append(ok)
+                if ok:
                     signal_chunks += 1
                     last_signal_at = time.monotonic()
 
@@ -1463,13 +1934,17 @@ class ScanEngine:
             self._floor_init = True
         self.snr = max(0.0, peak - self.noise_floor)
         await self._emit_state()
+        if self.is_ignored_freq(freq):
+            # Still tuned/measured and visible on the spectrum, just never
+            # confirmed or recorded; move straight on to the next channel.
+            return
 
         wanted = self.snr >= self.profile.squelch_db
         if wanted and config.NOISE_GATE and not digital:
-            # At least a third of the measured blocks must look like a real
-            # signal; a single noise burst is not enough to start a recording.
-            if signal_chunks * 3 < max(1, chunks):
-                wanted = False
+            # At least a third of the recent classified blocks must look like
+            # a real signal (voice/tone, including faint voice in static);
+            # a single noise burst is not enough to start a recording.
+            wanted = _recent_ok()
 
         if wanted and last_signal_at is None:
             last_signal_at = time.monotonic()
@@ -1488,7 +1963,9 @@ class ScanEngine:
                 self.snr = max(0.0, confirm.rssi - self.noise_floor)
                 ok = self.snr >= self.profile.squelch_db
                 if ok and config.NOISE_GATE and not digital:
-                    ok = analysis.is_signal(analysis.classify(confirm.pcm))
+                    ok = self._gate.ready and analysis.is_signal(
+                        self._gate.push(confirm.pcm)
+                    )
                 if ok:
                     self._pre.append((confirm.ts, confirm.pcm, confirm.rssi))
                     last_signal_at = time.monotonic()
@@ -1548,8 +2025,9 @@ class ScanEngine:
             wav.write(pcm)
         initial_tone = False
         if config.NOISE_GATE and not digital:
+            pre_gate = analysis.AudioWindow(filter_getter=config.record_filter)
             for _, pcm, rssi in pre[start_idx:]:
-                if rssi >= threshold and analysis.classify(pcm) == "tone":
+                if rssi >= threshold and pre_gate.push(pcm) == "tone":
                     initial_tone = True
                     break
 
@@ -1559,6 +2037,7 @@ class ScanEngine:
         # the file and continue scanning.  Clients never see discarded noise.
         candidate_until = time.monotonic() + 0.30
         candidate_total = 0
+        candidate_eval = 0
         candidate_signal = 0
         candidate_noise = 0
         while (time.monotonic() < candidate_until and not self._stop.is_set()
@@ -1574,7 +2053,9 @@ class ScanEngine:
             self.snr = max(0.0, chunk.rssi - self.noise_floor)
             kind = "voice"
             if config.NOISE_GATE and not digital:
-                kind = analysis.classify(chunk.pcm)
+                kind = self._gate.push(chunk.pcm)
+                if self._gate.ready:
+                    candidate_eval += 1
                 if kind == "noise":
                     candidate_noise += 1
             if self.snr >= self.profile.squelch_db and (
@@ -1587,8 +2068,13 @@ class ScanEngine:
         if digital:
             accept = candidate_signal >= 1
         elif config.NOISE_GATE:
-            accept = (candidate_signal >= 1 or
-                      (initial_tone and candidate_noise < candidate_total))
+            # Require a meaningful share of classified blocks to be real
+            # voice/tone, not just one false-positive window in noise.
+            pct = int(config.record_filter().get("confirm_percent", 33))
+            accept = (
+                candidate_signal >= 1
+                and candidate_signal * 100 >= max(1, candidate_eval) * pct
+            )
         else:
             accept = True
         if not accept:
@@ -1624,11 +2110,12 @@ class ScanEngine:
             self.snr = chunk.rssi - self.noise_floor
             is_signal = self.snr >= self.profile.squelch_db
             if is_signal and config.NOISE_GATE and not digital:
-                is_signal = analysis.is_signal(analysis.classify(chunk.pcm))
+                is_signal = analysis.is_signal(self._gate.push(chunk.pcm))
             recent.append(is_signal)
             # Keep the recording alive only while the signal is reasonably
             # continuous; isolated noise spikes should not extend it.
-            needed = max(1, len(recent) // 3)
+            pct = int(config.record_filter().get("confirm_percent", 33))
+            needed = max(1, int(len(recent) * pct / 100.0))
             if is_signal and sum(recent) >= needed:
                 last_active = time.monotonic()
 
@@ -1796,6 +2283,36 @@ class ScanEngine:
 
     async def _emit_state(self) -> None:
         await self.publish_json({"type": "state", **self.snapshot()})
+
+    async def _idle_waterfall(self) -> None:
+        """Stream the panorama while scanning is paused (scanner Stop).
+
+        Unlike _idle_keepalive (which only drains blocks), this keeps reading
+        real spectrum frames so the waterfall continues to scroll with the
+        receiver left on its current centre frequency.
+        """
+        self._set_scanning(False)
+        last_state = 0.0
+        while (
+            not self._stop.is_set()
+            and self._scan_paused
+            and self._manual is None
+        ):
+            try:
+                chunk = await asyncio.wait_for(self._read(), timeout=0.5)
+            except asyncio.TimeoutError:
+                continue
+            except asyncio.CancelledError:
+                raise
+            if not chunk.spectrum and not chunk.pcm:
+                continue
+            await self._emit_spectrum(chunk)
+            now = time.monotonic()
+            if now - last_state >= 0.5:
+                self.rssi = chunk.rssi
+                await self._emit_state()
+                last_state = now
+            await asyncio.sleep(0)
 
     async def _idle_keepalive(self) -> None:
         """Consume and discard the IQ stream while nothing is tuned.
