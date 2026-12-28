@@ -430,17 +430,17 @@ impl Inner {
                 continue;
             }
             let bw = channel_bw(&st.mode);
-            let sigma = ((bw / span) * bins as f64 * 0.5).max(1.1);
+            // FWHM == channel bandwidth, quartic (super-Gaussian) skirts.
+            let hw = ((bw / span) * bins as f64 * 0.5).max(1.0);
             let peak = (st.snr_db as f32).clamp(1.0, SPECTRUM_HI_DB);
-            let radius = (sigma * 3.0).ceil().max(3.0) as i32;
+            let radius = (hw * 2.0).ceil().max(3.0) as i32;
             let center = pos.round() as i32;
             let lo = (center - radius).max(0) as usize;
             let hi = (center + radius + 1).min(bins as i32) as usize;
+            let ln2 = std::f64::consts::LN_2;
             for i in lo..hi {
-                let d = (i as f64 - pos).abs();
-                let g = (-0.5 * (d / sigma) * (d / sigma)).exp() as f32;
-                let ex = (-d / sigma.max(1.0)).exp() as f32;
-                let val = peak * g.max(ex);
+                let u = (i as f64 - pos).abs() / hw;
+                let val = peak * (-ln2 * u.powi(4)).exp() as f32;
                 if val > db[i] {
                     db[i] = val;
                 }

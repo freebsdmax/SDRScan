@@ -413,16 +413,18 @@ class MockDevice(SdrDevice):
             if pos < -2 or pos > bins + 2:
                 continue
             bw = _CHANNEL_BW.get(str(st["mode"]), 12_500.0)
-            sigma = max(1.1, (bw / span) * bins * 0.5)
+            # Half-width at half maximum: FWHM equals the modulated channel
+            # bandwidth (WFM ~200 kHz, NFM ~12.5 kHz), with steep skirts so the
+            # waterfall does not smear the signal over half a megahertz.
+            hw = max(1.0, (bw / span) * bins * 0.5)
             peak = min(float(SPECTRUM_HI_DB), max(1.0, float(st["snr_db"])))
-            radius = max(3, int(math.ceil(sigma * 3.0)))
+            radius = max(3, int(math.ceil(hw * 2.0)))
             center = int(round(pos))
             lo = max(0, center - radius)
             hi = min(bins, center + radius + 1)
             idx = np.arange(lo, hi, dtype=np.float32)
-            profile = peak * np.exp(-0.5 * ((idx - pos) / sigma) ** 2)
-            # Plateau-ish core so even NFM stays visible at 50 MHz spans.
-            profile = np.maximum(profile, peak * np.exp(-np.abs(idx - pos) / max(1.0, sigma)))
+            u = np.abs(idx - pos) / max(1.0, hw)
+            profile = peak * np.exp(-math.log(2.0) * (u ** 4))
             db[lo:hi] = np.maximum(db[lo:hi], profile)
         scaled = (db - SPECTRUM_LO_DB) / (SPECTRUM_HI_DB - SPECTRUM_LO_DB)
         return np.clip(scaled * 255.0, 0.0, 255.0).astype(np.uint8).tobytes()
