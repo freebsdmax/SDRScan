@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Configurable SDR emulator for development and client testing (port of mock.py).
 //!
-//! WAV files from a folder are played as virtual stations inside the current
-//! visible span (up to 50 MS/s).  By default playback hops file-by-file across
-//! random frequencies.  Audio and spectrum are synthesized analytically, so the
-//! emulator stays fast and smooth at any span.
+//! WAV files from a folder are played as simultaneous virtual stations inside
+//! the current visible span (up to 50 MS/s); a finished file retunes only its
+//! own station.  Audio and spectrum are synthesized analytically; the wideband
+//! scanner additionally gets real IQ at up to 8 MS/s plus the matching
+//! panorama, so scanning/recording/filter tests work even on a 50 MHz span.
 use super::base::{AudioChunk, SdrDevice};
 use crate::config::{self, MockSettings};
 use crate::models::SdrInfo;
@@ -17,7 +18,7 @@ use serde_json::{json, Value};
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const AUDIO_SR: f64 = 16000.0;
@@ -28,6 +29,33 @@ const DEFAULT_RATE: u32 = 240_000;
 const SPECTRUM_BINS: usize = 1024;
 const SPECTRUM_LO_DB: f32 = -10.0;
 const SPECTRUM_HI_DB: f32 = 30.0;
+const IQ_LUT_BITS: u32 = 13;
+const IQ_LUT_LEN: usize = 1 << IQ_LUT_BITS;
+const IQ_LUT_MASK: usize = IQ_LUT_LEN - 1;
+const IQ_SIGMA: f32 = 0.01;
+// Overall IQ noise/signal level: RF SNR stays snr_db, while demodulated audio
+// lands at a normal listening level for the scanner's voice/noise gate.
+const IQ_GAIN: f32 = 100.0;
+
+fn iq_lut() -> &'static [Complex32; IQ_LUT_LEN] {
+    static LUT: OnceLock<[Complex32; IQ_LUT_LEN]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut arr = [Complex32::new(1.0, 0.0); IQ_LUT_LEN];
+        for (k, item) in arr.iter_mut().enumerate() {
+            let ph = 2.0 * PI * k as f64 / IQ_LUT_LEN as f64;
+            *item = Complex32::new(ph.cos() as f32, ph.sin() as f32);
+        }
+        arr
+    })
+}
+
+fn audio_rms(audio: &[f32]) -> f32 {
+    if audio.is_empty() {
+        return 0.0;
+    }
+    let sum: f64 = audio.iter().map(|v| (*v as f64) * (*v as f64)).sum();
+    (sum / audio.len() as f64).sqrt() as f32
+}
 
 struct Station {
     name: String,
@@ -36,6 +64,7 @@ struct Station {
     mode: String,
     snr_db: f64,
     audio: Arc<Vec<f32>>,
+    rms: f32,
     pos: usize,
     ended: bool,
     iq_pos: f64,
@@ -298,6 +327,7 @@ impl Inner {
             } else {
                 rng.gen_range(0..audio.len())
             };
+            let rms = audio_rms(&audio);
             stations.push(Station {
                 name,
                 path,
@@ -305,6 +335,7 @@ impl Inner {
                 mode,
                 snr_db: cfg.snr_db,
                 audio,
+                rms,
                 pos: start,
                 ended: false,
                 iq_pos: 0.0,
@@ -354,6 +385,7 @@ impl Inner {
             let st = &mut stations[index];
             st.name = name;
             st.path = path;
+            st.rms = audio_rms(&audio);
             st.audio = audio;
         }
         let st = &mut stations[index];
@@ -504,8 +536,23 @@ impl Inner {
     }
 
     fn render_spectrum(&self, stations: &[Station], indices: &[usize], rng: &mut impl Rng) -> Vec<u8> {
-        let bins = self.bins();
         let span = self.sample_rate.load(Ordering::Relaxed) as f64;
+        self.render_spectrum_span(stations, indices, rng, span)
+    }
+
+    fn render_spectrum_span(
+        &self,
+        stations: &[Station],
+        indices: &[usize],
+        rng: &mut impl Rng,
+        span: f64,
+    ) -> Vec<u8> {
+        let bins = self.bins();
+        let span = if span > 0.0 {
+            span
+        } else {
+            self.sample_rate.load(Ordering::Relaxed) as f64
+        };
         let freq = *self.freq.lock().unwrap_or_else(|e| e.into_inner());
         let mut db = self.render_noise(bins, rng);
         for &idx in indices {
@@ -547,76 +594,128 @@ impl Inner {
         if (128..=4096).contains(&b) && b.is_power_of_two() { b } else { SPECTRUM_BINS }
     }
 
-    fn render_raw_iq(&self) -> Result<Arc<Vec<Complex32>>, String> {
-        let rate = self.sample_rate.load(Ordering::Relaxed) as f64;
-        let n = ((rate * 0.016).round() as usize).clamp(2048, 262_144);
-        let duration = n as f64 / rate;
-        let sigma = 0.01f32;
+    fn render_raw_iq(&self) -> Result<(Arc<Vec<Complex32>>, Vec<u8>), String> {
+        let rate = self
+            .sample_rate
+            .load(Ordering::Relaxed)
+            .min(8_000_000)
+            .max(MIN_RATE as u64) as f64;
+        // Whole number of 16 kHz audio samples per IQ block, like the Python
+        // emulator, so iq_pos stays integral and playback drifts by <1 sample.
+        let mut audio_per_block = 256usize;
+        let mut n = (audio_per_block as f64 * rate / AUDIO_SR).round() as usize;
+        if n > 262_144 {
+            audio_per_block = ((262_144.0 * AUDIO_SR / rate).floor() as usize).max(1);
+            n = (audio_per_block as f64 * rate / AUDIO_SR).round() as usize;
+        }
+        n = n.max(2048);
+        let sigma = IQ_SIGMA * IQ_GAIN;
+        let lut = iq_lut();
         let mut rng = rand::thread_rng();
+        // Uniform complex noise with per-component variance sigma^2 / 2.
+        let n_scale = sigma * 1.5f32.sqrt();
         let mut iq: Vec<Complex32> = Vec::with_capacity(n);
+        let mut seed: u64 = rng.gen::<u64>() | 1;
         for _ in 0..n {
-            let nr = (rng.gen::<f32>() * 2.0 - 1.0) * sigma / 1.732;
-            let ni = (rng.gen::<f32>() * 2.0 - 1.0) * sigma / 1.732;
-            iq.push(Complex32::new(nr, ni));
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let u1 = ((seed >> 40) as f32) / 16_777_216.0f32;
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let u2 = ((seed >> 40) as f32) / 16_777_216.0f32;
+            iq.push(Complex32::new(
+                (u1 * 2.0 - 1.0) * n_scale,
+                (u2 * 2.0 - 1.0) * n_scale,
+            ));
         }
         let freq = *self.freq.lock().unwrap_or_else(|e| e.into_inner());
         let audio_step = AUDIO_SR / rate;
         let mut stations = self.stations.lock().unwrap_or_else(|e| e.into_inner());
+        let indices: Vec<usize> = (0..stations.len()).collect();
         let mut ended: Vec<usize> = Vec::new();
+        let lut_len = IQ_LUT_LEN as f64;
         for (idx, st) in stations.iter_mut().enumerate() {
             let offset = st.freq as f64 - freq as f64;
             if offset.abs() > rate * 0.49 || st.audio.is_empty() {
                 continue;
             }
             let len = st.audio.len();
-            let amp = sigma * std::f32::consts::SQRT_2 * 10.0f32.powf(st.snr_db as f32 / 20.0);
+            let len_f = len as f64;
             let mode = st.mode.clone();
-            let dev = if mode == "nfm" { 3500.0 } else { 75000.0 };
             let is_am = mode == "am";
             let is_fm = mode == "nfm" || mode == "wfm";
-            let mut phase = st.iq_phase;
-            let mut cphase = st.iq_carrier;
-            let omega = 2.0 * PI * offset / rate;
-            let fm_k = 2.0 * PI * dev / rate;
+            let bw = channel_bw(&mode) as f32;
+            let noise_pow = sigma * sigma * (bw / rate as f32);
+            let sig_pow = noise_pow * 10.0f32.powf(st.snr_db as f32 / 10.0);
+            let rms = st.rms.max(1e-4);
+            let amp = if is_am {
+                (sig_pow / (0.1225 + 0.5625 * rms * rms).max(1e-6)).sqrt()
+            } else if is_fm {
+                sig_pow.sqrt()
+            } else {
+                (sig_pow / (0.49 * rms * rms).max(1e-6)).sqrt()
+            };
+            let dev = if mode == "wfm" { 75_000.0 } else { 3_500.0 };
+            let fm_scale = dev / AUDIO_SR * lut_len;
+            let omega = offset / rate; // cycles per sample
+            let mut cph = (st.iq_carrier / (2.0 * PI)).rem_euclid(1.0) * lut_len;
+            let cstep = omega * lut_len;
+            let mut fph = (st.iq_phase / (2.0 * PI)).rem_euclid(1.0) * lut_len;
+            let mut pos = st.iq_pos;
             for i in 0..n {
-                let p = st.iq_pos;
-                let lo = (p.floor() as usize) % len;
-                let hi = (lo + 1) % len;
-                let frac = (p - p.floor()) as f32;
-                let a = st.audio[lo] * (1.0 - frac) + st.audio[hi] * frac;
-                st.iq_pos += audio_step;
-                let base = if is_am {
-                    Complex32::new((0.35 + 0.75 * a) * amp, 0.0)
-                } else if is_fm {
-                    phase += fm_k * a as f64;
-                    Complex32::new(phase.cos() as f32 * amp, phase.sin() as f32 * amp)
+                let a = if pos < len_f {
+                    let lo = pos as usize;
+                    let frac = (pos - lo as f64) as f32;
+                    let v0 = st.audio[lo];
+                    let v1 = if lo + 1 < len { st.audio[lo + 1] } else { 0.0 };
+                    v0 + (v1 - v0) * frac
                 } else {
-                    Complex32::new(0.7 * a * amp, 0.0)
+                    0.0
                 };
-                let carrier = Complex32::new(cphase.cos() as f32, cphase.sin() as f32);
-                iq[i] += base * carrier;
-                cphase += omega;
+                let ci = (cph as usize) & IQ_LUT_MASK;
+                let c = lut[ci];
+                if is_fm {
+                    fph += fm_scale * a as f64;
+                    if !(0.0..lut_len).contains(&fph) {
+                        fph = fph.rem_euclid(lut_len);
+                    }
+                    let bi = (fph as usize) & IQ_LUT_MASK;
+                    let b = lut[bi] * amp;
+                    iq[i] += b * c;
+                } else {
+                    let base = if is_am {
+                        (0.35 + 0.75 * a) * amp
+                    } else {
+                        0.7 * a * amp
+                    };
+                    iq[i].re += base * c.re;
+                    iq[i].im += base * c.im;
+                }
+                cph += cstep;
+                if cph >= lut_len {
+                    cph -= lut_len;
+                } else if cph < 0.0 {
+                    cph += lut_len;
+                }
+                pos += audio_step;
             }
-            st.iq_phase = phase % (2.0 * PI);
-            st.iq_carrier = cphase % (2.0 * PI);
-            if st.iq_pos >= len as f64 {
+            st.iq_phase = fph / lut_len * (2.0 * PI);
+            st.iq_carrier = cph / lut_len * (2.0 * PI);
+            st.iq_pos += audio_per_block as f64;
+            if st.iq_pos >= len_f {
                 ended.push(idx);
             }
         }
-        let _ = duration;
+        let mut rng2 = rand::thread_rng();
+        let spectrum = self.render_spectrum_span(&stations, &indices, &mut rng2, rate);
         for idx in ended {
             if idx < stations.len() {
                 self.retune_station(&mut stations, idx, &mut rng);
             }
         }
-        let peak = iq.iter().map(|c| c.norm()).fold(0.0f32, f32::max);
-        if peak > 0.95 {
-            let sc = 0.95 / peak;
-            for c in iq.iter_mut() {
-                *c *= sc;
-            }
-        }
-        Ok(Arc::new(iq))
+        Ok((Arc::new(iq), spectrum))
     }
 
     fn read_block(&self) -> Result<AudioChunk, String> {
@@ -739,6 +838,14 @@ impl SdrDevice for MockDevice {
         self.inner.wideband_iq.store(enabled, Ordering::SeqCst);
     }
 
+    fn wideband_sample_rate(&self) -> Option<u64> {
+        Some(
+            (self.sample_rate().max(1) as u64)
+                .min(8_000_000)
+                .max(MIN_RATE as u64),
+        )
+    }
+
     fn hardware_options(&self) -> Option<Value> {
         Some(json!({
             "mock": true,
@@ -829,10 +936,13 @@ impl SdrDevice for MockDevice {
     async fn read(&self) -> Result<AudioChunk, String> {
         if self.inner.wideband_iq.load(Ordering::SeqCst) {
             let inner = self.inner.clone();
-            let iq = tokio::task::spawn_blocking(move || inner.render_raw_iq())
-                .await
-                .map_err(|e| format!("mock IQ worker failed: {e}"))??;
-            let rate = self.sample_rate().max(1) as u64;
+            let (iq, spectrum) =
+                tokio::task::spawn_blocking(move || inner.render_raw_iq())
+                    .await
+                    .map_err(|e| format!("mock IQ worker failed: {e}"))??;
+            let rate = (self.sample_rate().max(1) as u64)
+                .min(8_000_000)
+                .max(MIN_RATE as u64);
             let period_ms = ((iq.len() as u64 * 1000) / rate).max(1);
             let now_ms = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -860,13 +970,27 @@ impl SdrDevice for MockDevice {
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             }
             let snr = self.inner.settings.lock().unwrap_or_else(|e| e.into_inner()).snr_db;
+            // Noise floor of a channel with the tuned (tile) bandwidth in the
+            // demodulator's dBFS scale.  The scanner rescales it by
+            // chan_bw/ref_bw, so each virtual channel sees its real noise floor
+            // and a station sits snr_db above it.
+            let ref_bw = channel_bw(
+                &self.inner.recv_mode.lock().unwrap_or_else(|e| e.into_inner()),
+            ) as f32;
+            let sigma = IQ_SIGMA * IQ_GAIN;
+            let noise_db =
+                10.0 * (sigma * sigma * ref_bw / rate as f32).max(1e-12).log10();
+            let bins = spectrum.len();
             return Ok(AudioChunk {
                 pcm: Vec::new(),
-                rssi: -80.0 + snr.min(50.0),
+                rssi: (noise_db + snr.min(50.0) as f32) as f64,
                 ts: now_secs(),
+                spectrum: Some(spectrum),
+                spectrum_bins: bins,
+                spectrum_span_hz: rate as f64,
                 raw_iq: Some(iq),
                 raw_iq_scale: 1.0,
-                noise_db: Some(-80.0),
+                noise_db: Some(noise_db as f64),
                 ..Default::default()
             });
         }

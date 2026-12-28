@@ -282,6 +282,14 @@ def plan_slot_shards(
 
 
 def wideband_span_hz(source: RtltcpDevice, engine) -> int:
+    override = getattr(source, "wideband_sample_rate", None)
+    if callable(override):
+        try:
+            rate = int(override() or 0)
+            if rate > 0:
+                return max(240_000, rate)
+        except (TypeError, ValueError):
+            pass
     try:
         rate = int(getattr(source, "sample_rate", 0) or 0)
     except (TypeError, ValueError):

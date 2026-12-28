@@ -246,6 +246,13 @@ pub trait SdrDevice: Send + Sync {
     /// "full" | "spectrum" | "skip": how much DSP a receiver runs.
     fn set_compute_mode(&self, _mode: &str) {}
     fn set_wideband_iq_enabled(&self, _enabled: bool) {}
+
+    /// IQ rate used by the wideband scanner when it differs from the displayed
+    /// span (the mock emulator caps scanner IQ at 8 MS/s so wide spans stay
+    /// real-time and are tiled by the scanner).
+    fn wideband_sample_rate(&self) -> Option<u64> {
+        None
+    }
     /// Scale of `AudioChunk.raw_iq` samples relative to normalized +-1 IQ
     /// (used by the wideband virtual channels' demodulator).
     fn input_iq_scale(&self) -> f64 {

@@ -165,6 +165,9 @@ pub fn slot_view(
 
 /// Receiver span in Hz used for a wideband tile.
 pub fn wideband_span_hz(source: &Arc<dyn SdrDevice>, engine: &Engine) -> u64 {
+    if let Some(rate) = source.wideband_sample_rate().filter(|r| *r > 0) {
+        return rate.max(240_000);
+    }
     let rate = source.sample_rate() as u64;
     let rate = if rate == 0 {
         engine.device.info().sample_rate

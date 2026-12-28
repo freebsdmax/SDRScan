@@ -993,7 +993,10 @@ class DecimatorTests(unittest.TestCase):
         for driver in ("fobos", "hackrf", "sdrplay"):
             other = _NotRtl(driver)
             self.assertIs(wideband.wideband_source(_Engine(other)), other)
-        self.assertIsNotNone(wideband.wideband_source(_Engine(_NotRtl("mock"))))
+        self.assertIsNone(wideband.wideband_source(_Engine(_NotRtl("mock"))))
+        mock_dev = MockDevice()
+        self.assertIs(wideband.wideband_source(_Engine(mock_dev)), mock_dev)
+        self.assertEqual(wideband.wideband_span_hz(mock_dev, _Engine(mock_dev)), 240_000)
 
     def test_plan_slot_shards_preserves_frequencies_and_groups(self):
         from app.wideband import plan_slot_shards
