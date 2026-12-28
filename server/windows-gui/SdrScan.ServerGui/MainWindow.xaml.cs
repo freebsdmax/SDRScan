@@ -26,6 +26,7 @@ public partial class MainWindow : Window
     private Process? _process;
     private long _agentLogOffset;
     private bool _loadingSettings;
+    private bool _restarting;
     private UpdateInfo? _updateInfo;
     private bool _checkingUpdate;
     private string? _closeAction;
@@ -590,8 +591,9 @@ public partial class MainWindow : Window
     private void UpdateControls(bool? running = null)
     {
         var active = running ?? IsCoreRunning();
-        StartBtn.IsEnabled = !active;
-        StopBtn.IsEnabled = active;
+        StartBtn.IsEnabled = !active && !_restarting;
+        StopBtn.IsEnabled = active && !_restarting;
+        RestartBtn.IsEnabled = !_restarting;
         DemoCheck.IsEnabled = !active;
         RustEngineCheck.IsEnabled = !active;
         if (!active)
@@ -777,6 +779,7 @@ public partial class MainWindow : Window
     private void RefreshState()
     {
         RefreshAgentLog();
+        if (_restarting) return;
         var running = IsCoreRunning();
         UpdateControls(running);
         if (!running)
@@ -995,6 +998,74 @@ public partial class MainWindow : Window
     {
         // rtl_tcp processes are owned and restarted by the server core in
         // automatic mode; the GUI no longer starts a competing copy.
+    }
+
+    private static bool TryAgentRestartCore(int port)
+    {
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(800) };
+            var url = $"http://127.0.0.1:{port + 1}/agent";
+            long? oldPid = null;
+            var initial = http.GetStringAsync(url + "/health").GetAwaiter().GetResult();
+            using (var doc = JsonDocument.Parse(initial))
+            {
+                if (doc.RootElement.TryGetProperty("core_pid", out var p) && p.ValueKind == JsonValueKind.Number)
+                    oldPid = p.GetInt64();
+            }
+            using var content = new StringContent("{}", Encoding.UTF8, "application/json");
+            using (var response = http.PostAsync(url + "/restart", content).GetAwaiter().GetResult())
+                response.EnsureSuccessStatusCode();
+
+            for (var attempt = 0; attempt < 75; attempt++)
+            {
+                Thread.Sleep(200);
+                try
+                {
+                    var text = http.GetStringAsync(url + "/health").GetAwaiter().GetResult();
+                    using var doc = JsonDocument.Parse(text);
+                    var running = doc.RootElement.TryGetProperty("core_running", out var r) && r.GetBoolean();
+                    if (!running) continue;
+                    long? pid = doc.RootElement.TryGetProperty("core_pid", out var p) && p.ValueKind == JsonValueKind.Number
+                        ? p.GetInt64()
+                        : null;
+                    if (oldPid == null || pid != oldPid) return true;
+                }
+                catch { /* transient while the core restarts */ }
+            }
+            return false;
+        }
+        catch { return false; }
+    }
+
+    private async void Restart_Click(object sender, RoutedEventArgs e) => await RestartServerAsync();
+
+    private async Task RestartServerAsync()
+    {
+        if (_restarting) return;
+        _restarting = true;
+        UpdateControls();
+        SetStatus("перезапуск…", true);
+        try
+        {
+            if (IsAgentInstalled())
+            {
+                var port = CorePort();
+                var ok = await Task.Run(() => TryAgentRestartCore(port));
+                if (ok)
+                    SetStatus("сервер працює", true);
+                else
+                    SetStatus("не вдалося перезапустити ядро", false);
+                return;
+            }
+            StopServer();
+            StartServer();
+        }
+        finally
+        {
+            _restarting = false;
+            UpdateControls();
+        }
     }
 
     private void StopServer()

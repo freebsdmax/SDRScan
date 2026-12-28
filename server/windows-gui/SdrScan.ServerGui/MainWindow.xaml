@@ -231,12 +231,25 @@
 
                     <Border Grid.Column="0" Style="{StaticResource CardBorder}">
                         <StackPanel>
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
-                                <Button x:Name="StartBtn" Content="▶  Запустити" Click="Start_Click"
+                            <Grid Margin="0,0,0,14">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="6"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="6"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="StartBtn" Grid.Column="0" Content="▶  Старт" Click="Start_Click"
+                                        HorizontalAlignment="Stretch" FontSize="11" Padding="4,6"
                                         Background="#2AA76B" BorderBrush="#2AA76B" Foreground="#04110A"
-                                        FontWeight="SemiBold" Padding="16,8"/>
-                                <Button x:Name="StopBtn" Content="■  Зупинити" Click="Stop_Click" Margin="8,0,0,0"/>
-                            </StackPanel>
+                                        FontWeight="SemiBold" ToolTip="Запустити ядро сервера"/>
+                                <Button x:Name="StopBtn" Grid.Column="2" Content="■  Стоп" Click="Stop_Click"
+                                        HorizontalAlignment="Stretch" FontSize="11" Padding="4,6"
+                                        ToolTip="Зупинити ядро сервера"/>
+                                <Button x:Name="RestartBtn" Grid.Column="4" Content="⟳  Рестарт" Click="Restart_Click"
+                                        HorizontalAlignment="Stretch" FontSize="11" Padding="4,6"
+                                        ToolTip="Перезапустити ядро сервера"/>
+                            </Grid>
 
                             <Border Background="{StaticResource Card2}" CornerRadius="8" Padding="10,8"
                                     Margin="0,0,0,14">
