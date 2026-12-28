@@ -165,6 +165,7 @@ class MockDevice(SdrDevice):
         self._active = 0
         self._layout_counter = 0
         self._rng = np.random.default_rng()
+        self._noise_state: np.ndarray | None = None
         self.spectrum_bins = SPECTRUM_BINS
         self.spectrum_span = float(DEFAULT_RATE)
         self.bandwidth_hz: int | None = None
@@ -381,8 +382,9 @@ class MockDevice(SdrDevice):
             if st["pos"] >= length:
                 st["pos"] = 0
                 st["_ended"] = True
-            if not self._near_tuned(st):
-                continue
+            # Mock audio is always rendered for the active station(s) so the
+            # client can audition the WAV file and modulation change even if
+            # the VFO is parked anywhere inside the visible span.
             audible = True
             mode = str(st["mode"])
             seg = _band_filter(seg, mode)
@@ -400,11 +402,29 @@ class MockDevice(SdrDevice):
         mixed = np.clip(mixed, -1.0, 1.0)
         return mixed, audible
 
+    def _render_noise(self, bins: int, rng: np.random.Generator) -> np.ndarray:
+        """Natural band-wide noise floor: smooth ripple + fast grain.
+
+        The floor persists between frames (slow evolution), so the waterfall
+        shows continuous band noise instead of a flat line or abrupt jumps.
+        """
+        if self._noise_state is None or self._noise_state.size != bins:
+            self._noise_state = np.zeros(bins, dtype=np.float32)
+        anchors_n = max(8, bins // 16)
+        anchors = rng.normal(0.0, 1.0, anchors_n + 1).astype(np.float32)
+        xs = np.arange(anchors_n + 1, dtype=np.float32)
+        xi = np.linspace(0.0, anchors_n, bins, dtype=np.float32)
+        ripple = np.interp(xi, xs, anchors).astype(np.float32) * np.float32(2.4)
+        grain = rng.normal(0.0, 1.5, bins).astype(np.float32)
+        fresh = ripple + grain
+        self._noise_state = (self._noise_state * 0.80 + fresh * 0.20).astype(np.float32)
+        return self._noise_state
+
     def _render_spectrum(self, stations: list[dict], rng: np.random.Generator) -> bytes:
         bins = max(128, int(self.spectrum_bins))
         span = float(self.info.sample_rate)
-        # Values are dB above the noise floor in the app's display range.
-        db = rng.normal(0.0, 1.1, bins).astype(np.float32)
+        # Values are dB above the mean noise floor in the app's display range.
+        db = self._render_noise(bins, rng).copy()
         for st in stations:
             offset = float(st["freq"] - self._freq)
             if abs(offset) > span * 0.49:
@@ -417,9 +437,12 @@ class MockDevice(SdrDevice):
             # bandwidth (WFM ~200 kHz, NFM ~12.5 kHz), with steep skirts so the
             # waterfall does not smear the signal over half a megahertz.
             hw = max(1.0, (bw / span) * bins * 0.5)
-            peak = min(float(SPECTRUM_HI_DB), max(1.0, float(st["snr_db"])))
-            radius = max(3, int(math.ceil(hw * 2.0)))
             center = int(round(pos))
+            local_floor = float(db[min(bins - 1, max(0, center))])
+            # The carrier sits snr_db above the local noise floor, not above a
+            # hard-coded absolute level.
+            peak = min(float(SPECTRUM_HI_DB), max(1.0, local_floor + float(st["snr_db"])))
+            radius = max(3, int(math.ceil(hw * 2.0)))
             lo = max(0, center - radius)
             hi = min(bins, center + radius + 1)
             idx = np.arange(lo, hi, dtype=np.float32)

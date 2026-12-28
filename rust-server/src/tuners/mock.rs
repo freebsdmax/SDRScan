@@ -54,6 +54,7 @@ struct Inner {
     layout_counter: AtomicU64,
     active: Mutex<usize>,
     recv_mode: Mutex<String>,
+    noise_state: Mutex<Vec<f32>>,
     bins: AtomicUsize,
     bandwidth: Mutex<Option<u32>>,
     offset: Mutex<i64>,
@@ -358,22 +359,15 @@ impl Inner {
         let mut audible = false;
         for &idx in indices {
             let st = &mut stations[idx];
-            let tol = 15_000.0f64.max(channel_bw(&st.mode) * 0.55);
-            let near_tuned = (st.freq as f64 - freq as f64).abs() <= tol;
+            let _ = freq;
             let len = st.audio.len();
             if len == 0 {
                 continue;
             }
             let start = st.pos % len;
             let take = CHUNK_SAMPLES.min(len - start);
-            if !near_tuned {
-                st.pos = (start + take) % len;
-                if start + take >= len {
-                    st.pos = 0;
-                    st.ended = true;
-                }
-                continue;
-            }
+            // Always render active audio (client auditioning does not depend
+            // on the VFO being parked exactly on the virtual carrier).
             audible = true;
             let (lp_hz, hp_hz) = filter_cutoffs(&st.mode);
             let lp_alpha = 1.0 - (-2.0 * PI * lp_hz as f64 / AUDIO_SR).exp() as f32;
@@ -414,11 +408,36 @@ impl Inner {
         (out, audible)
     }
 
+    fn render_noise(&self, bins: usize, rng: &mut impl Rng) -> Vec<f32> {
+        let mut state = self.noise_state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.len() != bins {
+            *state = vec![0.0f32; bins];
+        }
+        let anchors_n = (bins / 16).max(8);
+        let anchors: Vec<f32> = (0..=anchors_n)
+            .map(|_| {
+                let u = rng.gen::<f32>() + rng.gen::<f32>() + rng.gen::<f32>() - 1.5;
+                u * 3.2
+            })
+            .collect();
+        for i in 0..bins {
+            let x = i as f32 * anchors_n as f32 / (bins.saturating_sub(1).max(1)) as f32;
+            let lo = (x.floor() as usize).min(anchors_n);
+            let hi = (lo + 1).min(anchors_n);
+            let frac = x - lo as f32;
+            let ripple = anchors[lo] * (1.0 - frac) + anchors[hi] * frac;
+            let grain = (rng.gen::<f32>() * 2.0 - 1.0) * 2.6;
+            let fresh = ripple + grain;
+            state[i] = state[i] * 0.80 + fresh * 0.20;
+        }
+        state.clone()
+    }
+
     fn render_spectrum(&self, stations: &[Station], indices: &[usize], rng: &mut impl Rng) -> Vec<u8> {
         let bins = self.bins();
         let span = self.sample_rate.load(Ordering::Relaxed) as f64;
         let freq = *self.freq.lock().unwrap_or_else(|e| e.into_inner());
-        let mut db = vec![((rng.gen::<f32>() * 2.0 - 1.0) * 1.9) as f32; bins];
+        let mut db = self.render_noise(bins, rng);
         for &idx in indices {
             let st = &stations[idx];
             let offset = st.freq as f64 - freq as f64;
@@ -432,9 +451,10 @@ impl Inner {
             let bw = channel_bw(&st.mode);
             // FWHM == channel bandwidth, quartic (super-Gaussian) skirts.
             let hw = ((bw / span) * bins as f64 * 0.5).max(1.0);
-            let peak = (st.snr_db as f32).clamp(1.0, SPECTRUM_HI_DB);
             let radius = (hw * 2.0).ceil().max(3.0) as i32;
             let center = pos.round() as i32;
+            let local_floor = db[center.clamp(0, bins as i32 - 1) as usize];
+            let peak = (local_floor + st.snr_db as f32).clamp(1.0, SPECTRUM_HI_DB);
             let lo = (center - radius).max(0) as usize;
             let hi = (center + radius + 1).min(bins as i32) as usize;
             let ln2 = std::f64::consts::LN_2;
@@ -547,6 +567,7 @@ impl MockDevice {
             layout_counter: AtomicU64::new(0),
             active: Mutex::new(0),
             recv_mode: Mutex::new("nfm".into()),
+            noise_state: Mutex::new(Vec::new()),
             bins: AtomicUsize::new(SPECTRUM_BINS),
             bandwidth: Mutex::new(None),
             offset: Mutex::new(0),

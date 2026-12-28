@@ -1223,6 +1223,25 @@ public partial class MainWindow
         {
             rates = rates.Where(r => r >= 2_000_000); // SDRplay API min rate 2 MS/s
         }
+        else if (driver == "mock")
+        {
+            var mockRates = new[]
+            {
+                240_000, 480_000, 960_000, 1_200_000, 2_000_000, 2_400_000, 3_200_000,
+                4_800_000, 8_000_000, 10_000_000, 16_000_000, 20_000_000, 25_000_000,
+                32_000_000, 40_000_000, 50_000_000,
+            };
+            rates = mockRates.Where(r => r <= Math.Clamp(maxRate, 240_000, 50_000_000));
+        }
+        else if (driver == "b200" || driver == "uhd")
+        {
+            var b200Rates = new[]
+            {
+                1_000_000, 2_000_000, 4_000_000, 8_000_000, 12_500_000, 16_000_000,
+                20_000_000, 25_000_000, 32_000_000, 40_000_000, 50_000_000, 56_000_000,
+            };
+            rates = b200Rates.Where(r => r <= Math.Clamp(maxRate, 1_000_000, 56_000_000));
+        }
         var result = rates.Select(r => new SpanOption(r, FormatSpanRate(r))).ToList();
         if (result.Count == 0)
             result.Add(new SpanOption(maxRate, FormatSpanRate(maxRate)));
