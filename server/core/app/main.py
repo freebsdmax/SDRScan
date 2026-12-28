@@ -130,6 +130,7 @@ async def _state_writer() -> None:
 async def lifespan(_: FastAPI):
     logging.basicConfig(
         level=logging.INFO,
+        stream=sys.stdout,
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
     )
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)

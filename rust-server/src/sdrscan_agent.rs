@@ -134,6 +134,68 @@ fn compact_log_line(line: &str) -> String {
     line.trim_end_matches(['\r', '\n']).to_string()
 }
 
+fn level_label(token: &str) -> Option<&'static str> {
+    match token {
+        "TRACE" => Some("TRACE"),
+        "DEBUG" => Some("DEBUG"),
+        "INFO" => Some("INFO"),
+        "WARN" | "WARNING" => Some("WARNING"),
+        "ERROR" | "CRITICAL" | "FATAL" => Some("ERROR"),
+        _ => None,
+    }
+}
+
+/// Normalize a core output line into `[LEVEL] ...` instead of tagging the
+/// stream as `[stderr]`: Python logging writes everything to stderr by
+/// default and the Rust core also logs through eprintln!, so stream origin
+/// says nothing about severity.
+fn format_core_line(line: &str) -> String {
+    let raw = line.trim_end_matches(['\r', '\n']);
+    let trimmed = raw.trim_start();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let tokens: Vec<&str> = trimmed.split_whitespace().take(3).collect();
+    if tokens.len() == 3 && tokens[0].contains('-') && tokens[1].contains(':') {
+        if let Some(label) = level_label(tokens[2]) {
+            if let Some(pos) = trimmed.find(tokens[2]) {
+                let rest = trimmed[pos + tokens[2].len()..].trim_start();
+                if !rest.is_empty() {
+                    return format!("[{label}] {rest}");
+                }
+            }
+        }
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let label = if raw.starts_with("  ")
+        || trimmed.starts_with("Traceback")
+        || trimmed.starts_with("During handling")
+        || trimmed.starts_with("The above exception")
+        || lower.contains("error")
+        || lower.contains("panic")
+        || lower.contains("fatal")
+        || lower.contains("cannot bind")
+    {
+        "ERROR"
+    } else if lower.contains("warn")
+        || lower.contains("failed")
+        || lower.contains("failure")
+        || lower.contains("unavailable")
+        || lower.contains("retrying")
+        || lower.contains("timeout")
+        || lower.contains("cannot ")
+        || lower.contains("not found")
+        || lower.contains("no free")
+        || lower.contains("no device")
+        || lower.contains("skipping")
+    {
+        "WARNING"
+    } else {
+        "INFO"
+    };
+    format!("[{label}] {trimmed}")
+}
+
 fn push_log(ctx: &AgentCtx, line: &str) {
     let text = compact_log_line(line);
     let stamp = Local::now().format("%H:%M:%S");
@@ -151,6 +213,31 @@ fn push_log(ctx: &AgentCtx, line: &str) {
         .open(&ctx.log_path)
     {
         let _ = writeln!(file, "{stored}");
+    }
+}
+
+/// Older agent builds prefixed every core stderr line with `[stderr] `.
+/// Normalize those legacy entries on startup so existing logs are readable
+/// with level tags too.
+fn migrate_legacy_stream_tags(path: &Path) {
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    let mut changed = false;
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        if let Some((prefix, rest)) = line.split_once("] [stderr] ") {
+            out.push_str(prefix);
+            out.push_str("] ");
+            out.push_str(&format_core_line(rest));
+            changed = true;
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    if changed {
+        let _ = fs::write(path, out);
     }
 }
 
@@ -218,10 +305,10 @@ fn core_executable(engine: &str) -> PathBuf {
     preferred_path
 }
 
-async fn reader_task<R: AsyncRead + Unpin>(reader: R, ctx: AgentCtx, tag: &'static str) {
+async fn reader_task<R: AsyncRead + Unpin>(reader: R, ctx: AgentCtx) {
     let mut lines = BufReader::new(reader).lines();
     while let Ok(Some(line)) = lines.next_line().await {
-        push_log(&ctx, &format!("{tag}{line}"));
+        push_log(&ctx, &format_core_line(&line));
     }
 }
 
@@ -231,14 +318,14 @@ async fn start_core(ctx: &AgentCtx) -> Option<Child> {
     let exe = core_executable(engine);
     if !exe.exists() {
         let msg = format!("ядро не знайдено: {}", exe.display());
-        push_log(ctx, &msg);
+        push_log(ctx, &format!("[ERROR] {msg}"));
         let mut inner = ctx.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.running = false;
         inner.pid = None;
         inner.last_event = msg;
         return None;
     }
-    push_log(ctx, &format!("запуск ядра ({engine}) {}", exe.display()));
+    push_log(ctx, &format!("[INFO] запуск ядра ({engine}) {}", exe.display()));
     let mut cmd = Command::new(&exe);
     cmd.current_dir(exe.parent().unwrap_or_else(|| Path::new(".")));
     cmd.stdin(Stdio::null());
@@ -261,11 +348,11 @@ async fn start_core(ctx: &AgentCtx) -> Option<Child> {
             let pid = child.id();
             if let Some(stdout) = child.stdout.take() {
                 let c = ctx.clone();
-                tokio::spawn(reader_task(stdout, c, ""));
+                tokio::spawn(reader_task(stdout, c));
             }
             if let Some(stderr) = child.stderr.take() {
                 let c = ctx.clone();
-                tokio::spawn(reader_task(stderr, c, "[stderr] "));
+                tokio::spawn(reader_task(stderr, c));
             }
             {
                 let mut inner = ctx.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -279,7 +366,7 @@ async fn start_core(ctx: &AgentCtx) -> Option<Child> {
         }
         Err(err) => {
             let msg = format!("не вдалося запустити ядро: {err}");
-            push_log(ctx, &msg);
+            push_log(ctx, &format!("[ERROR] {msg}"));
             let mut inner = ctx.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.running = false;
             inner.pid = None;
@@ -292,7 +379,7 @@ async fn start_core(ctx: &AgentCtx) -> Option<Child> {
 
 async fn stop_core(ctx: &AgentCtx, child: &mut Child) {
     let pid = child.id();
-    push_log(ctx, &format!("зупинка ядра (pid {})", pid.unwrap_or(0)));
+    push_log(ctx, &format!("[INFO] зупинка ядра (pid {})", pid.unwrap_or(0)));
     #[cfg(windows)]
     {
         if let Some(pid) = pid {
@@ -344,11 +431,12 @@ async fn supervisor(ctx: AgentCtx, mut rx: mpsc::UnboundedReceiver<AgentCmd>) {
                 }
                 status = ch.wait() => {
                     let code = status.ok().and_then(|s| s.code());
-                    let msg = match code {
-                        Some(c) => format!("ядро завершилося (код {c})"),
-                        None => "ядро завершилося".to_string(),
+                    let (level, msg) = match code {
+                        Some(0) => ("INFO", "ядро завершилося (код 0)".to_string()),
+                        Some(c) => ("ERROR", format!("ядро завершилося (код {c})")),
+                        None => ("WARNING", "ядро завершилося".to_string()),
                     };
-                    push_log(&ctx, &msg);
+                    push_log(&ctx, &format!("[{level}] {msg}"));
                     let mut inner = ctx.inner.lock().unwrap_or_else(|e| e.into_inner());
                     inner.running = false;
                     inner.pid = None;
@@ -459,7 +547,7 @@ async fn post_config(
     }
     match write_json_file(&ctx.config_path, &merged) {
         Ok(()) => {
-            push_log(&ctx, "конфігурацію сервера збережено через агента");
+            push_log(&ctx, "[INFO] конфігурацію сервера збережено через агента");
             Json(json!({
                 "ok": true,
                 "config_path": ctx.config_path.to_string_lossy(),
@@ -509,6 +597,7 @@ async fn main() {
         log_buf: VecDeque::new(),
     }));
     let (tx, rx) = mpsc::unbounded_channel();
+    migrate_legacy_stream_tags(&log_path);
     let ctx = AgentCtx {
         inner,
         tx,
@@ -516,7 +605,7 @@ async fn main() {
         state_path,
         log_path,
     };
-    push_log(&ctx, &format!("агент запущено на порту {port}"));
+    push_log(&ctx, &format!("[INFO] агент запущено на порту {port}"));
     tokio::spawn(supervisor(ctx.clone(), rx));
     let auto_start = cfg
         .get("agent_auto_start_core")
@@ -545,4 +634,40 @@ async fn main() {
     // Keep the agent alive across ctrl-c; it is started as a daemon by the installer.
     let _ = tokio::time::sleep(Duration::from_millis(50)).await;
     let _ = axum::serve(listener, app).await;
+}
+
+#[cfg(test)]
+mod log_format_tests {
+    use super::format_core_line;
+
+    #[test]
+    fn python_logs_map_to_levels() {
+        assert_eq!(
+            format_core_line("2026-12-28 19:53:41,849 WARNING app.tuners.fobos: filter failed"),
+            "[WARNING] app.tuners.fobos: filter failed"
+        );
+        assert_eq!(
+            format_core_line("2026-12-28 19:53:41,706 INFO    sdrscan: server on 0.0.0.0:47391"),
+            "[INFO] sdrscan: server on 0.0.0.0:47391"
+        );
+        assert_eq!(
+            format_core_line("2026-12-28 19:53:41,706 ERROR   app.scan: boom"),
+            "[ERROR] app.scan: boom"
+        );
+    }
+
+    #[test]
+    fn rust_and_raw_lines_use_heuristics() {
+        assert_eq!(format_core_line("[fobos] connected to Fobos SDR"), "[INFO] [fobos] connected to Fobos SDR");
+        assert_eq!(
+            format_core_line("[fobos] open failed: No Fobos SDR device found"),
+            "[WARNING] [fobos] open failed: No Fobos SDR device found"
+        );
+        assert_eq!(
+            format_core_line("[server] error: Address already in use"),
+            "[ERROR] [server] error: Address already in use"
+        );
+        assert_eq!(format_core_line("Traceback (most recent call last):"), "[ERROR] Traceback (most recent call last):");
+        assert_eq!(format_core_line("  File \"main.py\", line 1"), "[ERROR] File \"main.py\", line 1");
+    }
 }
