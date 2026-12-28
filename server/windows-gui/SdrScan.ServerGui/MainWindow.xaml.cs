@@ -471,21 +471,43 @@ public partial class MainWindow : Window
 
     private bool TryAgentStart()
     {
-        return RunAgent(async () =>
+        // The agent is installed next to the GUI. At login both start almost
+        // simultaneously, so wait briefly for the agent HTTP port instead of
+        // falling through and spawning a duplicate core on the same port.
+        var baseDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+        var agentExe = Path.Combine(baseDir, "sdrscan-agent.exe");
+        if (!File.Exists(agentExe)) return false;
+        var lastError = "";
+        var ok = RunAgent(async () =>
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(1) };
+            using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(700) };
             var url = $"http://127.0.0.1:{CorePort() + 1}/agent";
-            var text = await http.GetStringAsync(url + "/health");
-            using var doc = JsonDocument.Parse(text);
-            var running = doc.RootElement.TryGetProperty("core_running", out var r) && r.GetBoolean();
-            if (!running)
+            for (var attempt = 0; attempt < 25; attempt++)
             {
-                using var content = new StringContent("{}", Encoding.UTF8, "application/json");
-                var response = await http.PostAsync(url + "/start", content);
-                response.EnsureSuccessStatusCode();
+                try
+                {
+                    var text = await http.GetStringAsync(url + "/health");
+                    using var doc = JsonDocument.Parse(text);
+                    var running = doc.RootElement.TryGetProperty("core_running", out var r) && r.GetBoolean();
+                    if (!running)
+                    {
+                        using var content = new StringContent("{}", Encoding.UTF8, "application/json");
+                        var response = await http.PostAsync(url + "/start", content);
+                        response.EnsureSuccessStatusCode();
+                    }
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    lastError = ex.Message;
+                    await Task.Delay(200);
+                }
             }
-            return true;
+            return false;
         }, false);
+        if (!ok && lastError.Length > 0)
+            AppendLog($"agent: {CorePort() + 1} недоступний ({lastError})");
+        return ok;
     }
 
     private bool TryAgentStop()
@@ -789,9 +811,17 @@ public partial class MainWindow : Window
 
         // The background agent owns the core when installed; delegate start to it
         // instead of spawning a duplicate listener on the same port.
-        if (TryAgentStart())
+        var baseDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+        var agentInstalled = File.Exists(Path.Combine(baseDir, "sdrscan-agent.exe"));
+        if (agentInstalled)
         {
-            SetStatus("сервер запускається…", true);
+            if (TryAgentStart())
+            {
+                SetStatus("сервер запускається…", true);
+                UpdateControls();
+                return;
+            }
+            SetStatus("агент не відповідає", false);
             UpdateControls();
             return;
         }
