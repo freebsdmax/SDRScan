@@ -85,6 +85,12 @@ public partial class MainWindow : Window
     /* updates                                                             */
     /* ------------------------------------------------------------------ */
 
+    private void MockSettings_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new MockSettingsDialog(this, CorePort()) { Owner = this };
+        dialog.ShowDialog();
+    }
+
     private async void Update_Click(object sender, RoutedEventArgs e)
     {
         if (_updateInfo != null)

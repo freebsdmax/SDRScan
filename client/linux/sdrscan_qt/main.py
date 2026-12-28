@@ -755,6 +755,33 @@ class MainWindow(QMainWindow):
         add_line("max_record_seconds", "Макс. запис, с", "300")
         add_line("data_dir", "Тека даних (порожньо = типово)", "")
         add_line("iq_recordings_dir", "Тека IQ (порожньо = типово)", "")
+        mock_folder_edit = QLineEdit(str(cfg.get("mock_folder") or ""))
+        mock_folder_row = QWidget()
+        mock_folder_layout = QHBoxLayout(mock_folder_row)
+        mock_folder_layout.setContentsMargins(0, 0, 0, 0)
+        mock_folder_layout.addWidget(mock_folder_edit, 1)
+        mock_browse = QPushButton("Огляд…")
+        def _pick_mock_folder() -> None:
+            start = mock_folder_edit.text().strip()
+            path = QFileDialog.getExistingDirectory(
+                self, "Тека з WAV-файлами для емулятора SDR", start if os.path.isdir(start) else ""
+            )
+            if path:
+                mock_folder_edit.setText(path)
+        mock_browse.clicked.connect(_pick_mock_folder)
+        mock_folder_layout.addWidget(mock_browse)
+        form.addRow("Емулятор SDR: тека WAV", mock_folder_row)
+        add_line("mock_stations", "Емулятор SDR: станцій (1–12)", "4")
+        mock_mod_combo = QComboBox()
+        mock_mod_combo.addItems(["random", "am", "nfm", "wfm", "usb", "lsb"])
+        mock_mod = str(cfg.get("mock_modulation") or "random").lower()
+        mock_mod_combo.setCurrentText(mock_mod if mock_mod in ("random", "am", "nfm", "wfm", "usb", "lsb") else "random")
+        form.addRow("Емулятор SDR: модуляція", mock_mod_combo)
+        add_line("mock_snr_db", "Емулятор SDR: SNR, дБ (5–50)", "22")
+        add_line("mock_seed", "Емулятор SDR: seed (0 = випадково)", "0")
+        mock_subdirs_check = QCheckBox("Включати підтеки")
+        mock_subdirs_check.setChecked(bool(cfg.get("mock_subdirs", True)))
+        form.addRow("", mock_subdirs_check)
         restart_check = QCheckBox("Перезапустити ядро після збереження")
         restart_check.setChecked(True)
         form.addRow("", restart_check)
@@ -782,6 +809,11 @@ class MainWindow(QMainWindow):
                 if not (0 <= gain <= 50):
                     raise ValueError("підсилення 0..50")
                 gain_value = gain
+            mock_stations = int(fields["mock_stations"].text().strip())
+            mock_snr = float(fields["mock_snr_db"].text().strip().replace(",", "."))
+            mock_seed = int(fields["mock_seed"].text().strip())
+            if not (1 <= mock_stations <= 12 and 5.0 <= mock_snr <= 50.0 and 0 <= mock_seed <= 999999):
+                raise ValueError("емулятор SDR: станції 1..12, SNR 5..50, seed 0..999999")
             patch = {
                 "host": fields["host"].text().strip(),
                 "port": port,
@@ -794,6 +826,12 @@ class MainWindow(QMainWindow):
                 "max_record_seconds": max_record,
                 "data_dir": fields["data_dir"].text().strip(),
                 "iq_recordings_dir": fields["iq_recordings_dir"].text().strip(),
+                "mock_folder": mock_folder_edit.text().strip(),
+                "mock_stations": mock_stations,
+                "mock_modulation": mock_mod_combo.currentText(),
+                "mock_snr_db": round(mock_snr, 1),
+                "mock_seed": mock_seed,
+                "mock_subdirs": mock_subdirs_check.isChecked(),
             }
             self._agent_request(self._agent_base() + "/agent/config", patch)
             if restart_check.isChecked():

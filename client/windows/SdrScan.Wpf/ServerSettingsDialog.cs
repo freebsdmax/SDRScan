@@ -33,6 +33,12 @@ public sealed class ServerSettingsDialog : Window
     private readonly TextBox _maxRecord = new();
     private readonly TextBox _dataDir = new();
     private readonly TextBox _iqDir = new();
+    private readonly TextBox _mockFolder = new();
+    private readonly TextBox _mockStations = new();
+    private readonly ComboBox _mockModulation = new();
+    private readonly TextBox _mockSnr = new();
+    private readonly TextBox _mockSeed = new();
+    private readonly CheckBox _mockSubdirs = new() { Content = "Включати підтеки", IsChecked = true };
     private readonly CheckBox _restart = new() { Content = "Перезапустити ядро після збереження", IsChecked = true };
 
     public JsonObject? Result { get; private set; }
@@ -74,10 +80,10 @@ public sealed class ServerSettingsDialog : Window
     {
         Owner = owner;
         Title = "Налаштування сервера";
-        Width = 580;
-        Height = 650;
-        MinWidth = 500;
-        MinHeight = 520;
+        Width = 620;
+        Height = 780;
+        MinWidth = 520;
+        MinHeight = 560;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.CanResize;
@@ -104,10 +110,12 @@ public sealed class ServerSettingsDialog : Window
                config.TryGetProperty(name, out var v) &&
                v.ValueKind == JsonValueKind.Number ? v.GetRawText() : fallback;
 
-        foreach (var box in new[] { _host, _port, _rtlPort, _rtlGain, _overlap, _retention, _maxRecord, _dataDir, _iqDir })
+        foreach (var box in new[] { _host, _port, _rtlPort, _rtlGain, _overlap, _retention, _maxRecord, _dataDir, _iqDir, _mockFolder, _mockStations, _mockSnr, _mockSeed })
             StyleInput(box);
-        foreach (var combo in new[] { _backend, _engine })
+        foreach (var combo in new[] { _backend, _engine, _mockModulation })
             StyleInput(combo);
+        _mockSubdirs.Foreground = Fg;
+        _mockSubdirs.Margin = new Thickness(0, 2, 0, 8);
 
         _host.Text = Str("host", "0.0.0.0");
         _port.Text = Num("port", "47391");
@@ -118,6 +126,17 @@ public sealed class ServerSettingsDialog : Window
         _maxRecord.Text = Num("max_record_seconds", "300");
         _dataDir.Text = Str("data_dir");
         _iqDir.Text = Str("iq_recordings_dir");
+        _mockFolder.Text = Str("mock_folder");
+        _mockStations.Text = Num("mock_stations", "4");
+        _mockSnr.Text = Num("mock_snr_db", "22");
+        _mockSeed.Text = Num("mock_seed", "0");
+        foreach (var item in new[] { "random", "am", "nfm", "wfm", "usb", "lsb" })
+            _mockModulation.Items.Add(item);
+        var mockMode = Str("mock_modulation", "random").ToLowerInvariant();
+        _mockModulation.SelectedItem = _mockModulation.Items.Contains(mockMode) ? mockMode : "random";
+        _mockSubdirs.IsChecked = !(config.ValueKind == JsonValueKind.Object &&
+            config.TryGetProperty("mock_subdirs", out var subdirs) &&
+            subdirs.ValueKind == JsonValueKind.False);
         _backend.Items.Add("auto");
         _backend.Items.Add("mock");
         _backend.Items.Add("b200");
@@ -218,6 +237,29 @@ public sealed class ServerSettingsDialog : Window
         AddRow("Тека даних сервера (порожньо = типово)", _dataDir);
         AddRow("Тека IQ-записів (порожньо = типово)", _iqDir);
 
+        var mockFolderRow = new Grid();
+        mockFolderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        mockFolderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        mockFolderRow.Children.Add(_mockFolder);
+        var browseMock = MakeButton("Огляд…");
+        browseMock.Margin = new Thickness(6, 0, 0, 0);
+        browseMock.Click += (_, _) =>
+        {
+            var picker = new Microsoft.Win32.OpenFolderDialog { Title = "Тека з WAV-файлами для емулятора SDR" };
+            if (System.IO.Directory.Exists(_mockFolder.Text.Trim()))
+                picker.InitialDirectory = _mockFolder.Text.Trim();
+            if (picker.ShowDialog(this) == true)
+                _mockFolder.Text = picker.FolderName;
+        };
+        Grid.SetColumn(browseMock, 1);
+        mockFolderRow.Children.Add(browseMock);
+        AddRow("Емулятор SDR (mock): тека з WAV-файлами", mockFolderRow, "WAV-файли перетворюються на справжній IQ із модуляцією; порожньо — тестові тони");
+        AddRow("Емулятор SDR: кількість станцій (1…12)", _mockStations, "Станції випадково розміщуються в поточній смузі");
+        AddRow("Емулятор SDR: модуляція", _mockModulation, "random — різна для кожної станції; або am/nfm/wfm/usb/lsb");
+        AddRow("Емулятор SDR: SNR, дБ (5…50)", _mockSnr, "Рівень сигналу відносно шуму");
+        AddRow("Емулятор SDR: seed (0 = випадково)", _mockSeed, "Фіксований seed для повторюваних тестів");
+        content.Children.Add(_mockSubdirs);
+
         _restart.Foreground = Fg;
         _restart.Margin = new Thickness(0, 4, 0, 12);
         content.Children.Add(_restart);
@@ -297,6 +339,25 @@ public sealed class ServerSettingsDialog : Window
             return;
         }
 
+        if (!int.TryParse(_mockStations.Text.Trim(), out var mockStations) || mockStations < 1 || mockStations > 12)
+        {
+            MessageBox.Show(this, "Емулятор SDR: кількість станцій 1…12.", "Налаштування сервера",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        if (!double.TryParse(_mockSnr.Text.Trim().Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var mockSnr) ||
+            !double.IsFinite(mockSnr) || mockSnr < 5 || mockSnr > 50)
+        {
+            MessageBox.Show(this, "Емулятор SDR: SNR 5…50 дБ.", "Налаштування сервера",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        if (!int.TryParse(_mockSeed.Text.Trim(), out var mockSeed) || mockSeed < 0 || mockSeed > 999999)
+        {
+            MessageBox.Show(this, "Емулятор SDR: seed 0…999999.", "Налаштування сервера",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         Result = new JsonObject
         {
             ["host"] = _host.Text.Trim(),
@@ -310,6 +371,12 @@ public sealed class ServerSettingsDialog : Window
             ["max_record_seconds"] = maxRecord,
             ["data_dir"] = _dataDir.Text.Trim(),
             ["iq_recordings_dir"] = _iqDir.Text.Trim(),
+            ["mock_folder"] = _mockFolder.Text.Trim(),
+            ["mock_stations"] = mockStations,
+            ["mock_modulation"] = _mockModulation.SelectedItem as string ?? "random",
+            ["mock_snr_db"] = Math.Round(mockSnr, 1),
+            ["mock_seed"] = mockSeed,
+            ["mock_subdirs"] = _mockSubdirs.IsChecked == true,
         };
         RestartRequested = _restart.IsChecked == true;
         DialogResult = true;

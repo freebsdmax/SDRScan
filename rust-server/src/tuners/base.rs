@@ -316,4 +316,13 @@ pub trait SdrDevice: Send + Sync {
     fn rtl_endpoint(&self) -> Option<String> {
         None
     }
+    fn mock_status(&self) -> Option<serde_json::Value> {
+        None
+    }
+    fn apply_mock_settings(&self, _settings: crate::config::MockSettings) -> Option<serde_json::Value> {
+        None
+    }
+    fn reshuffle_mock(&self) -> Option<serde_json::Value> {
+        None
+    }
 }

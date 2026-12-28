@@ -185,6 +185,50 @@ async fn clients(State(st): State<AppState>) -> Json<Value> {
     Json(Value::Array(st.hub.clients_json()))
 }
 
+fn mock_settings_json(cfg: &config::MockSettings) -> Value {
+    json!({
+        "folder": cfg.folder,
+        "stations": cfg.stations,
+        "modulation": cfg.modulation,
+        "snr_db": cfg.snr_db,
+        "seed": cfg.seed,
+        "subdirs": cfg.subdirs,
+    })
+}
+
+async fn mock_config_get(State(st): State<AppState>) -> Json<Value> {
+    let cfg = st.cfg.mock_settings();
+    let status = st.engine.device.mock_status().unwrap_or_else(|| json!({"active": false}));
+    Json(json!({"ok": true, "settings": mock_settings_json(&cfg), "status": status}))
+}
+
+async fn mock_config_post(
+    State(st): State<AppState>,
+    body: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> ApiResult {
+    let Json(value) = body.map_err(|e| http_err(StatusCode::BAD_REQUEST, &format!("invalid JSON: {e}")))?;
+    let Some(map) = value.as_object() else {
+        return Err(http_err(StatusCode::BAD_REQUEST, "JSON object expected"));
+    };
+    let saved = st
+        .cfg
+        .save_mock_settings(map)
+        .map_err(|e| http_err(StatusCode::BAD_REQUEST, &e))?;
+    let status = st
+        .engine
+        .device
+        .apply_mock_settings(saved.clone())
+        .unwrap_or_else(|| json!({"active": false}));
+    Ok(Json(json!({"ok": true, "settings": mock_settings_json(&saved), "status": status})))
+}
+
+async fn mock_reshuffle(State(st): State<AppState>) -> ApiResult {
+    match st.engine.device.reshuffle_mock() {
+        Some(status) => Ok(Json(json!({"ok": true, "status": status}))),
+        None => Err(http_err(StatusCode::BAD_REQUEST, "mock backend is not active")),
+    }
+}
+
 async fn get_profile(State(st): State<AppState>) -> Json<Value> {
     Json(st.engine.profile().to_json())
 }
@@ -1139,6 +1183,8 @@ async fn main() {
         .route("/api/status", get(status))
         .route("/api/uvd", get(uvd_status))
         .route("/api/sdrs", get(sdrs))
+        .route("/api/mock/config", get(mock_config_get).post(mock_config_post))
+        .route("/api/mock/reshuffle", post(mock_reshuffle))
         .route("/api/clients", get(clients))
         .route("/api/profile", get(get_profile).post(set_profile))
         .route("/api/recordings", get(list_recordings))

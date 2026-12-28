@@ -61,6 +61,14 @@ DEFAULTS: dict = {
     "b200_sample_rate": 8000000,
     "b200_antenna": "",
     "b200_args": "",
+    # Configurable mock SDR emulator: WAV folder -> modulated stations in the
+    # currently visible span (see tuners/mock.py and /api/mock/config).
+    "mock_folder": "",
+    "mock_stations": 4,
+    "mock_modulation": "random",
+    "mock_snr_db": 22.0,
+    "mock_seed": 0,
+    "mock_subdirs": True,
     "noise_gate": True,
     "noise_flatness": 0.50,
     # Prototype wideband scanner: monitor up to N profile frequencies inside
@@ -182,6 +190,91 @@ except (TypeError, ValueError):
 B200_SAMPLE_RATE = max(1_000_000, min(56_000_000, B200_SAMPLE_RATE))
 B200_ANTENNA = str(_get("SDRSCAN_B200_ANTENNA", "b200_antenna") or "").strip()
 B200_ARGS = str(_get("SDRSCAN_B200_ARGS", "b200_args") or "").strip()
+
+
+_MOCK_MODULATIONS = ("random", "am", "nfm", "wfm", "usb", "lsb")
+
+
+def mock_settings() -> dict:
+    """Normalized mock-emulator settings (live values from config.json map)."""
+    folder = str(_config.get("mock_folder", "") or "").strip()
+    try:
+        stations = int(round(float(_config.get("mock_stations", 4))))
+    except (TypeError, ValueError):
+        stations = 4
+    stations = max(1, min(12, stations))
+    modulation = str(_config.get("mock_modulation", "random") or "random").strip().lower()
+    if modulation not in _MOCK_MODULATIONS:
+        modulation = "random"
+    try:
+        snr_db = float(str(_config.get("mock_snr_db", 22.0)).replace(",", "."))
+    except (TypeError, ValueError):
+        snr_db = 22.0
+    if not (snr_db > 0) or snr_db != snr_db:
+        snr_db = 22.0
+    snr_db = max(5.0, min(50.0, snr_db))
+    try:
+        seed = int(round(float(_config.get("mock_seed", 0) or 0)))
+    except (TypeError, ValueError):
+        seed = 0
+    seed = max(0, min(999_999, seed))
+    subdirs = _parse_bool(_config.get("mock_subdirs", True), True)
+    return {
+        "folder": folder,
+        "stations": stations,
+        "modulation": modulation,
+        "snr_db": round(snr_db, 1),
+        "seed": seed,
+        "subdirs": bool(subdirs),
+    }
+
+
+def save_mock_settings(patch: dict) -> dict:
+    """Validate, persist and apply a partial mock-emulator configuration."""
+    if not isinstance(patch, dict):
+        raise ValueError("mock settings object expected")
+    current = mock_settings()
+    if "folder" in patch:
+        folder = str(patch.get("folder") or "").strip()
+        if len(folder) > 1000:
+            raise ValueError("задовгий шлях до теки WAV")
+        current["folder"] = folder
+    if "stations" in patch:
+        try:
+            value = int(round(float(patch.get("stations"))))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("кількість станцій: ціле 1..12") from exc
+        current["stations"] = max(1, min(12, value))
+    if "modulation" in patch:
+        modulation = str(patch.get("modulation") or "random").strip().lower()
+        if modulation not in _MOCK_MODULATIONS:
+            raise ValueError("модуляція: random, am, nfm, wfm, usb, lsb")
+        current["modulation"] = modulation
+    if "snr_db" in patch:
+        try:
+            snr = float(str(patch.get("snr_db")).replace(",", "."))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("SNR: число 5..50 дБ") from exc
+        if not (snr > 0) or snr != snr:
+            raise ValueError("SNR: число 5..50 дБ")
+        current["snr_db"] = round(max(5.0, min(50.0, snr)), 1)
+    if "seed" in patch:
+        try:
+            seed = int(round(float(patch.get("seed") or 0)))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("seed: ціле 0..999999") from exc
+        current["seed"] = max(0, min(999_999, seed))
+    if "subdirs" in patch:
+        current["subdirs"] = _parse_bool(patch.get("subdirs"), True)
+    save_receiver_settings({
+        "mock_folder": current["folder"],
+        "mock_stations": current["stations"],
+        "mock_modulation": current["modulation"],
+        "mock_snr_db": current["snr_db"],
+        "mock_seed": current["seed"],
+        "mock_subdirs": current["subdirs"],
+    })
+    return current
 
 
 def _parse_gain(raw) -> float | None:

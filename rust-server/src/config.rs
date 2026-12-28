@@ -867,6 +867,105 @@ impl Config {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct MockSettings {
+    pub folder: String,
+    pub stations: u32,
+    pub modulation: String,
+    pub snr_db: f64,
+    pub seed: u64,
+    pub subdirs: bool,
+}
+
+impl Default for MockSettings {
+    fn default() -> Self {
+        Self {
+            folder: String::new(),
+            stations: 4,
+            modulation: "random".into(),
+            snr_db: 22.0,
+            seed: 0,
+            subdirs: true,
+        }
+    }
+}
+
+impl Config {
+    pub fn mock_settings(&self) -> MockSettings {
+        let raw = self.raw.lock().unwrap_or_else(|e| e.into_inner());
+        let get = |k: &str| raw.get(k).cloned().unwrap_or(Value::Null);
+        let folder = val_str(&get("mock_folder")).trim().to_string();
+        let stations = parse_u32(&get("mock_stations"), 4).clamp(1, 12);
+        let modulation = {
+            let m = val_str(&get("mock_modulation")).trim().to_lowercase();
+            if ["random", "am", "nfm", "wfm", "usb", "lsb"].contains(&m.as_str()) {
+                m
+            } else {
+                "random".into()
+            }
+        };
+        let mut snr_db = parse_f64(&get("mock_snr_db"), 22.0);
+        if !snr_db.is_finite() || snr_db <= 0.0 {
+            snr_db = 22.0;
+        }
+        let snr_db = ((snr_db.clamp(5.0, 50.0)) * 10.0).round() / 10.0;
+        let seed = parse_u64(&get("mock_seed"), 0).min(999_999);
+        let subdirs = parse_bool(&val_str(&get("mock_subdirs")), true);
+        MockSettings { folder, stations, modulation, snr_db, seed, subdirs }
+    }
+
+    pub fn save_mock_settings(&self, patch: &Map<String, Value>) -> Result<MockSettings, String> {
+        let mut current = self.mock_settings();
+        if let Some(v) = patch.get("folder") {
+            let folder = val_str(v).trim().to_string();
+            if folder.len() > 1000 {
+                return Err("задовгий шлях до теки WAV".into());
+            }
+            current.folder = folder;
+        }
+        if let Some(v) = patch.get("stations") {
+            let n = parse_f64(v, f64::NAN);
+            if !n.is_finite() {
+                return Err("кількість станцій: ціле 1..12".into());
+            }
+            current.stations = (n.round() as i64).clamp(1, 12) as u32;
+        }
+        if let Some(v) = patch.get("modulation") {
+            let m = val_str(v).trim().to_lowercase();
+            if !["random", "am", "nfm", "wfm", "usb", "lsb"].contains(&m.as_str()) {
+                return Err("модуляція: random, am, nfm, wfm, usb, lsb".into());
+            }
+            current.modulation = m;
+        }
+        if let Some(v) = patch.get("snr_db") {
+            let snr = parse_f64(v, f64::NAN);
+            if !snr.is_finite() || snr <= 0.0 {
+                return Err("SNR: число 5..50 дБ".into());
+            }
+            current.snr_db = ((snr.clamp(5.0, 50.0)) * 10.0).round() / 10.0;
+        }
+        if let Some(v) = patch.get("seed") {
+            let seed = parse_f64(v, 0.0);
+            if !seed.is_finite() {
+                return Err("seed: ціле 0..999999".into());
+            }
+            current.seed = (seed.round() as i64).clamp(0, 999_999) as u64;
+        }
+        if let Some(v) = patch.get("subdirs") {
+            current.subdirs = parse_bool(&val_str(v), true);
+        }
+        let mut updates = Map::new();
+        updates.insert("mock_folder".into(), json!(current.folder));
+        updates.insert("mock_stations".into(), json!(current.stations));
+        updates.insert("mock_modulation".into(), json!(current.modulation));
+        updates.insert("mock_snr_db".into(), json!(current.snr_db));
+        updates.insert("mock_seed".into(), json!(current.seed));
+        updates.insert("mock_subdirs".into(), json!(current.subdirs));
+        self.save_receiver_settings(&updates);
+        Ok(current)
+    }
+}
+
 /// 0 = legacy auto (84 % of span capped at 16.8 MHz); otherwise 5..=100 % of span.
 pub fn normalize_tile_percent(raw: f64) -> f64 {
     if !raw.is_finite() || raw < 5.0 {

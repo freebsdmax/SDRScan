@@ -899,6 +899,158 @@ impl Dsp {
     }
 }
 
+impl Dsp {
+    pub(crate) fn mock_new(sample_rate: u32) -> Self {
+        let mut dsp = Self::new(sample_rate);
+        dsp.emit_psd_db = true;
+        dsp
+    }
+    pub(crate) fn mock_set_compute_mode(&mut self, mode: &str) {
+        let value = {
+            let m = mode.trim().to_lowercase();
+            if m == "spectrum" || m == "skip" { m } else { "full".to_string() }
+        };
+        self.emit_psd_db = true;
+        if self.compute_mode == value {
+            return;
+        }
+        self.compute_mode = value.clone();
+        if value == "full" {
+            self.reset_tails();
+        }
+    }
+    pub(crate) fn mock_set_sample_rate(&mut self, hz: u32) {
+        self.sample_rate = hz;
+        self.reset_tails();
+        self.reset_filters();
+        self.fast_key = None;
+        self.fast_stages.clear();
+    }
+    pub(crate) fn mock_reset(&mut self) {
+        self.freq = 0;
+        self.offset_hz = 0;
+        self.mix_phase = 0.0;
+        self.reset_tails();
+        self.reset_filters();
+        self.fast_key = None;
+        self.fast_stages.clear();
+    }
+    pub(crate) fn mock_prepare_tune(&mut self, freq: u64, mode: &str) -> bool {
+        if self.mode != mode {
+            self.deemph = 0.0;
+            self.base_tail.clear();
+            self.fused_tail.clear();
+            self.fused_pos = 0;
+            self.mode = mode.to_string();
+        }
+        let changed = freq != self.freq || self.freq == 0;
+        if !changed && self.offset_hz == 0 {
+            return false;
+        }
+        self.freq = freq;
+        self.offset_hz = 0;
+        self.mix_phase = 0.0;
+        self.iq_tail.clear();
+        self.decim_tail.clear();
+        self.fused_tail.clear();
+        self.fused_pos = 0;
+        self.base_tail.clear();
+        if changed {
+            self.reset_filters();
+        }
+        changed
+    }
+    pub(crate) fn mock_demod_iq(&mut self, iq: &[Complex32]) -> AudioChunk {
+        self.emit_psd_db = true;
+        let mut chunk = self.demod_iq(iq, true);
+        if chunk.spectrum.is_some() {
+            chunk.spectrum_bins = self.bins;
+        }
+        chunk
+    }
+    pub(crate) fn mock_set_spectrum_bins(&mut self, bins: usize) {
+        if (128..=4096).contains(&bins) && bins.is_power_of_two() && bins != self.bins {
+            self.bins = bins;
+            self.reset_filters();
+        }
+    }
+    pub(crate) fn mock_set_waterfall_config(&mut self, avg: Option<u32>, flatten: Option<bool>) {
+        if let Some(a) = avg {
+            let v = a.clamp(1, 12);
+            if v != self.wf_avg {
+                self.wf_avg = v;
+            }
+        }
+        if let Some(f) = flatten {
+            self.wf_flatten = f;
+        }
+    }
+    pub(crate) fn mock_set_spectrum_fps(&mut self, fps: &str) {
+        let text = fps.trim().to_lowercase();
+        if text.is_empty() || text == "auto" || text == "0" || text == "none" || text == "off" {
+            self.spectrum_min_interval = 0.0;
+        } else if let Ok(v) = text.parse::<f64>() {
+            if v > 0.0 {
+                self.spectrum_min_interval = (1.0 / v - 0.006).max(0.010);
+            }
+        }
+    }
+    pub(crate) fn mock_set_channel_filter(&mut self, window: Option<&str>, order: Option<i64>, audio: Option<bool>) {
+        let mut changed = false;
+        if let Some(w) = window {
+            let nw = crate::config::normalize_filter_window(w);
+            if nw != self.filter_window {
+                self.filter_window = nw;
+                changed = true;
+            }
+        }
+        if let Some(o) = order {
+            let no = crate::config::normalize_filter_order(Some(&serde_json::json!(o)));
+            if no != self.filter_order {
+                self.filter_order = no;
+                changed = true;
+            }
+        }
+        if let Some(a) = audio {
+            if a != self.filter_audio {
+                self.filter_audio = a;
+                changed = true;
+            }
+        }
+        if changed {
+            self.filter_cache.clear();
+            self.audio_cache.clear();
+            self.iq_tail.clear();
+            self.audio_tail.clear();
+            self.base_tail.clear();
+            self.fused_tail.clear();
+            self.fused_pos = 0;
+        }
+    }
+    pub(crate) fn mock_set_bandwidth(&mut self, hz: Option<u32>) {
+        match hz {
+            None => {
+                self.bandwidth = None;
+                self.iq_tail.clear();
+            }
+            Some(v) if (500..=250_000).contains(&v) => {
+                self.bandwidth = Some(v);
+                self.iq_tail.clear();
+            }
+            _ => {}
+        }
+    }
+    pub(crate) fn mock_set_offset(&mut self, hz: i64) -> bool {
+        let sr = self.sample_rate as f64;
+        if hz.abs() as f64 > sr * 0.47 {
+            return false;
+        }
+        self.offset_hz = hz;
+        self.mix_phase = 0.0;
+        true
+    }
+}
+
 pub struct RtltcpDevice {
     host: String,
     port: u16,

@@ -186,6 +186,19 @@ Python-сервері, і в Rust-сервері, і в Android-дзеркалі
 виклик робить базовий зріз і чекає ~0.2 с, тому відповідь одразу містить
 осмислені швидкості; наступні виклики рахують дельту від попереднього.
 
+### `GET/POST /api/mock/config`, `POST /api/mock/reshuffle`
+
+Керування емулятором SDR (`backend=mock`, Python і Rust ядра):
+
+- `GET /api/mock/config` → `{"ok": true, "settings": {"folder": "...", "stations": 4,
+  "modulation": "random", "snr_db": 22.0, "seed": 0, "subdirs": true}, "status": {...}}`.
+- `POST /api/mock/config` — часткове оновлення тих самих полів; зберігається у `config.json`
+  (`mock_folder`, `mock_stations`, `mock_modulation`, `mock_snr_db`, `mock_seed`,
+  `mock_subdirs`) і застосовується на живому ядрі без перезапуску.
+- `POST /api/mock/reshuffle` — перемішати частоти/файли/режими станцій.
+- `status` містить кількість WAV-файлів і список станцій (`name`, `freq_hz`, `offset_hz`,
+  `mode`, `snr_db`).
+
 ### `GET /api/status`
 
 Скорочений знімок стану (те саме, що `state` у WebSocket); у мульти-SDR режимі
