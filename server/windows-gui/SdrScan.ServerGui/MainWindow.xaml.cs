@@ -24,6 +24,7 @@ public partial class MainWindow : Window
 
     private readonly bool _autoStart;
     private Process? _process;
+    private long _agentLogOffset;
     private bool _loadingSettings;
     private UpdateInfo? _updateInfo;
     private bool _checkingUpdate;
@@ -454,13 +455,20 @@ public partial class MainWindow : Window
 
     private bool IsCoreListening()
     {
-        try
+        // Run the async connect on the thread pool: waiting directly on the UI
+        // thread can deadlock the ConnectAsync continuation and false-report
+        // a running agent-owned core as stopped.
+        return RunAgent(async () =>
         {
             using var probe = new TcpClient();
-            var task = probe.ConnectAsync("127.0.0.1", CorePort());
-            return task.Wait(180) && probe.Connected;
-        }
-        catch { return false; }
+            using var cts = new System.Threading.CancellationTokenSource(300);
+            try
+            {
+                await probe.ConnectAsync("127.0.0.1", CorePort(), cts.Token);
+                return probe.Connected;
+            }
+            catch { return false; }
+        }, false);
     }
 
     private static T RunAgent<T>(Func<Task<T>> action, T fallback)
@@ -682,8 +690,36 @@ public partial class MainWindow : Window
                 : $"Автоматичне виявлення: знайдено {rows.Count}, підключено {connectedCount}. Демо-режим не використовується.";
     }
 
+    private void RefreshAgentLog()
+    {
+        try
+        {
+            var logPath = Path.Combine(Path.GetDirectoryName(AppPaths.ConfigPath) ?? AppPaths.Dir, "agent-core.log");
+            if (!File.Exists(logPath)) return;
+            var info = new FileInfo(logPath);
+            if (info.Length < _agentLogOffset) _agentLogOffset = 0;
+            if (info.Length == _agentLogOffset) return;
+            if (_agentLogOffset == 0 && info.Length > 128 * 1024)
+                _agentLogOffset = info.Length - 128 * 1024;
+            using var stream = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            stream.Seek(_agentLogOffset, SeekOrigin.Begin);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            var text = reader.ReadToEnd();
+            _agentLogOffset = stream.Position;
+            if (text.Length == 0) return;
+            Dispatcher.BeginInvoke(() =>
+            {
+                LogBox.AppendText(text);
+                if (!text.EndsWith("\n", StringComparison.Ordinal)) LogBox.AppendText(Environment.NewLine);
+                LogBox.ScrollToEnd();
+            });
+        }
+        catch { /* log file is diagnostic only */ }
+    }
+
     private void RefreshState()
     {
+        RefreshAgentLog();
         if (_process is not { HasExited: false } && !IsCoreListening())
         {
             ClientsText.Text = "сервер зупинено";
