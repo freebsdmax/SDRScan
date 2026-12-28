@@ -1,6 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
-# PyInstaller one-file build of the SDR Scan server (Windows/Linux).
-# Run from anywhere:
+# PyInstaller ONEDIR build of the SDR Scan server (Windows).
+#
+# Onedir (exe + _internal folder) is intentional: a one-file exe has to unpack
+# its whole Python runtime into %TEMP%\_MEI* on every start.  When the fresh
+# installer starts the server immediately after an update, antivirus scanning
+# of the just-written exe can interrupt that extraction and Python then dies
+# with "Failed to import encodings module / ModuleNotFoundError: encodings".
+# A onedir build starts directly from Program Files with no temp extraction.
+#
 #   pyinstaller --noconfirm --clean --distpath dist/windows/build \
 #               --workpath dist/windows/pywork server/windows/sdrscan-server.spec
 import os
@@ -34,9 +41,8 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
+    exclude_binaries=True,
     name="sdrscan-server",
     debug=False,
     bootloader_ignore_signals=False,
@@ -51,4 +57,14 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=icon_file if os.path.exists(icon_file) else None,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    name="sdrscan-server",
 )

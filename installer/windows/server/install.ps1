@@ -9,6 +9,9 @@ $dest = Join-Path $env:LOCALAPPDATA "Programs\SDR Scan Server"
 
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
 Copy-Item (Join-Path $PSScriptRoot $exeName) $dest -Force
+if (Test-Path (Join-Path $PSScriptRoot "_internal")) {
+    Copy-Item (Join-Path $PSScriptRoot "_internal") $dest -Recurse -Force
+}
 Copy-Item (Join-Path $PSScriptRoot "README.txt") $dest -Force -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $PSScriptRoot "uninstall.ps1") $dest -Force
 

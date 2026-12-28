@@ -28,6 +28,7 @@ UninstallDisplayIcon={app}\SdrScanServerGui.exe
 [Files]
 Source: "..\..\dist\windows\server-gui-build\SdrScanServerGui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\windows\build\sdrscan-server.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\windows\build\_internal\*"; DestDir: "{app}\_internal"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\dist\windows\build\sdrscan-server-rust.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\windows\build\sdr_dsp.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\..\vendor\windows-sdrplay\SDRplay_RSP_API-Windows-3.15.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Tasks: sdrplay

@@ -75,8 +75,21 @@ if (-not $SkipServer) {
         throw "PyInstaller is not installed for '$py' (pip install -r server/requirements.txt pyinstaller)"
     }
     Remove-Item (Join-Path $serverOut "sdrscan-server.exe") -Force -ErrorAction SilentlyContinue
+    Remove-Item (Join-Path $serverOut "_internal") -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item (Join-Path $serverOut "sdrscan-server") -Recurse -Force -ErrorAction SilentlyContinue
     & $py -m PyInstaller --noconfirm --clean --distpath $serverOut --workpath $work (Join-Path $root "server\windows\sdrscan-server.spec")
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
+    # Onedir build: keep sdrscan-server.exe in build root with its _internal
+    # folder next to it (no per-start %TEMP%\_MEI extraction).
+    $onedir = Join-Path $serverOut "sdrscan-server"
+    if (-not (Test-Path (Join-Path $onedir "sdrscan-server.exe"))) {
+        throw "PyInstaller onedir output missing: $onedir\sdrscan-server.exe"
+    }
+    Copy-Item (Join-Path $onedir "sdrscan-server.exe") (Join-Path $serverOut "sdrscan-server.exe") -Force
+    if (Test-Path (Join-Path $onedir "_internal")) {
+        Move-Item (Join-Path $onedir "_internal") (Join-Path $serverOut "_internal")
+    }
+    Remove-Item $onedir -Recurse -Force -ErrorAction SilentlyContinue
 
     Write-Host "== native DSP DLL =="
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\build_dsp_windows.ps1")
