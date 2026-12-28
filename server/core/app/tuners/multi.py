@@ -44,6 +44,7 @@ _USABLE_FRACTION = {
     "rtltcp": 0.90,
     "fobos": 0.92,
     "hackrf": 0.90,
+    "b200": 0.92,
     "mock": 0.90,
 }
 _CENTER_OVERLAP_FRACTION = 0.25   # even device count: overlap of the two inner slices
@@ -74,6 +75,10 @@ def _device_rate_bounds(device: SdrDevice) -> tuple[int, int]:
     if driver == "hackrf":
         lo = int(getattr(device, "min_sample_rate", 0) or 2_000_000)
         hi = max(lo, min(20_000_000, max_rate or 20_000_000))
+        return lo, hi
+    if driver == "b200":
+        lo = int(getattr(device, "min_sample_rate", 0) or 1_000_000)
+        hi = max(lo, min(56_000_000, max_rate or 56_000_000))
         return lo, hi
     hi = min(3_200_000, max(240_000, max_rate))
     return 240_000, hi
@@ -112,6 +117,9 @@ def _device_rate_choices(device: SdrDevice, current: int = 0) -> list[int]:
         values = [2_000_000, 2_400_000, 3_200_000]
     elif driver == "hackrf":
         values = [2, 4, 8, 10, 12.5, 16, 20]
+        values = [int(r * 1_000_000) for r in values]
+    elif driver == "b200":
+        values = [1, 2, 4, 8, 12.5, 16, 20, 25, 32, 40, 50, 56]
         values = [int(r * 1_000_000) for r in values]
     elif driver == "mock":
         values = [240_000, 480_000, 960_000, 1_200_000, 2_000_000, 2_400_000, 3_200_000]
@@ -737,10 +745,10 @@ class MultiDevice(SdrDevice):
                 target = _device_rate_target(slot.device, uvd_engine.UVD_NOMINAL_RATE)
             elif saved_rate > 0:
                 target = saved_rate
-            elif driver == "hackrf" and desired == 2_400_000 and current >= 8_000_000:
-                # The global default panorama width (2.4 MHz) predates HackRF;
-                # keep its configured 8 MS/s default unless a per-device rate
-                # or an explicit other global rate was saved.
+            elif driver in ("hackrf", "b200") and desired == 2_400_000 and current >= 8_000_000:
+                # The global default panorama width (2.4 MHz) predates wideband
+                # receivers; keep their configured 8 MS/s default unless a
+                # per-device rate or an explicit other global rate was saved.
                 target = current
             else:
                 target = desired if desired >= 240_000 else current
@@ -909,7 +917,7 @@ class MultiDevice(SdrDevice):
         driver = str(getattr(slot.device.info, "driver", "") or "").lower()
         if saved_rate > 0:
             target = saved_rate
-        elif driver == "hackrf" and desired == 2_400_000 and current >= 8_000_000:
+        elif driver in ("hackrf", "b200") and desired == 2_400_000 and current >= 8_000_000:
             target = current
         else:
             target = desired if desired >= 240_000 else current
@@ -1100,7 +1108,7 @@ class MultiDevice(SdrDevice):
         return (
             len(connected) == 1
             and str(connected[0].device.info.driver or "").lower()
-            in ("rtltcp", "rtlsdr", "sdrplay", "fobos", "hackrf")
+            in ("rtltcp", "rtlsdr", "sdrplay", "fobos", "hackrf", "b200")
         )
 
     def span_choices(self, percents: tuple[float, ...] = (0.0, 10.0, 25.0, 50.0)) -> list[dict]:

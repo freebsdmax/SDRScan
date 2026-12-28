@@ -1,0 +1,494 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Small UHD bridge for the SDR Scan B200mini backend.
+//!
+//! Usage:
+//!   sdrscan-uhd-bridge --list
+//!   sdrscan-uhd-bridge [--serial S] [--args "type=b200,..."]
+//!                      [--rate HZ] [--freq HZ] [--gain DB]
+//!                      [--antenna TX/RX|RX2] [--bandwidth HZ]
+//!
+//! On success prints `READY <control_port> <data_port>` (127.0.0.1) and then
+//! serves:
+//!   control: line commands -> `OK ...` / `ERR ...`
+//!            PING, STATE, TUNE <hz>, RATE <hz>, GAIN <db>,
+//!            ANTENNA <name>, QUIT
+//!   data:    16-byte little-endian header "UHDB" + samples(u32) +
+//!            flags(u32: bit0 overflow, bit1 fatal) + seq(u32), followed by
+//!            samples * 4 bytes of interleaved int16 LE I/Q (sc16).
+
+#ifdef _WIN32
+#define NOMINMAX
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+using socket_t = SOCKET;
+static constexpr socket_t kInvalidSocket = INVALID_SOCKET;
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+using socket_t = int;
+static constexpr socket_t kInvalidSocket = -1;
+#endif
+
+#include <uhd/device.hpp>
+#include <uhd/types/device_addr.hpp>
+#include <uhd/types/metadata.hpp>
+#include <uhd/types/stream_cmd.hpp>
+#include <uhd/types/tune_request.hpp>
+#include <uhd/usrp/multi_usrp.hpp>
+#include <uhd/version.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <complex>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+namespace {
+
+struct Options {
+    bool list = false;
+    std::string serial;
+    std::string args;
+    std::string antenna;
+    double rate = 8000000.0;
+    double freq = 100000000.0;
+    double gain = 40.0;
+    double bandwidth = 0.0;
+};
+
+void close_socket(socket_t s) {
+    if (s == kInvalidSocket) return;
+#ifdef _WIN32
+    closesocket(s);
+#else
+    close(s);
+#endif
+}
+
+fs::path executable_dir() {
+#ifdef _WIN32
+    std::vector<wchar_t> buf(32768);
+    DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (len == 0 || len >= buf.size()) return fs::current_path();
+    return fs::path(std::wstring(buf.data(), len)).parent_path();
+#else
+    std::error_code ec;
+    auto p = fs::read_symlink("/proc/self/exe", ec);
+    if (ec) return fs::current_path();
+    return p.parent_path();
+#endif
+}
+
+void configure_images_dir() {
+    std::error_code ec;
+    auto dir = executable_dir() / "uhd-images";
+    if (!fs::is_directory(dir, ec)) return;
+    const char* existing = std::getenv("UHD_IMAGES_DIR");
+    if (existing && *existing) return;
+#ifdef _WIN32
+    _putenv_s("UHD_IMAGES_DIR", dir.string().c_str());
+#else
+    setenv("UHD_IMAGES_DIR", dir.string().c_str(), 0);
+#endif
+}
+
+Options parse_options(int argc, char** argv) {
+    Options opt;
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        auto next = [&](const char* name) -> std::string {
+            if (i + 1 >= argc) throw std::runtime_error(std::string("missing value for ") + name);
+            return argv[++i];
+        };
+        if (arg == "--list") opt.list = true;
+        else if (arg == "--serial") opt.serial = next("--serial");
+        else if (arg == "--args") opt.args = next("--args");
+        else if (arg == "--antenna") opt.antenna = next("--antenna");
+        else if (arg == "--rate") opt.rate = std::stod(next("--rate"));
+        else if (arg == "--freq") opt.freq = std::stod(next("--freq"));
+        else if (arg == "--gain") opt.gain = std::stod(next("--gain"));
+        else if (arg == "--bandwidth") opt.bandwidth = std::stod(next("--bandwidth"));
+        else if (arg == "--help" || arg == "-h") {
+            std::cout << "sdrscan-uhd-bridge [--list] [--serial S] [--args ARGS] "
+                         "[--rate HZ] [--freq HZ] [--gain DB] [--antenna NAME]\n";
+            std::exit(0);
+        } else {
+            throw std::runtime_error("unknown option: " + arg);
+        }
+    }
+    return opt;
+}
+
+std::string make_device_args(const Options& opt) {
+    std::string args = opt.args.empty() ? "type=b200" : opt.args;
+    if (args.find("type=") == std::string::npos) args += ",type=b200";
+    if (!opt.serial.empty()) {
+        if (args.find("serial=") == std::string::npos) args += ",serial=" + opt.serial;
+    }
+    return args;
+}
+
+int run_list(const Options& opt) {
+    uhd::device_addr_t hint(make_device_args(opt));
+    auto addrs = uhd::device::find(hint, uhd::device::USRP);
+    for (const auto& addr : addrs) {
+        std::string serial = addr.get("serial", "");
+        std::string product = addr.get("product", "");
+        std::string name = addr.get("name", "");
+        if (product.empty()) product = name.empty() ? "USRP" : name;
+        if (name.empty()) name = product;
+        std::cout << serial << '\t' << product << '\t' << name << '\n';
+    }
+    return 0;
+}
+
+bool make_listener(socket_t& out, uint16_t& port) {
+    socket_t s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == kInvalidSocket) return false;
+    int yes = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (::bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+        close_socket(s);
+        return false;
+    }
+    if (::listen(s, 1) != 0) {
+        close_socket(s);
+        return false;
+    }
+    sockaddr_in bound{};
+#ifdef _WIN32
+    int len = sizeof(bound);
+#else
+    socklen_t len = sizeof(bound);
+#endif
+    if (getsockname(s, reinterpret_cast<sockaddr*>(&bound), &len) != 0) {
+        close_socket(s);
+        return false;
+    }
+    port = ntohs(bound.sin_port);
+    out = s;
+    return true;
+}
+
+socket_t accept_with_timeout(socket_t listener, int timeout_ms) {
+    for (int waited = 0; waited < timeout_ms; waited += 100) {
+        fd_set readfds;
+        FD_ZERO(&readfds);
+        FD_SET(listener, &readfds);
+        timeval tv{0, 100000};
+#ifdef _WIN32
+        int rc = select(0, &readfds, nullptr, nullptr, &tv);
+#else
+        int rc = select(listener + 1, &readfds, nullptr, nullptr, &tv);
+#endif
+        if (rc > 0 && FD_ISSET(listener, &readfds)) {
+            return ::accept(listener, nullptr, nullptr);
+        }
+    }
+    return kInvalidSocket;
+}
+
+bool socket_readable(socket_t s) {
+    fd_set readfds;
+    FD_ZERO(&readfds);
+    FD_SET(s, &readfds);
+    timeval tv{0, 0};
+#ifdef _WIN32
+    return select(0, &readfds, nullptr, nullptr, &tv) > 0;
+#else
+    return select(s + 1, &readfds, nullptr, nullptr, &tv) > 0;
+#endif
+}
+
+bool send_all(socket_t s, const void* data, size_t len) {
+    const char* p = static_cast<const char*>(data);
+    while (len > 0) {
+#ifdef MSG_NOSIGNAL
+        ssize_t n = ::send(s, p, len, MSG_NOSIGNAL);
+#else
+        int n = ::send(s, p, static_cast<int>(len), 0);
+#endif
+        if (n <= 0) return false;
+        p += n;
+        len -= static_cast<size_t>(n);
+    }
+    return true;
+}
+
+bool send_line(socket_t s, const std::string& line) {
+    std::string out = line + "\n";
+    return send_all(s, out.data(), out.size());
+}
+
+std::string format_double(double value, int precision = 3) {
+    std::ostringstream os;
+    os.setf(std::ios::fixed);
+    os.precision(precision);
+    os << value;
+    return os.str();
+}
+
+void write_u32_le(unsigned char* dst, uint32_t value) {
+    dst[0] = static_cast<unsigned char>(value & 0xFF);
+    dst[1] = static_cast<unsigned char>((value >> 8) & 0xFF);
+    dst[2] = static_cast<unsigned char>((value >> 16) & 0xFF);
+    dst[3] = static_cast<unsigned char>((value >> 24) & 0xFF);
+}
+
+double parse_double(const std::string& text) {
+    size_t used = 0;
+    double value = std::stod(text, &used);
+    if (used == 0 || !std::isfinite(value)) throw std::runtime_error("invalid number");
+    return value;
+}
+
+int run_bridge(const Options& opt) {
+    uhd::device_addr_t addr(make_device_args(opt));
+    auto usrp = uhd::usrp::multi_usrp::make(addr);
+
+    usrp->set_rx_rate(opt.rate);
+    double actual_rate = usrp->get_rx_rate();
+
+    usrp->set_rx_freq(uhd::tune_request_t(opt.freq));
+    double actual_freq = usrp->get_rx_freq();
+
+    usrp->set_rx_gain(opt.gain);
+    double actual_gain = usrp->get_rx_gain();
+
+    if (!opt.antenna.empty()) usrp->set_rx_antenna(opt.antenna);
+    std::string actual_antenna = usrp->get_rx_antenna();
+    if (opt.bandwidth > 0.0) {
+        try {
+            usrp->set_rx_bandwidth(opt.bandwidth);
+        } catch (const std::exception& e) {
+            std::cerr << "[uhd-bridge] bandwidth not applied: " << e.what() << '\n';
+        }
+    }
+
+    std::string serial = opt.serial;
+    std::string product = "B200mini";
+    try {
+        auto info = usrp->get_usrp_rx_info(0);
+        if (info.has_key("serial") && serial.empty()) serial = info["serial"];
+        if (info.has_key("name")) product = info["name"];
+    } catch (const std::exception&) {
+    }
+    try {
+        auto mboard = usrp->get_mboard_name(0);
+        if (!mboard.empty()) product = mboard;
+    } catch (const std::exception&) {
+    }
+
+    uhd::stream_args_t stream_args("sc16", "sc16");
+    stream_args.channels = {0};
+    auto rx_stream = usrp->get_rx_stream(stream_args);
+
+    socket_t ctrl_listener = kInvalidSocket;
+    socket_t data_listener = kInvalidSocket;
+    uint16_t ctrl_port = 0;
+    uint16_t data_port = 0;
+    if (!make_listener(ctrl_listener, ctrl_port) || !make_listener(data_listener, data_port)) {
+        close_socket(ctrl_listener);
+        close_socket(data_listener);
+        std::cerr << "[uhd-bridge] cannot create local listeners\n";
+        return 1;
+    }
+    std::cout << "READY " << ctrl_port << ' ' << data_port << std::endl;
+
+    socket_t ctrl = accept_with_timeout(ctrl_listener, 30000);
+    socket_t data = kInvalidSocket;
+    if (ctrl != kInvalidSocket) data = accept_with_timeout(data_listener, 30000);
+    close_socket(ctrl_listener);
+    close_socket(data_listener);
+    if (ctrl == kInvalidSocket || data == kInvalidSocket) {
+        close_socket(ctrl);
+        close_socket(data);
+        std::cerr << "[uhd-bridge] core did not connect to the bridge\n";
+        return 2;
+    }
+
+    // antenna/product can contain spaces in exotic setups; sanitize spaces
+    // so the line-based hello/state format stays parseable.
+    std::replace(actual_antenna.begin(), actual_antenna.end(), ' ', '_');
+    std::string safe_product = product;
+    std::replace(safe_product.begin(), safe_product.end(), ' ', '_');
+    std::string hello = "OK connected rate=" + format_double(actual_rate, 3) +
+        " freq=" + format_double(actual_freq, 3) +
+        " gain=" + format_double(actual_gain, 3) +
+        " antenna=" + actual_antenna +
+        " serial=" + serial +
+        " product=" + safe_product;
+    if (!send_line(ctrl, hello)) {
+        close_socket(ctrl);
+        close_socket(data);
+        return 1;
+    }
+
+    uhd::stream_cmd_t stream_cmd(uhd::stream_cmd_t::STREAM_MODE_START_CONTINUOUS);
+    stream_cmd.stream_now = true;
+    rx_stream->issue_stream_cmd(stream_cmd);
+
+    size_t buff_samples = static_cast<size_t>(std::max(1024.0, actual_rate * 0.016));
+    std::vector<std::complex<int16_t>> buff(buff_samples);
+    std::string ctrl_buf;
+    uint32_t seq = 0;
+    bool quit = false;
+
+    auto handle_command = [&](const std::string& line) {
+        std::istringstream is(line);
+        std::string cmd;
+        is >> cmd;
+        for (auto& c : cmd) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        try {
+            if (cmd.empty()) return;
+            if (cmd == "PING") {
+                send_line(ctrl, "OK pong");
+            } else if (cmd == "STATE") {
+                send_line(ctrl, "OK rate=" + format_double(usrp->get_rx_rate()) +
+                    " freq=" + format_double(usrp->get_rx_freq()) +
+                    " gain=" + format_double(usrp->get_rx_gain()) +
+                    " antenna=" + usrp->get_rx_antenna());
+            } else if (cmd == "TUNE") {
+                std::string value;
+                is >> value;
+                double freq = parse_double(value);
+                usrp->set_rx_freq(uhd::tune_request_t(freq));
+                send_line(ctrl, "OK " + format_double(usrp->get_rx_freq()));
+            } else if (cmd == "RATE") {
+                std::string value;
+                is >> value;
+                double rate = parse_double(value);
+                usrp->set_rx_rate(rate);
+                double got = usrp->get_rx_rate();
+                buff_samples = static_cast<size_t>(std::max(1024.0, got * 0.016));
+                if (buff.size() != buff_samples) buff.resize(buff_samples);
+                send_line(ctrl, "OK " + format_double(got));
+            } else if (cmd == "GAIN") {
+                std::string value;
+                is >> value;
+                double gain = parse_double(value);
+                usrp->set_rx_gain(gain);
+                send_line(ctrl, "OK " + format_double(usrp->get_rx_gain()));
+            } else if (cmd == "ANTENNA") {
+                std::string value;
+                std::getline(is, value);
+                size_t first = value.find_first_not_of(" \t\r\n");
+                if (first == std::string::npos) throw std::runtime_error("missing antenna");
+                value = value.substr(first);
+                while (!value.empty() && (value.back() == ' ' || value.back() == '\t' || value.back() == '\r' || value.back() == '\n'))
+                    value.pop_back();
+                usrp->set_rx_antenna(value);
+                send_line(ctrl, "OK " + usrp->get_rx_antenna());
+            } else if (cmd == "QUIT") {
+                send_line(ctrl, "OK bye");
+                quit = true;
+            } else {
+                send_line(ctrl, "ERR unknown command " + cmd);
+            }
+        } catch (const std::exception& e) {
+            send_line(ctrl, std::string("ERR ") + e.what());
+        }
+    };
+
+    while (!quit) {
+        while (socket_readable(ctrl)) {
+            char chunk[512];
+            int n = ::recv(ctrl, chunk, sizeof(chunk), 0);
+            if (n <= 0) {
+                quit = true;
+                break;
+            }
+            ctrl_buf.append(chunk, static_cast<size_t>(n));
+            size_t pos;
+            while ((pos = ctrl_buf.find('\n')) != std::string::npos) {
+                std::string line = ctrl_buf.substr(0, pos);
+                ctrl_buf.erase(0, pos + 1);
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                handle_command(line);
+                if (quit) break;
+            }
+            if (quit) break;
+        }
+        if (quit) break;
+
+        uhd::rx_metadata_t md;
+        size_t n = 0;
+        try {
+            n = rx_stream->recv(buff.data(), buff.size(), md, 0.05, false);
+        } catch (const std::exception& e) {
+            std::cerr << "[uhd-bridge] recv failed: " << e.what() << '\n';
+            unsigned char header[16] = {'U', 'H', 'D', 'B'};
+            write_u32_le(header + 4, 0);
+            write_u32_le(header + 8, 2);
+            write_u32_le(header + 12, seq++);
+            send_all(data, header, sizeof(header));
+            break;
+        }
+        uint32_t flags = 0;
+        if (md.error_code == uhd::rx_metadata_t::ERROR_CODE_OVERFLOW) {
+            flags |= 1;
+        } else if (md.error_code != uhd::rx_metadata_t::ERROR_CODE_NONE &&
+                   md.error_code != uhd::rx_metadata_t::ERROR_CODE_TIMEOUT) {
+            flags |= 2;
+        }
+        if (n > 0 || (flags & 2)) {
+            unsigned char header[16] = {'U', 'H', 'D', 'B'};
+            write_u32_le(header + 4, static_cast<uint32_t>(n));
+            write_u32_le(header + 8, flags);
+            write_u32_le(header + 12, seq++);
+            if (!send_all(data, header, sizeof(header)) ||
+                (n > 0 && !send_all(data, buff.data(), n * 4))) {
+                break;
+            }
+        }
+        if (flags & 2) break;
+    }
+
+    try {
+        uhd::stream_cmd_t stop_cmd(uhd::stream_cmd_t::STREAM_MODE_STOP_CONTINUOUS);
+        stop_cmd.stream_now = true;
+        rx_stream->issue_stream_cmd(stop_cmd);
+    } catch (const std::exception&) {
+    }
+    close_socket(data);
+    close_socket(ctrl);
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+#ifdef _WIN32
+    WSADATA wsa{};
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
+    try {
+        configure_images_dir();
+        Options opt = parse_options(argc, argv);
+        if (opt.list) return run_list(opt);
+        return run_bridge(opt);
+    } catch (const std::exception& e) {
+        std::cerr << "[uhd-bridge] " << e.what() << '\n';
+        return 1;
+    }
+}

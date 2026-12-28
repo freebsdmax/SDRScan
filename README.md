@@ -134,6 +134,15 @@ Linux і Android слухають ефір, керують сервером, а�
   `99-hackrf.rules`. Нативний Android-сервер (APK) відкриває HackRF через OTG:
   вбудовано `libhackrfusb.so` (libhackrf + libusb 1.0.27), Kotlin передає fd у
   `HACKRF_USB_FD`; одночасно підтримується один HackRF.
+- **Ettus/NI USRP B200mini (UHD, Python-ядро, попередня підтримка):** 70 МГц–6 ГГц,
+  1–56 MS/s, 16-біт IQ (sc16). Потрібні UHD, FPGA-образ B200mini, WinUSB/libusb-драйвер
+  (Windows) або `uhd-host`/udev (Linux) і зібраний `sdrscan-uhd-bridge`
+  (`native/uhd-bridge`, див. README там). Інсталятор Windows підхоплює bridge і
+  `vendor/windows-uhd/*`, якщо вони зібрані. `config.json`: `b200_serial`,
+  `b200_sample_rate` (1–56 МГц, типово 8), `b200_antenna` (`TX/RX` або `RX2`, порожньо —
+  типово UHD), `b200_args`; явний режим `"backend": "b200"` або автоматичне виявлення.
+  Якщо bridge/UHD відсутні, сервер працює як раніше без B200. Rust-ядро поки не має
+  B200-бекенду.
 - **RTL-SDR напряму через `librtlsdr`:** Windows-інсталятор містить `librtlsdr.dll`
   (плюс `libusb-1.0.dll` і `libwinpthread-1.dll`), Linux використовує `librtlsdr.so`
   (пакет `librtlsdr0`). Сервер відкриває донгли напряму, без допоміжного `rtl_tcp.exe`;

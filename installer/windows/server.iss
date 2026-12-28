@@ -32,6 +32,8 @@ Source: "..\..\dist\windows\build\_internal\*"; DestDir: "{app}\_internal"; Flag
 Source: "..\..\dist\windows\build\sdrscan-server-rust.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\windows\build\sdrscan-agent.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\windows\build\sdr_dsp.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\..\dist\windows\build\sdrscan-uhd-bridge.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\..\vendor\windows-uhd\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "..\..\vendor\windows-sdrplay\SDRplay_RSP_API-Windows-3.15.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Tasks: sdrplay
 Source: "..\..\vendor\windows-rtlsdr\*"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\vendor\windows-hackrf\*"; DestDir: "{app}"; Flags: ignoreversion

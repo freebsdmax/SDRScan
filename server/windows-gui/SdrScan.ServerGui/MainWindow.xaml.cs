@@ -398,7 +398,9 @@ public partial class MainWindow : Window
     /* ------------------------------------------------------------------ */
     /* ui                                                                  */
     /* ------------------------------------------------------------------ */
-    private string SelectedBackend() => DemoCheck.IsChecked == true ? "mock" : "auto";
+    private string SelectedBackend() => DemoCheck.IsChecked == true
+        ? "mock"
+        : (string.Equals(_loadedConfig.Backend, "b200", StringComparison.OrdinalIgnoreCase) ? "b200" : "auto");
 
     private void ModeChanged(object sender, RoutedEventArgs e)
     {

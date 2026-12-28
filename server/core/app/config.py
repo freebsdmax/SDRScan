@@ -57,6 +57,10 @@ DEFAULTS: dict = {
     "fobos_sample_rate": 8000000,
     "hackrf_serial": "",
     "hackrf_sample_rate": 8000000,
+    "b200_serial": "",
+    "b200_sample_rate": 8000000,
+    "b200_antenna": "",
+    "b200_args": "",
     "noise_gate": True,
     "noise_flatness": 0.50,
     # Prototype wideband scanner: monitor up to N profile frequencies inside
@@ -170,6 +174,14 @@ try:
 except (TypeError, ValueError):
     HACKRF_SAMPLE_RATE = 8_000_000
 HACKRF_SAMPLE_RATE = max(2_000_000, min(20_000_000, HACKRF_SAMPLE_RATE))
+B200_SERIAL = str(_get("SDRSCAN_B200_SERIAL", "b200_serial") or "").strip()
+try:
+    B200_SAMPLE_RATE = int(_get("SDRSCAN_B200_SAMPLE_RATE", "b200_sample_rate"))
+except (TypeError, ValueError):
+    B200_SAMPLE_RATE = 8_000_000
+B200_SAMPLE_RATE = max(1_000_000, min(56_000_000, B200_SAMPLE_RATE))
+B200_ANTENNA = str(_get("SDRSCAN_B200_ANTENNA", "b200_antenna") or "").strip()
+B200_ARGS = str(_get("SDRSCAN_B200_ARGS", "b200_args") or "").strip()
 
 
 def _parse_gain(raw) -> float | None:

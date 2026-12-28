@@ -1,0 +1,43 @@
+param(
+    [string]$UhdDir = "",
+    [string]$BuildDir = ""
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+$source = Join-Path $root "native\uhd-bridge"
+if (-not $BuildDir) { $BuildDir = Join-Path $source "build" }
+
+function Find-CMake {
+    $cmd = Get-Command cmake.exe -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $candidates = @(
+        (Join-Path ${env:ProgramFiles} "CMake\bin\cmake.exe"),
+        (Join-Path ${env:ProgramFiles(x86)} "CMake\bin\cmake.exe")
+    )
+    foreach ($c in $candidates) { if ($c -and (Test-Path $c)) { return $c } }
+    return $null
+}
+
+$cmake = Find-CMake
+if (-not $cmake) { throw "cmake.exe not found; install CMake or pass nothing and build on Linux" }
+
+$cmakeArgs = @("-S", $source, "-B", $BuildDir, "-DCMAKE_BUILD_TYPE=Release")
+if ($UhdDir) {
+    $cmakeArgs += "-DUHD_DIR=$UhdDir"
+    $cmakeArgs += "-DCMAKE_PREFIX_PATH=$UhdDir"
+} elseif ($env:UHD_DIR) {
+    $cmakeArgs += "-DCMAKE_PREFIX_PATH=$($env:UHD_DIR)"
+}
+& $cmake @cmakeArgs
+if ($LASTEXITCODE -ne 0) { throw "UHD bridge configure failed" }
+& $cmake --build $BuildDir --config Release
+if ($LASTEXITCODE -ne 0) { throw "UHD bridge build failed" }
+
+$exe = Get-ChildItem $BuildDir -Recurse -Filter "sdrscan-uhd-bridge.exe" -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+if (-not $exe) { throw "sdrscan-uhd-bridge.exe not produced" }
+$outDir = Join-Path $root "dist\windows\build"
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+Copy-Item $exe.FullName (Join-Path $outDir "sdrscan-uhd-bridge.exe") -Force
+Write-Host "sdrscan-uhd-bridge.exe -> $outDir"

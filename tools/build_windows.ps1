@@ -100,6 +100,33 @@ if (-not $SkipServer) {
         Write-Host "warning: sdr_dsp.dll not built; NumPy DSP fallback will be used"
     }
 
+    Write-Host "== UHD bridge (optional, B200mini) =="
+    $uhdBridgeOut = Join-Path $serverOut "sdrscan-uhd-bridge.exe"
+    $uhdSdk = $env:UHD_DIR
+    if (-not $uhdSdk) {
+        foreach ($candidate in @(
+            (Join-Path $root "vendor\windows-uhd\sdk"),
+            (Join-Path ${env:ProgramFiles} "UHD")
+        )) {
+            if ($candidate -and (Test-Path (Join-Path $candidate "include\uhd\version.hpp"))) {
+                $uhdSdk = $candidate
+                break
+            }
+        }
+    }
+    if ($uhdSdk -and (Test-Path (Join-Path $uhdSdk "include\uhd\version.hpp"))) {
+        try {
+            & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\build_uhd_bridge.ps1") -UhdDir $uhdSdk
+            if ($LASTEXITCODE -ne 0) { throw "UHD bridge build exited $LASTEXITCODE" }
+        } catch {
+            Write-Host "warning: UHD bridge build failed: $_"
+        }
+    } elseif (Test-Path (Join-Path $root "vendor\windows-uhd\sdrscan-uhd-bridge.exe")) {
+        Copy-Item (Join-Path $root "vendor\windows-uhd\sdrscan-uhd-bridge.exe") $uhdBridgeOut -Force
+    } else {
+        Write-Host "warning: UHD SDK not found; sdrscan-uhd-bridge.exe not built (B200mini disabled)"
+    }
+
     if (-not $SkipRust) {
         Write-Host "== Rust server =="
         $cargo = $null

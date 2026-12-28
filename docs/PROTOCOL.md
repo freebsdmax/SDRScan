@@ -160,7 +160,7 @@ ws://<host>:<port>/ws
  "device": {...}, "devices": [...], "clients": 2, "recordings": 42, "engine": "scanning"}
 ```
 
-`backend` — `multi` (2+ приймачі), `rtlsdr` (напряму через librtlsdr), `rtltcp` (legacy/віддалений), `sdrplay`, `fobos`, `hackrf`, `mock`; `devices` — список
+`backend` — `multi` (2+ приймачі), `rtlsdr` (напряму через librtlsdr), `rtltcp` (legacy/віддалений), `sdrplay`, `fobos`, `hackrf`, `b200`, `mock`; `devices` — список
 приймачів (у `auto` це всі знайдені RTL-SDR і SDRplay RSP).
 
 ### `GET /api/system`
@@ -324,12 +324,14 @@ Backend сервера (`config.json` → `backend`): `auto` (типово: ус
 через `librtlsdr`), `rtltcp` (явно один зовнішній `rtl_tcp` — legacy/віддалений), `sdrplay`
 (явно лише native SDRplay API 3.x: `sdrplay_serial`, `sdrplay_sample_rate` 2.0–3.2 MS/s,
 `sdrplay_ppm`), `fobos` (явно Fobos SDR: `fobos_serial`, `fobos_sample_rate`),
-`hackrf` (явно HackRF One: `hackrf_serial`, `hackrf_sample_rate` 2–20 MS/s). У `auto`:
+`hackrf` (явно HackRF One: `hackrf_serial`, `hackrf_sample_rate` 2–20 MS/s),
+`b200` (явно USRP B200mini через UHD-міст: `b200_serial`, `b200_sample_rate` 1–56 MS/s,
+`b200_antenna`, `b200_args`; Python-ядро). У `auto`:
 `rtl_gain` (`auto` або число дБ), `rtl_sample_rate`, `multi_overlap_percent` (0–50, типово
 25 — перекриття двох внутрішніх ділянок; менше дає ширшу панораму, але VFO в центрі
 ближче до краю смуги); для legacy-фолбеку `rtl_tcp` — `auto_rtl_tcp`, `rtl_tcp_port`
 (базовий порт), `rtl_tcp_exe` (шлях або автопошук). Фоновий спостерігач кожні 2 с додає
-нові RTL-SDR, SDRplay, Fobos і HackRF у працюючу панораму без перезапуску сервера.
+нові RTL-SDR, SDRplay, Fobos, HackRF і USRP B200-family у працюючу панораму без перезапуску сервера.
 
 Протокол версійований полем `version` у `hello`. Нові поля додаються без
 зміни наявних; клієнти мають ігнорувати невідомі `type` та поля.

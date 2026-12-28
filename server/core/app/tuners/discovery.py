@@ -24,6 +24,7 @@ from pathlib import Path
 
 from .. import config
 from .base import SdrDevice
+from .b200 import B200Device, list_b200_devices
 from .fobos import FobosDevice, list_fobos_devices
 from .hackrf import HackrfDevice, list_hackrf_devices
 from .mock import MockDevice
@@ -38,6 +39,7 @@ LOCAL_HOST = "127.0.0.1"
 MAX_RTL_DEVICES = 8
 _RTL_PIDS = {"2832", "2838", "2880"}
 _HACKRF_PIDS = {"6089", "604b", "cc15"}
+_B200_VIDS = {"2500"}
 
 
 # ---------------------------------------------------------------------------
@@ -279,8 +281,52 @@ def _enumerate_hackrf_count() -> int:
     return 0
 
 
-def _enumerate_usb_counts() -> tuple[int, int, int, int] | None:
-    """Return (RTL-SDR, SDRplay RSP, Fobos SDR, HackRF) USB counts in one pass.
+def _enumerate_b200_count() -> int:
+    """Count Ettus/NI USRP B2xx USB devices even when UHD cannot open them."""
+    if os.name == "nt":
+        script = (
+            "$ids = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
+            "Where-Object { $_.InstanceId -match 'VID_2500' -and $_.InstanceId -notmatch '&MI_' } | "
+            "ForEach-Object { $_.InstanceId }; "
+            "if ($ids) { $ids | Sort-Object -Unique }"
+        )
+        try:
+            kwargs: dict = {"capture_output": True, "text": True, "timeout": 6}
+            if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                **kwargs,
+            )
+            if res.returncode != 0:
+                return 0
+            return len({
+                line.strip()
+                for line in str(res.stdout or "").splitlines()
+                if "VID_2500" in line.upper()
+            })
+        except Exception as exc:  # noqa: BLE001
+            log.debug("B200 PnP enumeration failed: %s", exc)
+            return 0
+    base = Path("/sys/bus/usb/devices")
+    if base.exists():
+        count = 0
+        try:
+            for entry in base.iterdir():
+                try:
+                    vid = (entry / "idVendor").read_text().strip().lower()
+                except OSError:
+                    continue
+                if vid in _B200_VIDS:
+                    count += 1
+        except Exception:  # noqa: BLE001
+            return 0
+        return count
+    return 0
+
+
+def _enumerate_usb_counts() -> tuple[int, int, int, int, int] | None:
+    """Return (RTL-SDR, SDRplay RSP, Fobos SDR, HackRF, B200) USB counts in one pass.
 
     ``None`` means enumeration failed (PowerShell timeout/error, missing
     sysfs): callers must keep the current receivers instead of treating them
@@ -288,18 +334,20 @@ def _enumerate_usb_counts() -> tuple[int, int, int, int] | None:
     """
     if os.name == "nt":
         script = (
-            "$rtl=@(); $rsp=@(); $fobos=@(); $hackrf=@(); "
+            "$rtl=@(); $rsp=@(); $fobos=@(); $hackrf=@(); $b200=@(); "
             "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | "
             "Where-Object { $_.InstanceId -notmatch '&MI_' } | ForEach-Object { "
             "  if ($_.InstanceId -match 'VID_0BDA&PID_(2832|2838|2880)') { $rtl += $_.InstanceId } "
             "  elseif ($_.InstanceId -match 'VID_1DF7') { $rsp += $_.InstanceId } "
             "  elseif ($_.InstanceId -match 'VID_16D0&PID_132E') { $fobos += $_.InstanceId } "
             "  elseif ($_.InstanceId -match 'VID_1D50&PID_(6089|604B|CC15)') { $hackrf += $_.InstanceId } "
+            "  elseif ($_.InstanceId -match 'VID_2500') { $b200 += $_.InstanceId } "
             "}; "
             "'RTL=' + (($rtl | Sort-Object -Unique) -join ';'); "
             "'RSP=' + (($rsp | Sort-Object -Unique) -join ';'); "
             "'FOBOS=' + (($fobos | Sort-Object -Unique) -join ';'); "
-            "'HACKRF=' + (($hackrf | Sort-Object -Unique) -join ';')"
+            "'HACKRF=' + (($hackrf | Sort-Object -Unique) -join ';'); "
+            "'B200=' + (($b200 | Sort-Object -Unique) -join ';')"
         )
         try:
             kwargs: dict = {"capture_output": True, "text": True, "timeout": 6}
@@ -311,7 +359,7 @@ def _enumerate_usb_counts() -> tuple[int, int, int, int] | None:
             )
             if res.returncode != 0:
                 return None
-            rtl = rsp = fobos = hackrf = 0
+            rtl = rsp = fobos = hackrf = b200 = 0
             parsed = 0
             for line in str(res.stdout or "").splitlines():
                 if line.startswith("RTL="):
@@ -326,15 +374,18 @@ def _enumerate_usb_counts() -> tuple[int, int, int, int] | None:
                 elif line.startswith("HACKRF="):
                     hackrf = len([x for x in line[7:].strip().split(";") if x.strip()])
                     parsed += 1
-            if parsed < 4:
+                elif line.startswith("B200="):
+                    b200 = len([x for x in line[5:].strip().split(";") if x.strip()])
+                    parsed += 1
+            if parsed < 5:
                 return None
-            return rtl, rsp, fobos, hackrf
+            return rtl, rsp, fobos, hackrf, b200
         except Exception as exc:  # noqa: BLE001
             log.debug("USB PnP enumeration failed: %s", exc)
             return None
     base = Path("/sys/bus/usb/devices")
     if base.exists():
-        rtl = rsp = fobos = hackrf = 0
+        rtl = rsp = fobos = hackrf = b200 = 0
         try:
             for entry in base.iterdir():
                 try:
@@ -350,9 +401,11 @@ def _enumerate_usb_counts() -> tuple[int, int, int, int] | None:
                     fobos += 1
                 elif vid == "1d50" and pid in _HACKRF_PIDS:
                     hackrf += 1
+                elif vid in _B200_VIDS:
+                    b200 += 1
         except Exception:  # noqa: BLE001
             return None
-        return rtl, rsp, fobos, hackrf
+        return rtl, rsp, fobos, hackrf, b200
     return None
 
 
@@ -661,6 +714,7 @@ class AutoDiscovery:
         self._extra_rsp = 0
         self._extra_fobos = 0
         self._extra_hackrf = 0
+        self._extra_b200 = 0
         self._missing: dict[str, int] = {}
         self._replug_at: dict[str, float] = {}
         self._scan_tick = 0
@@ -722,7 +776,12 @@ class AutoDiscovery:
         if counts is None:
             # Enumeration failed: do not prune live receivers.
             return
-        rtl_usb, rsp_usb, fobos_usb, hackrf_usb = counts
+        counts = tuple(counts)
+        if len(counts) >= 5:
+            rtl_usb, rsp_usb, fobos_usb, hackrf_usb, b200_usb = counts[:5]
+        else:
+            rtl_usb, rsp_usb, fobos_usb, hackrf_usb = counts[:4]
+            b200_usb = 0
         tick = self._scan_tick
         self._scan_tick += 1
         # --- RTL-SDR dongles: add new indices, remove missing ones --------
@@ -764,6 +823,7 @@ class AutoDiscovery:
         await self._scan_sdrplay_once(rsp_usb, tick)
         await self._scan_fobos_once(fobos_usb, tick)
         await self._scan_hackrf_once(hackrf_usb, tick)
+        await self._scan_b200_once(b200_usb, tick)
 
     async def _maybe_recreate_disconnected(self, dev_id: str) -> bool:
         """After a USB replug the old handle can stay in LIBUSB_ERROR_ACCESS.
@@ -1023,6 +1083,71 @@ class AutoDiscovery:
                 log.info("auto: hot-added %s (waiting for USB access)", dev.info.name)
         await self._prune_stale("hackrf", keep)
 
+    async def _scan_b200_once(self, usb_count: int, tick: int = 0) -> None:
+        """Reconcile USRP B200-family slots with attached USB devices."""
+        def slots_of() -> list:
+            return [
+                s for s in self.device.slots
+                if str(s.device.info.driver or "").lower() == "b200"
+            ]
+
+        def is_wait(dev_id: str) -> bool:
+            return dev_id.startswith("b200-wait")
+
+        slots = slots_of()
+        if int(usb_count) == 0:
+            await self._prune_stale("b200", set())
+            return
+        if any(is_wait(str(s.device.info.id)) for s in slots) and any(
+            not is_wait(str(s.device.info.id)) for s in slots
+        ):
+            await self._remove_placeholders("b200", ("b200-wait",))
+            slots = slots_of()
+        any_wait = any(is_wait(str(s.device.info.id)) for s in slots)
+        any_down = any(not bool(getattr(s, "connected", False)) for s in slots)
+        count_changed = len(slots) != int(usb_count)
+        if not any_wait and not any_down and not count_changed:
+            for s in slots:
+                self._missing.pop(str(s.device.info.id), None)
+            return
+        items = await asyncio.to_thread(list_b200_devices)
+        keep: set[str] = set()
+        if items:
+            await self._remove_placeholders("b200", ("b200-wait",))
+            existing_ids = {
+                str(s.device.info.id)
+                for s in slots_of()
+                if not is_wait(str(s.device.info.id))
+            }
+            for item in items:
+                serial = str(item.get("serial") or "").strip()
+                dev_id = f"b200-{serial}" if serial else f"b200-{item.get('index', 0)}"
+                keep.add(dev_id)
+                if dev_id in existing_ids:
+                    if not await self._maybe_recreate_disconnected(dev_id):
+                        continue
+                    existing_ids.discard(dev_id)
+                dev = _make_b200(serial=serial, dev_id=dev_id)
+                if await self.device.add_device(dev):
+                    existing_ids.add(dev_id)
+                    log.info("auto: hot-added %s", dev.info.name)
+        else:
+            keep.update(str(s.device.info.id) for s in slots)
+            for slot in list(slots):
+                dev_id = str(slot.device.info.id)
+                if not is_wait(dev_id) and not bool(getattr(slot, "connected", False)):
+                    if await self._maybe_recreate_disconnected(dev_id):
+                        keep.discard(dev_id)
+        ids = {str(s.device.info.id) for s in slots_of()}
+        deficit = max(0, min(int(usb_count) - len(ids), 8))
+        for _ in range(deficit):
+            dev_id = self._fresh_wait_id("b200-wait", "_extra_b200", ids)
+            dev = _make_b200(serial="", dev_id=dev_id)
+            if await self.device.add_device(dev):
+                keep.add(dev_id)
+                log.info("auto: hot-added %s (waiting for UHD access)", dev.info.name)
+        await self._prune_stale("b200", keep)
+
 # ---------------------------------------------------------------------------
 # Android: fixed endpoint list updated by the Kotlin USB layer
 # ---------------------------------------------------------------------------
@@ -1135,6 +1260,17 @@ def _make_hackrf(serial: str = "", dev_id: str = "hackrf0") -> HackrfDevice:
         sample_rate=config.HACKRF_SAMPLE_RATE,
         gain=config.RTL_GAIN,
         serial=serial,
+    )
+
+
+def _make_b200(serial: str = "", dev_id: str = "b2000") -> B200Device:
+    return B200Device(
+        dev_id=dev_id,
+        sample_rate=config.B200_SAMPLE_RATE,
+        gain=config.RTL_GAIN,
+        serial=serial,
+        antenna=config.B200_ANTENNA,
+        args=config.B200_ARGS,
     )
 
 
@@ -1276,6 +1412,25 @@ async def _build_auto() -> tuple[SdrDevice, AutoDiscovery | None]:
             int(hackrf_usb), missing_hackrf,
         )
 
+    b200_items = await asyncio.to_thread(list_b200_devices)
+    for item in b200_items:
+        serial = str(item.get("serial") or "").strip()
+        index = item.get("index", len(candidates))
+        dev_id = f"b200-{serial}" if serial else f"b200-{index}"
+        candidates.append(_make_b200(serial=serial, dev_id=dev_id))
+    try:
+        b200_usb = await asyncio.to_thread(_enumerate_b200_count)
+    except Exception:  # noqa: BLE001
+        b200_usb = 0
+    missing_b200 = max(0, int(b200_usb) - len(b200_items))
+    for i in range(min(missing_b200, 8)):
+        candidates.append(_make_b200(serial="", dev_id=f"b200-wait{i}"))
+    if missing_b200:
+        log.info(
+            "auto: detected %d USRP B200-family (%d unavailable in UHD, will keep retrying)",
+            int(b200_usb), missing_b200,
+        )
+
     if not candidates:
         # Auto mode waits for a receiver instead of silently switching to the
         # demo generator: the watcher hot-adds the first dongle plugged in
@@ -1341,6 +1496,17 @@ async def create_devices(kind: str | None = None) -> tuple[SdrDevice, object | N
             log.info("connected to HackRF: %s", device.info.name)
         except Exception as exc:  # noqa: BLE001
             log.warning("HackRF not available yet (%s); waiting for device", exc)
+            with contextlib.suppress(Exception):
+                await device.close()
+        return device, None
+
+    if kind == "b200" or kind == "uhd":
+        device = _make_b200()
+        try:
+            await device.open()
+            log.info("connected to UHD USRP: %s", device.info.name)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("USRP B200mini not available yet (%s); waiting for device", exc)
             with contextlib.suppress(Exception):
                 await device.close()
         return device, None

@@ -120,11 +120,9 @@ public sealed class ServerSettingsDialog : Window
         _iqDir.Text = Str("iq_recordings_dir");
         _backend.Items.Add("auto");
         _backend.Items.Add("mock");
-        _backend.SelectedItem = config.ValueKind == JsonValueKind.Object &&
-            config.TryGetProperty("backend", out var backend) &&
-            backend.ValueKind == JsonValueKind.String &&
-            backend.GetString()?.Equals("mock", StringComparison.OrdinalIgnoreCase) == true
-            ? "mock" : "auto";
+        _backend.Items.Add("b200");
+        var backendName = Str("backend", "auto").ToLowerInvariant();
+        _backend.SelectedItem = _backend.Items.Contains(backendName) ? backendName : "auto";
         _engine.Items.Add("python");
         _engine.Items.Add("rust");
         _engine.SelectedItem = Str("server_engine", "python").Equals("rust", StringComparison.OrdinalIgnoreCase)
@@ -210,7 +208,7 @@ public sealed class ServerSettingsDialog : Window
 
         AddRow("Адреса сервера (host)", _host, "0.0.0.0 — слухати всі інтерфейси");
         AddRow("Порт сервера", _port, "типово 47391");
-        AddRow("Режим приймачів (backend)", _backend, "auto — реальні SDR; mock — емулятор");
+        AddRow("Режим приймачів (backend)", _backend, "auto — розпізнати SDR; b200 — лише USRP B200mini (UHD); mock — емулятор");
         AddRow("Ядро сервера", _engine, "python — sdrscan-server.exe; rust — sdrscan-server-rust.exe");
         AddRow("Базовий порт RTL-TCP", _rtlPort, "типово 1234");
         AddRow("Підсилення RTL-SDR, дБ (auto або число)", _rtlGain, "типово auto");
