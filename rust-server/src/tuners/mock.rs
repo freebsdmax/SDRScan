@@ -52,6 +52,7 @@ struct Inner {
     window_center: Mutex<u64>,
     sample_rate: AtomicU64,
     layout_counter: AtomicU64,
+    file_cursor: AtomicUsize,
     active: Mutex<usize>,
     recv_mode: Mutex<String>,
     noise_state: Mutex<Vec<f32>>,
@@ -306,8 +307,54 @@ impl Inner {
                 hp_b: 0.0,
             });
         }
+        self.file_cursor.store(count, Ordering::SeqCst);
         *self.stations.lock().unwrap_or_else(|e| e.into_inner()) = stations;
         *self.active.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+    }
+
+    fn retune_station(&self, stations: &mut [Station], index: usize, rng: &mut impl Rng) {
+        // A station whose WAV finished takes a new random frequency in the
+        // visible span (and the next WAV from the folder).  Other stations
+        // keep their current frequency/file untouched.
+        let span = self.sample_rate.load(Ordering::Relaxed) as f64;
+        let center = *self.window_center.lock().unwrap_or_else(|e| e.into_inner());
+        let old = stations[index].freq;
+        let min_sep = (span * 0.05).max(30_000.0);
+        let mut chosen: Option<u64> = None;
+        for _ in 0..30 {
+            let cand = (center as f64 + rng.gen_range(-0.42..0.42) * span).round().max(1.0) as u64;
+            if (cand as f64 - old as f64).abs() < min_sep * 0.5 {
+                continue;
+            }
+            if stations
+                .iter()
+                .enumerate()
+                .all(|(j, o)| j == index || (o.freq as f64 - cand as f64).abs() >= min_sep)
+            {
+                chosen = Some(cand);
+                break;
+            }
+        }
+        let freq = chosen.unwrap_or_else(|| {
+            (center as f64 + rng.gen_range(-0.42..0.42) * span).round().max(1.0) as u64
+        });
+        let files = self.files.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if !files.is_empty() {
+            let cursor = self.file_cursor.fetch_add(1, Ordering::Relaxed);
+            let (name, path, audio) = files[cursor % files.len()].clone();
+            let st = &mut stations[index];
+            st.name = name;
+            st.path = path;
+            st.audio = audio;
+        }
+        let st = &mut stations[index];
+        st.freq = freq;
+        st.pos = 0;
+        st.ended = false;
+        st.lp_a = 0.0;
+        st.lp_b = 0.0;
+        st.hp_a = 0.0;
+        st.hp_b = 0.0;
     }
 
     fn status_json(&self) -> Value {
@@ -361,6 +408,7 @@ impl Inner {
         let mut audible = false;
         for &idx in indices {
             let st = &mut stations[idx];
+            st.ended = false;
             let tol = 15_000.0f64.max(channel_bw(&st.mode) * 0.55);
             let len = st.audio.len();
             if len == 0 {
@@ -368,14 +416,13 @@ impl Inner {
             }
             let start = st.pos % len;
             let take = CHUNK_SAMPLES.min(len - start);
+            let ended = start + take >= len;
             let near = (st.freq as f64 - vfo).abs() <= tol;
             if !near {
                 // All stations advance in real time, but only the one at the
                 // selected VFO (LO centre + click offset) is audible.
-                st.pos = (start + take) % len;
-                if start + take >= len {
-                    st.pos = 0;
-                }
+                st.pos = if ended { 0 } else { start + take };
+                st.ended = ended;
                 continue;
             }
             audible = true;
@@ -408,10 +455,13 @@ impl Inner {
                 let n = (rng.gen::<f32>() * 2.0 - 1.0) * noise_amp * 1.7;
                 out[i] += y + n;
             }
-            st.pos = (start + take) % len;
-            if start + take >= len {
-                st.pos = 0;
-                st.ended = true;
+            st.pos = if ended { 0 } else { start + take };
+            st.ended = ended;
+        }
+        // Finished stations change frequency and move to the next WAV.
+        for &idx in indices {
+            if stations[idx].ended {
+                self.retune_station(stations, idx, rng);
             }
         }
         if !audible {
@@ -559,6 +609,7 @@ impl MockDevice {
             window_center: Mutex::new(145_500_000),
             sample_rate: AtomicU64::new(DEFAULT_RATE as u64),
             layout_counter: AtomicU64::new(0),
+            file_cursor: AtomicUsize::new(0),
             active: Mutex::new(0),
             recv_mode: Mutex::new("nfm".into()),
             noise_state: Mutex::new(Vec::new()),

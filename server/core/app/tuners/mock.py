@@ -172,6 +172,7 @@ class MockDevice(SdrDevice):
         self._stations: list[dict] = []
         self._active = 0
         self._layout_counter = 0
+        self._file_cursor = 0
         self._rng = np.random.default_rng()
         self._noise_state: np.ndarray | None = None
         self._next_emit = 0.0
@@ -255,6 +256,7 @@ class MockDevice(SdrDevice):
             st["pos"] = int(float(st["pos"]) * max(1, st["audio"].size))
         self._stations = stations
         self._active = 0
+        self._file_cursor = len(stations)
         self._window_center = center
 
     def mock_status(self) -> dict:
@@ -377,6 +379,36 @@ class MockDevice(SdrDevice):
         vfo = float(self._freq) + float(self._offset_hz)
         return abs(float(st["freq"]) - vfo) <= self._station_tolerance(st["mode"])
 
+    def _retune_station(self, stations: list[dict], index: int, rng: np.random.Generator) -> None:
+        """When a station's WAV finishes: take the next file and a new frequency."""
+        st = stations[index]
+        span = float(self.info.sample_rate)
+        center = int(self._window_center or self._freq)
+        occupied = [float(other["freq"]) for j, other in enumerate(stations) if j != index]
+        min_sep = max(span * 0.05, 30_000.0)
+        old_freq = float(st["freq"])
+        chosen: int | None = None
+        for _ in range(30):
+            cand = int(round(center + rng.uniform(-0.42, 0.42) * span))
+            if abs(cand - old_freq) < min_sep * 0.5:
+                continue
+            if all(abs(cand - other) >= min_sep for other in occupied):
+                chosen = cand
+                break
+        if chosen is None:
+            chosen = int(round(center + rng.uniform(-0.42, 0.42) * span))
+        st["freq"] = chosen
+        if self._files:
+            path = self._files[self._file_cursor % len(self._files)]
+            self._file_cursor += 1
+            audio = _load_wav(path)
+            if audio is not None and audio.size > 0:
+                st["path"] = str(path)
+                st["name"] = path.name
+                st["audio"] = audio
+        st["pos"] = 0
+        st["lp_a"] = st["lp_b"] = st["hp_a"] = st["hp_b"] = 0.0
+
     def _render_audio(self, stations: list[dict], rng: np.random.Generator) -> tuple[np.ndarray, bool]:
         n = CHUNK_SAMPLES
         mixed = np.zeros(n, dtype=np.float32)
@@ -401,6 +433,7 @@ class MockDevice(SdrDevice):
                 seg = np.pad(seg, (0, n - take))
             if st["pos"] >= length:
                 st["pos"] = 0
+                st["_ended"] = True
             if not self._near_tuned(st):
                 # Every station keeps playing in real time, but only the one
                 # selected by the VFO is mixed into the audio output.
@@ -417,6 +450,12 @@ class MockDevice(SdrDevice):
                 noise_amp *= 2.0
             seg += rng.normal(0.0, noise_amp, n).astype(np.float32)
             mixed += seg
+        # A station whose file ended moves to a new frequency (and next WAV),
+        # while all other stations keep playing untouched.
+        for idx, st in enumerate(stations):
+            if st.get("_ended"):
+                st["_ended"] = False
+                self._retune_station(stations, idx, rng)
         if not audible:
             mixed = rng.normal(0.0, 0.008, n).astype(np.float32)
         mixed = np.clip(mixed, -1.0, 1.0)
