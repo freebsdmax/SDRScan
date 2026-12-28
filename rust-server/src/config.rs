@@ -40,6 +40,13 @@ pub fn defaults() -> Map<String, Value> {
         "b200_sample_rate": 8000000,
         "b200_antenna": "",
         "b200_args": "",
+        "mock_folder": "",
+        "mock_stations": 4,
+        "mock_modulation": "random",
+        "mock_snr_db": 22.0,
+        "mock_seed": 0,
+        "mock_subdirs": true,
+        "mock_hop": true,
         "noise_gate": true,
         "noise_flatness": 0.50,
         "wideband_scan_channels": 3,
@@ -875,6 +882,7 @@ pub struct MockSettings {
     pub snr_db: f64,
     pub seed: u64,
     pub subdirs: bool,
+    pub hop: bool,
 }
 
 impl Default for MockSettings {
@@ -886,6 +894,7 @@ impl Default for MockSettings {
             snr_db: 22.0,
             seed: 0,
             subdirs: true,
+            hop: true,
         }
     }
 }
@@ -911,7 +920,8 @@ impl Config {
         let snr_db = ((snr_db.clamp(5.0, 50.0)) * 10.0).round() / 10.0;
         let seed = parse_u64(&get("mock_seed"), 0).min(999_999);
         let subdirs = parse_bool(&val_str(&get("mock_subdirs")), true);
-        MockSettings { folder, stations, modulation, snr_db, seed, subdirs }
+        let hop = parse_bool(&val_str(&get("mock_hop")), true);
+        MockSettings { folder, stations, modulation, snr_db, seed, subdirs, hop }
     }
 
     pub fn save_mock_settings(&self, patch: &Map<String, Value>) -> Result<MockSettings, String> {
@@ -954,6 +964,9 @@ impl Config {
         if let Some(v) = patch.get("subdirs") {
             current.subdirs = parse_bool(&val_str(v), true);
         }
+        if let Some(v) = patch.get("hop") {
+            current.hop = parse_bool(&val_str(v), true);
+        }
         let mut updates = Map::new();
         updates.insert("mock_folder".into(), json!(current.folder));
         updates.insert("mock_stations".into(), json!(current.stations));
@@ -961,6 +974,7 @@ impl Config {
         updates.insert("mock_snr_db".into(), json!(current.snr_db));
         updates.insert("mock_seed".into(), json!(current.seed));
         updates.insert("mock_subdirs".into(), json!(current.subdirs));
+        updates.insert("mock_hop".into(), json!(current.hop));
         self.save_receiver_settings(&updates);
         Ok(current)
     }

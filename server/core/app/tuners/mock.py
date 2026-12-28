@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Configurable RF emulator used for development without hardware.
+"""Configurable SDR emulator for development and client testing.
 
-WAV files from a selected folder are modulated onto virtual carriers placed
-randomly inside the currently visible span.  The synthesized IQ goes through
-the same DSP/demodulator as real receivers, so waterfall, click-to-tune,
-scanner, recordings and wideband behave realistically.
+WAV files from a folder are played as virtual stations inside the currently
+visible span (sample rate up to 50 MS/s).  Playback can hop sequentially from
+file to file (playing a file, then changing frequency to the next station) or
+run all stations at once.  The spectrum and demodulated audio are generated
+analytically, so the emulator is fast even at 50 MS/s and stays smooth.
 """
 from __future__ import annotations
 
@@ -20,18 +21,36 @@ import numpy as np
 
 from .. import config
 from ..models import SdrInfo
-from .base import SPECTRUM_BINS, AudioChunk, run_dsp_thread
-from .rtltcp import RtltcpDevice
+from .base import (
+    SPECTRUM_BINS,
+    SPECTRUM_HI_DB,
+    SPECTRUM_LO_DB,
+    AudioChunk,
+    SdrDevice,
+)
 
 log = logging.getLogger(__name__)
 
 AUDIO_SR = 16000.0
-CHUNK_SECONDS = 0.032
+CHUNK_SAMPLES = 1600  # 100 ms of audio
 MIN_RATE = 240_000
-MAX_RATE = 3_200_000
+MAX_RATE = 50_000_000
 DEFAULT_RATE = 240_000
 _MODES = ("am", "nfm", "wfm", "usb", "lsb")
-_CHANNEL_SOURCE = {"am": 9000.0, "nfm": 12500.0, "wfm": 200000.0, "usb": 3000.0, "lsb": 3000.0}
+_CHANNEL_BW = {
+    "am": 9000.0,
+    "nfm": 12500.0,
+    "wfm": 200000.0,
+    "usb": 3000.0,
+    "lsb": 3000.0,
+}
+_FILTER_BAND = {
+    "am": (100.0, 5200.0),
+    "nfm": (300.0, 3400.0),
+    "wfm": (30.0, 7900.0),
+    "usb": (300.0, 2800.0),
+    "lsb": (300.0, 2800.0),
+}
 _WAV_CACHE: dict[str, tuple[float, np.ndarray]] = {}
 
 
@@ -103,17 +122,28 @@ def _folder_wavs(folder: str, subdirs: bool) -> list[Path]:
     return out
 
 
-def _synthetic_tone(freq: float, seconds: float = 2.0) -> np.ndarray:
+def _synthetic_tone(freq: float, seconds: float = 3.0) -> np.ndarray:
     n = int(AUDIO_SR * seconds)
     t = np.arange(n, dtype=np.float32) / np.float32(AUDIO_SR)
     return (0.55 * np.sin(2.0 * np.pi * freq * t)).astype(np.float32)
 
 
-class MockDevice(RtltcpDevice):
-    """Configurable synthetic RF receiver fed from WAV files."""
+def _band_filter(audio: np.ndarray, mode: str) -> np.ndarray:
+    n = audio.size
+    if n < 32:
+        return audio
+    lo, hi = _FILTER_BAND.get(mode, _FILTER_BAND["nfm"])
+    spec = np.fft.rfft(audio.astype(np.float32))
+    freqs = np.fft.rfftfreq(n, d=1.0 / AUDIO_SR)
+    spec[(freqs < lo) | (freqs > hi)] = 0.0
+    out = np.fft.irfft(spec, n=n).astype(np.float32)
+    return out
+
+
+class MockDevice(SdrDevice):
+    """Configurable SDR emulator fed from WAV files."""
 
     def __init__(self, dev_id: str = "mock0") -> None:
-        super().__init__("mock", 0, dev_id=dev_id, sample_rate=DEFAULT_RATE, gain=None)
         self.info = SdrInfo(
             id=dev_id,
             name="Mock SDR (емулятор)",
@@ -127,42 +157,23 @@ class MockDevice(RtltcpDevice):
         )
         self._freq = 145_500_000
         self._mode = "nfm"
+        self._offset_hz = 0.0
         self._window_center = self._freq
         self._settings: dict = {}
         self._files: list[Path] = []
         self._stations: list[dict] = []
+        self._active = 0
         self._layout_counter = 0
-        self._rng_np = np.random.default_rng()
-        self._opened = True
-        self._input_iq_scale = 1.0
-        self._spectrum_power_scale = 1.0
-        self._spectrum_remove_segment_dc = True
-        self._spectrum_emit_every = 1
-        self._spectrum_min_interval = 0.0
-        self._spectrum_chunk_index = 0
-        self.want_iq_cu8 = False
-        self._wideband_iq = False
-        self._reset_iq_state()
+        self._rng = np.random.default_rng()
+        self.spectrum_bins = SPECTRUM_BINS
+        self.spectrum_span = float(DEFAULT_RATE)
+        self.bandwidth_hz: int | None = None
+        self.waterfall_avg = 2
+        self.waterfall_flatten = True
+        self._opened = False
         self.apply_mock_settings()
 
     # -- configuration / stations ---------------------------------------
-    def _reset_iq_state(self) -> None:
-        self._iq_tail = np.zeros(0, dtype=np.complex64)
-        self._decim_tail = np.zeros(0, dtype=np.complex64)
-        self._base_tail = np.zeros(0, dtype=np.float32)
-        self._audio_tail = np.zeros(0, dtype=np.float32)
-        self._mix_phase = 0.0
-        self._mix_rot = None
-        self._mix_key = None
-        self._mix_rot_age = 0
-        self._spectrum_chunk_index = 0
-
-    def set_iq_recording_enabled(self, enabled: bool) -> None:
-        self.want_iq_cu8 = bool(enabled)
-
-    def set_wideband_iq_enabled(self, enabled: bool) -> None:
-        self._wideband_iq = bool(enabled)
-
     def apply_mock_settings(self, settings: dict | None = None) -> dict:
         """Reload WAV folder, rebuild virtual stations and apply live."""
         new_settings = dict(settings) if settings is not None else config.mock_settings()
@@ -170,12 +181,13 @@ class MockDevice(RtltcpDevice):
         self._files = _folder_wavs(new_settings.get("folder", ""), bool(new_settings.get("subdirs", True)))
         self._layout_stations(force=True)
         log.info(
-            "mock emulator: folder=%s files=%d stations=%d mode=%s snr=%.1f",
+            "mock emulator: folder=%s files=%d stations=%d mode=%s snr=%.1f hop=%s",
             new_settings.get("folder", "") or "—",
             len(self._files),
             len(self._stations),
             new_settings.get("modulation", "random"),
             float(new_settings.get("snr_db", 22.0)),
+            bool(new_settings.get("hop", True)),
         )
         return self.mock_status()
 
@@ -193,9 +205,6 @@ class MockDevice(RtltcpDevice):
 
     def _layout_stations(self, force: bool = False) -> None:
         cfg = self._settings or config.mock_settings()
-        if not cfg:
-            cfg = config.mock_settings()
-            self._settings = cfg
         count = max(1, min(12, int(cfg.get("stations", 4))))
         seed = int(cfg.get("seed", 0))
         if force and seed > 0:
@@ -203,8 +212,8 @@ class MockDevice(RtltcpDevice):
         rng = random.Random(seed + self._layout_counter * 7919) if seed > 0 else random.Random()
         mode_setting = str(cfg.get("modulation", "random")).lower()
         snr = max(5.0, min(50.0, float(cfg.get("snr_db", 22.0))))
-        span = float(self.sample_rate)
-        center = int(self._window_center)
+        span = float(self.info.sample_rate)
+        center = int(self._window_center or self._freq)
         if count == 1:
             slots = [0.0]
         else:
@@ -221,7 +230,6 @@ class MockDevice(RtltcpDevice):
         for i in range(count):
             mode = mode_setting if mode_setting in _MODES else rng.choice(_MODES)
             path = files[i % len(files)] if files else None
-            audio = self._audio_for(path, i)
             freq = int(round(center + slots[i] * span))
             stations.append({
                 "path": str(path) if path is not None else "",
@@ -229,20 +237,24 @@ class MockDevice(RtltcpDevice):
                 "freq": freq,
                 "mode": mode,
                 "snr_db": snr,
-                "audio": audio,
-                "pos": 0.0 if seed > 0 else rng.uniform(0.0, max(1.0, audio.size - 1)),
-                "phase": 0.0,
-                "carrier_phase": rng.uniform(0.0, 2.0 * math.pi),
+                "audio": self._audio_for(path, i),
+                "pos": 0.0 if seed > 0 else rng.uniform(0.0, 1.0),
             })
+        for st in stations:
+            st["pos"] = int(float(st["pos"]) * max(1, st["audio"].size))
         self._stations = stations
+        self._active = 0
         self._window_center = center
 
     def mock_status(self) -> dict:
+        active = self._active % len(self._stations) if self._stations else -1
         return {
             "active": True,
             "folder": self._settings.get("folder", ""),
             "files": len(self._files),
             "file_names": [p.name for p in self._files[:200]],
+            "hop": bool(self._settings.get("hop", True)),
+            "active_index": active,
             "stations": [
                 {
                     "name": st["name"],
@@ -251,11 +263,12 @@ class MockDevice(RtltcpDevice):
                     "offset_hz": int(st["freq"] - self._freq),
                     "mode": st["mode"],
                     "snr_db": st["snr_db"],
+                    "active": i == active,
                 }
-                for st in self._stations
+                for i, st in enumerate(self._stations)
             ],
             "window_center_hz": int(self._window_center),
-            "span_hz": int(self.sample_rate),
+            "span_hz": int(self.info.sample_rate),
         }
 
     # -- receiver interface ---------------------------------------------
@@ -263,13 +276,34 @@ class MockDevice(RtltcpDevice):
         try:
             value = int(round(float(hz)))
         except (TypeError, ValueError):
-            value = self.sample_rate or DEFAULT_RATE
+            value = self.info.sample_rate or DEFAULT_RATE
         return max(MIN_RATE, min(MAX_RATE, value))
+
+    def set_offset(self, hz: float) -> bool:
+        try:
+            self._offset_hz = float(hz)
+        except (TypeError, ValueError):
+            return False
+        return True
+
+    async def skip(self) -> None:
+        await asyncio.sleep(0.01)
+
+    async def drain(self, quiet: float = 0.02, budget: float = 0.08) -> int:
+        return 0
 
     def set_spectrum_bins(self, bins: int) -> None:
         bins = int(bins)
         if 128 <= bins <= 4096 and (bins & (bins - 1)) == 0:
             self.spectrum_bins = bins
+
+    def set_bandwidth(self, hz: int | None) -> None:
+        if hz is None:
+            self.bandwidth_hz = None
+            return
+        hz = int(hz)
+        if 500 <= hz <= 250_000:
+            self.bandwidth_hz = hz
 
     def set_waterfall_config(self, avg: int | None = None, flatten: bool | None = None) -> None:
         if avg is not None:
@@ -297,104 +331,160 @@ class MockDevice(RtltcpDevice):
             return False
         if not (MIN_RATE <= hz <= MAX_RATE):
             return False
-        self.sample_rate = hz
         self.info.sample_rate = hz
-        self._reset_iq_state()
-        self._reset_spectrum_filters()
-        self._layout_stations(force=True)
+        self.spectrum_span = float(hz)
+        self._window_center = self._freq
+        self._layout_stations(force=False)
         return True
 
     async def open(self) -> None:
-        self._opened = True
-        return None
+        if not self._opened:
+            self._opened = True
+            self.apply_mock_settings(self._settings or None)
 
     async def close(self) -> None:
         self._opened = False
-        return None
 
     async def tune(self, freq: int, mode: str) -> None:
         freq = int(freq)
         self._mode = str(mode or self._mode)
-        span = float(self.sample_rate)
         self._freq = freq
         self._offset_hz = 0.0
-        self._reset_iq_state()
+        span = float(self.info.sample_rate)
         if abs(freq - int(self._window_center)) > span * 0.48 or not self._stations:
             self._window_center = freq
             self._layout_stations(force=False)
-        self._reset_spectrum_filters()
 
-    async def skip(self) -> None:
-        await asyncio.sleep(0.01)
+    def _is_visible_mode(self, st: dict, span: float) -> bool:
+        return abs(float(st["freq"] - self._freq)) <= span * 0.49
 
-    async def drain(self, quiet: float = 0.02, budget: float = 0.08) -> int:
-        return 0
+    def _station_tolerance(self, mode: str) -> float:
+        return max(15_000.0, _CHANNEL_BW.get(mode, 12_500.0) * 0.55)
 
-    def _modulate_block(self) -> tuple[np.ndarray, float]:
-        rate = float(self.sample_rate)
-        n = max(256, int(round(rate * CHUNK_SECONDS)))
-        sigma = 0.012
-        rng = self._rng_np
-        noise = rng.standard_normal(n) + 1j * rng.standard_normal(n)
-        iq = (noise * (sigma / math.sqrt(2.0))).astype(np.complex64)
-        t = np.arange(n, dtype=np.float64)
-        t_audio = t * (AUDIO_SR / rate)
-        for st in self._stations:
-            offset = float(st["freq"] - self._freq)
-            if abs(offset) > rate * 0.49:
-                continue
+    def _near_tuned(self, st: dict) -> bool:
+        return abs(float(st["freq"] - self._freq)) <= self._station_tolerance(st["mode"])
+
+    def _render_audio(self, stations: list[dict], rng: np.random.Generator) -> tuple[np.ndarray, bool]:
+        n = CHUNK_SAMPLES
+        mixed = np.zeros(n, dtype=np.float32)
+        audible = False
+        recv_mode = str(self._mode or "nfm").lower()
+        for st in stations:
             audio = st["audio"]
-            length = audio.size
-            if length <= 0:
+            length = int(audio.size)
+            pos = int(st["pos"]) % max(1, length)
+            take = min(n, length - pos)
+            seg = audio[pos:pos + take].astype(np.float32, copy=True)
+            st["pos"] = pos + take
+            if take < n:
+                seg = np.pad(seg, (0, n - take))
+            if st["pos"] >= length:
+                st["pos"] = 0
+                st["_ended"] = True
+            if not self._near_tuned(st):
                 continue
-            pos = st["pos"] + t_audio
-            idx = np.floor(pos).astype(np.int64) % length
-            frac = (pos - np.floor(pos)).astype(np.float32)
-            a = audio[idx] * (1.0 - frac) + audio[(idx + 1) % length] * frac
-            st["pos"] = (float(pos[-1]) + float(AUDIO_SR / rate)) % length
-            mode = st["mode"]
-            amp = sigma * math.sqrt(2.0) * (10.0 ** (float(st["snr_db"]) / 20.0))
-            if mode == "am":
-                base = (0.35 + 0.75 * a).astype(np.complex64) * np.float32(amp)
-            elif mode in ("nfm", "wfm"):
-                dev = 3500.0 if mode == "nfm" else 75000.0
-                dphi = (2.0 * math.pi * dev / rate) * a.astype(np.float64)
-                phase = st["phase"] + np.cumsum(dphi)
-                base = np.exp(1j * phase).astype(np.complex64) * np.float32(amp)
-                st["phase"] = float(phase[-1] % (2.0 * math.pi))
-            else:
-                spectrum = np.fft.fft(a.astype(np.float32))
-                h = np.zeros(n, dtype=np.float32)
-                h[0] = 1.0
-                if n % 2 == 0:
-                    h[1 : n // 2] = 2.0
-                else:
-                    h[1 : (n + 1) // 2] = 2.0
-                analytic = np.fft.ifft(spectrum * h).astype(np.complex64)
-                if mode == "lsb":
-                    analytic = np.conj(analytic)
-                base = analytic * np.float32(amp * 0.8)
-            cphase = st["carrier_phase"] + (2.0 * math.pi * offset / rate) * t
-            carrier = np.exp(1j * cphase).astype(np.complex64)
-            st["carrier_phase"] = float(cphase[-1] % (2.0 * math.pi))
-            iq += base * carrier
-        peak = float(np.max(np.abs(iq))) if iq.size else 0.0
-        if peak > 0.98:
-            iq *= np.float32(0.98 / peak)
-        return iq.astype(np.complex64), sigma
+            audible = True
+            mode = str(st["mode"])
+            seg = _band_filter(seg, mode)
+            if mode != recv_mode:
+                # Wrong demodulator selected in the client: weak, distorted.
+                seg *= np.float32(0.22)
+            snr = max(5.0, min(50.0, float(st["snr_db"])))
+            noise_amp = 0.25 / (10.0 ** (snr / 20.0))
+            if mode != recv_mode:
+                noise_amp *= 2.0
+            seg += rng.normal(0.0, noise_amp, n).astype(np.float32)
+            mixed += seg
+        if not audible:
+            mixed = rng.normal(0.0, 0.008, n).astype(np.float32)
+        mixed = np.clip(mixed, -1.0, 1.0)
+        return mixed, audible
+
+    def _render_spectrum(self, stations: list[dict], rng: np.random.Generator) -> bytes:
+        bins = max(128, int(self.spectrum_bins))
+        span = float(self.info.sample_rate)
+        # Values are dB above the noise floor in the app's display range.
+        db = rng.normal(0.0, 1.1, bins).astype(np.float32)
+        for st in stations:
+            offset = float(st["freq"] - self._freq)
+            if abs(offset) > span * 0.49:
+                continue
+            pos = bins / 2.0 + offset / span * bins
+            if pos < -2 or pos > bins + 2:
+                continue
+            bw = _CHANNEL_BW.get(str(st["mode"]), 12_500.0)
+            sigma = max(1.1, (bw / span) * bins * 0.5)
+            peak = min(float(SPECTRUM_HI_DB), max(1.0, float(st["snr_db"])))
+            radius = max(3, int(math.ceil(sigma * 3.0)))
+            center = int(round(pos))
+            lo = max(0, center - radius)
+            hi = min(bins, center + radius + 1)
+            idx = np.arange(lo, hi, dtype=np.float32)
+            profile = peak * np.exp(-0.5 * ((idx - pos) / sigma) ** 2)
+            # Plateau-ish core so even NFM stays visible at 50 MHz spans.
+            profile = np.maximum(profile, peak * np.exp(-np.abs(idx - pos) / max(1.0, sigma)))
+            db[lo:hi] = np.maximum(db[lo:hi], profile)
+        scaled = (db - SPECTRUM_LO_DB) / (SPECTRUM_HI_DB - SPECTRUM_LO_DB)
+        return np.clip(scaled * 255.0, 0.0, 255.0).astype(np.uint8).tobytes()
+
+    def _advance_hop_if_needed(self) -> None:
+        if not self._stations:
+            return
+        if not bool(self._settings.get("hop", True)):
+            for st in self._stations:
+                st["_ended"] = False
+            return
+        active = self._stations[self._active % len(self._stations)]
+        if active.get("_ended"):
+            active["_ended"] = False
+            self._active = (self._active + 1) % len(self._stations)
 
     async def read(self) -> AudioChunk:
-        iq, sigma = await run_dsp_thread(self._modulate_block)
-        chunk = self._demod_iq(iq)
-        raw_iq = iq if self._wideband_iq else None
-        if raw_iq is not None:
-            chunk.raw_iq = raw_iq
-            chunk.raw_iq_scale = 1.0
-        return chunk
+        started = time.monotonic()
+        if not self._stations:
+            self._layout_stations(force=True)
+        hop = bool(self._settings.get("hop", True))
+        rng = self._rng
+        before = self._active
+        if hop:
+            active = self._stations[self._active % len(self._stations)]
+            active.pop("_ended", None)
+            active_list = [active]
+        else:
+            active_list = list(self._stations)
+        pcm_float, audible = self._render_audio(active_list, rng)
+        if hop:
+            # Advance only after the active station finished its file.
+            active = self._stations[self._active % len(self._stations)]
+            if active.get("_ended"):
+                active["_ended"] = False
+                self._active = (self._active + 1) % len(self._stations)
+                self._stations[self._active]["pos"] = 0
+                self._stations[self._active].pop("_ended", None)
+        shown = active_list if hop else list(self._stations)
+        # After a hop, render the peak for the station that will be active next.
+        if hop and self._active != before:
+            shown = [self._stations[self._active]]
+        spectrum = self._render_spectrum(shown, rng)
+        pcm = np.clip(pcm_float * 32767.0, -32768.0, 32767.0).astype("<i2").tobytes()
+        snr = float(self._settings.get("snr_db", 22.0))
+        rssi = (-80.0 + min(50.0, snr)) if audible else -82.0
+        elapsed = time.monotonic() - started
+        await asyncio.sleep(max(0.0, 0.095 - elapsed))
+        return AudioChunk(
+            pcm=pcm,
+            rssi=rssi,
+            ts=time.time(),
+            spectrum=spectrum,
+            spectrum_bins=len(spectrum),
+            spectrum_span_hz=float(self.info.sample_rate),
+            noise_db=-80.0,
+        )
 
     def hardware_options(self) -> dict:
         return {
             "mock": True,
             "folder": self._settings.get("folder", ""),
             "stations": len(self._stations),
+            "hop": bool(self._settings.get("hop", True)),
         }

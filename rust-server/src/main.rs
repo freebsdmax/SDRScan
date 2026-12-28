@@ -193,6 +193,7 @@ fn mock_settings_json(cfg: &config::MockSettings) -> Value {
         "snr_db": cfg.snr_db,
         "seed": cfg.seed,
         "subdirs": cfg.subdirs,
+        "hop": cfg.hop,
     })
 }
 

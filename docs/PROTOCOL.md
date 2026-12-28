@@ -191,7 +191,10 @@ Python-сервері, і в Rust-сервері, і в Android-дзеркалі
 Керування емулятором SDR (`backend=mock`, Python і Rust ядра):
 
 - `GET /api/mock/config` → `{"ok": true, "settings": {"folder": "...", "stations": 4,
-  "modulation": "random", "snr_db": 22.0, "seed": 0, "subdirs": true}, "status": {...}}`.
+  "modulation": "random", "snr_db": 22.0, "seed": 0, "subdirs": true, "hop": true},
+  "status": {...}}`. Станції випадково розміщуються в поточній смузі до 50 МГц; `hop=true`
+  програє файл і переводить станцію на наступну частоту/файл (по черзі), `hop=false` —
+  усі одночасно. `snr_db` задає пік станції над шумовою підлогою.
 - `POST /api/mock/config` — часткове оновлення тих самих полів; зберігається у `config.json`
   (`mock_folder`, `mock_stations`, `mock_modulation`, `mock_snr_db`, `mock_seed`,
   `mock_subdirs`) і застосовується на живому ядрі без перезапуску.

@@ -1,36 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Configurable RF emulator for development without hardware (port of tuners/mock.py).
+//! Configurable SDR emulator for development and client testing (port of mock.py).
 //!
-//! WAV files from a configured folder are modulated onto virtual carriers in the
-//! currently visible span and fed through the same DSP pipeline as real SDRs.
+//! WAV files from a folder are played as virtual stations inside the current
+//! visible span (up to 50 MS/s).  By default playback hops file-by-file across
+//! random frequencies.  Audio and spectrum are synthesized analytically, so the
+//! emulator stays fast and smooth at any span.
 use super::base::{AudioChunk, SdrDevice};
-use super::rtltcp::Dsp;
 use crate::config::{self, MockSettings};
 use crate::models::SdrInfo;
 use async_trait::async_trait;
-use num_complex::Complex32;
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
-use rustfft::FftPlanner;
 use serde_json::{json, Value};
 use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const AUDIO_SR: f64 = 16000.0;
-const CHUNK_SECONDS: f64 = 0.032;
+const CHUNK_SAMPLES: usize = 1600; // 100 ms audio
 const MIN_RATE: u32 = 240_000;
-const MAX_RATE: u32 = 3_200_000;
+const MAX_RATE: u32 = 50_000_000;
 const DEFAULT_RATE: u32 = 240_000;
-
-struct WavData {
-    name: String,
-    path: String,
-    audio: Arc<Vec<f32>>,
-}
+const SPECTRUM_BINS: usize = 1024;
+const SPECTRUM_LO_DB: f32 = -10.0;
+const SPECTRUM_HI_DB: f32 = 30.0;
 
 struct Station {
     name: String,
@@ -39,21 +35,55 @@ struct Station {
     mode: String,
     snr_db: f64,
     audio: Arc<Vec<f32>>,
-    pos: f64,
-    phase: f64,
-    carrier_phase: f64,
+    pos: usize,
+    ended: bool,
+    lp_a: f32,
+    lp_b: f32,
+    hp_a: f32,
+    hp_b: f32,
 }
 
 struct Inner {
     info: Mutex<SdrInfo>,
     settings: Mutex<MockSettings>,
-    files: Mutex<Vec<WavData>>,
+    files: Mutex<Vec<(String, String, Arc<Vec<f32>>)>>,
     stations: Mutex<Vec<Station>>,
     freq: Mutex<u64>,
     window_center: Mutex<u64>,
     sample_rate: AtomicU64,
     layout_counter: AtomicU64,
-    dsp: Arc<Mutex<Dsp>>,
+    active: Mutex<usize>,
+    recv_mode: Mutex<String>,
+    bins: AtomicUsize,
+    bandwidth: Mutex<Option<u32>>,
+    offset: Mutex<i64>,
+    waterfall_avg: Mutex<u32>,
+    waterfall_flatten: Mutex<bool>,
+}
+
+fn channel_bw(mode: &str) -> f64 {
+    match mode {
+        "wfm" => 200_000.0,
+        "am" => 9_000.0,
+        "usb" | "lsb" => 3_000.0,
+        _ => 12_500.0,
+    }
+}
+
+fn filter_cutoffs(mode: &str) -> (f32, f32) {
+    match mode {
+        "am" => (5200.0, 100.0),
+        "wfm" => (7800.0, 30.0),
+        "usb" | "lsb" => (2800.0, 300.0),
+        _ => (3400.0, 300.0),
+    }
+}
+
+fn now_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 fn load_wav(path: &Path) -> Option<Arc<Vec<f32>>> {
@@ -91,9 +121,6 @@ fn load_wav(path: &Path) -> Option<Arc<Vec<f32>>> {
         return None;
     }
     let frame_bytes = bytes_per * channels;
-    if frame_bytes == 0 {
-        return None;
-    }
     let frames_raw = raw.len() / frame_bytes;
     let max_frames = (sample_rate as usize).saturating_mul(120);
     let frames = frames_raw.min(max_frames);
@@ -123,7 +150,6 @@ fn load_wav(path: &Path) -> Option<Arc<Vec<f32>>> {
     if mono.len() < 16 {
         return None;
     }
-    // Resample to 16 kHz with linear interpolation.
     let out_len = ((mono.len() as f64) * AUDIO_SR / sample_rate as f64).round().max(16.0) as usize;
     let mut out = Vec::with_capacity(out_len);
     let ratio = (mono.len() as f64) / out_len as f64;
@@ -149,7 +175,7 @@ fn load_wav(path: &Path) -> Option<Arc<Vec<f32>>> {
 }
 
 fn synthetic_tone(freq: f64) -> Arc<Vec<f32>> {
-    let n = (AUDIO_SR * 2.0) as usize;
+    let n = (AUDIO_SR * 3.0) as usize;
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
         let t = i as f64 / AUDIO_SR;
@@ -197,19 +223,18 @@ impl Inner {
     fn apply_settings(&self, settings: MockSettings) {
         let files = scan_wavs(&settings.folder, settings.subdirs);
         *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = settings.clone();
-        *self.files.lock().unwrap_or_else(|e| e.into_inner()) = files
-            .into_iter()
-            .map(|(name, path, audio)| WavData { name, path, audio })
-            .collect();
+        *self.files.lock().unwrap_or_else(|e| e.into_inner()) = files;
         self.layout_stations(true);
         let count = self.stations.lock().unwrap_or_else(|e| e.into_inner()).len();
+        let files_len = self.files.lock().unwrap_or_else(|e| e.into_inner()).len();
         eprintln!(
-            "[tuners] mock emulator: folder={} files={} stations={} mode={} snr={:.1}",
+            "[tuners] mock emulator: folder={} files={} stations={} mode={} snr={:.1} hop={}",
             if settings.folder.trim().is_empty() { "—" } else { settings.folder.trim() },
-            self.files.lock().unwrap_or_else(|e| e.into_inner()).len(),
+            files_len,
             count,
             settings.modulation,
-            settings.snr_db
+            settings.snr_db,
+            settings.hop
         );
     }
 
@@ -227,7 +252,10 @@ impl Inner {
         let mut rng = StdRng::seed_from_u64(seed_val);
         let count = cfg.stations.clamp(1, 12) as usize;
         let span = self.sample_rate.load(Ordering::Relaxed) as f64;
-        let center = *self.window_center.lock().unwrap_or_else(|e| e.into_inner());
+        let mut center = *self.window_center.lock().unwrap_or_else(|e| e.into_inner());
+        if center == 0 {
+            center = *self.freq.lock().unwrap_or_else(|e| e.into_inner());
+        }
         let mut slots: Vec<f64> = if count == 1 {
             vec![0.0]
         } else {
@@ -241,11 +269,7 @@ impl Inner {
         };
         slots.shuffle(&mut rng);
         let modes = ["am", "nfm", "wfm", "usb", "lsb"];
-        let files = self.files.lock().unwrap_or_else(|e| e.into_inner());
-        let file_refs: Vec<(String, String, Arc<Vec<f32>>)> = files
-            .iter()
-            .map(|f| (f.name.clone(), f.path.clone(), f.audio.clone()))
-            .collect();
+        let files = self.files.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut stations = Vec::with_capacity(count);
         for i in 0..count {
             let mode = if cfg.modulation != "random" {
@@ -253,17 +277,17 @@ impl Inner {
             } else {
                 modes[rng.gen_range(0..modes.len())].to_string()
             };
-            let (name, path, audio) = if !file_refs.is_empty() {
-                file_refs[i % file_refs.len()].clone()
+            let (name, path, audio) = if !files.is_empty() {
+                files[i % files.len()].clone()
             } else {
                 let f = 420.0 + 170.0 * (i % 5) as f64;
                 (format!("Тестовий тон {:.0} Гц", f), String::new(), synthetic_tone(f))
             };
             let freq = (center as f64 + slots[i] * span).round().max(1.0) as u64;
-            let start_pos = if cfg.seed > 0 {
-                0.0
+            let start = if cfg.seed > 0 || audio.is_empty() {
+                0
             } else {
-                rng.gen_range(0.0..audio.len().max(1) as f64)
+                rng.gen_range(0..audio.len())
             };
             stations.push(Station {
                 name,
@@ -272,31 +296,37 @@ impl Inner {
                 mode,
                 snr_db: cfg.snr_db,
                 audio,
-                pos: start_pos,
-                phase: 0.0,
-                carrier_phase: rng.gen_range(0.0..(2.0 * PI)),
+                pos: start,
+                ended: false,
+                lp_a: 0.0,
+                lp_b: 0.0,
+                hp_a: 0.0,
+                hp_b: 0.0,
             });
         }
         *self.stations.lock().unwrap_or_else(|e| e.into_inner()) = stations;
+        *self.active.lock().unwrap_or_else(|e| e.into_inner()) = 0;
     }
 
     fn status_json(&self) -> Value {
         let cfg = self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let freq = *self.freq.lock().unwrap_or_else(|e| e.into_inner()) as f64;
+        let active_idx = *self.active.lock().unwrap_or_else(|e| e.into_inner());
         let files: Vec<String> = self
             .files
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .take(200)
-            .map(|f| f.name.clone())
+            .map(|f| f.0.clone())
             .collect();
         let stations: Vec<Value> = self
             .stations
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .map(|s| {
+            .enumerate()
+            .map(|(i, s)| {
                 json!({
                     "name": s.name,
                     "path": s.path,
@@ -304,6 +334,7 @@ impl Inner {
                     "offset_hz": s.freq as i64 - freq as i64,
                     "mode": s.mode,
                     "snr_db": s.snr_db,
+                    "active": i == active_idx,
                 })
             })
             .collect();
@@ -312,101 +343,172 @@ impl Inner {
             "folder": cfg.folder,
             "files": self.files.lock().unwrap_or_else(|e| e.into_inner()).len(),
             "file_names": files,
+            "hop": cfg.hop,
+            "active_index": active_idx,
             "stations": stations,
             "window_center_hz": *self.window_center.lock().unwrap_or_else(|e| e.into_inner()),
             "span_hz": self.sample_rate.load(Ordering::Relaxed),
         })
     }
 
-    fn read_block(&self) -> Result<AudioChunk, String> {
-        let rate = self.sample_rate.load(Ordering::Relaxed) as f64;
-        let n = ((rate * CHUNK_SECONDS).round() as usize).max(256);
-        let sigma = 0.012f32;
-        let mut rng = rand::thread_rng();
-        let noise_scale = sigma / 2.0f32.sqrt();
-        let mut iq: Vec<Complex32> = (0..n)
-            .map(|_| Complex32::new(rng.gen::<f32>() * noise_scale, rng.gen::<f32>() * noise_scale))
-            .collect();
-        let freq = *self.freq.lock().unwrap_or_else(|e| e.into_inner()) as f64;
-        let t_audio = AUDIO_SR / rate;
-        let mut stations = self.stations.lock().unwrap_or_else(|e| e.into_inner());
-        for st in stations.iter_mut() {
-            let offset = st.freq as f64 - freq;
-            if offset.abs() > rate * 0.49 || st.audio.is_empty() {
+    fn render_audio(&self, stations: &mut [Station], indices: &[usize], rng: &mut impl Rng) -> (Vec<f32>, bool) {
+        let freq = *self.freq.lock().unwrap_or_else(|e| e.into_inner());
+        let recv_mode = self.recv_mode.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut out = vec![0.0f32; CHUNK_SAMPLES];
+        let mut audible = false;
+        for &idx in indices {
+            let st = &mut stations[idx];
+            let tol = 15_000.0f64.max(channel_bw(&st.mode) * 0.55);
+            let near_tuned = (st.freq as f64 - freq as f64).abs() <= tol;
+            let len = st.audio.len();
+            if len == 0 {
                 continue;
             }
-            let len = st.audio.len();
-            let mut audio = Vec::with_capacity(n);
-            let mut p = st.pos;
-            for _ in 0..n {
-                let idx = (p.floor() as usize) % len;
-                let next = (idx + 1) % len;
-                let frac = (p - p.floor()) as f32;
-                audio.push(st.audio[idx] * (1.0 - frac) + st.audio[next] * frac);
-                p += t_audio;
-            }
-            st.pos = p % len as f64;
-            let amp = sigma * 2.0f32.sqrt() * 10.0f32.powf(st.snr_db as f32 / 20.0);
-            let mut base: Vec<Complex32> = vec![Complex32::new(0.0, 0.0); n];
-            match st.mode.as_str() {
-                "am" => {
-                    for i in 0..n {
-                        base[i] = Complex32::new((0.35 + 0.75 * audio[i]) * amp, 0.0);
-                    }
+            let start = st.pos % len;
+            let take = CHUNK_SAMPLES.min(len - start);
+            if !near_tuned {
+                st.pos = (start + take) % len;
+                if start + take >= len {
+                    st.pos = 0;
+                    st.ended = true;
                 }
-                "nfm" | "wfm" => {
-                    let dev = if st.mode == "nfm" { 3500.0 } else { 75000.0 };
-                    let mut phase = st.phase;
-                    for i in 0..n {
-                        phase += 2.0 * PI * dev * audio[i] as f64 / rate;
-                        base[i] = Complex32::new(phase.cos() as f32 * amp, phase.sin() as f32 * amp);
-                    }
-                    st.phase = phase % (2.0 * PI);
-                }
-                _ => {
-                    let mut planner = FftPlanner::<f32>::new();
-                    let fft = planner.plan_fft_forward(n);
-                    let inv = planner.plan_fft_inverse(n);
-                    let mut buf: Vec<Complex32> = audio.iter().map(|v| Complex32::new(*v, 0.0)).collect();
-                    fft.process(&mut buf);
-                    for (i, c) in buf.iter_mut().enumerate() {
-                        let gain = if i == 0 {
-                            1.0
-                        } else if n % 2 == 0 && i == n / 2 {
-                            1.0
-                        } else if i < (n + 1) / 2 {
-                            2.0
-                        } else {
-                            0.0
-                        };
-                        *c *= gain;
-                    }
-                    inv.process(&mut buf);
-                    let scale = amp * 0.8 / n as f32;
-                    for i in 0..n {
-                        let a = buf[i] * scale;
-                        base[i] = if st.mode == "lsb" { a.conj() } else { a };
-                    }
-                }
+                continue;
             }
-            let mut cphase = st.carrier_phase;
-            let step = 2.0 * PI * offset / rate;
-            for i in 0..n {
-                let carrier = Complex32::new(cphase.cos() as f32, cphase.sin() as f32);
-                iq[i] += base[i] * carrier;
-                cphase += step;
+            audible = true;
+            let (lp_hz, hp_hz) = filter_cutoffs(&st.mode);
+            let lp_alpha = 1.0 - (-2.0 * PI * lp_hz as f64 / AUDIO_SR).exp() as f32;
+            let hp_alpha = 1.0 - (-2.0 * PI * hp_hz as f64 / AUDIO_SR).exp() as f32;
+            let mismatch = st.mode != recv_mode;
+            let snr = st.snr_db.clamp(5.0, 50.0);
+            let mut noise_amp = 0.25 / 10.0f32.powf(snr as f32 / 20.0);
+            if mismatch {
+                noise_amp *= 2.0;
             }
-            st.carrier_phase = cphase % (2.0 * PI);
-        }
-        let peak = iq.iter().map(|c| c.norm()).fold(0.0f32, f32::max);
-        if peak > 0.98 {
-            let sc = 0.98 / peak;
-            for c in iq.iter_mut() {
-                *c *= sc;
+            for i in 0..CHUNK_SAMPLES {
+                let x = if i < take { st.audio[start + i] } else { 0.0 };
+                st.lp_a += lp_alpha * (x - st.lp_a);
+                st.lp_b += lp_alpha * (st.lp_a - st.lp_b);
+                st.hp_a += hp_alpha * (st.lp_b - st.hp_a);
+                st.hp_b += hp_alpha * (st.hp_a - st.hp_b);
+                let mut y = st.lp_b - st.hp_b;
+                if mismatch {
+                    y *= 0.22;
+                }
+                let n = (rng.gen::<f32>() * 2.0 - 1.0) * noise_amp * 1.7;
+                out[i] += y + n;
+            }
+            st.pos = (start + take) % len;
+            if start + take >= len {
+                st.pos = 0;
+                st.ended = true;
             }
         }
-        let mut dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(dsp.mock_demod_iq(&iq))
+        if !audible {
+            for x in out.iter_mut() {
+                *x = (rng.gen::<f32>() * 2.0 - 1.0) * 0.008;
+            }
+        }
+        for x in out.iter_mut() {
+            *x = x.clamp(-1.0, 1.0);
+        }
+        (out, audible)
+    }
+
+    fn render_spectrum(&self, stations: &[Station], indices: &[usize], rng: &mut impl Rng) -> Vec<u8> {
+        let bins = self.bins();
+        let span = self.sample_rate.load(Ordering::Relaxed) as f64;
+        let freq = *self.freq.lock().unwrap_or_else(|e| e.into_inner());
+        let mut db = vec![((rng.gen::<f32>() * 2.0 - 1.0) * 1.9) as f32; bins];
+        for &idx in indices {
+            let st = &stations[idx];
+            let offset = st.freq as f64 - freq as f64;
+            if offset.abs() > span * 0.49 {
+                continue;
+            }
+            let pos = bins as f64 / 2.0 + offset / span * bins as f64;
+            if pos < -2.0 || pos > bins as f64 + 2.0 {
+                continue;
+            }
+            let bw = channel_bw(&st.mode);
+            let sigma = ((bw / span) * bins as f64 * 0.5).max(1.1);
+            let peak = (st.snr_db as f32).clamp(1.0, SPECTRUM_HI_DB);
+            let radius = (sigma * 3.0).ceil().max(3.0) as i32;
+            let center = pos.round() as i32;
+            let lo = (center - radius).max(0) as usize;
+            let hi = (center + radius + 1).min(bins as i32) as usize;
+            for i in lo..hi {
+                let d = (i as f64 - pos).abs();
+                let g = (-0.5 * (d / sigma) * (d / sigma)).exp() as f32;
+                let ex = (-d / sigma.max(1.0)).exp() as f32;
+                let val = peak * g.max(ex);
+                if val > db[i] {
+                    db[i] = val;
+                }
+            }
+        }
+        let scale = 255.0 / (SPECTRUM_HI_DB - SPECTRUM_LO_DB);
+        db.iter()
+            .map(|v| ((*v - SPECTRUM_LO_DB) * scale).clamp(0.0, 255.0) as u8)
+            .collect()
+    }
+
+    fn bins(&self) -> usize {
+        let b = self.bins.load(Ordering::Relaxed);
+        if (128..=4096).contains(&b) && b.is_power_of_two() { b } else { SPECTRUM_BINS }
+    }
+
+    fn read_block(&self) -> Result<AudioChunk, String> {
+        let hop = self.settings.lock().unwrap_or_else(|e| e.into_inner()).hop;
+        let mut stations = self.stations.lock().unwrap_or_else(|e| e.into_inner());
+        if stations.is_empty() {
+            drop(stations);
+            self.layout_stations(true);
+            stations = self.stations.lock().unwrap_or_else(|e| e.into_inner());
+        }
+        let mut active = *self.active.lock().unwrap_or_else(|e| e.into_inner());
+        if active >= stations.len() {
+            active = 0;
+        }
+        let indices: Vec<usize> = if hop {
+            if let Some(st) = stations.get_mut(active) {
+                st.ended = false;
+            }
+            vec![active]
+        } else {
+            (0..stations.len()).collect()
+        };
+        let mut rng = rand::thread_rng();
+        let (mut audio, audible) = self.render_audio(&mut stations, &indices, &mut rng);
+        let mut shown = indices.clone();
+        if hop {
+            if stations[active].ended {
+                stations[active].ended = false;
+                active = (active + 1) % stations.len();
+                stations[active].pos = 0;
+                stations[active].ended = false;
+                *self.active.lock().unwrap_or_else(|e| e.into_inner()) = active;
+            }
+            shown = vec![active];
+        }
+        let spectrum = self.render_spectrum(&stations, &shown, &mut rng);
+        let bins = spectrum.len();
+        let rate = self.sample_rate.load(Ordering::Relaxed) as f64;
+        let snr = self.settings.lock().unwrap_or_else(|e| e.into_inner()).snr_db;
+        let rssi = if audible { -80.0 + snr.min(50.0) } else { -82.0 };
+        let mut pcm = Vec::with_capacity(CHUNK_SAMPLES * 2);
+        for v in audio.drain(..) {
+            pcm.extend_from_slice(&((v * 32767.0) as i16).to_le_bytes());
+        }
+        Ok(AudioChunk {
+            pcm,
+            rssi,
+            ts: now_secs(),
+            spectrum: Some(spectrum),
+            spectrum_bins: bins,
+            spectrum_span_hz: rate,
+            noise_db: Some(-80.0),
+            ..Default::default()
+        })
     }
 }
 
@@ -422,14 +524,13 @@ impl MockDevice {
         } else {
             MockSettings::default()
         };
-        let rate = DEFAULT_RATE;
         let info = SdrInfo {
             id: dev_id.into(),
             name: "Mock SDR (емулятор)".into(),
             driver: "mock".into(),
             min_freq: 24_000_000,
             max_freq: 1_700_000_000,
-            sample_rate: rate as u64,
+            sample_rate: DEFAULT_RATE as u64,
             connected: true,
             tuner: "mock".into(),
             max_sample_rate: MAX_RATE as u64,
@@ -442,9 +543,15 @@ impl MockDevice {
             stations: Mutex::new(Vec::new()),
             freq: Mutex::new(145_500_000),
             window_center: Mutex::new(145_500_000),
-            sample_rate: AtomicU64::new(rate as u64),
+            sample_rate: AtomicU64::new(DEFAULT_RATE as u64),
             layout_counter: AtomicU64::new(0),
-            dsp: Arc::new(Mutex::new(Dsp::mock_new(rate))),
+            active: Mutex::new(0),
+            recv_mode: Mutex::new("nfm".into()),
+            bins: AtomicUsize::new(SPECTRUM_BINS),
+            bandwidth: Mutex::new(None),
+            offset: Mutex::new(0),
+            waterfall_avg: Mutex::new(2),
+            waterfall_flatten: Mutex::new(true),
         });
         inner.apply_settings(settings);
         Self { inner }
@@ -470,13 +577,6 @@ impl MockDevice {
     }
 }
 
-fn now_secs() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0)
-}
-
 #[async_trait]
 impl SdrDevice for MockDevice {
     fn info(&self) -> SdrInfo {
@@ -491,15 +591,12 @@ impl SdrDevice for MockDevice {
         MockDevice::normalize_sample_rate(hz as u64)
     }
 
-    fn set_compute_mode(&self, mode: &str) {
-        self.inner.dsp.lock().unwrap_or_else(|e| e.into_inner()).mock_set_compute_mode(mode);
-    }
-
     fn hardware_options(&self) -> Option<Value> {
         Some(json!({
             "mock": true,
             "folder": self.inner.settings.lock().unwrap_or_else(|e| e.into_inner()).folder,
             "stations": self.inner.stations.lock().unwrap_or_else(|e| e.into_inner()).len(),
+            "hop": self.inner.settings.lock().unwrap_or_else(|e| e.into_inner()).hop,
         }))
     }
 
@@ -516,11 +613,8 @@ impl SdrDevice for MockDevice {
         let span = self.sample_rate() as f64;
         let center = *self.inner.window_center.lock().unwrap_or_else(|e| e.into_inner());
         *self.inner.freq.lock().unwrap_or_else(|e| e.into_inner()) = freq;
-        self.inner
-            .dsp
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .mock_prepare_tune(freq, mode);
+        *self.inner.recv_mode.lock().unwrap_or_else(|e| e.into_inner()) = mode.to_string();
+        *self.inner.offset.lock().unwrap_or_else(|e| e.into_inner()) = 0;
         if (freq as f64 - center as f64).abs() > span * 0.48
             || self.inner.stations.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
         {
@@ -531,35 +625,32 @@ impl SdrDevice for MockDevice {
     }
 
     fn set_offset(&self, hz: i64) -> bool {
-        self.inner.dsp.lock().unwrap_or_else(|e| e.into_inner()).mock_set_offset(hz)
+        *self.inner.offset.lock().unwrap_or_else(|e| e.into_inner()) = hz;
+        true
     }
 
     fn set_spectrum_bins(&self, bins: usize) {
-        self.inner.dsp.lock().unwrap_or_else(|e| e.into_inner()).mock_set_spectrum_bins(bins);
+        if (128..=4096).contains(&bins) && bins.is_power_of_two() {
+            self.inner.bins.store(bins, Ordering::Relaxed);
+        }
     }
 
     fn set_bandwidth(&self, hz: Option<u32>) {
-        self.inner.dsp.lock().unwrap_or_else(|e| e.into_inner()).mock_set_bandwidth(hz);
+        let mut bw = self.inner.bandwidth.lock().unwrap_or_else(|e| e.into_inner());
+        match hz {
+            None => *bw = None,
+            Some(v) if (500..=250_000).contains(&v) => *bw = Some(v),
+            _ => {}
+        }
     }
 
     fn set_waterfall_config(&self, avg: Option<u32>, flatten: Option<bool>) {
-        self.inner
-            .dsp
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .mock_set_waterfall_config(avg, flatten);
-    }
-
-    fn set_spectrum_fps(&self, fps: &str) {
-        self.inner.dsp.lock().unwrap_or_else(|e| e.into_inner()).mock_set_spectrum_fps(fps);
-    }
-
-    fn set_channel_filter(&self, window: Option<&str>, order: Option<i64>, audio: Option<bool>) {
-        self.inner
-            .dsp
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .mock_set_channel_filter(window, order, audio);
+        if let Some(a) = avg {
+            *self.inner.waterfall_avg.lock().unwrap_or_else(|e| e.into_inner()) = a.clamp(1, 12);
+        }
+        if let Some(f) = flatten {
+            *self.inner.waterfall_flatten.lock().unwrap_or_else(|e| e.into_inner()) = f;
+        }
     }
 
     async fn set_gain(&self, db: Option<f64>) -> bool {
@@ -583,12 +674,7 @@ impl SdrDevice for MockDevice {
         }
         self.inner.sample_rate.store(hz as u64, Ordering::Relaxed);
         self.inner.info.lock().unwrap_or_else(|e| e.into_inner()).sample_rate = hz as u64;
-        self.inner
-            .dsp
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .mock_set_sample_rate(hz);
-        self.inner.layout_stations(true);
+        self.inner.layout_stations(false);
         true
     }
 
@@ -597,7 +683,7 @@ impl SdrDevice for MockDevice {
         let chunk = tokio::task::spawn_blocking(move || inner.read_block())
             .await
             .map_err(|e| format!("mock worker failed: {e}"))??;
-        tokio::time::sleep(Duration::from_millis((CHUNK_SECONDS * 1000.0) as u64)).await;
+        tokio::time::sleep(Duration::from_millis(95)).await;
         Ok(chunk)
     }
 
@@ -608,11 +694,6 @@ impl SdrDevice for MockDevice {
 
     async fn drain(&self) -> Result<usize, String> {
         Ok(0)
-    }
-
-    fn last_error(&self) -> String {
-        let _ = now_secs();
-        String::new()
     }
 
     fn mock_status(&self) -> Option<Value> {

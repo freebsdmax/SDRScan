@@ -80,6 +80,10 @@ def _device_rate_bounds(device: SdrDevice) -> tuple[int, int]:
         lo = int(getattr(device, "min_sample_rate", 0) or 1_000_000)
         hi = max(lo, min(56_000_000, max_rate or 56_000_000))
         return lo, hi
+    if driver == "mock":
+        lo = 240_000
+        hi = max(lo, min(50_000_000, max_rate or 50_000_000))
+        return lo, hi
     hi = min(3_200_000, max(240_000, max_rate))
     return 240_000, hi
 
@@ -122,7 +126,9 @@ def _device_rate_choices(device: SdrDevice, current: int = 0) -> list[int]:
         values = [1, 2, 4, 8, 12.5, 16, 20, 25, 32, 40, 50, 56]
         values = [int(r * 1_000_000) for r in values]
     elif driver == "mock":
-        values = [240_000, 480_000, 960_000, 1_200_000, 2_000_000, 2_400_000, 3_200_000]
+        values = [240_000, 480_000, 960_000, 1_200_000, 2_000_000, 2_400_000, 3_200_000,
+                  4_800_000, 8_000_000, 10_000_000, 16_000_000, 20_000_000, 25_000_000,
+                  32_000_000, 40_000_000, 50_000_000]
     else:
         values = [1_200_000, 2_000_000, 2_400_000, 3_200_000]
     out: list[int] = []
@@ -745,7 +751,7 @@ class MultiDevice(SdrDevice):
                 target = _device_rate_target(slot.device, uvd_engine.UVD_NOMINAL_RATE)
             elif saved_rate > 0:
                 target = saved_rate
-            elif driver in ("hackrf", "b200") and desired == 2_400_000 and current >= 8_000_000:
+            elif driver in ("hackrf", "b200", "mock") and desired == 2_400_000 and current >= 8_000_000:
                 # The global default panorama width (2.4 MHz) predates wideband
                 # receivers; keep their configured 8 MS/s default unless a
                 # per-device rate or an explicit other global rate was saved.
@@ -917,7 +923,7 @@ class MultiDevice(SdrDevice):
         driver = str(getattr(slot.device.info, "driver", "") or "").lower()
         if saved_rate > 0:
             target = saved_rate
-        elif driver in ("hackrf", "b200") and desired == 2_400_000 and current >= 8_000_000:
+        elif driver in ("hackrf", "b200", "mock") and desired == 2_400_000 and current >= 8_000_000:
             target = current
         else:
             target = desired if desired >= 240_000 else current

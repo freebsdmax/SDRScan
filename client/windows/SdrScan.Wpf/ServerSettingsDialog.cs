@@ -39,6 +39,7 @@ public sealed class ServerSettingsDialog : Window
     private readonly TextBox _mockSnr = new();
     private readonly TextBox _mockSeed = new();
     private readonly CheckBox _mockSubdirs = new() { Content = "Включати підтеки", IsChecked = true };
+    private readonly CheckBox _mockHop = new() { Content = "По черзі: програти файл → змінити частоту → наступний файл", IsChecked = true };
     private readonly CheckBox _restart = new() { Content = "Перезапустити ядро після збереження", IsChecked = true };
 
     public JsonObject? Result { get; private set; }
@@ -115,7 +116,9 @@ public sealed class ServerSettingsDialog : Window
         foreach (var combo in new[] { _backend, _engine, _mockModulation })
             StyleInput(combo);
         _mockSubdirs.Foreground = Fg;
-        _mockSubdirs.Margin = new Thickness(0, 2, 0, 8);
+        _mockSubdirs.Margin = new Thickness(0, 2, 0, 4);
+        _mockHop.Foreground = Fg;
+        _mockHop.Margin = new Thickness(0, 0, 0, 8);
 
         _host.Text = Str("host", "0.0.0.0");
         _port.Text = Num("port", "47391");
@@ -137,6 +140,9 @@ public sealed class ServerSettingsDialog : Window
         _mockSubdirs.IsChecked = !(config.ValueKind == JsonValueKind.Object &&
             config.TryGetProperty("mock_subdirs", out var subdirs) &&
             subdirs.ValueKind == JsonValueKind.False);
+        _mockHop.IsChecked = !(config.ValueKind == JsonValueKind.Object &&
+            config.TryGetProperty("mock_hop", out var hop) &&
+            hop.ValueKind == JsonValueKind.False);
         _backend.Items.Add("auto");
         _backend.Items.Add("mock");
         _backend.Items.Add("b200");
@@ -259,6 +265,7 @@ public sealed class ServerSettingsDialog : Window
         AddRow("Емулятор SDR: SNR, дБ (5…50)", _mockSnr, "Рівень сигналу відносно шуму");
         AddRow("Емулятор SDR: seed (0 = випадково)", _mockSeed, "Фіксований seed для повторюваних тестів");
         content.Children.Add(_mockSubdirs);
+        content.Children.Add(_mockHop);
 
         _restart.Foreground = Fg;
         _restart.Margin = new Thickness(0, 4, 0, 12);
@@ -377,6 +384,7 @@ public sealed class ServerSettingsDialog : Window
             ["mock_snr_db"] = Math.Round(mockSnr, 1),
             ["mock_seed"] = mockSeed,
             ["mock_subdirs"] = _mockSubdirs.IsChecked == true,
+            ["mock_hop"] = _mockHop.IsChecked == true,
         };
         RestartRequested = _restart.IsChecked == true;
         DialogResult = true;

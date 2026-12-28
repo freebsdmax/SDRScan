@@ -69,6 +69,7 @@ DEFAULTS: dict = {
     "mock_snr_db": 22.0,
     "mock_seed": 0,
     "mock_subdirs": True,
+    "mock_hop": True,
     "noise_gate": True,
     "noise_flatness": 0.50,
     # Prototype wideband scanner: monitor up to N profile frequencies inside
@@ -219,6 +220,7 @@ def mock_settings() -> dict:
         seed = 0
     seed = max(0, min(999_999, seed))
     subdirs = _parse_bool(_config.get("mock_subdirs", True), True)
+    hop = _parse_bool(_config.get("mock_hop", True), True)
     return {
         "folder": folder,
         "stations": stations,
@@ -226,6 +228,7 @@ def mock_settings() -> dict:
         "snr_db": round(snr_db, 1),
         "seed": seed,
         "subdirs": bool(subdirs),
+        "hop": bool(hop),
     }
 
 
@@ -266,6 +269,8 @@ def save_mock_settings(patch: dict) -> dict:
         current["seed"] = max(0, min(999_999, seed))
     if "subdirs" in patch:
         current["subdirs"] = _parse_bool(patch.get("subdirs"), True)
+    if "hop" in patch:
+        current["hop"] = _parse_bool(patch.get("hop"), True)
     save_receiver_settings({
         "mock_folder": current["folder"],
         "mock_stations": current["stations"],
@@ -273,6 +278,7 @@ def save_mock_settings(patch: dict) -> dict:
         "mock_snr_db": current["snr_db"],
         "mock_seed": current["seed"],
         "mock_subdirs": current["subdirs"],
+        "mock_hop": current["hop"],
     })
     return current
 

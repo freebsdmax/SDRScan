@@ -411,6 +411,11 @@ pub fn device_rate_bounds(device: &Arc<dyn SdrDevice>) -> (u32, u32) {
             let hi = lo.max(56_000_000u32.min(if max_rate > 0 { max_rate } else { 56_000_000 }));
             (lo, hi)
         }
+        "mock" => {
+            let lo = 240_000u32;
+            let hi = lo.max(50_000_000u32.min(if max_rate > 0 { max_rate } else { 50_000_000 }));
+            (lo, hi)
+        }
         _ => {
             let hi = 3_200_000u32.min(240_000u32.max(max_rate));
             (240_000, hi)
@@ -454,7 +459,11 @@ pub fn device_rate_choices(device: &Arc<dyn SdrDevice>, current: u32) -> Vec<u32
             .into_iter()
             .map(|r| (r * 1_000_000.0) as u32)
             .collect(),
-        "mock" => vec![240_000, 480_000, 960_000, 1_200_000, 2_000_000, 2_400_000, 3_200_000],
+        "mock" => vec![
+            240_000, 480_000, 960_000, 1_200_000, 2_000_000, 2_400_000, 3_200_000,
+            4_800_000, 8_000_000, 10_000_000, 16_000_000, 20_000_000, 25_000_000,
+            32_000_000, 40_000_000, 50_000_000,
+        ],
         _ => vec![1_200_000, 2_000_000, 2_400_000, 3_200_000],
     };
     if current > 0 {
@@ -1380,7 +1389,7 @@ impl Core {
         let driver = slot.device.info().driver.to_lowercase();
         let target = if saved_rate > 0 {
             saved_rate
-        } else if (driver == "hackrf" || driver == "b200") && desired == 2_400_000 && current >= 8_000_000 {
+        } else if (driver == "hackrf" || driver == "b200" || driver == "mock") && desired == 2_400_000 && current >= 8_000_000 {
             current
         } else if desired >= 240_000 {
             desired
@@ -1436,7 +1445,7 @@ impl Core {
                 UVD_NOMINAL_RATE
             } else if saved_rate > 0 {
                 saved_rate as f64
-            } else if (driver == "hackrf" || driver == "b200") && desired == 2_400_000 && current >= 8_000_000 {
+            } else if (driver == "hackrf" || driver == "b200" || driver == "mock") && desired == 2_400_000 && current >= 8_000_000 {
                 current as f64
             } else if desired >= 240_000 {
                 desired as f64
