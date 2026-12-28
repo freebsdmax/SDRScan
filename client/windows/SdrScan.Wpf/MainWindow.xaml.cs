@@ -84,6 +84,7 @@ public partial class MainWindow : Window
         LocalList.ItemsSource = _local;
         InitSpectrum();
         InitAnalysis();
+        InitServerAgent();
 
         _client.StateChanged += OnState;
         _client.ProfileChanged += OnProfile;

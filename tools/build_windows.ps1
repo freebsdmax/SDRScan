@@ -134,6 +134,9 @@ if (-not $SkipServer) {
         $rustExe = Join-Path $root "rust-server\target\release\sdrscan-server.exe"
         if (-not (Test-Path $rustExe)) { throw "Rust server binary not found: $rustExe" }
         Copy-Item $rustExe (Join-Path $serverOut "sdrscan-server-rust.exe") -Force
+        $agentExe = Join-Path $root "rust-server\target\release\sdrscan-agent.exe"
+        if (-not (Test-Path $agentExe)) { throw "Rust agent binary not found: $agentExe" }
+        Copy-Item $agentExe (Join-Path $serverOut "sdrscan-agent.exe") -Force
     }
 }
 

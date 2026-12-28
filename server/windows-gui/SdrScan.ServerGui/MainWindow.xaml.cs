@@ -450,9 +450,59 @@ public partial class MainWindow : Window
         HeaderStatus.Foreground = running ? Green : Muted;
     }
 
+    private int CorePort() => int.TryParse(PortBox.Text.Trim(), out var p) ? p : 47391;
+
+    private bool IsCoreListening()
+    {
+        try
+        {
+            using var probe = new TcpClient();
+            var task = probe.ConnectAsync("127.0.0.1", CorePort());
+            return task.Wait(180) && probe.Connected;
+        }
+        catch { return false; }
+    }
+
+    private static T RunAgent<T>(Func<Task<T>> action, T fallback)
+    {
+        try { return Task.Run(action).GetAwaiter().GetResult(); }
+        catch { return fallback; }
+    }
+
+    private bool TryAgentStart()
+    {
+        return RunAgent(async () =>
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(1) };
+            var url = $"http://127.0.0.1:{CorePort() + 1}/agent";
+            var text = await http.GetStringAsync(url + "/health");
+            using var doc = JsonDocument.Parse(text);
+            var running = doc.RootElement.TryGetProperty("core_running", out var r) && r.GetBoolean();
+            if (!running)
+            {
+                using var content = new StringContent("{}", Encoding.UTF8, "application/json");
+                var response = await http.PostAsync(url + "/start", content);
+                response.EnsureSuccessStatusCode();
+            }
+            return true;
+        }, false);
+    }
+
+    private bool TryAgentStop()
+    {
+        return RunAgent(async () =>
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+            using var content = new StringContent("{}", Encoding.UTF8, "application/json");
+            var response = await http.PostAsync($"http://127.0.0.1:{CorePort() + 1}/agent/stop", content);
+            response.EnsureSuccessStatusCode();
+            return true;
+        }, false);
+    }
+
     private void UpdateControls()
     {
-        var running = _process is { HasExited: false };
+        var running = _process is { HasExited: false } || IsCoreListening();
         StartBtn.IsEnabled = !running;
         StopBtn.IsEnabled = running;
         DemoCheck.IsEnabled = !running;
@@ -612,7 +662,7 @@ public partial class MainWindow : Window
 
     private void RefreshState()
     {
-        if (_process is not { HasExited: false })
+        if (_process is not { HasExited: false } && !IsCoreListening())
         {
             ClientsText.Text = "сервер зупинено";
             ScanStateText.Text = "сервер зупинено";
@@ -737,6 +787,21 @@ public partial class MainWindow : Window
         SaveConfig();
         SaveGuiSettings();
 
+        // The background agent owns the core when installed; delegate start to it
+        // instead of spawning a duplicate listener on the same port.
+        if (TryAgentStart())
+        {
+            SetStatus("сервер запускається…", true);
+            UpdateControls();
+            return;
+        }
+        if (IsCoreListening())
+        {
+            SetStatus("сервер уже працює", true);
+            UpdateControls();
+            return;
+        }
+
         var useRust = RustEngineCheck.IsChecked == true;
         var exeName = useRust ? "sdrscan-server-rust.exe" : "sdrscan-server.exe";
         AppendLog($"engine: {(useRust ? "rust" : "python")} ({exeName})");
@@ -809,6 +874,12 @@ public partial class MainWindow : Window
     {
         var process = _process;
         _process = null;
+        if (process == null && TryAgentStop())
+        {
+            SetStatus("зупинено", false);
+            UpdateControls();
+            return;
+        }
         if (process != null)
         {
             try

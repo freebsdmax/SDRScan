@@ -1,6 +1,6 @@
-[package]
+﻿[package]
 name = "sdrscan-server"
-version = "0.2.6-c"
+version = "0.2.6-d"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "SDR Scan server (Rust port)"
@@ -8,6 +8,10 @@ description = "SDR Scan server (Rust port)"
 [[bin]]
 name = "sdrscan-server"
 path = "src/main.rs"
+
+[[bin]]
+name = "sdrscan-agent"
+path = "src/sdrscan_agent.rs"
 
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "fs", "process", "io-util"] }

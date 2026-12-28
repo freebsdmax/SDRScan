@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
     QMessageBox, QPushButton, QScrollArea, QSizeGrip, QSizePolicy, QStackedWidget,
     QVBoxLayout, QWidget, QButtonGroup, QTableWidget, QTableWidgetItem,
-    QCheckBox,
+    QCheckBox, QPlainTextEdit, QDialog, QDialogButtonBox, QFormLayout,
 )
 
 _APP_DIR = Path(__file__).resolve().parent
@@ -117,12 +117,18 @@ class TitleBar(QWidget):
             lab.setProperty("hdr", True)
             return lab
 
-        lay.addWidget(hdr_label("Сервер"))
+        self.server_tab_btn = make_button("Сервер", checkable=True)
+        self.server_tab_btn.setToolTip(
+            "Агент сервера: стан, логи, запуск/зупинка та налаштування"
+        )
+        self.tab_group.addButton(self.server_tab_btn, 5)
+        self.server_tab_btn.clicked.connect(lambda _c=False: self.win.select_tab(5))
+        lay.addWidget(self.server_tab_btn)
         self.host_entry = QLineEdit(str(self.win.settings.get("host", "127.0.0.1")))
         self.host_entry.setFixedWidth(100)
         self.host_entry.returnPressed.connect(self.win.on_connect_clicked)
         lay.addWidget(self.host_entry)
-        lay.addWidget(hdr_label("Порт"))
+        lay.addWidget(hdr_label(":"))
         self.port_entry = QLineEdit(str(self.win.settings.get("port", 47391)))
         self.port_entry.setFixedWidth(50)
         self.port_entry.returnPressed.connect(self.win.on_connect_clicked)
@@ -355,6 +361,12 @@ class MainWindow(QMainWindow):
         else:
             self.analysis_panel = self._build_analysis_placeholder("Аналіз записів: модуль qt_analysis.py недоступний")
         self.stack.addWidget(self.analysis_panel)
+        self.agent_page = self._build_agent_page()
+        self.stack.addWidget(self.agent_page)
+        self._agent_timer = QTimer(self)
+        self._agent_timer.setInterval(1500)
+        self._agent_timer.timeout.connect(self._poll_agent)
+        self._agent_timer.start()
 
         status = QFrame()
         status.setObjectName("StatusBar")
@@ -512,11 +524,293 @@ class MainWindow(QMainWindow):
         outer.addWidget(list_card, 1)
         return page
 
+    # ------------------------------------------------------------- server agent
+    def _agent_base(self) -> str:
+        host = self.titlebar.host_entry.text().strip() or "127.0.0.1"
+        if host.startswith("ws://"):
+            host = host[5:]
+        elif host.startswith("http://"):
+            host = host[7:]
+        host = host.split("/", 1)[0] or "127.0.0.1"
+        try:
+            port = int(self.titlebar.port_entry.text().strip())
+        except (TypeError, ValueError):
+            port = 47391
+        if not (0 < port < 65535):
+            port = 47391
+        return f"http://{host}:{port + 1}"
+
+    @staticmethod
+    def _agent_request(url: str, data: dict | None = None, timeout: float = 1.2):
+        body = None if data is None else json.dumps(data).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="GET" if data is None else "POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+        return json.loads(raw) if raw.strip() else {}
+
+    def _build_agent_page(self) -> QWidget:
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(12, 10, 12, 10)
+        outer.setSpacing(0)
+        row = QHBoxLayout()
+        row.setSpacing(12)
+
+        left_card = make_card()
+        left_card.setFixedWidth(410)
+        ll = QVBoxLayout(left_card)
+        ll.setContentsMargins(14, 12, 14, 12)
+        ll.setSpacing(8)
+        buttons = QHBoxLayout()
+        self.agent_start_btn = make_button("▶  Старт")
+        self.agent_start_btn.setToolTip("Запустити ядро сервера")
+        self.agent_stop_btn = make_button("■  Стоп")
+        self.agent_stop_btn.setToolTip("Зупинити ядро сервера")
+        self.agent_restart_btn = make_button("⟳  Рестарт")
+        self.agent_restart_btn.setToolTip("Перезапустити ядро сервера")
+        self.agent_start_btn.clicked.connect(lambda: self._agent_action("/agent/start", "запуск ядра…"))
+        self.agent_stop_btn.clicked.connect(lambda: self._agent_action("/agent/stop", "зупинка ядра…"))
+        self.agent_restart_btn.clicked.connect(lambda: self._agent_action("/agent/restart", "перезапуск ядра…"))
+        for btn in (self.agent_start_btn, self.agent_stop_btn, self.agent_restart_btn):
+            btn.setProperty("compact", True)
+            btn.setMinimumWidth(0)
+            buttons.addWidget(btn, 1)
+        ll.addLayout(buttons)
+
+        state_card = QFrame()
+        state_card.setProperty("card2", True)
+        state_card.setStyleSheet(f"background: {T.CARD2}; border-radius: 8px;")
+        sl = QVBoxLayout(state_card)
+        sl.setContentsMargins(10, 8, 10, 8)
+        sl.setSpacing(3)
+        state_cap = QLabel("СТАН ЯДРА")
+        state_cap.setStyleSheet(f"font-size: 10px; color: {T.MUTED}; font-weight: 600;")
+        sl.addWidget(state_cap)
+        self.agent_state_label = QLabel("агент не підключений")
+        self.agent_state_label.setStyleSheet(f"font-size: 15px; font-weight: 600; color: {T.TEXT};")
+        sl.addWidget(self.agent_state_label)
+        self.agent_detail_label = QLabel("—")
+        self.agent_detail_label.setWordWrap(True)
+        self.agent_detail_label.setStyleSheet(f"font-size: 11px; color: {T.MUTED};")
+        sl.addWidget(self.agent_detail_label)
+        ll.addWidget(state_card)
+
+        self.agent_settings_btn = make_button("⚙  Налаштування сервера")
+        self.agent_settings_btn.clicked.connect(self._agent_open_settings)
+        ll.addWidget(self.agent_settings_btn)
+
+        addr_cap = QLabel("АДРЕСИ ТА ШЛЯХИ")
+        addr_cap.setStyleSheet(f"font-size: 10px; color: {T.MUTED}; font-weight: 600;")
+        ll.addWidget(addr_cap)
+        self.agent_addresses_label = QLabel("—")
+        self.agent_addresses_label.setWordWrap(True)
+        self.agent_addresses_label.setStyleSheet(f"font-size: 11px; color: {T.MUTED};")
+        ll.addWidget(self.agent_addresses_label)
+        hint = QLabel(
+            "Агент працює на порту ядра + 1 (типово 47392) і доступний навіть коли ядро "
+            "зупинене або впало. Налаштування записуються в config.json сервера; "
+            "для застосування потрібен перезапуск ядра."
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet(f"font-size: 10px; color: {T.MUTED};")
+        ll.addWidget(hint)
+        ll.addStretch(1)
+        row.addWidget(left_card)
+
+        right_card = make_card()
+        rl = QVBoxLayout(right_card)
+        rl.setContentsMargins(14, 12, 14, 12)
+        rl.setSpacing(8)
+        log_head = QHBoxLayout()
+        log_cap = QLabel("ЖУРНАЛ ЯДРА / АГЕНТА")
+        log_cap.setStyleSheet(f"font-size: 10px; color: {T.MUTED}; font-weight: 600;")
+        log_head.addWidget(log_cap)
+        log_head.addStretch(1)
+        log_refresh = make_button("Оновити")
+        log_refresh.clicked.connect(self._agent_refresh_log)
+        log_head.addWidget(log_refresh)
+        rl.addLayout(log_head)
+        self.agent_log = QPlainTextEdit()
+        self.agent_log.setReadOnly(True)
+        self.agent_log.setStyleSheet(
+            f"background: #0E151D; color: {T.TEXT}; border: 1px solid {T.LINE}; "
+            "font-family: Consolas, monospace; font-size: 11px;"
+        )
+        rl.addWidget(self.agent_log, 1)
+        row.addWidget(right_card, 1)
+        outer.addLayout(row)
+        return page
+
+    def _agent_action(self, path: str, status_text: str) -> None:
+        try:
+            self._agent_request(self._agent_base() + path, {})
+            self.set_status("Агент: " + status_text)
+            QTimer.singleShot(350, self._poll_agent)
+        except Exception as exc:  # noqa: BLE001
+            self.set_status(f"Агент: помилка — {exc}")
+
+    def _agent_refresh_log(self) -> None:
+        try:
+            data = self._agent_request(self._agent_base() + "/agent/logs?lines=500")
+            lines = data.get("lines") if isinstance(data, dict) else []
+            text = "\n".join(str(x) for x in (lines or []))
+            if self.agent_log.toPlainText() != text:
+                self.agent_log.setPlainText(text)
+                sb = self.agent_log.verticalScrollBar()
+                sb.setValue(sb.maximum())
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _poll_agent(self) -> None:
+        if not hasattr(self, "agent_state_label"):
+            return
+        try:
+            health = self._agent_request(self._agent_base() + "/agent/health")
+        except Exception as exc:  # noqa: BLE001
+            self.agent_state_label.setText("агент не підключений")
+            self.agent_state_label.setStyleSheet(f"font-size: 15px; font-weight: 600; color: {T.MUTED};")
+            base = self._agent_base()
+            self.agent_detail_label.setText(f"{base} · {exc}")
+            self.agent_addresses_label.setText(
+                "Агент не відповідає. Перевірте, що процес sdrscan-agent встановлений і запущений."
+            )
+            for btn in (self.agent_start_btn, self.agent_stop_btn,
+                        self.agent_restart_btn, self.agent_settings_btn):
+                btn.setEnabled(False)
+            return
+        running = bool(health.get("core_running"))
+        state = str(health.get("core_state") or "")
+        engine = str(health.get("engine") or "python")
+        if running:
+            self.agent_state_label.setText(f"працює · {engine}")
+            color = T.ACCENT
+        elif state == "failed":
+            self.agent_state_label.setText("ядро не запущене (помилка)")
+            color = T.DANGER
+        else:
+            self.agent_state_label.setText("зупинено")
+            color = T.MUTED
+        self.agent_state_label.setStyleSheet(f"font-size: 15px; font-weight: 600; color: {color};")
+        parts = [f"стан: {state}", f"ядро: {engine}"]
+        if health.get("core_pid") is not None:
+            parts.append(f"PID {health.get('core_pid')}")
+        if health.get("exit_code") is not None:
+            parts.append(f"exit {health.get('exit_code')}")
+        if health.get("last_event"):
+            parts.append(str(health.get("last_event")))
+        self.agent_detail_label.setText(" · ".join(parts))
+        addr = []
+        addr.append(f"Клієнт: {health.get('host', '0.0.0.0')}:{health.get('port', 47391)}")
+        if health.get("lan_address"):
+            addr.append(f"LAN: {health.get('lan_address')}:{health.get('port', 47391)}")
+        if health.get("config_path"):
+            addr.append(f"config: {health.get('config_path')}")
+        if health.get("log_path"):
+            addr.append(f"log: {health.get('log_path')}")
+        addr.append(f"агент: v{health.get('agent_version', '?')} · {self._agent_base().split('://', 1)[-1]}")
+        self.agent_addresses_label.setText("\n".join(addr))
+        self.agent_start_btn.setEnabled(not running)
+        self.agent_stop_btn.setEnabled(running)
+        self.agent_restart_btn.setEnabled(True)
+        self.agent_settings_btn.setEnabled(True)
+        if 0 <= self.stack.currentIndex() < len(self.titlebar.tab_buttons) and                 self.stack.currentIndex() == len(self.titlebar.tab_buttons) - 1:
+            self._agent_refresh_log()
+
+    def _agent_open_settings(self) -> None:
+        try:
+            cfg = self._agent_request(self._agent_base() + "/agent/config")
+        except Exception as exc:  # noqa: BLE001
+            self.set_status(f"Агент: не вдалося прочитати налаштування — {exc}")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Налаштування сервера")
+        form = QFormLayout(dlg)
+        fields = {}
+
+        def add_line(key: str, label: str, default: str = "") -> None:
+            edit = QLineEdit(str(cfg.get(key, default) if cfg.get(key) is not None else default))
+            fields[key] = edit
+            form.addRow(label, edit)
+
+        add_line("host", "Адреса (host)", "0.0.0.0")
+        add_line("port", "Порт", "47391")
+        backend = QComboBox()
+        backend.addItems(["auto", "mock"])
+        backend.setCurrentText("mock" if str(cfg.get("backend") or "auto").lower() == "mock" else "auto")
+        form.addRow("Режим (backend)", backend)
+        engine = QComboBox()
+        engine.addItems(["python", "rust"])
+        engine.setCurrentText("rust" if str(cfg.get("server_engine") or "python").lower() == "rust" else "python")
+        form.addRow("Ядро сервера", engine)
+        add_line("rtl_tcp_port", "Базовий порт RTL-TCP", "1234")
+        add_line("rtl_gain", "Підсилення RTL-SDR (auto/дБ)", "auto")
+        add_line("multi_overlap_percent", "Перекриття панорами, %", "25")
+        add_line("retention_hours", "Зберігати записи, год", "72")
+        add_line("max_record_seconds", "Макс. запис, с", "300")
+        add_line("data_dir", "Тека даних (порожньо = типово)", "")
+        add_line("iq_recordings_dir", "Тека IQ (порожньо = типово)", "")
+        restart_check = QCheckBox("Перезапустити ядро після збереження")
+        restart_check.setChecked(True)
+        form.addRow("", restart_check)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        form.addRow(buttons)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            port = int(fields["port"].text().strip())
+            rtl_port = int(fields["rtl_tcp_port"].text().strip())
+            overlap = float(fields["multi_overlap_percent"].text().strip().replace(",", "."))
+            retention = int(fields["retention_hours"].text().strip())
+            max_record = int(fields["max_record_seconds"].text().strip())
+            gain_text = fields["rtl_gain"].text().strip()
+            if not (0 < port < 65536 and 0 < rtl_port < 65536) or not (0 <= overlap <= 50)                     or retention < 1 or max_record < 0:
+                raise ValueError("перевірте числові поля")
+            if gain_text.lower() in ("", "auto"):
+                gain_value: object = "auto"
+            else:
+                gain = float(gain_text.replace(",", "."))
+                if not (0 <= gain <= 50):
+                    raise ValueError("підсилення 0..50")
+                gain_value = gain
+            patch = {
+                "host": fields["host"].text().strip(),
+                "port": port,
+                "backend": backend.currentText(),
+                "server_engine": engine.currentText(),
+                "rtl_tcp_port": rtl_port,
+                "rtl_gain": gain_value,
+                "multi_overlap_percent": overlap,
+                "retention_hours": retention,
+                "max_record_seconds": max_record,
+                "data_dir": fields["data_dir"].text().strip(),
+                "iq_recordings_dir": fields["iq_recordings_dir"].text().strip(),
+            }
+            self._agent_request(self._agent_base() + "/agent/config", patch)
+            if restart_check.isChecked():
+                self._agent_request(self._agent_base() + "/agent/restart", {})
+                self.set_status("Налаштування сервера збережено; ядро перезапускається")
+            else:
+                self.set_status("Налаштування сервера збережено (потрібен перезапуск ядра)")
+            QTimer.singleShot(350, self._poll_agent)
+        except Exception as exc:  # noqa: BLE001
+            self.show_message("Налаштування сервера", f"Не вдалося зберегти: {exc}", warn=True)
+
     def select_tab(self, index: int) -> None:
         if 0 <= index < self.stack.count():
             self.stack.setCurrentIndex(index)
             for i, btn in enumerate(self.titlebar.tab_buttons):
                 btn.setChecked(i == index)
+            if hasattr(self.titlebar, "server_tab_btn"):
+                self.titlebar.server_tab_btn.setChecked(index == 5)
 
     # ------------------------------------------------------------- status
     def _on_status_signal(self, text: str) -> None:

@@ -607,13 +607,15 @@
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
                             HorizontalAlignment="Center">
-                    <TextBlock x:Name="ServerLabel" Text="Сервер" Style="{StaticResource Label}"
-                               FontSize="11" Margin="0,0,6,0"/>
+                    <RadioButton x:Name="TabServer" Content="Сервер" Style="{StaticResource TitleTab}"
+                                 GroupName="MainTabsNav" Checked="TitleTab_Checked"
+                                 Margin="0,0,4,0"
+                                 ToolTip="Агент сервера: стан, логи, запуск/зупинка та налаштування"/>
                     <TextBox x:Name="HostBox" Width="110" Text="127.0.0.1"
                              Style="{StaticResource CompactTextBox}" FontSize="12" Padding="0"
                              WindowChrome.IsHitTestVisibleInChrome="True"
                              ToolTip="IP-адреса або ім'я хоста"/>
-                    <TextBlock x:Name="PortLabel" Text="Порт" Style="{StaticResource Label}"
+                    <TextBlock x:Name="PortLabel" Text=":" Style="{StaticResource Label}"
                                FontSize="11" Margin="5,0,4,0"/>
                     <TextBox x:Name="PortBox" Width="54" Text="47391"
                              Style="{StaticResource CompactTextBox}" FontSize="12" Padding="0"
@@ -1646,6 +1648,78 @@
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
                         </ScrollViewer>
+                    </Border>
+                </Grid>
+            </TabItem>
+
+            <!-- ============================ server agent ============================ -->
+            <TabItem x:Name="ServerTab" Header="  Сервер  ">
+                <Grid Margin="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="410"/>
+                        <ColumnDefinition Width="12"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Grid.Column="0" Style="{StaticResource CardBorder}">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="6"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Button x:Name="AgentStartBtn" Grid.Column="0" Content="▶  Старт"
+                                            Click="AgentStart_Click" HorizontalAlignment="Stretch"
+                                            Background="#2AA76B" BorderBrush="#2AA76B" Foreground="#04110A"
+                                            FontSize="11" FontWeight="SemiBold" Padding="4,6"
+                                            ToolTip="Запустити ядро сервера"/>
+                                    <Button x:Name="AgentStopBtn" Grid.Column="2" Content="■  Стоп"
+                                            Click="AgentStop_Click" HorizontalAlignment="Stretch"
+                                            FontSize="11" Padding="4,6"
+                                            ToolTip="Зупинити ядро сервера"/>
+                                    <Button x:Name="AgentRestartBtn" Grid.Column="4" Content="⟳  Рестарт"
+                                            Click="AgentRestart_Click" HorizontalAlignment="Stretch"
+                                            FontSize="11" Padding="4,6"
+                                            ToolTip="Перезапустити ядро сервера"/>
+                                </Grid>
+                                <Border Background="{StaticResource Card2}" CornerRadius="8" Padding="10,8"
+                                        Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource Section}" Text="СТАН ЯДРА" Margin="0,0,0,4"/>
+                                        <TextBlock x:Name="AgentStateText" Foreground="{StaticResource Text}"
+                                                   FontSize="15" FontWeight="SemiBold" Text="агент не підключений"/>
+                                        <TextBlock x:Name="AgentDetailText" Foreground="{StaticResource Muted}"
+                                                   FontSize="11" Margin="0,3,0,0" Text="—" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Border>
+                                <Button x:Name="AgentSettingsBtn" Content="⚙  Налаштування сервера"
+                                        Click="AgentSettings_Click" Margin="0,0,0,12" Padding="12,7"/>
+                                <TextBlock Style="{StaticResource Section}" Text="АДРЕСИ ТА ШЛЯХИ" Margin="0,0,0,6"/>
+                                <TextBlock x:Name="AgentAddressesText" Foreground="{StaticResource Muted}"
+                                           FontFamily="Consolas" FontSize="11" TextWrapping="Wrap"
+                                           Text="—"/>
+                                <TextBlock Foreground="{StaticResource Muted}" FontSize="10" Margin="0,10,0,0"
+                                           TextWrapping="Wrap"
+                                           Text="Агент працює на порту ядра + 1 (типово 47392) і доступний навіть коли ядро зупинене або впало. Налаштування записуються в config.json сервера; для застосування потрібен перезапуск ядра."/>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Border>
+                    <Border Grid.Column="2" Style="{StaticResource CardBorder}">
+                        <DockPanel>
+                            <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
+                                <TextBlock Style="{StaticResource Section}" Text="ЖУРНАЛ ЯДРА / АГЕНТА" VerticalAlignment="Center"/>
+                                <Button Content="Оновити" HorizontalAlignment="Right" Click="AgentRefreshLog_Click"
+                                        FontSize="11" Padding="8,4"/>
+                            </Grid>
+                            <TextBox x:Name="AgentLogBox" IsReadOnly="True" AcceptsReturn="True"
+                                     FontFamily="Consolas" FontSize="11"
+                                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                     Background="#0E151D" BorderBrush="{StaticResource Line}"
+                                     TextWrapping="Wrap"/>
+                        </DockPanel>
                     </Border>
                 </Grid>
             </TabItem>

@@ -27,11 +27,11 @@ public partial class MainWindow
 
     private void UpdateTopBarDensity()
     {
-        if (ServerLabel == null || PortLabel == null || HostBox == null || PortBox == null) return;
+        if (TabServer == null || PortLabel == null || HostBox == null || PortBox == null) return;
         var compact = ActualWidth < TopBarCompactBelow;
         if (compact == _topBarCompact) return;
         _topBarCompact = compact;
-        ServerLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        TabServer.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         PortLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         HostBox.Width = compact ? 102 : 110;
         HostBox.Margin = compact ? new Thickness(0, 0, 5, 0) : new Thickness(0);

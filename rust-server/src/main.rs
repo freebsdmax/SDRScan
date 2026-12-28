@@ -37,7 +37,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
-const VERSION: &str = "0.2.6c";
+const VERSION: &str = "0.2.6d";
 
 #[derive(Clone)]
 struct AppState {
