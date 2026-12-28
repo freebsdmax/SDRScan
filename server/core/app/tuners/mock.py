@@ -128,15 +128,23 @@ def _synthetic_tone(freq: float, seconds: float = 3.0) -> np.ndarray:
     return (0.55 * np.sin(2.0 * np.pi * freq * t)).astype(np.float32)
 
 
-def _band_filter(audio: np.ndarray, mode: str) -> np.ndarray:
-    n = audio.size
-    if n < 32:
-        return audio
+def _filter_stream(audio: np.ndarray, st: dict, mode: str) -> np.ndarray:
+    """Stateful one-pole low/high-pass filter (no per-chunk FFT clicks)."""
     lo, hi = _FILTER_BAND.get(mode, _FILTER_BAND["nfm"])
-    spec = np.fft.rfft(audio.astype(np.float32))
-    freqs = np.fft.rfftfreq(n, d=1.0 / AUDIO_SR)
-    spec[(freqs < lo) | (freqs > hi)] = 0.0
-    out = np.fft.irfft(spec, n=n).astype(np.float32)
+    lp_alpha = 1.0 - math.exp(-2.0 * math.pi * hi / AUDIO_SR)
+    hp_alpha = 1.0 - math.exp(-2.0 * math.pi * lo / AUDIO_SR)
+    lp_a = float(st.get("lp_a", 0.0))
+    lp_b = float(st.get("lp_b", 0.0))
+    hp_a = float(st.get("hp_a", 0.0))
+    hp_b = float(st.get("hp_b", 0.0))
+    out = np.empty(audio.size, dtype=np.float32)
+    for i, sample in enumerate(audio.tolist()):
+        lp_a += lp_alpha * (sample - lp_a)
+        lp_b += lp_alpha * (lp_a - lp_b)
+        hp_a += hp_alpha * (lp_b - hp_a)
+        hp_b += hp_alpha * (hp_a - hp_b)
+        out[i] = lp_b - hp_b
+    st["lp_a"], st["lp_b"], st["hp_a"], st["hp_b"] = lp_a, lp_b, hp_a, hp_b
     return out
 
 
@@ -166,6 +174,7 @@ class MockDevice(SdrDevice):
         self._layout_counter = 0
         self._rng = np.random.default_rng()
         self._noise_state: np.ndarray | None = None
+        self._next_emit = 0.0
         self.spectrum_bins = SPECTRUM_BINS
         self.spectrum_span = float(DEFAULT_RATE)
         self.bandwidth_hz: int | None = None
@@ -240,6 +249,7 @@ class MockDevice(SdrDevice):
                 "snr_db": snr,
                 "audio": self._audio_for(path, i),
                 "pos": 0.0 if seed > 0 else rng.uniform(0.0, 1.0),
+                "lp_a": 0.0, "lp_b": 0.0, "hp_a": 0.0, "hp_b": 0.0,
             })
         for st in stations:
             st["pos"] = int(float(st["pos"]) * max(1, st["audio"].size))
@@ -248,14 +258,12 @@ class MockDevice(SdrDevice):
         self._window_center = center
 
     def mock_status(self) -> dict:
-        active = self._active % len(self._stations) if self._stations else -1
         return {
             "active": True,
             "folder": self._settings.get("folder", ""),
             "files": len(self._files),
             "file_names": [p.name for p in self._files[:200]],
-            "hop": bool(self._settings.get("hop", True)),
-            "active_index": active,
+            "hop": False,
             "stations": [
                 {
                     "name": st["name"],
@@ -264,9 +272,9 @@ class MockDevice(SdrDevice):
                     "offset_hz": int(st["freq"] - self._freq),
                     "mode": st["mode"],
                     "snr_db": st["snr_db"],
-                    "active": i == active,
+                    "active": True,
                 }
-                for i, st in enumerate(self._stations)
+                for st in self._stations
             ],
             "window_center_hz": int(self._window_center),
             "span_hz": int(self.info.sample_rate),
@@ -363,7 +371,11 @@ class MockDevice(SdrDevice):
         return max(15_000.0, _CHANNEL_BW.get(mode, 12_500.0) * 0.55)
 
     def _near_tuned(self, st: dict) -> bool:
-        return abs(float(st["freq"] - self._freq)) <= self._station_tolerance(st["mode"])
+        # Effective VFO = LO centre + click/offset tune.  Clicking a peak on
+        # the waterfall only changes offset, so this must be included here or
+        # the audio stays silent until the signal is moved to the centre.
+        vfo = float(self._freq) + float(self._offset_hz)
+        return abs(float(st["freq"]) - vfo) <= self._station_tolerance(st["mode"])
 
     def _render_audio(self, stations: list[dict], rng: np.random.Generator) -> tuple[np.ndarray, bool]:
         n = CHUNK_SAMPLES
@@ -376,18 +388,26 @@ class MockDevice(SdrDevice):
             pos = int(st["pos"]) % max(1, length)
             take = min(n, length - pos)
             seg = audio[pos:pos + take].astype(np.float32, copy=True)
+            # Short fades suppress clicks at WAV start/end and hop boundaries.
+            fade = 80
+            if pos == 0 and take > 0:
+                f = min(fade, take)
+                seg[:f] *= np.linspace(0.0, 1.0, f, dtype=np.float32)
+            if pos + take >= length and take > 0:
+                f = min(fade, take)
+                seg[-f:] *= np.linspace(1.0, 0.0, f, dtype=np.float32)
             st["pos"] = pos + take
             if take < n:
                 seg = np.pad(seg, (0, n - take))
             if st["pos"] >= length:
                 st["pos"] = 0
-                st["_ended"] = True
-            # Mock audio is always rendered for the active station(s) so the
-            # client can audition the WAV file and modulation change even if
-            # the VFO is parked anywhere inside the visible span.
+            if not self._near_tuned(st):
+                # Every station keeps playing in real time, but only the one
+                # selected by the VFO is mixed into the audio output.
+                continue
             audible = True
             mode = str(st["mode"])
-            seg = _band_filter(seg, mode)
+            seg = _filter_stream(seg, st, mode)
             if mode != recv_mode:
                 # Wrong demodulator selected in the client: weak, distorted.
                 seg *= np.float32(0.22)
@@ -452,50 +472,29 @@ class MockDevice(SdrDevice):
         scaled = (db - SPECTRUM_LO_DB) / (SPECTRUM_HI_DB - SPECTRUM_LO_DB)
         return np.clip(scaled * 255.0, 0.0, 255.0).astype(np.uint8).tobytes()
 
-    def _advance_hop_if_needed(self) -> None:
-        if not self._stations:
-            return
-        if not bool(self._settings.get("hop", True)):
-            for st in self._stations:
-                st["_ended"] = False
-            return
-        active = self._stations[self._active % len(self._stations)]
-        if active.get("_ended"):
-            active["_ended"] = False
-            self._active = (self._active + 1) % len(self._stations)
-
     async def read(self) -> AudioChunk:
         started = time.monotonic()
         if not self._stations:
             self._layout_stations(force=True)
-        hop = bool(self._settings.get("hop", True))
         rng = self._rng
-        before = self._active
-        if hop:
-            active = self._stations[self._active % len(self._stations)]
-            active.pop("_ended", None)
-            active_list = [active]
-        else:
-            active_list = list(self._stations)
-        pcm_float, audible = self._render_audio(active_list, rng)
-        if hop:
-            # Advance only after the active station finished its file.
-            active = self._stations[self._active % len(self._stations)]
-            if active.get("_ended"):
-                active["_ended"] = False
-                self._active = (self._active + 1) % len(self._stations)
-                self._stations[self._active]["pos"] = 0
-                self._stations[self._active].pop("_ended", None)
-        shown = active_list if hop else list(self._stations)
-        # After a hop, render the peak for the station that will be active next.
-        if hop and self._active != before:
-            shown = [self._stations[self._active]]
-        spectrum = self._render_spectrum(shown, rng)
+        all_stations = list(self._stations)
+        pcm_float, audible = self._render_audio(all_stations, rng)
+        spectrum = self._render_spectrum(all_stations, rng)
         pcm = np.clip(pcm_float * 32767.0, -32768.0, 32767.0).astype("<i2").tobytes()
         snr = float(self._settings.get("snr_db", 22.0))
         rssi = (-80.0 + min(50.0, snr)) if audible else -82.0
-        elapsed = time.monotonic() - started
-        await asyncio.sleep(max(0.0, 0.095 - elapsed))
+        # Real-time pacing: one 100 ms chunk per 100 ms deadline, independent
+        # of CPU time spent above (no faster-than-realtime drift / underruns).
+        period = CHUNK_SAMPLES / AUDIO_SR
+        now = time.monotonic()
+        if self._next_emit <= 0.0 or now - self._next_emit > 0.3:
+            self._next_emit = now + period
+        delay = self._next_emit - now
+        if delay > 0.0:
+            await asyncio.sleep(delay)
+            self._next_emit += period
+        else:
+            self._next_emit = now + period
         return AudioChunk(
             pcm=pcm,
             rssi=rssi,
@@ -511,5 +510,5 @@ class MockDevice(SdrDevice):
             "mock": True,
             "folder": self._settings.get("folder", ""),
             "stations": len(self._stations),
-            "hop": bool(self._settings.get("hop", True)),
+            "hop": False,
         }

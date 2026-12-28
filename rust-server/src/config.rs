@@ -46,7 +46,7 @@ pub fn defaults() -> Map<String, Value> {
         "mock_snr_db": 22.0,
         "mock_seed": 0,
         "mock_subdirs": true,
-        "mock_hop": true,
+        "mock_hop": false,
         "noise_gate": true,
         "noise_flatness": 0.50,
         "wideband_scan_channels": 3,
@@ -894,7 +894,7 @@ impl Default for MockSettings {
             snr_db: 22.0,
             seed: 0,
             subdirs: true,
-            hop: true,
+            hop: false,
         }
     }
 }
@@ -920,7 +920,7 @@ impl Config {
         let snr_db = ((snr_db.clamp(5.0, 50.0)) * 10.0).round() / 10.0;
         let seed = parse_u64(&get("mock_seed"), 0).min(999_999);
         let subdirs = parse_bool(&val_str(&get("mock_subdirs")), true);
-        let hop = parse_bool(&val_str(&get("mock_hop")), true);
+        let hop = false; // stations always play simultaneously
         MockSettings { folder, stations, modulation, snr_db, seed, subdirs, hop }
     }
 
@@ -964,9 +964,7 @@ impl Config {
         if let Some(v) = patch.get("subdirs") {
             current.subdirs = parse_bool(&val_str(v), true);
         }
-        if let Some(v) = patch.get("hop") {
-            current.hop = parse_bool(&val_str(v), true);
-        }
+        current.hop = false;
         let mut updates = Map::new();
         updates.insert("mock_folder".into(), json!(current.folder));
         updates.insert("mock_stations".into(), json!(current.stations));

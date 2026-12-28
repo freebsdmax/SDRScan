@@ -55,6 +55,7 @@ struct Inner {
     active: Mutex<usize>,
     recv_mode: Mutex<String>,
     noise_state: Mutex<Vec<f32>>,
+    next_emit_ms: Mutex<u64>,
     bins: AtomicUsize,
     bandwidth: Mutex<Option<u32>>,
     offset: Mutex<i64>,
@@ -326,8 +327,7 @@ impl Inner {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .enumerate()
-            .map(|(i, s)| {
+            .map(|s| {
                 json!({
                     "name": s.name,
                     "path": s.path,
@@ -335,7 +335,7 @@ impl Inner {
                     "offset_hz": s.freq as i64 - freq as i64,
                     "mode": s.mode,
                     "snr_db": s.snr_db,
-                    "active": i == active_idx,
+                    "active": true,
                 })
             })
             .collect();
@@ -344,7 +344,7 @@ impl Inner {
             "folder": cfg.folder,
             "files": self.files.lock().unwrap_or_else(|e| e.into_inner()).len(),
             "file_names": files,
-            "hop": cfg.hop,
+            "hop": false,
             "active_index": active_idx,
             "stations": stations,
             "window_center_hz": *self.window_center.lock().unwrap_or_else(|e| e.into_inner()),
@@ -354,20 +354,30 @@ impl Inner {
 
     fn render_audio(&self, stations: &mut [Station], indices: &[usize], rng: &mut impl Rng) -> (Vec<f32>, bool) {
         let freq = *self.freq.lock().unwrap_or_else(|e| e.into_inner());
+        let offset = *self.offset.lock().unwrap_or_else(|e| e.into_inner());
+        let vfo = freq as f64 + offset as f64;
         let recv_mode = self.recv_mode.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut out = vec![0.0f32; CHUNK_SAMPLES];
         let mut audible = false;
         for &idx in indices {
             let st = &mut stations[idx];
-            let _ = freq;
+            let tol = 15_000.0f64.max(channel_bw(&st.mode) * 0.55);
             let len = st.audio.len();
             if len == 0 {
                 continue;
             }
             let start = st.pos % len;
             let take = CHUNK_SAMPLES.min(len - start);
-            // Always render active audio (client auditioning does not depend
-            // on the VFO being parked exactly on the virtual carrier).
+            let near = (st.freq as f64 - vfo).abs() <= tol;
+            if !near {
+                // All stations advance in real time, but only the one at the
+                // selected VFO (LO centre + click offset) is audible.
+                st.pos = (start + take) % len;
+                if start + take >= len {
+                    st.pos = 0;
+                }
+                continue;
+            }
             audible = true;
             let (lp_hz, hp_hz) = filter_cutoffs(&st.mode);
             let lp_alpha = 1.0 - (-2.0 * PI * lp_hz as f64 / AUDIO_SR).exp() as f32;
@@ -378,8 +388,15 @@ impl Inner {
             if mismatch {
                 noise_amp *= 2.0;
             }
+            let fade = 80usize;
             for i in 0..CHUNK_SAMPLES {
-                let x = if i < take { st.audio[start + i] } else { 0.0 };
+                let mut x = if i < take { st.audio[start + i] } else { 0.0 };
+                if start == 0 && i < fade && i < take {
+                    x *= i as f32 / fade as f32;
+                }
+                if start + take >= len && i < take && take - i <= fade {
+                    x *= (take - 1 - i) as f32 / fade as f32;
+                }
                 st.lp_a += lp_alpha * (x - st.lp_a);
                 st.lp_b += lp_alpha * (st.lp_a - st.lp_b);
                 st.hp_a += hp_alpha * (st.lp_b - st.hp_a);
@@ -478,39 +495,16 @@ impl Inner {
     }
 
     fn read_block(&self) -> Result<AudioChunk, String> {
-        let hop = self.settings.lock().unwrap_or_else(|e| e.into_inner()).hop;
         let mut stations = self.stations.lock().unwrap_or_else(|e| e.into_inner());
         if stations.is_empty() {
             drop(stations);
             self.layout_stations(true);
             stations = self.stations.lock().unwrap_or_else(|e| e.into_inner());
         }
-        let mut active = *self.active.lock().unwrap_or_else(|e| e.into_inner());
-        if active >= stations.len() {
-            active = 0;
-        }
-        let indices: Vec<usize> = if hop {
-            if let Some(st) = stations.get_mut(active) {
-                st.ended = false;
-            }
-            vec![active]
-        } else {
-            (0..stations.len()).collect()
-        };
+        let indices: Vec<usize> = (0..stations.len()).collect();
         let mut rng = rand::thread_rng();
         let (mut audio, audible) = self.render_audio(&mut stations, &indices, &mut rng);
-        let mut shown = indices.clone();
-        if hop {
-            if stations[active].ended {
-                stations[active].ended = false;
-                active = (active + 1) % stations.len();
-                stations[active].pos = 0;
-                stations[active].ended = false;
-                *self.active.lock().unwrap_or_else(|e| e.into_inner()) = active;
-            }
-            shown = vec![active];
-        }
-        let spectrum = self.render_spectrum(&stations, &shown, &mut rng);
+        let spectrum = self.render_spectrum(&stations, &indices, &mut rng);
         let bins = spectrum.len();
         let rate = self.sample_rate.load(Ordering::Relaxed) as f64;
         let snr = self.settings.lock().unwrap_or_else(|e| e.into_inner()).snr_db;
@@ -568,6 +562,7 @@ impl MockDevice {
             active: Mutex::new(0),
             recv_mode: Mutex::new("nfm".into()),
             noise_state: Mutex::new(Vec::new()),
+            next_emit_ms: Mutex::new(0),
             bins: AtomicUsize::new(SPECTRUM_BINS),
             bandwidth: Mutex::new(None),
             offset: Mutex::new(0),
@@ -617,7 +612,7 @@ impl SdrDevice for MockDevice {
             "mock": true,
             "folder": self.inner.settings.lock().unwrap_or_else(|e| e.into_inner()).folder,
             "stations": self.inner.stations.lock().unwrap_or_else(|e| e.into_inner()).len(),
-            "hop": self.inner.settings.lock().unwrap_or_else(|e| e.into_inner()).hop,
+            "hop": false,
         }))
     }
 
@@ -704,7 +699,30 @@ impl SdrDevice for MockDevice {
         let chunk = tokio::task::spawn_blocking(move || inner.read_block())
             .await
             .map_err(|e| format!("mock worker failed: {e}"))??;
-        tokio::time::sleep(Duration::from_millis(95)).await;
+        // Real-time deadline pacing: one 100 ms chunk per 100 ms of wall clock,
+        // independent of processing time (prevents bursts/underruns).
+        let period_ms = (CHUNK_SAMPLES as u64 * 1000) / AUDIO_SR as u64; // 100 ms
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let delay_ms = {
+            let mut next = self.inner.next_emit_ms.lock().unwrap_or_else(|e| e.into_inner());
+            if *next == 0 || now_ms > next.saturating_add(300) {
+                *next = now_ms + period_ms;
+            }
+            if *next > now_ms {
+                let wait = *next - now_ms;
+                *next += period_ms;
+                wait
+            } else {
+                *next = now_ms + period_ms;
+                0
+            }
+        };
+        if delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
         Ok(chunk)
     }
 

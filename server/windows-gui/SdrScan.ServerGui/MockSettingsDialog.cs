@@ -27,7 +27,6 @@ public sealed class MockSettingsDialog : Window
     private readonly TextBox _snr = new();
     private readonly TextBox _seed = new();
     private readonly CheckBox _subdirs = new() { Content = "Включати підтеки" };
-    private readonly CheckBox _hop = new() { Content = "По черзі: програти файл → змінити частоту → наступний файл" };
     private readonly TextBlock _status = new();
     private readonly int _port;
 
@@ -83,8 +82,6 @@ public sealed class MockSettingsDialog : Window
         foreach (var item in new[] { "random", "am", "nfm", "wfm", "usb", "lsb" })
             _modulation.Items.Add(item);
         _subdirs.Foreground = Fg;
-        _hop.Foreground = Fg;
-        _hop.Margin = new Thickness(0, 2, 0, 4);
         _status.Foreground = Muted;
         _status.FontSize = 11;
         _status.TextWrapping = TextWrapping.Wrap;
@@ -166,7 +163,6 @@ public sealed class MockSettingsDialog : Window
         AddRow("SNR, дБ (5…50)", _snr);
         AddRow("Seed (0 = випадково)", _seed, "Фіксований seed повторює розташування станцій та вибір файлів");
         content.Children.Add(_subdirs);
-        content.Children.Add(_hop);
         content.Children.Add(_status);
 
         var buttons = new StackPanel
@@ -249,7 +245,6 @@ public sealed class MockSettingsDialog : Window
         _snr.Text = Num("snr_db", "22");
         _seed.Text = Num("seed", "0");
         _subdirs.IsChecked = Bool("subdirs", true);
-        _hop.IsChecked = Bool("hop", true);
         _status.Text = statusText ?? "Ядро сервера зупинено — налаштування буде збережено у config.json.";
     }
 
@@ -263,10 +258,7 @@ public sealed class MockSettingsDialog : Window
                 stations = st.GetArrayLength();
             if (status.TryGetProperty("active", out var active) && active.ValueKind == JsonValueKind.False)
                 return "Backend зараз не є mock — налаштування збережено для наступного запуску.";
-            var hop = "";
-            if (status.TryGetProperty("hop", out var h) && h.ValueKind == JsonValueKind.True) hop = " · по черзі";
-            if (status.TryGetProperty("hop", out var hf) && hf.ValueKind == JsonValueKind.False) hop = " · одночасно";
-            return $"Активно: файлів WAV — {files}, станцій — {stations}{hop}.";
+            return $"Активно: файлів WAV — {files}, станцій — {stations} (усі одночасно).";
         }
         catch { return ""; }
     }
@@ -288,7 +280,6 @@ public sealed class MockSettingsDialog : Window
             ["snr_db"] = Math.Round(snr, 1),
             ["seed"] = seed,
             ["subdirs"] = _subdirs.IsChecked == true,
-            ["hop"] = _hop.IsChecked == true,
         };
     }
 

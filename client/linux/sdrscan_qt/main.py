@@ -782,9 +782,6 @@ class MainWindow(QMainWindow):
         mock_subdirs_check = QCheckBox("Включати підтеки")
         mock_subdirs_check.setChecked(bool(cfg.get("mock_subdirs", True)))
         form.addRow("", mock_subdirs_check)
-        mock_hop_check = QCheckBox("По черзі: файл → зміна частоти → наступний")
-        mock_hop_check.setChecked(bool(cfg.get("mock_hop", True)))
-        form.addRow("", mock_hop_check)
         restart_check = QCheckBox("Перезапустити ядро після збереження")
         restart_check.setChecked(True)
         form.addRow("", restart_check)
@@ -835,7 +832,6 @@ class MainWindow(QMainWindow):
                 "mock_snr_db": round(mock_snr, 1),
                 "mock_seed": mock_seed,
                 "mock_subdirs": mock_subdirs_check.isChecked(),
-                "mock_hop": mock_hop_check.isChecked(),
             }
             self._agent_request(self._agent_base() + "/agent/config", patch)
             if restart_check.isChecked():
