@@ -105,49 +105,58 @@ pub fn compute_layout(widths: &[f64], overlap_fraction: f64) -> (Vec<f64>, f64) 
             x[i] = pos + widths[i] / 2.0;
             pos += widths[i];
         }
-        let reach_l = widths[center] / 2.0 + lsum;
-        let reach_r = widths[center] / 2.0 + rsum;
-        return (x, reach_l.min(reach_r));
-    }
+    } else {
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by(|&a, &b| widths[b].total_cmp(&widths[a]));
+        let mut left: Vec<usize> = Vec::new();
+        let mut right: Vec<usize> = Vec::new();
+        let mut lsum = 0.0f64;
+        let mut rsum = 0.0f64;
+        for i in order {
+            if lsum <= rsum {
+                left.push(i);
+                lsum += widths[i];
+            } else {
+                right.push(i);
+                rsum += widths[i];
+            }
+        }
+        if left.is_empty() || right.is_empty() {
+            return (vec![0.0], widths[0] / 2.0);
+        }
+        let wl = widths[left[0]];
+        let wr = widths[right[0]];
+        let overlap = overlap_fraction * wl.min(wr);
+        let c = (0.0f64).max(((wl + wr) / 2.0 - overlap) / 2.0);
 
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| widths[b].total_cmp(&widths[a]));
-    let mut left: Vec<usize> = Vec::new();
-    let mut right: Vec<usize> = Vec::new();
-    let mut lsum = 0.0f64;
-    let mut rsum = 0.0f64;
-    for i in order {
-        if lsum <= rsum {
-            left.push(i);
-            lsum += widths[i];
-        } else {
-            right.push(i);
-            rsum += widths[i];
+        x[left[0]] = -c;
+        let mut edge = -c - widths[left[0]] / 2.0;
+        for &i in &left[1..] {
+            x[i] = edge - widths[i] / 2.0;
+            edge = x[i] - widths[i] / 2.0;
+        }
+        x[right[0]] = c;
+        let mut edge = c + widths[right[0]] / 2.0;
+        for &i in &right[1..] {
+            x[i] = edge + widths[i] / 2.0;
+            edge = x[i] + widths[i] / 2.0;
         }
     }
-    if left.is_empty() || right.is_empty() {
-        return (vec![0.0], widths[0] / 2.0);
-    }
-    let wl = widths[left[0]];
-    let wr = widths[right[0]];
-    let overlap = overlap_fraction * wl.min(wr);
-    let c = (0.0f64).max(((wl + wr) / 2.0 - overlap) / 2.0);
 
-    x[left[0]] = -c;
-    let mut edge = -c - widths[left[0]] / 2.0;
-    for &i in &left[1..] {
-        x[i] = edge - widths[i] / 2.0;
-        edge = x[i] - widths[i] / 2.0;
+    // Shift the whole group so the complete stitched union is symmetric
+    // around the virtual centre and every usable slice is visible (instead of
+    // clipping both sides to the narrower reach on unequal pairs).
+    let mut edge_lo = f64::INFINITY;
+    let mut edge_hi = f64::NEG_INFINITY;
+    for i in 0..n {
+        edge_lo = edge_lo.min(x[i] - widths[i] / 2.0);
+        edge_hi = edge_hi.max(x[i] + widths[i] / 2.0);
     }
-    x[right[0]] = c;
-    let mut edge = c + widths[right[0]] / 2.0;
-    for &i in &right[1..] {
-        x[i] = edge + widths[i] / 2.0;
-        edge = x[i] + widths[i] / 2.0;
+    let mid = (edge_lo + edge_hi) / 2.0;
+    for xi in &mut x {
+        *xi -= mid;
     }
-    let reach_l = c + lsum - wl / 2.0;
-    let reach_r = c + rsum - wr / 2.0;
-    (x, reach_l.min(reach_r))
+    (x, (edge_hi - edge_lo) / 2.0)
 }
 
 #[derive(Clone, Debug)]
@@ -3903,14 +3912,36 @@ mod tests {
     fn compute_layout_matches_python_math() {
         let widths = [9_200_000.0f64, 2_880_000.0];
         let (xs, half) = compute_layout(&widths, 0.25);
-        assert!((xs[0] + 2_660_000.0).abs() < 1.0, "xs={xs:?}");
-        assert!((xs[1] - 2_660_000.0).abs() < 1.0, "xs={xs:?}");
-        assert!((half - 4_100_000.0).abs() < 1.0, "half={half}");
-        // Odd count: widest in the middle, narrower ones on both sides.
+        // Total union 11.36 MHz centred on 0: both complete slices visible.
+        assert!((xs[0] + 1_080_000.0).abs() < 1.0, "xs={xs:?}");
+        assert!((xs[1] - 4_240_000.0).abs() < 1.0, "xs={xs:?}");
+        assert!((half - 5_680_000.0).abs() < 1.0, "half={half}");
+        // Odd count: widest in the middle, narrower ones on both sides,
+        // then the whole group is shifted to centre the union.
         let (xs, half) = compute_layout(&[2_000_000.0, 5_000_000.0, 3_000_000.0], 0.25);
-        assert_eq!(xs[1], 0.0);
-        assert!(xs[2] < 0.0 && xs[0] > 0.0);
-        assert!(half > 0.0);
+        assert!((xs[2] + 3_500_000.0).abs() < 1.0, "xs={xs:?}");
+        assert!((xs[1] - 500_000.0).abs() < 1.0, "xs={xs:?}");
+        assert!((xs[0] - 4_000_000.0).abs() < 1.0, "xs={xs:?}");
+        assert!((half - 5_000_000.0).abs() < 1.0, "half={half}");
+
+        // Fobos 50 MS/s (46 MHz usable) + HackRF 20 MS/s (18 MHz usable):
+        // full union is 64 MHz at 0 % overlap, 59.5 MHz at 25 %.
+        for (overlap, expected) in [
+            (0.0, 64_000_000.0),
+            (0.1, 62_200_000.0),
+            (0.25, 59_500_000.0),
+            (0.5, 55_000_000.0),
+        ] {
+            let (xs, half) = compute_layout(&[46_000_000.0, 18_000_000.0], overlap);
+            assert!((2.0 * half - expected).abs() < 1.0, "overlap={overlap} half={half}");
+            assert!((xs[0] - 23_000_000.0 + half).abs() < 1.0, "xs={xs:?}");
+            assert!((xs[1] + 9_000_000.0 - half).abs() < 1.0, "xs={xs:?}");
+            let overlap_hz = overlap * 18_000_000.0;
+            assert!(
+                ((xs[0] + 23_000_000.0) - (xs[1] - 9_000_000.0) - overlap_hz).abs() < 1.0,
+                "xs={xs:?}"
+            );
+        }
     }
 
     #[test]
@@ -3990,11 +4021,17 @@ mod tests {
         slices.sort_by_key(|s| slice_i64(s, "lo_hz"));
         let ids: Vec<&str> = slices.iter().map(|s| s["id"].as_str().unwrap()).collect();
         assert_eq!(ids, vec!["fobos", "rtl0"]);
-        assert_eq!(slice_i64(&slices[0], "lo_hz"), 95_900_000);
-        assert_eq!(slice_i64(&slices[0], "hi_hz"), 101_940_000);
-        assert_eq!(slice_i64(&slices[1], "lo_hz"), 101_220_000);
-        assert_eq!(slice_i64(&slices[1], "hi_hz"), 104_100_000);
+        assert_eq!(slice_i64(&slices[0], "lo_hz"), 94_320_000);
+        assert_eq!(slice_i64(&slices[0], "hi_hz"), 103_520_000);
+        assert_eq!(slice_i64(&slices[0], "span_hz"), 9_200_000);
+        assert_eq!(slice_i64(&slices[1], "lo_hz"), 102_800_000);
+        assert_eq!(slice_i64(&slices[1], "hi_hz"), 105_680_000);
+        assert_eq!(slice_i64(&slices[1], "span_hz"), 2_880_000);
         assert!(slice_i64(&slices[0], "hi_hz") > slice_i64(&slices[1], "lo_hz"));
+        assert_eq!(
+            (2.0 * *device.core.half_span.lock().unwrap()).round() as i64,
+            11_360_000
+        );
         let choices = device.core.span_choices();
         assert!(!choices.is_empty());
         let span_at = |pct: f64| -> i64 {
@@ -4004,9 +4041,10 @@ mod tests {
                 .map(|c| c["span_hz"].as_i64().unwrap())
                 .unwrap_or(-1)
         };
-        assert_eq!(span_at(0.0), 8_920_000);
-        assert_eq!(span_at(25.0), 8_200_000);
-        assert_eq!(span_at(50.0), 7_480_000);
+        assert_eq!(span_at(0.0), 12_080_000);
+        assert_eq!(span_at(10.0), 11_792_000);
+        assert_eq!(span_at(25.0), 11_360_000);
+        assert_eq!(span_at(50.0), 10_640_000);
 
         let device = panorama_device(&[
             ("fobos", "scan"),
@@ -4460,14 +4498,14 @@ mod tests {
         md.core.opened.store(true, Ordering::SeqCst);
         md.core.layout(false);
         let before = md.core.info().sample_rate;
-        assert_eq!(before, 8_200_000);
+        assert_eq!(before, 11_360_000);
         assert!(md.core.set_overlap(0.0).await);
-        assert_eq!(md.core.info().sample_rate, 8_920_000);
+        assert_eq!(md.core.info().sample_rate, 12_080_000);
         assert!(!md.core.set_overlap(60.0).await);
         assert_eq!(config::global().multi_overlap_fraction(), 0.0);
         let _ = md.core.set_overlap(25.0).await;
         // Restore default for later tests (same locked group).
-        assert_eq!(md.core.info().sample_rate, 8_200_000);
+        assert_eq!(md.core.info().sample_rate, 11_360_000);
     }
 
     fn uvd_cu8_buffer(n_samples: usize, pulses: &[usize]) -> Vec<u8> {

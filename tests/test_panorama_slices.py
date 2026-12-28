@@ -100,7 +100,7 @@ class PanoramaSliceTests(unittest.TestCase):
         self.assertEqual(slices[0]["lo_hz"], 95_000_000)
         self.assertEqual(slices[0]["hi_hz"], 105_000_000)
 
-    def test_two_spectrum_receivers_report_overlapping_clipped_slices(self) -> None:
+    def test_two_spectrum_receivers_report_full_union_slices(self) -> None:
         device = self._device({
             "fobos": "spectrum",
             "rtl0": "spectrum",
@@ -110,14 +110,77 @@ class PanoramaSliceTests(unittest.TestCase):
         slices = sorted(device.panorama_slices(), key=lambda item: item["lo_hz"])
         self.assertEqual([item["id"] for item in slices], ["fobos", "rtl0"])
         # fobos 10 MS/s (9.2 MHz usable) and rtl 3.2 MS/s (2.88 MHz usable)
-        # at 25 % centre overlap: layout centres +/-2.66 MHz, stitched
-        # panorama half-span 4.10 MHz (fobos outer part is clipped).
+        # at 25 % centre overlap: total union 11.36 MHz centred on 100 MHz,
+        # so both complete usable slices are visible instead of clipping the
+        # wider receiver to the narrower side's reach.
         self.assertEqual(
             [(s["lo_hz"], s["hi_hz"]) for s in slices],
-            [(95_900_000, 101_940_000), (101_220_000, 104_100_000)],
+            [(94_320_000, 103_520_000), (102_800_000, 105_680_000)],
         )
+        self.assertEqual(slices[0]["span_hz"], 9_200_000)
+        self.assertEqual(slices[1]["span_hz"], 2_880_000)
         self.assertTrue(slices[0]["hi_hz"] > slices[1]["lo_hz"], "adjacent slices overlap")
-        self.assertGreater(len(device.span_choices()), 0)
+        self.assertEqual(round(2.0 * device._half_span), 11_360_000)
+        choices = {round(item["percent"]): item["span_hz"] for item in device.span_choices()}
+        self.assertEqual(choices[0], 12_080_000)
+        self.assertEqual(choices[10], 11_792_000)
+        self.assertEqual(choices[25], 11_360_000)
+        self.assertEqual(choices[50], 10_640_000)
+
+    def test_asymmetric_receivers_keep_full_union_width(self) -> None:
+        # Fobos 50 MS/s (46 MHz usable) + HackRF 20 MS/s (18 MHz usable):
+        # both complete usable slices are shown; only the configured centre
+        # overlap reduces the total width (64 / 62.2 / 59.5 / 55 MHz).
+        for overlap, expected in (
+            (0.0, 64_000_000.0),
+            (0.1, 62_200_000.0),
+            (0.25, 59_500_000.0),
+            (0.5, 55_000_000.0),
+        ):
+            xs, half = multi.compute_layout([46_000_000.0, 18_000_000.0], overlap)
+            self.assertAlmostEqual(2.0 * half, expected, places=3)
+            self.assertAlmostEqual(xs[0] - 23_000_000.0, -half, places=3)
+            self.assertAlmostEqual(xs[1] + 9_000_000.0, half, places=3)
+            overlap_hz = overlap * 18_000_000.0
+            self.assertAlmostEqual(
+                (xs[0] + 23_000_000.0) - (xs[1] - 9_000_000.0),
+                overlap_hz,
+                places=3,
+            )
+
+    def test_fobos_50_and_hackrf_20_report_full_64_mhz_panorama(self) -> None:
+        saved = {
+            "sample_rate": 50_000_000,
+            "multi_overlap_percent": 0.0,
+            "device_roles": {},
+        }
+        fobos = _FakeSdr("fobos", "Fobos SDR", "fobos", 50_000_000, 50_000_000)
+        hackrf = _FakeSdr("hackrf", "HackRF One", "hackrf", 20_000_000, 20_000_000)
+        with mock.patch.object(multi.config, "receiver_settings", return_value=saved), \
+                mock.patch.object(multi.config, "save_receiver_settings"):
+            device = multi.MultiDevice([fobos, hackrf])
+        for slot in device.slots:
+            slot.connected = True
+            slot.desired_rate = int(slot.device.sample_rate)
+        device._center = 125_115_600
+        with mock.patch.object(multi.config, "multi_overlap_fraction", return_value=0.0):
+            device._layout()
+        device._update_info()
+        # 46 MHz usable (Fobos) + 18 MHz usable (HackRF), no overlap.
+        self.assertEqual(device.info.sample_rate, 64_000_000)
+        slices = sorted(device.panorama_slices(), key=lambda item: item["lo_hz"])
+        self.assertEqual(
+            [(item["id"], item["lo_hz"], item["hi_hz"]) for item in slices],
+            [
+                ("fobos", 93_115_600, 139_115_600),
+                ("hackrf", 139_115_600, 157_115_600),
+            ],
+        )
+        choices = {round(item["percent"]): item["span_hz"] for item in device.span_choices()}
+        self.assertEqual(choices[0], 64_000_000)
+        self.assertEqual(choices[10], 62_200_000)
+        self.assertEqual(choices[25], 59_500_000)
+        self.assertEqual(choices[50], 55_000_000)
 
     def test_scan_only_fallback_is_labelled(self) -> None:
         device = self._device({

@@ -132,11 +132,15 @@ def _device_rate_choices(device: SdrDevice, current: int = 0) -> list[int]:
 def compute_layout(widths: list[float], overlap_fraction: float = _CENTER_OVERLAP_FRACTION) -> tuple[list[float], float]:
     """Place receiver slice centres around 0 and return (centres, half_span).
 
-    The returned panorama is symmetric ``[-half_span, +half_span]`` so the
-    existing clients (which draw every frame symmetrically around its centre
-    frequency) work unchanged.  Odd counts put the widest receiver in the
-    middle; even counts overlap the two innermost slices slightly so the VFO
-    at the virtual centre still sits well inside a receiver passband.
+    Slices are laid out side by side (even counts overlap the two innermost
+    slices slightly so the VFO at the virtual centre sits inside a receiver
+    passband), then shifted as a group so the complete stitched union is
+    symmetric ``[-half_span, +half_span]`` around the virtual centre.  Keeping
+    the union centred (rather than clipping both sides to the narrower reach)
+    preserves every receiver's full usable width, so unequal pairs such as
+    Fobos 50 MS/s + HackRF 20 MS/s show the whole 64 MHz instead of 50 MHz.
+    Odd counts put the widest receiver in the middle; even counts overlap the
+    two innermost slices.
     """
     widths = [max(1.0, float(w)) for w in widths]
     n = len(widths)
@@ -168,45 +172,44 @@ def compute_layout(widths: list[float], overlap_fraction: float = _CENTER_OVERLA
         for i in right:
             x[i] = pos + widths[i] / 2.0
             pos += widths[i]
-        reach_l = widths[center] / 2.0 + lsum
-        reach_r = widths[center] / 2.0 + rsum
-        return x, min(reach_l, reach_r)
+    else:
+        order = sorted(range(n), key=lambda i: widths[i], reverse=True)
+        left = []
+        right = []
+        lsum = rsum = 0.0
+        for i in order:
+            if lsum <= rsum:
+                left.append(i)
+                lsum += widths[i]
+            else:
+                right.append(i)
+                rsum += widths[i]
+        if not left or not right:
+            return [0.0], widths[0] / 2.0
 
-    order = sorted(range(n), key=lambda i: widths[i], reverse=True)
-    left = []
-    right = []
-    lsum = rsum = 0.0
-    for i in order:
-        if lsum <= rsum:
-            left.append(i)
-            lsum += widths[i]
-        else:
-            right.append(i)
-            rsum += widths[i]
-    if not left or not right:
-        return [0.0], widths[0] / 2.0
+        wl = widths[left[0]]
+        wr = widths[right[0]]
+        overlap = overlap_fraction * min(wl, wr)
+        c = max(0.0, ((wl + wr) / 2.0 - overlap) / 2.0)
 
-    wl = widths[left[0]]
-    wr = widths[right[0]]
-    overlap = overlap_fraction * min(wl, wr)
-    c = max(0.0, ((wl + wr) / 2.0 - overlap) / 2.0)
+        x[left[0]] = -c
+        edge = -c - widths[left[0]] / 2.0
+        for i in left[1:]:
+            x[i] = edge - widths[i] / 2.0
+            edge = x[i] - widths[i] / 2.0
 
-    x[left[0]] = -c
-    edge = -c - widths[left[0]] / 2.0
-    for i in left[1:]:
-        x[i] = edge - widths[i] / 2.0
-        edge = x[i] - widths[i] / 2.0
+        x[right[0]] = +c
+        edge = c + widths[right[0]] / 2.0
+        for i in right[1:]:
+            x[i] = edge + widths[i] / 2.0
+            edge = x[i] + widths[i] / 2.0
 
-    x[right[0]] = +c
-    edge = c + widths[right[0]] / 2.0
-    for i in right[1:]:
-        x[i] = edge + widths[i] / 2.0
-        edge = x[i] + widths[i] / 2.0
-
-    reach_l = c + lsum - wl / 2.0
-    reach_r = c + rsum - wr / 2.0
-    return x, min(reach_l, reach_r)
-
+    edge_lo = min(x[i] - widths[i] / 2.0 for i in range(n))
+    edge_hi = max(x[i] + widths[i] / 2.0 for i in range(n))
+    mid = (edge_lo + edge_hi) / 2.0
+    x = [xi - mid for xi in x]
+    half_span = (edge_hi - edge_lo) / 2.0
+    return x, half_span
 
 def _extract_psd(chunk: AudioChunk) -> np.ndarray | None:
     """Raw PSD from a chunk, with a fallback for devices that only send bytes."""

@@ -54,7 +54,7 @@
 | `type` | Зміст |
 |---|---|
 | `hello` | `server`, `version`, `device`, `devices`, `profile`, `state`, `recordings_total` |
-| `state` | Поточний стан + `fft`, `bandwidth_hz`, `bandwidth_by_mode`, `sample_rate`, `spectrum_avg`, `spectrum_flatten`, `squelch_db`, `noise_gate`, `decoder`; у мульти-SDR режимі — `devices`, `multi` |
+| `state` | Поточний стан + `fft`, `bandwidth_hz`, `bandwidth_by_mode`, `sample_rate`, `spectrum_avg`, `spectrum_flatten`, `squelch_db`, `noise_gate`, `decoder`; у мульти-SDR режимі — `devices`, `multi`, `span_choices`, `panorama_slices` (повна сумарна смуга без обрізання нерівних приймачів) |
 | `profile` | Підтвердження застосованого профілю |
 | `signal_start` | `recording` — почався запис (сигнал або ручний) |
 | `audio` | `rec_id`, `seq`, `sr`, `rssi` — перед бінарним кадром |
