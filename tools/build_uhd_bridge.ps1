@@ -1,5 +1,6 @@
 param(
     [string]$UhdDir = "",
+    [string]$BoostDir = "",
     [string]$BuildDir = ""
 )
 
@@ -24,10 +25,16 @@ if (-not $cmake) { throw "cmake.exe not found; install CMake or pass nothing and
 
 $cmakeArgs = @("-S", $source, "-B", $BuildDir, "-DCMAKE_BUILD_TYPE=Release")
 if ($UhdDir) {
-    $cmakeArgs += "-DUHD_DIR=$UhdDir"
+    $cmakeArgs += "-DUHD_ROOT=$UhdDir"
     $cmakeArgs += "-DCMAKE_PREFIX_PATH=$UhdDir"
 } elseif ($env:UHD_DIR) {
+    $cmakeArgs += "-DUHD_ROOT=$($env:UHD_DIR)"
     $cmakeArgs += "-DCMAKE_PREFIX_PATH=$($env:UHD_DIR)"
+}
+if ($BoostDir) {
+    $cmakeArgs += "-DBOOST_ROOT=$BoostDir"
+} elseif ($env:BOOST_ROOT) {
+    $cmakeArgs += "-DBOOST_ROOT=$($env:BOOST_ROOT)"
 }
 & $cmake @cmakeArgs
 if ($LASTEXITCODE -ne 0) { throw "UHD bridge configure failed" }

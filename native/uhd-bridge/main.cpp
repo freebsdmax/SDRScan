@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#ifdef _MSC_VER
+#define _SILENCE_NONFLOATING_COMPLEX_DEPRECATION_WARNING
+#endif
 //! Small UHD bridge for the SDR Scan B200mini backend.
 //!
 //! Usage:

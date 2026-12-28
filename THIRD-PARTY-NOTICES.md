@@ -71,6 +71,23 @@ Copyright (C) 2026 freebsdmax (SDR Scan).
 - Android: `android-usb/sdrplay/vendor/sdrplay_linux_api_arm64/` — офіційні
   бібліотеки Linux ARM64 API та супровідні файли.
 
+### UHD 4.11 (Ettus/NI Research)
+
+- Ліцензія: **GNU GPL v3.0 або пізніша** (`GPL-3.0-or-later`), див.
+  `vendor/windows-uhd/LICENSE-UHD.txt`.
+- Джерела: <https://github.com/EttusResearch/uhd>.
+- Офіційний Windows-інсталятор:
+  <https://files.ettus.com/binaries/uhd/latest_release/Windows-11-x64/VS2022/>.
+- У збірках: `vendor/windows-uhd/uhd.dll`, `libusb-1.0.dll`,
+  `uhd_find_devices.exe`, `uhd_usrp_probe.exe`, `uhd_config_info.exe`,
+  `uhd_image_loader.exe`, образи `uhd-images/usrp_b200mini_fpga.bin` і
+  `uhd-images/usrp_b200_fw.hex`, USB-драйвер `uhd-usbdriver/*` (INF + каталог
+  Ettus Research), а також `sdrscan-uhd-bridge.exe` (зібраний із
+  `native/uhd-bridge`).
+- `vendor/windows-uhd/LICENSE-LIBUSB.txt` — ліцензія libusb (LGPL-2.1-or-later).
+- MSVC runtime DLL (`msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`)
+  розповсюджуються app-local згідно з умовами Visual Studio Redistributable.
+
 ### Zadig
 
 - Ліцензія: **GNU GPL v3.0**.

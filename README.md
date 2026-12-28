@@ -135,10 +135,16 @@ Linux і Android слухають ефір, керують сервером, а�
   вбудовано `libhackrfusb.so` (libhackrf + libusb 1.0.27), Kotlin передає fd у
   `HACKRF_USB_FD`; одночасно підтримується один HackRF.
 - **Ettus/NI USRP B200mini (UHD, Python-ядро, попередня підтримка):** 70 МГц–6 ГГц,
-  1–56 MS/s, 16-біт IQ (sc16). Потрібні UHD, FPGA-образ B200mini, WinUSB/libusb-драйвер
-  (Windows) або `uhd-host`/udev (Linux) і зібраний `sdrscan-uhd-bridge`
-  (`native/uhd-bridge`, див. README там). Інсталятор Windows підхоплює bridge і
-  `vendor/windows-uhd/*`, якщо вони зібрані. `config.json`: `b200_serial`,
+  1–56 MS/s, 16-біт IQ (sc16). Windows-інсталятор сервера тепер містить UHD 4.11
+  runtime (`uhd.dll`, `libusb-1.0.dll`, MSVC runtime), FPGA-образ B200mini
+  (`usrp_b200mini_fpga.bin`, `usrp_b200_fw.hex`), підписаний USB-драйвер
+  (`erllc_uhd_b200mini.inf` + каталог) і тихо ставить його в машинне сховище драйверів
+  через `pnputil /add-driver ... /install` (для всіх користувачів), а також утиліти
+  `uhd_find_devices`, `uhd_usrp_probe`, `uhd_config_info` і зібраний
+  `sdrscan-uhd-bridge.exe` (`native/uhd-bridge`). Після встановлення доступні ярлики
+  «UHD — знайти USRP» і «UHD — діагностика USRP». На Linux потрібні `uhd-host` +
+  `libuhd-dev`/udev-правила; офіційні tarball-збірки містять `bin/sdrscan-uhd-bridge`
+  (динамічно лінкується з системною `libuhd`). `config.json`: `b200_serial`,
   `b200_sample_rate` (1–56 МГц, типово 8), `b200_antenna` (`TX/RX` або `RX2`, порожньо —
   типово UHD), `b200_args`; явний режим `"backend": "b200"` або автоматичне виявлення.
   Якщо bridge/UHD відсутні, сервер працює як раніше без B200. Rust-ядро поки не має

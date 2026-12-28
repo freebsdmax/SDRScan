@@ -4,19 +4,22 @@ Small C++ helper around Ettus/NI UHD for USRP B200mini receivers.
 
 ## Requirements
 
-- UHD 4.x (or 3.15+) development files and runtime (`libuhd`, Boost, libusb).
-- UHD FPGA images for the B200mini (`usrp_b200mini_fpga.bin` / the image
-  package downloaded by `uhd_images_downloader.py`). Put them in `uhd-images`
-  next to the bridge executable (the bridge sets `UHD_IMAGES_DIR` when that
-  folder exists) or install them system-wide.
-- Windows: WinUSB/libusb driver bound to the USRP (Zadig if UHD installer did
-  not already bind it).
-- Linux: `uhd-host`/`libuhd-dev` and the UHD udev rules.
+- UHD 4.x (or 3.15+) development files and runtime. On Windows the official
+  UHD 4.11 installer puts headers + `lib/uhd.lib` in `C:\Program Files\UHD`;
+  compile also needs Boost headers (set `BOOST_ROOT`).
+- UHD FPGA images for the B200mini (`usrp_b200mini_fpga.bin` + `usrp_b200_fw.hex`).
+  Put them in `uhd-images` next to the bridge executable (the bridge sets
+  `UHD_IMAGES_DIR` when that folder exists) or install them system-wide.
+- Windows: WinUSB/libusb driver bound to the USRP. The SDR Scan Windows installer
+  already bundles the UHD runtime, images, signed INF driver and a prebuilt
+  `sdrscan-uhd-bridge.exe`.
+- Linux: `uhd-host`/`libuhd-dev`, `libboost-dev` and the UHD udev rules.
 
 ## Build
 
 ```powershell
-# Windows, from a UHD SDK/install location:
+# Windows (UHD installed to default location, Boost headers unpacked anywhere):
+$env:BOOST_ROOT = "C:\path\to\boost_1_85_0"
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_uhd_bridge.ps1 -UhdDir "C:\Program Files\UHD"
 ```
 

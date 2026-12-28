@@ -114,17 +114,30 @@ if (-not $SkipServer) {
             }
         }
     }
-    if ($uhdSdk -and (Test-Path (Join-Path $uhdSdk "include\uhd\version.hpp"))) {
+    $uhdBridgeBuilt = $false
+    $boostRoot = $env:BOOST_ROOT
+    $boostOk = $boostRoot -and (Test-Path (Join-Path $boostRoot "boost\core\noncopyable.hpp"))
+    if ($uhdSdk -and (Test-Path (Join-Path $uhdSdk "include\uhd\version.hpp")) -and $boostOk) {
         try {
-            & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\build_uhd_bridge.ps1") -UhdDir $uhdSdk
+            & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\build_uhd_bridge.ps1") -UhdDir $uhdSdk -BoostDir $boostRoot
             if ($LASTEXITCODE -ne 0) { throw "UHD bridge build exited $LASTEXITCODE" }
+            $freshBridge = Join-Path $root "dist\windows\build\sdrscan-uhd-bridge.exe"
+            if (Test-Path $freshBridge) {
+                Copy-Item $freshBridge (Join-Path $root "vendor\windows-uhd\sdrscan-uhd-bridge.exe") -Force
+                $uhdBridgeBuilt = $true
+            }
         } catch {
             Write-Host "warning: UHD bridge build failed: $_"
         }
-    } elseif (Test-Path (Join-Path $root "vendor\windows-uhd\sdrscan-uhd-bridge.exe")) {
-        Copy-Item (Join-Path $root "vendor\windows-uhd\sdrscan-uhd-bridge.exe") $uhdBridgeOut -Force
-    } else {
-        Write-Host "warning: UHD SDK not found; sdrscan-uhd-bridge.exe not built (B200mini disabled)"
+    }
+    if (-not $uhdBridgeBuilt) {
+        $prebuiltBridge = Join-Path $root "vendor\windows-uhd\sdrscan-uhd-bridge.exe"
+        if (Test-Path $prebuiltBridge) {
+            Copy-Item $prebuiltBridge $uhdBridgeOut -Force
+            Write-Host "using prebuilt vendor\\windows-uhd\\sdrscan-uhd-bridge.exe"
+        } else {
+            Write-Host "warning: UHD bridge unavailable; B200mini support disabled"
+        }
     }
 
     if (-not $SkipRust) {

@@ -32,7 +32,6 @@ Source: "..\..\dist\windows\build\_internal\*"; DestDir: "{app}\_internal"; Flag
 Source: "..\..\dist\windows\build\sdrscan-server-rust.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\windows\build\sdrscan-agent.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\dist\windows\build\sdr_dsp.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "..\..\dist\windows\build\sdrscan-uhd-bridge.exe"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\..\vendor\windows-uhd\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "..\..\vendor\windows-sdrplay\SDRplay_RSP_API-Windows-3.15.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Tasks: sdrplay
 Source: "..\..\vendor\windows-rtlsdr\*"; DestDir: "{app}"; Flags: ignoreversion
@@ -51,6 +50,8 @@ Name: "{group}\SDR Scan Server"; Filename: "{app}\SdrScanServerGui.exe"; Working
 Name: "{group}\SDR Scan Server (console)"; Filename: "{app}\sdrscan-server.exe"; WorkingDir: "{app}"
 Name: "{group}\SDR Scan Server (Rust, console)"; Filename: "{app}\sdrscan-server-rust.exe"; WorkingDir: "{app}"
 Name: "{group}\Zadig (драйвер RTL-SDR)"; Filename: "{app}\zadig.exe"; WorkingDir: "{app}"
+Name: "{group}\UHD — знайти USRP (uhd_find_devices)"; Filename: "{app}\uhd-find-devices.cmd"; WorkingDir: "{app}"
+Name: "{group}\UHD — діагностика USRP (uhd_usrp_probe)"; Filename: "{app}\uhd-usrp-probe.cmd"; WorkingDir: "{app}"
 Name: "{group}\Uninstall SDR Scan Server"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\SDR Scan Server"; Filename: "{app}\SdrScanServerGui.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
@@ -62,6 +63,7 @@ Name: "sdrplay"; Description: "SDRplay API 3.15 + RSP driver (for SDRplay RSP re
 [Run]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""SDR Scan Server"" dir=in action=allow protocol=TCP localport=47391"; Flags: runhidden; Tasks: firewall
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""SDR Scan Agent"" dir=in action=allow protocol=TCP localport=47392"; Flags: runhidden; Tasks: firewall
+Filename: "{sys}\cmd.exe"; Parameters: "/c ""{app}\uhd-usbdriver\install-uhd-drivers.cmd"""; StatusMsg: "Встановлення USB-драйвера Ettus USRP B200mini (для всіх користувачів)…"; Flags: runhidden waituntilterminated
 Filename: "{tmp}\SDRplay_RSP_API-Windows-3.15.exe"; Parameters: "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"; StatusMsg: "Встановлення SDRplay API та драйвера RSP…"; Flags: runhidden waituntilterminated; Tasks: sdrplay
 Filename: "{sys}\cmd.exe"; Parameters: "/c sc.exe failure SDRplayAPIService reset= 86400 actions= restart/5000/restart/10000/restart/30000 >nul 2>&1 || exit /b 0"; StatusMsg: "Налаштування автоперезапуску служби SDRplay…"; Flags: runhidden waituntilterminated; Tasks: sdrplay
 Filename: "{sys}\cmd.exe"; Parameters: "/c sc.exe start SDRplayAPIService >nul 2>&1 || exit /b 0"; StatusMsg: "Запуск служби SDRplayAPIService…"; Flags: runhidden waituntilterminated; Tasks: sdrplay
