@@ -297,7 +297,7 @@ pub trait SdrDevice: Send + Sync {
     }
     fn iq_capable(&self) -> bool {
         let driver = self.info().driver.to_lowercase();
-        matches!(driver.as_str(), "rtltcp" | "rtlsdr" | "sdrplay" | "fobos" | "hackrf")
+        matches!(driver.as_str(), "rtltcp" | "rtlsdr" | "sdrplay" | "fobos" | "hackrf" | "b200")
     }
     fn sample_rate_limit(&self) -> u32 {
         let info = self.info();

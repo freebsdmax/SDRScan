@@ -36,6 +36,10 @@ pub fn defaults() -> Map<String, Value> {
         "fobos_sample_rate": 8000000,
         "hackrf_serial": "",
         "hackrf_sample_rate": 8000000,
+        "b200_serial": "",
+        "b200_sample_rate": 8000000,
+        "b200_antenna": "",
+        "b200_args": "",
         "noise_gate": true,
         "noise_flatness": 0.50,
         "wideband_scan_channels": 3,
@@ -135,6 +139,10 @@ pub struct Config {
     pub fobos_sample_rate: u32,
     pub hackrf_serial: String,
     pub hackrf_sample_rate: u32,
+    pub b200_serial: String,
+    pub b200_sample_rate: u32,
+    pub b200_antenna: String,
+    pub b200_args: String,
     pub max_record_seconds: u64,
     pub retention_hours: u64,
     pub purge_interval_seconds: u64,
@@ -376,6 +384,11 @@ impl Config {
         let hackrf_serial = val_str(&get("SDRSCAN_HACKRF_SERIAL", "hackrf_serial")).trim().to_string();
         let hackrf_sample_rate =
             parse_u32(&get("SDRSCAN_HACKRF_SAMPLE_RATE", "hackrf_sample_rate"), 8_000_000).clamp(2_000_000, 20_000_000);
+        let b200_serial = val_str(&get("SDRSCAN_B200_SERIAL", "b200_serial")).trim().to_string();
+        let b200_sample_rate =
+            parse_u32(&get("SDRSCAN_B200_SAMPLE_RATE", "b200_sample_rate"), 8_000_000).clamp(1_000_000, 56_000_000);
+        let b200_antenna = val_str(&get("SDRSCAN_B200_ANTENNA", "b200_antenna")).trim().to_string();
+        let b200_args = val_str(&get("SDRSCAN_B200_ARGS", "b200_args")).trim().to_string();
         let noise_gate = parse_bool(&val_str(&get("SDRSCAN_NOISE_GATE", "noise_gate")), true);
         let wideband_scan_channels =
             parse_u32(&get("SDRSCAN_WIDEBAND_SCAN_CHANNELS", "wideband_scan_channels"), 3).clamp(0, 32);
@@ -449,6 +462,10 @@ impl Config {
             fobos_sample_rate,
             hackrf_serial,
             hackrf_sample_rate,
+            b200_serial,
+            b200_sample_rate,
+            b200_antenna,
+            b200_args,
             max_record_seconds,
             retention_hours,
             purge_interval_seconds,

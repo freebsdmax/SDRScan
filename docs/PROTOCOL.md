@@ -326,7 +326,7 @@ Backend сервера (`config.json` → `backend`): `auto` (типово: ус
 `sdrplay_ppm`), `fobos` (явно Fobos SDR: `fobos_serial`, `fobos_sample_rate`),
 `hackrf` (явно HackRF One: `hackrf_serial`, `hackrf_sample_rate` 2–20 MS/s),
 `b200` (явно USRP B200mini через UHD-міст: `b200_serial`, `b200_sample_rate` 1–56 MS/s,
-`b200_antenna`, `b200_args`; Python-ядро). У `auto`:
+`b200_antenna`, `b200_args`; Python і Rust ядра). У `auto`:
 `rtl_gain` (`auto` або число дБ), `rtl_sample_rate`, `multi_overlap_percent` (0–50, типово
 25 — перекриття двох внутрішніх ділянок; менше дає ширшу панораму, але VFO в центрі
 ближче до краю смуги); для legacy-фолбеку `rtl_tcp` — `auto_rtl_tcp`, `rtl_tcp_port`

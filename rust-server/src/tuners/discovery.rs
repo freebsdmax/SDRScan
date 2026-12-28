@@ -200,12 +200,12 @@ pub fn enumerate_rtl_count() -> Option<usize> {
 }
 
 #[cfg(not(windows))]
-fn sysfs_vid_counts() -> Option<(usize, usize, usize, usize)> {
+fn sysfs_vid_counts() -> Option<(usize, usize, usize, usize, usize)> {
     let base = Path::new("/sys/bus/usb/devices");
     if !base.exists() {
         return None;
     }
-    let (mut rtl, mut rsp, mut fobos, mut hackrf) = (0, 0, 0, 0);
+    let (mut rtl, mut rsp, mut fobos, mut hackrf, mut b200) = (0, 0, 0, 0, 0);
     if let Ok(rd) = std::fs::read_dir(base) {
         for entry in rd.flatten() {
             let vid = std::fs::read_to_string(entry.path().join("idVendor"))
@@ -222,36 +222,41 @@ fn sysfs_vid_counts() -> Option<(usize, usize, usize, usize)> {
                 fobos += 1;
             } else if vid == "1d50" && ["6089", "604b", "cc15"].contains(&pid.as_str()) {
                 hackrf += 1;
+            } else if vid == "2500" {
+                b200 += 1;
             }
         }
     }
-    Some((rtl, rsp, fobos, hackrf))
+    Some((rtl, rsp, fobos, hackrf, b200))
 }
 
-/// USB counts for (RTL-SDR, SDRplay, Fobos, HackRF).  `None` means the
+/// USB counts for (RTL-SDR, SDRplay, Fobos, HackRF, B200).  `None` means the
 /// enumeration itself failed (PowerShell timeout/error, missing sysfs): the
 /// hot-plug watcher must then keep the current slots instead of treating the
 /// receivers as unplugged.
-pub fn enumerate_usb_counts() -> Option<(usize, usize, usize, usize)> {
+pub fn enumerate_usb_counts() -> Option<(usize, usize, usize, usize, usize)> {
     #[cfg(windows)]
     {
-        let script = "$rtl=@(); $rsp=@(); $fobos=@(); $hackrf=@(); \
+        let script = "$rtl=@(); $rsp=@(); $fobos=@(); $hackrf=@(); $b200=@(); \
             Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | \
             Where-Object { $_.InstanceId -notmatch '&MI_' } | ForEach-Object { \
               if ($_.InstanceId -match 'VID_0BDA&PID_(2832|2838|2880)') { $rtl += $_.InstanceId } \
               elseif ($_.InstanceId -match 'VID_1DF7') { $rsp += $_.InstanceId } \
               elseif ($_.InstanceId -match 'VID_16D0&PID_132E') { $fobos += $_.InstanceId } \
               elseif ($_.InstanceId -match 'VID_1D50&PID_(6089|604B|CC15)') { $hackrf += $_.InstanceId } \
+              elseif ($_.InstanceId -match 'VID_2500') { $b200 += $_.InstanceId } \
             }; \
             'RTL=' + (($rtl | Sort-Object -Unique) -join ';'); \
             'RSP=' + (($rsp | Sort-Object -Unique) -join ';'); \
             'FOBOS=' + (($fobos | Sort-Object -Unique) -join ';'); \
-            'HACKRF=' + (($hackrf | Sort-Object -Unique) -join ';')";
+            'HACKRF=' + (($hackrf | Sort-Object -Unique) -join ';'); \
+            'B200=' + (($b200 | Sort-Object -Unique) -join ';')";
         let out = run_powershell(script, Duration::from_secs(8))?;
         let mut rtl = 0usize;
         let mut rsp = 0usize;
         let mut fobos = 0usize;
         let mut hackrf = 0usize;
+        let mut b200 = 0usize;
         let mut parsed = 0usize;
         let count_items = |text: &str| {
             text.split(';').filter(|x| !x.trim().is_empty()).count()
@@ -270,12 +275,15 @@ pub fn enumerate_usb_counts() -> Option<(usize, usize, usize, usize)> {
             } else if let Some(rest) = line.strip_prefix("HACKRF=") {
                 hackrf = count_items(rest);
                 parsed += 1;
+            } else if let Some(rest) = line.strip_prefix("B200=") {
+                b200 = count_items(rest);
+                parsed += 1;
             }
         }
-        if parsed < 4 {
+        if parsed < 5 {
             return None;
         }
-        Some((rtl, rsp, fobos, hackrf))
+        Some((rtl, rsp, fobos, hackrf, b200))
     }
     #[cfg(not(windows))]
     {
@@ -349,6 +357,28 @@ pub fn enumerate_hackrf_count() -> usize {
     #[cfg(not(windows))]
     {
         enumerate_usb_counts().map(|c| c.3).unwrap_or(0)
+    }
+}
+
+pub fn enumerate_b200_count() -> usize {
+    #[cfg(windows)]
+    {
+        let script = "$ids = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | \
+            Where-Object { $_.InstanceId -match 'VID_2500' -and $_.InstanceId -notmatch '&MI_' } | \
+            ForEach-Object { $_.InstanceId }; \
+            if ($ids) { $ids | Sort-Object -Unique }";
+        let Some(out) = run_powershell(script, Duration::from_secs(6)) else {
+            return 0;
+        };
+        out.lines()
+            .map(|l| l.trim())
+            .filter(|l| l.to_uppercase().contains("VID_2500"))
+            .collect::<HashSet<_>>()
+            .len()
+    }
+    #[cfg(not(windows))]
+    {
+        enumerate_usb_counts().map(|c| c.4).unwrap_or(0)
     }
 }
 
@@ -799,6 +829,7 @@ pub struct AutoDiscovery {
     extra_rsp: AtomicUsize,
     extra_fobos: AtomicUsize,
     extra_hackrf: AtomicUsize,
+    extra_b200: AtomicUsize,
     /// Consecutive scans in which a slot id was not enumerated (2 = remove).
     missing: Mutex<HashMap<String, u32>>,
     /// Last time a disconnected slot was recreated after a USB replug.
@@ -824,6 +855,7 @@ impl AutoDiscovery {
             extra_rsp: AtomicUsize::new(0),
             extra_fobos: AtomicUsize::new(0),
             extra_hackrf: AtomicUsize::new(0),
+            extra_b200: AtomicUsize::new(0),
             missing: Mutex::new(HashMap::new()),
             replug_at: Mutex::new(HashMap::new()),
             scan_tick: AtomicUsize::new(0),
@@ -987,7 +1019,7 @@ impl AutoDiscovery {
         let counts = tokio::task::spawn_blocking(enumerate_usb_counts)
             .await
             .unwrap_or(None);
-        let Some((rtl_usb, rsp_usb, fobos_usb, hackrf_usb)) = counts else {
+        let Some((rtl_usb, rsp_usb, fobos_usb, hackrf_usb, b200_usb)) = counts else {
             return Ok(());
         };
         let cfg = config::global();
@@ -1057,6 +1089,7 @@ impl AutoDiscovery {
         self.scan_sdrplay_once(rsp_usb, tick).await;
         self.scan_fobos_once(fobos_usb, tick).await;
         self.scan_hackrf_once(hackrf_usb, tick).await;
+        self.scan_b200_once(b200_usb, tick).await;
         Ok(())
     }
 
@@ -1396,6 +1429,121 @@ impl AutoDiscovery {
             }
         }
         let stale = self.stale_ids("hackrf", &keep);
+        self.remove_stale(stale).await;
+    }
+
+    async fn scan_b200_once(self: &Arc<Self>, usb_count: usize, _tick: usize) {
+        let cfg = config::global();
+        let is_b200_driver = |i: &crate::models::SdrInfo| i.driver.eq_ignore_ascii_case("b200");
+        let is_placeholder = |id: &str| id.starts_with("b200-wait");
+        let mut slots: Vec<crate::models::SdrInfo> = self
+            .device
+            .slot_infos()
+            .into_iter()
+            .filter(is_b200_driver)
+            .collect();
+        if usb_count == 0 {
+            let stale = self.stale_ids("b200", &HashSet::new());
+            self.remove_stale(stale).await;
+            return;
+        }
+        if slots.iter().any(|i| is_placeholder(&i.id))
+            && slots.iter().any(|i| !is_placeholder(&i.id))
+        {
+            self.remove_placeholders("b200", &["b200-wait"]).await;
+            slots = self
+                .device
+                .slot_infos()
+                .into_iter()
+                .filter(is_b200_driver)
+                .collect();
+        }
+        let any_wait = slots.iter().any(|i| is_placeholder(&i.id));
+        let any_down = slots.iter().any(|i| !i.connected);
+        let count_changed = slots.len() != usb_count;
+        if !any_wait && !any_down && !count_changed {
+            let keep: HashSet<String> = slots.iter().map(|i| i.id.clone()).collect();
+            self.missing
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|k, _| !keep.contains(k));
+            return;
+        }
+        let items = rtltcp::list_b200_devices().await;
+        let mut keep: HashSet<String> = HashSet::new();
+        if !items.is_empty() {
+            self.remove_placeholders("b200", &["b200-wait"]).await;
+            let mut existing: HashSet<String> = self
+                .device
+                .slot_infos()
+                .into_iter()
+                .filter(|i| is_b200_driver(i) && !is_placeholder(&i.id))
+                .map(|i| i.id)
+                .collect();
+            for item in &items {
+                let serial = item.serial.trim().to_string();
+                let dev_id = if !serial.is_empty() {
+                    format!("b200-{serial}")
+                } else {
+                    format!("b200-{}", item.index)
+                };
+                keep.insert(dev_id.clone());
+                if existing.contains(&dev_id) {
+                    if !self.maybe_recreate(&dev_id).await {
+                        continue;
+                    }
+                    existing.remove(&dev_id);
+                }
+                let dev = rtltcp::B200Device::with_options(
+                    &serial,
+                    cfg.b200_sample_rate,
+                    &dev_id,
+                    cfg.rtl_gain,
+                    &cfg.b200_antenna,
+                    &cfg.b200_args,
+                );
+                if self.device.add_device(Arc::new(dev)).await {
+                    existing.insert(dev_id);
+                    eprintln!("[discovery] hot-added USRP B200mini");
+                }
+            }
+        } else {
+            keep.extend(slots.iter().map(|i| i.id.clone()));
+            let down: Vec<String> = slots
+                .iter()
+                .filter(|i| !is_placeholder(&i.id) && !i.connected)
+                .map(|i| i.id.clone())
+                .collect();
+            for id in down {
+                if self.maybe_recreate(&id).await {
+                    keep.remove(&id);
+                }
+            }
+        }
+        let mut ids: HashSet<String> = self
+            .device
+            .slot_infos()
+            .into_iter()
+            .filter(is_b200_driver)
+            .map(|i| i.id)
+            .collect();
+        let deficit = usb_count.saturating_sub(ids.len()).min(8);
+        for _ in 0..deficit {
+            let dev_id = self.fresh_wait_id("b200-wait", &self.extra_b200, &mut ids);
+            let dev = rtltcp::B200Device::with_options(
+                "",
+                cfg.b200_sample_rate,
+                &dev_id,
+                cfg.rtl_gain,
+                &cfg.b200_antenna,
+                &cfg.b200_args,
+            );
+            if self.device.add_device(Arc::new(dev)).await {
+                keep.insert(dev_id);
+                eprintln!("[discovery] hot-added USRP B200mini (waiting for UHD access)");
+            }
+        }
+        let stale = self.stale_ids("b200", &keep);
         self.remove_stale(stale).await;
     }
 }
@@ -1775,6 +1923,46 @@ async fn build_auto() -> (Arc<dyn SdrDevice>, Option<Arc<DiscoveryHandle>>) {
         );
     }
 
+    // Ettus/NI USRP B200mini via the UHD bridge.
+    let b200_items = rtltcp::list_b200_devices().await;
+    for item in &b200_items {
+        let serial = item.serial.trim().to_string();
+        let dev_id = if !serial.is_empty() {
+            format!("b200-{serial}")
+        } else {
+            format!("b200-{}", item.index)
+        };
+        let dev = rtltcp::B200Device::with_options(
+            &serial,
+            cfg.b200_sample_rate,
+            &dev_id,
+            cfg.rtl_gain,
+            &cfg.b200_antenna,
+            &cfg.b200_args,
+        );
+        candidates.push(Arc::new(dev));
+    }
+    let b200_usb = tokio::task::spawn_blocking(enumerate_b200_count)
+        .await
+        .unwrap_or(0);
+    let missing_b200 = b200_usb.saturating_sub(b200_items.len());
+    for i in 0..missing_b200.min(8) {
+        let dev = rtltcp::B200Device::with_options(
+            "",
+            cfg.b200_sample_rate,
+            &format!("b200-wait{i}"),
+            cfg.rtl_gain,
+            &cfg.b200_antenna,
+            &cfg.b200_args,
+        );
+        candidates.push(Arc::new(dev));
+    }
+    if missing_b200 > 0 {
+        eprintln!(
+            "[discovery] auto: detected {b200_usb} USRP B200-family ({missing_b200} unavailable in UHD, will keep retrying)"
+        );
+    }
+
     if candidates.is_empty() {
         // Wait for a receiver instead of falling back to the demo mock: the
         // watcher hot-adds the first dongle plugged in later (HackRF, RTL-SDR,
@@ -1843,6 +2031,18 @@ pub async fn create_devices(
         }
         "hackrf" => {
             let dev = hackrf::HackrfDevice::new(&cfg.hackrf_serial, cfg.hackrf_sample_rate);
+            let driver = dev.info().driver;
+            (Arc::new(dev), driver, None)
+        }
+        "b200" | "uhd" => {
+            let dev = rtltcp::B200Device::with_options(
+                &cfg.b200_serial,
+                cfg.b200_sample_rate,
+                "b2000",
+                cfg.rtl_gain,
+                &cfg.b200_antenna,
+                &cfg.b200_args,
+            );
             let driver = dev.info().driver;
             (Arc::new(dev), driver, None)
         }

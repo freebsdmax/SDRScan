@@ -37,6 +37,7 @@ pub fn usable_fraction(driver: &str) -> f64 {
         "rtltcp" => 0.90,
         "fobos" => 0.92,
         "hackrf" => 0.90,
+        "b200" => 0.92,
         "mock" => 0.90,
         _ => 0.90,
     }
@@ -405,6 +406,11 @@ pub fn device_rate_bounds(device: &Arc<dyn SdrDevice>) -> (u32, u32) {
             let hi = lo.max(20_000_000u32.min(if max_rate > 0 { max_rate } else { 20_000_000 }));
             (lo, hi)
         }
+        "b200" => {
+            let lo = 1_000_000u32;
+            let hi = lo.max(56_000_000u32.min(if max_rate > 0 { max_rate } else { 56_000_000 }));
+            (lo, hi)
+        }
         _ => {
             let hi = 3_200_000u32.min(240_000u32.max(max_rate));
             (240_000, hi)
@@ -441,6 +447,10 @@ pub fn device_rate_choices(device: &Arc<dyn SdrDevice>, current: u32) -> Vec<u32
         }
         "sdrplay" => vec![2_000_000, 2_400_000, 3_200_000],
         "hackrf" => [2.0, 4.0, 8.0, 10.0, 12.5, 16.0, 20.0]
+            .into_iter()
+            .map(|r| (r * 1_000_000.0) as u32)
+            .collect(),
+        "b200" => [1.0, 2.0, 4.0, 8.0, 12.5, 16.0, 20.0, 25.0, 32.0, 40.0, 50.0, 56.0]
             .into_iter()
             .map(|r| (r * 1_000_000.0) as u32)
             .collect(),
@@ -1189,7 +1199,7 @@ impl Core {
         }
         matches!(
             pano[0].device.info().driver.to_lowercase().as_str(),
-            "rtltcp" | "rtlsdr" | "sdrplay" | "fobos" | "hackrf"
+            "rtltcp" | "rtlsdr" | "sdrplay" | "fobos" | "hackrf" | "b200"
         )
     }
 
@@ -1370,7 +1380,7 @@ impl Core {
         let driver = slot.device.info().driver.to_lowercase();
         let target = if saved_rate > 0 {
             saved_rate
-        } else if driver == "hackrf" && desired == 2_400_000 && current >= 8_000_000 {
+        } else if (driver == "hackrf" || driver == "b200") && desired == 2_400_000 && current >= 8_000_000 {
             current
         } else if desired >= 240_000 {
             desired
@@ -1426,7 +1436,7 @@ impl Core {
                 UVD_NOMINAL_RATE
             } else if saved_rate > 0 {
                 saved_rate as f64
-            } else if driver == "hackrf" && desired == 2_400_000 && current >= 8_000_000 {
+            } else if (driver == "hackrf" || driver == "b200") && desired == 2_400_000 && current >= 8_000_000 {
                 current as f64
             } else if desired >= 240_000 {
                 desired as f64

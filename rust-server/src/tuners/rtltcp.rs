@@ -16,8 +16,11 @@ use std::f64::consts::PI;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use tokio::process::{Child, Command};
 
 const OUT_SR: f64 = 16_000.0;
 const DEMOD_SR: f64 = 240_000.0;
@@ -1410,6 +1413,830 @@ impl SdrDevice for RtltcpDevice {
         }
         chunk.iq_cu8 = Some(raw_for_chunk);
         Ok(chunk)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ettus/NI USRP B200mini backend via sdrscan-uhd-bridge
+// ---------------------------------------------------------------------------
+pub struct B200DeviceInfo {
+    pub serial: String,
+    pub product: String,
+    pub name: String,
+    pub index: usize,
+}
+
+static B200_BRIDGE_MISSING_LOGGED: AtomicBool = AtomicBool::new(false);
+
+fn uhd_bridge_names() -> &'static [&'static str] {
+    #[cfg(windows)]
+    {
+        &["sdrscan-uhd-bridge.exe"]
+    }
+    #[cfg(not(windows))]
+    {
+        &["sdrscan-uhd-bridge"]
+    }
+}
+
+pub fn find_uhd_bridge() -> Option<PathBuf> {
+    if let Ok(raw) = std::env::var("SDRSCAN_UHD_BRIDGE") {
+        let text = raw.trim().trim_matches('"');
+        if !text.is_empty() {
+            let path = PathBuf::from(text);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let mut cur = Some(dir);
+            for _ in 0..5 {
+                if let Some(d) = cur {
+                    roots.push(d.to_path_buf());
+                    cur = d.parent();
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd.clone());
+        roots.push(cwd.join("native").join("uhd-bridge").join("build"));
+        roots.push(cwd.join("native").join("uhd-bridge").join("build").join("Release"));
+        if let Some(parent) = cwd.parent() {
+            roots.push(parent.to_path_buf());
+            roots.push(parent.join("vendor").join("windows-uhd"));
+        }
+    }
+    let subs = [
+        PathBuf::new(),
+        PathBuf::from("bin"),
+        PathBuf::from("vendor").join("windows-uhd"),
+    ];
+    for root in &roots {
+        for sub in &subs {
+            for name in uhd_bridge_names() {
+                let candidate = root.join(sub).join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    if let Ok(paths) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            for name in uhd_bridge_names() {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn b200_command(program: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
+fn parse_kv(text: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for token in text.split_whitespace() {
+        if let Some((key, value)) = token.split_once('=') {
+            out.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
+        }
+    }
+    out
+}
+
+async fn b200_read_reply(
+    ctrl: &mut TcpStream,
+    buf: &mut Vec<u8>,
+    timeout_ms: u64,
+) -> Result<String, String> {
+    let wait = Duration::from_millis(timeout_ms);
+    loop {
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let mut line: Vec<u8> = buf.drain(..=pos).collect();
+            if line.last() == Some(&b'\n') {
+                line.pop();
+            }
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            let text = String::from_utf8_lossy(&line).trim().to_string();
+            if let Some(rest) = text.strip_prefix("OK") {
+                return Ok(rest.trim().to_string());
+            }
+            if let Some(rest) = text.strip_prefix("ERR") {
+                return Err(format!("UHD bridge: {}", rest.trim()));
+            }
+            return Err(format!("UHD bridge returned unexpected reply: {text}"));
+        }
+        let mut tmp = [0u8; 512];
+        let n = tokio::time::timeout(wait, ctrl.read(&mut tmp))
+            .await
+            .map_err(|_| "UHD bridge reply timeout".to_string())?
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("UHD bridge closed control channel".to_string());
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+}
+
+struct B200Conn {
+    child: Child,
+    ctrl: TcpStream,
+    data: TcpStream,
+    ctrl_buf: Vec<u8>,
+}
+
+async fn b200_ctrl_request(conn: &mut B200Conn, line: &str) -> Result<String, String> {
+    let payload = format!("{line}\n");
+    tokio::time::timeout(Duration::from_secs(3), conn.ctrl.write_all(payload.as_bytes()))
+        .await
+        .map_err(|_| "UHD bridge command timeout".to_string())?
+        .map_err(|e| e.to_string())?;
+    let _ = tokio::time::timeout(Duration::from_secs(3), conn.ctrl.flush()).await;
+    b200_read_reply(&mut conn.ctrl, &mut conn.ctrl_buf, 3000).await
+}
+
+pub async fn list_b200_devices() -> Vec<B200DeviceInfo> {
+    let Some(bridge) = find_uhd_bridge() else {
+        if !B200_BRIDGE_MISSING_LOGGED.swap(true, Ordering::Relaxed) {
+            eprintln!("[discovery] UHD bridge not installed; USRP B200 support is unavailable");
+        }
+        return Vec::new();
+    };
+    let mut cmd = b200_command(&bridge);
+    cmd.arg("--list");
+    let output = match tokio::time::timeout(Duration::from_secs(8), cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => out,
+        _ => return Vec::new(),
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut items: Vec<B200DeviceInfo> = Vec::new();
+    for line in stdout.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').map(|s| s.trim()).collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let serial = parts[0].to_string();
+        let product = parts[1].to_string();
+        let name = if parts.len() > 2 && !parts[2].is_empty() {
+            parts[2].to_string()
+        } else {
+            product.clone()
+        };
+        let index = items.len();
+        items.push(B200DeviceInfo { serial, product, name, index });
+    }
+    items
+}
+
+pub struct B200Device {
+    info: Mutex<SdrInfo>,
+    serial: Mutex<String>,
+    antenna: Mutex<String>,
+    uhd_args: String,
+    gain_db: Mutex<f64>,
+    dsp: Arc<Mutex<Dsp>>,
+    conn: tokio::sync::Mutex<Option<B200Conn>>,
+    opened: AtomicBool,
+    wideband_iq: AtomicBool,
+    last_error: Mutex<String>,
+    sr_atomic: AtomicU64,
+}
+
+impl B200Device {
+    pub fn new(serial: &str, sample_rate: u32) -> Self {
+        Self::with_options(serial, sample_rate, "b2000", None, "", "")
+    }
+
+    pub fn with_options(
+        serial: &str,
+        sample_rate: u32,
+        dev_id: &str,
+        gain: Option<f64>,
+        antenna: &str,
+        args: &str,
+    ) -> Self {
+        let rate = sample_rate.clamp(1_000_000, 56_000_000);
+        let gain_db = gain
+            .filter(|v| v.is_finite())
+            .unwrap_or(40.0)
+            .clamp(0.0, 76.0);
+        let info = SdrInfo {
+            id: dev_id.to_string(),
+            name: "USRP B200mini".to_string(),
+            driver: "b200".to_string(),
+            min_freq: 70_000_000,
+            max_freq: 6_000_000_000,
+            sample_rate: rate as u64,
+            connected: false,
+            tuner: "USRP B200mini".to_string(),
+            max_sample_rate: 56_000_000,
+            gain_db: Some((gain_db * 10.0).round() / 10.0),
+        };
+        Self {
+            info: Mutex::new(info),
+            serial: Mutex::new(serial.trim().to_string()),
+            antenna: Mutex::new(antenna.trim().to_string()),
+            uhd_args: args.trim().to_string(),
+            gain_db: Mutex::new(gain_db),
+            dsp: Arc::new(Mutex::new(Dsp::new(rate))),
+            conn: tokio::sync::Mutex::new(None),
+            opened: AtomicBool::new(false),
+            wideband_iq: AtomicBool::new(false),
+            last_error: Mutex::new(String::new()),
+            sr_atomic: AtomicU64::new(rate as u64),
+        }
+    }
+
+    pub fn normalize_sample_rate(hz: u64) -> u32 {
+        hz.clamp(1_000_000, 56_000_000) as u32
+    }
+
+    fn set_error(&self, msg: String) -> String {
+        *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = msg.clone();
+        msg
+    }
+
+    async fn close_impl(&self) -> Result<(), String> {
+        let conn = self.conn.lock().await.take();
+        if let Some(mut conn) = conn {
+            let _ = tokio::time::timeout(
+                Duration::from_millis(800),
+                conn.ctrl.write_all(b"QUIT\n"),
+            )
+            .await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), conn.child.wait()).await;
+            let _ = conn.child.kill().await;
+            let _ = conn.child.wait().await;
+        }
+        self.opened.store(false, Ordering::SeqCst);
+        {
+            let mut dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
+            dsp.freq = 0;
+            dsp.offset_hz = 0;
+            dsp.mix_phase = 0.0;
+            dsp.reset_tails();
+            dsp.reset_filters();
+            dsp.fast_key = None;
+            dsp.fast_stages.clear();
+        }
+        self.info
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .connected = false;
+        Ok(())
+    }
+
+    async fn read_frame(&self) -> Result<(Vec<u8>, u32), String> {
+        let mut guard = self.conn.lock().await;
+        let conn = guard
+            .as_mut()
+            .ok_or_else(|| "B200 device is not open".to_string())?;
+        let mut header = [0u8; 16];
+        tokio::time::timeout(Duration::from_millis(1500), conn.data.read_exact(&mut header))
+            .await
+            .map_err(|_| "B200 stream timeout".to_string())?
+            .map_err(|e| e.to_string())?;
+        if &header[0..4] != b"UHDB" {
+            return Err("UHD bridge sent an invalid frame".to_string());
+        }
+        let samples = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+        let flags = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
+        if samples > 4_000_000 {
+            return Err("UHD bridge frame too large".to_string());
+        }
+        let mut payload = vec![0u8; samples as usize * 4];
+        if samples > 0 {
+            tokio::time::timeout(Duration::from_secs(2), conn.data.read_exact(&mut payload))
+                .await
+                .map_err(|_| "B200 stream payload timeout".to_string())?
+                .map_err(|e| e.to_string())?;
+        }
+        if flags & 2 != 0 {
+            return Err("UHD stream error".to_string());
+        }
+        Ok((payload, flags))
+    }
+}
+
+#[async_trait]
+impl SdrDevice for B200Device {
+    fn info(&self) -> SdrInfo {
+        self.info.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    fn sample_rate(&self) -> u32 {
+        self.sr_atomic.load(Ordering::Relaxed) as u32
+    }
+    fn normalize_sample_rate(&self, hz: u32) -> u32 {
+        B200Device::normalize_sample_rate(hz as u64)
+    }
+    fn last_error(&self) -> String {
+        self.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    fn set_compute_mode(&self, mode: &str) {
+        let value = {
+            let m = mode.trim().to_lowercase();
+            if m == "spectrum" || m == "skip" { m } else { "full".to_string() }
+        };
+        let mut dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
+        dsp.emit_psd_db = true;
+        if dsp.compute_mode == value {
+            return;
+        }
+        dsp.compute_mode = value.clone();
+        if value == "full" {
+            dsp.reset_tails();
+        }
+    }
+    fn set_wideband_iq_enabled(&self, enabled: bool) {
+        self.wideband_iq.store(enabled, Ordering::Relaxed);
+    }
+    fn set_iq_recording_enabled(&self, _enabled: bool) {}
+
+    async fn open(&self) -> Result<(), String> {
+        if self.opened.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let res: Result<(), String> = async {
+            let Some(bridge) = find_uhd_bridge() else {
+                return Err("USRP B200mini requires UHD and sdrscan-uhd-bridge next to the server".to_string());
+            };
+            let rate = self.sample_rate();
+            let freq = {
+                let dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
+                if dsp.freq > 0 { dsp.freq } else { 100_000_000 }
+            };
+            let gain = *self.gain_db.lock().unwrap_or_else(|e| e.into_inner());
+            let serial = self.serial.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let antenna = self.antenna.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let mut cmd = b200_command(&bridge);
+            cmd.arg("--rate").arg(rate.to_string())
+                .arg("--freq").arg(freq.to_string())
+                .arg("--gain").arg(format!("{gain:.3}"));
+            if !serial.is_empty() {
+                cmd.arg("--serial").arg(&serial);
+            }
+            if !antenna.is_empty() {
+                cmd.arg("--antenna").arg(&antenna);
+            }
+            if !self.uhd_args.is_empty() {
+                cmd.arg("--args").arg(&self.uhd_args);
+            }
+            let mut child = cmd.spawn().map_err(|e| format!("cannot start UHD bridge: {e}"))?;
+            if let Some(stderr) = child.stderr.take() {
+                tokio::spawn(async move {
+                    let mut lines = BufReader::new(stderr).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        let line = line.trim();
+                        if !line.is_empty() {
+                            eprintln!("[uhd] {line}");
+                        }
+                    }
+                });
+            }
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| "UHD bridge stdout unavailable".to_string())?;
+            let mut out = BufReader::new(stdout);
+            let mut ready_line = String::new();
+            let read_res = tokio::time::timeout(
+                Duration::from_secs(25),
+                out.read_line(&mut ready_line),
+            )
+            .await;
+            if !matches!(read_res, Ok(Ok(n)) if n > 0) {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err("UHD bridge failed to start (check UHD/FPGA images)".to_string());
+            }
+            let parts: Vec<&str> = ready_line.split_whitespace().collect();
+            if parts.len() < 3 || parts[0] != "READY" {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(format!("UHD bridge failed: {}", ready_line.trim()));
+            }
+            let ctrl_port: u16 = parts[1].parse().map_err(|_| "invalid UHD control port".to_string())?;
+            let data_port: u16 = parts[2].parse().map_err(|_| "invalid UHD data port".to_string())?;
+            let ctrl = tokio::time::timeout(
+                Duration::from_secs(10),
+                TcpStream::connect(("127.0.0.1", ctrl_port)),
+            )
+            .await
+            .map_err(|_| "UHD bridge control connect timeout".to_string())?
+            .map_err(|e| e.to_string())?;
+            let data = tokio::time::timeout(
+                Duration::from_secs(10),
+                TcpStream::connect(("127.0.0.1", data_port)),
+            )
+            .await
+            .map_err(|_| "UHD bridge data connect timeout".to_string())?
+            .map_err(|e| e.to_string())?;
+            let _ = data.set_nodelay(true);
+            let mut conn = B200Conn { child, ctrl, data, ctrl_buf: Vec::new() };
+            let hello = match b200_read_reply(&mut conn.ctrl, &mut conn.ctrl_buf, 10000).await {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = conn.child.kill().await;
+                    let _ = conn.child.wait().await;
+                    return Err(e);
+                }
+            };
+            let kv = parse_kv(&hello);
+            if let Some(v) = kv.get("rate").and_then(|s| s.parse::<f64>().ok()) {
+                if v.is_finite() && v > 0.0 {
+                    let actual = (v.round() as u32).clamp(1_000_000, 56_000_000);
+                    self.sr_atomic.store(actual as u64, Ordering::Relaxed);
+                    let mut dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
+                    dsp.sample_rate = actual;
+                    dsp.reset_tails();
+                    dsp.reset_filters();
+                    dsp.fast_key = None;
+                    dsp.fast_stages.clear();
+                }
+            }
+            if let Some(v) = kv.get("freq").and_then(|s| s.parse::<f64>().ok()) {
+                if v.is_finite() && v > 0.0 {
+                    self.dsp.lock().unwrap_or_else(|e| e.into_inner()).freq = v.round() as u64;
+                }
+            }
+            if let Some(v) = kv.get("gain").and_then(|s| s.parse::<f64>().ok()) {
+                if v.is_finite() {
+                    *self.gain_db.lock().unwrap_or_else(|e| e.into_inner()) = v;
+                }
+            }
+            if let Some(v) = kv.get("antenna") {
+                *self.antenna.lock().unwrap_or_else(|e| e.into_inner()) = v.clone();
+            }
+            if let Some(v) = kv.get("serial") {
+                if !v.is_empty() {
+                    *self.serial.lock().unwrap_or_else(|e| e.into_inner()) = v.clone();
+                }
+            }
+            let product = kv.get("product").cloned().unwrap_or_default();
+            {
+                let mut info = self.info.lock().unwrap_or_else(|e| e.into_inner());
+                info.connected = true;
+                info.sample_rate = self.sr_atomic.load(Ordering::Relaxed);
+                info.gain_db = Some((*self.gain_db.lock().unwrap_or_else(|e| e.into_inner()) * 10.0).round() / 10.0);
+                if !product.is_empty() {
+                    info.name = if product.to_uppercase().starts_with("USRP") {
+                        product.clone()
+                    } else {
+                        format!("USRP {product}")
+                    };
+                    info.tuner = product;
+                }
+            }
+            *self.conn.lock().await = Some(conn);
+            Ok(())
+        }
+        .await;
+        if let Err(e) = res {
+            let _ = self.close_impl().await;
+            return Err(self.set_error(e));
+        }
+        self.opened.store(true, Ordering::SeqCst);
+        self.last_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        let info = self.info();
+        eprintln!(
+            "[tuners] connected to UHD USRP: {} (serial {}, {:.3} MS/s)",
+            info.name,
+            self.serial.lock().unwrap_or_else(|e| e.into_inner()),
+            info.sample_rate as f64 / 1e6
+        );
+        Ok(())
+    }
+
+    async fn close(&self) -> Result<(), String> {
+        self.close_impl().await
+    }
+
+    async fn tune(&self, freq: u64, mode: &str) -> Result<(), String> {
+        let hw_change = {
+            let mut dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
+            if dsp.mode != mode {
+                dsp.deemph = 0.0;
+                dsp.base_tail.clear();
+                dsp.fused_tail.clear();
+                dsp.fused_pos = 0;
+                dsp.mode = mode.to_string();
+            }
+            let changed = freq != dsp.freq || dsp.freq == 0;
+            if !changed && dsp.offset_hz == 0 {
+                return Ok(());
+            }
+            dsp.freq = freq;
+            dsp.offset_hz = 0;
+            dsp.mix_phase = 0.0;
+            dsp.iq_tail.clear();
+            dsp.decim_tail.clear();
+            dsp.fused_tail.clear();
+            dsp.fused_pos = 0;
+            dsp.base_tail.clear();
+            if changed {
+                dsp.reset_filters();
+            }
+            changed
+        };
+        if hw_change {
+            let mut guard = self.conn.lock().await;
+            if let Some(conn) = guard.as_mut() {
+                let reply = b200_ctrl_request(conn, &format!("TUNE {freq}")).await?;
+                if let Some(actual) = reply
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<f64>().ok())
+                {
+                    if actual.is_finite() && actual > 0.0 {
+                        self.dsp.lock().unwrap_or_else(|e| e.into_inner()).freq = actual.round() as u64;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn set_spectrum_bins(&self, bins: usize) {
+        let mut dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
+        if (128..=4096).contains(&bins) && bins.is_power_of_two() && bins != dsp.bins {
+            dsp.bins = bins;
+            dsp.reset_filters();
+        }
+    }
+    fn set_waterfall_config(&self, avg: Option<u32>, flatten: Option<bool>) {
+        let mut dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(a) = avg {
+            let v = a.clamp(1, 12);
+            if v != dsp.wf_avg {
+                dsp.wf_avg = v;
+            }
+        }
+        if let Some(f) = flatten {
+            dsp.wf_flatten = f;
+        }
+    }
+    fn set_spectrum_fps(&self, fps: &str) {
+        let mut dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
+        let text = fps.trim().to_lowercase();
+        if text.is_empty() || text == "auto" || text == "0" || text == "none" || text == "off" {
+            dsp.spectrum_min_interval = 0.0;
+        } else if let Ok(v) = text.parse::<f64>() {
+            if v > 0.0 {
+                dsp.spectrum_min_interval = (1.0 / v - 0.006).max(0.010);
+            }
+        }
+    }
+    fn set_channel_filter(&self, window: Option<&str>, order: Option<i64>, audio: Option<bool>) {
+        let mut dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = false;
+        if let Some(w) = window {
+            let nw = crate::config::normalize_filter_window(w);
+            if nw != dsp.filter_window {
+                dsp.filter_window = nw;
+                changed = true;
+            }
+        }
+        if let Some(o) = order {
+            let no = crate::config::normalize_filter_order(Some(&serde_json::json!(o)));
+            if no != dsp.filter_order {
+                dsp.filter_order = no;
+                changed = true;
+            }
+        }
+        if let Some(a) = audio {
+            if a != dsp.filter_audio {
+                dsp.filter_audio = a;
+                changed = true;
+            }
+        }
+        if changed {
+            dsp.filter_cache.clear();
+            dsp.audio_cache.clear();
+            dsp.iq_tail.clear();
+            dsp.audio_tail.clear();
+            dsp.base_tail.clear();
+            dsp.fused_tail.clear();
+            dsp.fused_pos = 0;
+        }
+    }
+    fn set_bandwidth(&self, hz: Option<u32>) {
+        let mut dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
+        match hz {
+            None => {
+                dsp.bandwidth = None;
+                dsp.iq_tail.clear();
+            }
+            Some(v) if (500..=250_000).contains(&v) => {
+                dsp.bandwidth = Some(v);
+                dsp.iq_tail.clear();
+            }
+            _ => {}
+        }
+    }
+    fn set_offset(&self, hz: i64) -> bool {
+        let mut dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
+        let sr = dsp.sample_rate as f64;
+        if hz.abs() as f64 > sr * 0.47 {
+            return false;
+        }
+        dsp.offset_hz = hz;
+        dsp.mix_phase = 0.0;
+        true
+    }
+    async fn set_gain(&self, db: Option<f64>) -> bool {
+        let value = match db {
+            Some(v) if v.is_finite() => v.clamp(0.0, 76.0),
+            Some(_) => return false,
+            None => 40.0,
+        };
+        let mut guard = self.conn.lock().await;
+        if let Some(conn) = guard.as_mut() {
+            match b200_ctrl_request(conn, &format!("GAIN {value:.3}")).await {
+                Ok(reply) => {
+                    if let Some(actual) = reply
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse::<f64>().ok())
+                    {
+                        if actual.is_finite() {
+                            *self.gain_db.lock().unwrap_or_else(|e| e.into_inner()) = actual;
+                            self.info.lock().unwrap_or_else(|e| e.into_inner()).gain_db =
+                                Some((actual * 10.0).round() / 10.0);
+                            return true;
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.set_error(e);
+                    return false;
+                }
+            }
+            return false;
+        }
+        *self.gain_db.lock().unwrap_or_else(|e| e.into_inner()) = value;
+        self.info.lock().unwrap_or_else(|e| e.into_inner()).gain_db =
+            Some((value * 10.0).round() / 10.0);
+        true
+    }
+    fn hardware_options(&self) -> Option<Value> {
+        Some(json!({
+            "antenna": *self.antenna.lock().unwrap_or_else(|e| e.into_inner()),
+            "antenna_supported": true,
+            "antenna_options": ["TX/RX", "RX2"],
+            "serial": *self.serial.lock().unwrap_or_else(|e| e.into_inner()),
+            "max_sample_rate": 56_000_000u64,
+        }))
+    }
+    async fn set_hardware_option(&self, key: &str, value: &Value) -> bool {
+        let name = key.trim().to_ascii_lowercase();
+        if !matches!(name.as_str(), "antenna" | "rx_antenna") {
+            return false;
+        }
+        let Some(text) = value.as_str().map(|s| s.trim()) else {
+            return false;
+        };
+        if text != "TX/RX" && text != "RX2" {
+            return false;
+        }
+        let mut guard = self.conn.lock().await;
+        if let Some(conn) = guard.as_mut() {
+            match b200_ctrl_request(conn, &format!("ANTENNA {text}")).await {
+                Ok(reply) => {
+                    let actual = reply.split_whitespace().next().unwrap_or(text).to_string();
+                    *self.antenna.lock().unwrap_or_else(|e| e.into_inner()) = actual;
+                }
+                Err(e) => {
+                    self.set_error(e);
+                    return false;
+                }
+            }
+        } else {
+            *self.antenna.lock().unwrap_or_else(|e| e.into_inner()) = text.to_string();
+        }
+        true
+    }
+    async fn set_sample_rate(&self, hz: u32) -> bool {
+        if !(1_000_000..=56_000_000).contains(&hz) {
+            return false;
+        }
+        let mut actual = hz;
+        let mut guard = self.conn.lock().await;
+        if let Some(conn) = guard.as_mut() {
+            match b200_ctrl_request(conn, &format!("RATE {hz}")).await {
+                Ok(reply) => {
+                    if let Some(v) = reply
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse::<f64>().ok())
+                    {
+                        if v.is_finite() && v > 0.0 {
+                            actual = (v.round() as u32).clamp(1_000_000, 56_000_000);
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.set_error(e);
+                    return false;
+                }
+            }
+        }
+        drop(guard);
+        {
+            let mut dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
+            dsp.sample_rate = actual;
+            dsp.reset_tails();
+            dsp.reset_filters();
+            dsp.fast_key = None;
+            dsp.fast_stages.clear();
+        }
+        self.sr_atomic.store(actual as u64, Ordering::Relaxed);
+        self.info.lock().unwrap_or_else(|e| e.into_inner()).sample_rate = actual as u64;
+        true
+    }
+    async fn read(&self) -> Result<AudioChunk, String> {
+        if !self.opened.load(Ordering::SeqCst) {
+            return Err("B200 device is not open".to_string());
+        }
+        let payload = loop {
+            let (payload, _flags) = self.read_frame().await?;
+            if !payload.is_empty() {
+                break payload;
+            }
+        };
+        let wideband = self.wideband_iq.load(Ordering::Relaxed);
+        let dsp = self.dsp.clone();
+        tokio::task::spawn_blocking(move || {
+            let samples = payload.len() / 4;
+            if samples == 0 {
+                return Err("B200 stream empty".to_string());
+            }
+            let mut iq = Vec::with_capacity(samples);
+            let mut cu8 = Vec::with_capacity(samples * 2);
+            let mut sum_re = 0.0f64;
+            let mut sum_im = 0.0f64;
+            for chunk in payload.chunks_exact(4) {
+                let i = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 / 32768.0;
+                let q = i16::from_le_bytes([chunk[2], chunk[3]]) as f32 / 32768.0;
+                sum_re += i as f64;
+                sum_im += q as f64;
+                iq.push(Complex32::new(i, q));
+                cu8.push((i * 127.5 + 127.5).clamp(0.0, 255.0) as u8);
+                cu8.push((q * 127.5 + 127.5).clamp(0.0, 255.0) as u8);
+            }
+            let mr = (sum_re / samples as f64) as f32;
+            let mi = (sum_im / samples as f64) as f32;
+            for c in iq.iter_mut() {
+                c.re -= mr;
+                c.im -= mi;
+            }
+            let mut guard = dsp.lock().unwrap_or_else(|e| e.into_inner());
+            let mut out = guard.demod_iq(&iq, true);
+            if out.spectrum.is_some() {
+                out.spectrum_bins = guard.bins;
+            }
+            out.iq_cu8 = Some(cu8);
+            if wideband {
+                out.raw_iq = Some(Arc::new(iq));
+                out.raw_iq_scale = 1.0;
+            }
+            Ok(out)
+        })
+        .await
+        .map_err(|e| format!("B200 worker failed: {e}"))?
+    }
+    async fn skip(&self) -> Result<(), String> {
+        let _ = self.read_frame().await?;
+        Ok(())
+    }
+    async fn drain(&self) -> Result<usize, String> {
+        let _ = self;
+        Ok(0)
     }
 }
 
