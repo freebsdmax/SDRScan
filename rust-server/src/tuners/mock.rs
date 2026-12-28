@@ -430,11 +430,8 @@ impl Inner {
             let lp_alpha = 1.0 - (-2.0 * PI * lp_hz as f64 / AUDIO_SR).exp() as f32;
             let hp_alpha = 1.0 - (-2.0 * PI * hp_hz as f64 / AUDIO_SR).exp() as f32;
             let mismatch = st.mode != recv_mode;
-            let snr = st.snr_db.clamp(5.0, 50.0);
-            let mut noise_amp = 0.25 / 10.0f32.powf(snr as f32 / 20.0);
-            if mismatch {
-                noise_amp *= 2.0;
-            }
+            // WAV recordings already contain their own noise; do not overlay
+            // synthetic noise on the recorded audio.
             let fade = 80usize;
             for i in 0..CHUNK_SAMPLES {
                 let mut x = if i < take { st.audio[start + i] } else { 0.0 };
@@ -452,8 +449,7 @@ impl Inner {
                 if mismatch {
                     y *= 0.22;
                 }
-                let n = (rng.gen::<f32>() * 2.0 - 1.0) * noise_amp * 1.7;
-                out[i] += y + n;
+                out[i] += y;
             }
             st.pos = if ended { 0 } else { start + take };
             st.ended = ended;
@@ -462,11 +458,6 @@ impl Inner {
         for &idx in indices {
             if stations[idx].ended {
                 self.retune_station(stations, idx, rng);
-            }
-        }
-        if !audible {
-            for x in out.iter_mut() {
-                *x = (rng.gen::<f32>() * 2.0 - 1.0) * 0.008;
             }
         }
         for x in out.iter_mut() {

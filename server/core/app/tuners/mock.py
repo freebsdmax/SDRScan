@@ -444,11 +444,8 @@ class MockDevice(SdrDevice):
             if mode != recv_mode:
                 # Wrong demodulator selected in the client: weak, distorted.
                 seg *= np.float32(0.22)
-            snr = max(5.0, min(50.0, float(st["snr_db"])))
-            noise_amp = 0.25 / (10.0 ** (snr / 20.0))
-            if mode != recv_mode:
-                noise_amp *= 2.0
-            seg += rng.normal(0.0, noise_amp, n).astype(np.float32)
+            # WAV recordings already contain their own background noise —
+            # do not add synthetic noise on top of the recorded audio.
             mixed += seg
         # A station whose file ended moves to a new frequency (and next WAV),
         # while all other stations keep playing untouched.
@@ -456,8 +453,6 @@ class MockDevice(SdrDevice):
             if st.get("_ended"):
                 st["_ended"] = False
                 self._retune_station(stations, idx, rng)
-        if not audible:
-            mixed = rng.normal(0.0, 0.008, n).astype(np.float32)
         mixed = np.clip(mixed, -1.0, 1.0)
         return mixed, audible
 
