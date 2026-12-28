@@ -27,6 +27,7 @@ from .base import (
     SPECTRUM_LO_DB,
     AudioChunk,
     SdrDevice,
+    run_dsp_thread,
 )
 
 log = logging.getLogger(__name__)
@@ -176,6 +177,9 @@ class MockDevice(SdrDevice):
         self._rng = np.random.default_rng()
         self._noise_state: np.ndarray | None = None
         self._next_emit = 0.0
+        self._next_iq_emit = 0.0
+        self._compute_mode = "full"
+        self._wideband_iq = False
         self.spectrum_bins = SPECTRUM_BINS
         self.spectrum_span = float(DEFAULT_RATE)
         self.bandwidth_hz: int | None = None
@@ -250,6 +254,9 @@ class MockDevice(SdrDevice):
                 "snr_db": snr,
                 "audio": self._audio_for(path, i),
                 "pos": 0.0 if seed > 0 else rng.uniform(0.0, 1.0),
+                "iq_pos": 0.0,
+                "iq_phase": 0.0,
+                "iq_carrier": rng.uniform(0.0, 2.0 * math.pi),
                 "lp_a": 0.0, "lp_b": 0.0, "hp_a": 0.0, "hp_b": 0.0,
             })
         for st in stations:
@@ -407,7 +414,74 @@ class MockDevice(SdrDevice):
                 st["name"] = path.name
                 st["audio"] = audio
         st["pos"] = 0
+        st["iq_pos"] = 0.0
+        st["iq_phase"] = 0.0
+        st["iq_carrier"] = float(rng.uniform(0.0, 2.0 * math.pi))
         st["lp_a"] = st["lp_b"] = st["hp_a"] = st["hp_b"] = 0.0
+
+    def set_wideband_iq_enabled(self, enabled: bool) -> None:
+        self._wideband_iq = bool(enabled)
+
+    def set_compute_mode(self, mode: str) -> None:
+        value = str(mode or "full").strip().lower()
+        self._compute_mode = value if value in ("full", "spectrum", "skip") else "full"
+
+    def _render_raw_iq(self) -> tuple[np.ndarray, float]:
+        """Wideband scanner block: modulated IQ for every station at once."""
+        rate = float(self.info.sample_rate)
+        n = max(2048, min(262144, int(round(rate * 0.016))))
+        duration = n / rate
+        t = np.arange(n, dtype=np.float64) / rate
+        rng = self._rng
+        sigma = 0.01
+        noise = rng.standard_normal(n) + 1j * rng.standard_normal(n)
+        iq = (noise * (sigma / math.sqrt(2.0))).astype(np.complex64)
+        freq = float(self._freq)
+        ended: list[int] = []
+        for idx, st in enumerate(self._stations):
+            offset = float(st["freq"]) - freq
+            if abs(offset) > rate * 0.49:
+                continue
+            audio = st["audio"]
+            length = int(audio.size)
+            if length <= 0:
+                continue
+            pos = float(st.get("iq_pos", 0.0)) + t * AUDIO_SR
+            take_pos = pos[: min(n, max(1, int((length - float(st.get("iq_pos", 0.0))) / (AUDIO_SR / rate)) + 1))]
+            pidx = np.floor(take_pos).astype(np.int64) % length
+            frac = (take_pos - np.floor(take_pos)).astype(np.float32)
+            a = np.zeros(n, dtype=np.float32)
+            m = min(n, int(take_pos.size))
+            if m > 0:
+                a[:m] = audio[pidx[:m]] * (1.0 - frac[:m]) + audio[(pidx[:m] + 1) % length] * frac[:m]
+            st["iq_pos"] = float(st.get("iq_pos", 0.0)) + duration * AUDIO_SR
+            if st["iq_pos"] >= length:
+                ended.append(idx)
+            mode = str(st["mode"])
+            amp = sigma * math.sqrt(2.0) * (10.0 ** (float(st["snr_db"]) / 20.0))
+            if mode == "am":
+                base = ((0.35 + 0.75 * a) * amp).astype(np.complex64)
+            elif mode in ("nfm", "wfm"):
+                dev = 3500.0 if mode == "nfm" else 75000.0
+                dphi = (2.0 * math.pi * dev / rate) * a.astype(np.float64)
+                phase = float(st.get("iq_phase", 0.0)) + np.cumsum(dphi)
+                base = (np.exp(1j * phase) * amp).astype(np.complex64)
+                st["iq_phase"] = float(phase[-1] % (2.0 * math.pi))
+            else:
+                # DSB approximation for sideband modes: enough for scanner
+                # detection/recording.
+                base = (0.7 * a.astype(np.complex64) * amp)
+            cphase = float(st.get("iq_carrier", 0.0)) + (2.0 * math.pi * offset / rate) * t
+            carrier = np.exp(1j * cphase).astype(np.complex64)
+            st["iq_carrier"] = float(cphase[-1] % (2.0 * math.pi))
+            iq += base * carrier
+        for idx in ended:
+            if idx < len(self._stations):
+                self._retune_station(self._stations, idx, rng)
+        peak = float(np.max(np.abs(iq))) if iq.size else 0.0
+        if peak > 0.95:
+            iq *= np.float32(0.95 / peak)
+        return iq.astype(np.complex64), sigma
 
     def _render_audio(self, stations: list[dict], rng: np.random.Generator) -> tuple[np.ndarray, bool]:
         n = CHUNK_SAMPLES
@@ -510,6 +584,28 @@ class MockDevice(SdrDevice):
         started = time.monotonic()
         if not self._stations:
             self._layout_stations(force=True)
+        if self._wideband_iq:
+            iq, _sigma = await run_dsp_thread(self._render_raw_iq)
+            rate = float(self.info.sample_rate)
+            period = iq.size / max(1.0, rate)
+            now = time.monotonic()
+            if self._next_iq_emit <= 0.0 or now - self._next_iq_emit > 0.3:
+                self._next_iq_emit = now + period
+            delay = self._next_iq_emit - now
+            if delay > 0.0:
+                await asyncio.sleep(delay)
+                self._next_iq_emit += period
+            else:
+                self._next_iq_emit = now + period
+            snr = float(self._settings.get("snr_db", 22.0))
+            return AudioChunk(
+                pcm=b"",
+                rssi=-80.0 + min(50.0, snr),
+                ts=time.time(),
+                raw_iq=iq,
+                raw_iq_scale=1.0,
+                noise_db=-80.0,
+            )
         rng = self._rng
         all_stations = list(self._stations)
         pcm_float, audible = self._render_audio(all_stations, rng)

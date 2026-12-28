@@ -158,14 +158,16 @@ def _wideband_rtltcp(device: object) -> RtltcpDevice | None:
     HackRF One and SDRplay RSP (normalized complex IQ attached as
     ``raw_iq`` in wideband mode) are also supported.
     """
-    if not isinstance(device, RtltcpDevice):
-        return None
     info = getattr(device, "info", None)
     driver = str(getattr(info, "driver", "") or "").strip().lower()
+    if driver == "mock":
+        return device if callable(getattr(device, "set_wideband_iq_enabled", None)) else None
+    if not isinstance(device, RtltcpDevice):
+        return None
     return device if driver in ("rtltcp", "rtlsdr", "fobos", "hackrf", "sdrplay") else None
 
 
-_WIDEBAND_DRIVERS = ("rtltcp", "rtlsdr", "fobos", "hackrf", "sdrplay")
+_WIDEBAND_DRIVERS = ("rtltcp", "rtlsdr", "fobos", "hackrf", "sdrplay", "mock")
 # Maximum frequency span covered by one tuner tile.  Fobos (and similar
 # receivers) roll off well inside the digital sample-rate span: at 50 MS/s a
 # signal 13.6 MHz from the tuning centre is ~24 dB weaker and 18.6 MHz away

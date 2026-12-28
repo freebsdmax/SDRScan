@@ -9,6 +9,7 @@ use super::base::{AudioChunk, SdrDevice};
 use crate::config::{self, MockSettings};
 use crate::models::SdrInfo;
 use async_trait::async_trait;
+use num_complex::Complex32;
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
@@ -37,6 +38,9 @@ struct Station {
     audio: Arc<Vec<f32>>,
     pos: usize,
     ended: bool,
+    iq_pos: f64,
+    iq_phase: f64,
+    iq_carrier: f64,
     lp_a: f32,
     lp_b: f32,
     hp_a: f32,
@@ -57,6 +61,8 @@ struct Inner {
     recv_mode: Mutex<String>,
     noise_state: Mutex<Vec<f32>>,
     next_emit_ms: Mutex<u64>,
+    next_iq_emit_ms: Mutex<u64>,
+    wideband_iq: std::sync::atomic::AtomicBool,
     bins: AtomicUsize,
     bandwidth: Mutex<Option<u32>>,
     offset: Mutex<i64>,
@@ -301,6 +307,9 @@ impl Inner {
                 audio,
                 pos: start,
                 ended: false,
+                iq_pos: 0.0,
+                iq_phase: 0.0,
+                iq_carrier: rng.gen_range(0.0..(2.0 * PI)),
                 lp_a: 0.0,
                 lp_b: 0.0,
                 hp_a: 0.0,
@@ -351,6 +360,9 @@ impl Inner {
         st.freq = freq;
         st.pos = 0;
         st.ended = false;
+        st.iq_pos = 0.0;
+        st.iq_phase = 0.0;
+        st.iq_carrier = rng.gen_range(0.0..(2.0 * PI));
         st.lp_a = 0.0;
         st.lp_b = 0.0;
         st.hp_a = 0.0;
@@ -535,6 +547,78 @@ impl Inner {
         if (128..=4096).contains(&b) && b.is_power_of_two() { b } else { SPECTRUM_BINS }
     }
 
+    fn render_raw_iq(&self) -> Result<Arc<Vec<Complex32>>, String> {
+        let rate = self.sample_rate.load(Ordering::Relaxed) as f64;
+        let n = ((rate * 0.016).round() as usize).clamp(2048, 262_144);
+        let duration = n as f64 / rate;
+        let sigma = 0.01f32;
+        let mut rng = rand::thread_rng();
+        let mut iq: Vec<Complex32> = Vec::with_capacity(n);
+        for _ in 0..n {
+            let nr = (rng.gen::<f32>() * 2.0 - 1.0) * sigma / 1.732;
+            let ni = (rng.gen::<f32>() * 2.0 - 1.0) * sigma / 1.732;
+            iq.push(Complex32::new(nr, ni));
+        }
+        let freq = *self.freq.lock().unwrap_or_else(|e| e.into_inner());
+        let audio_step = AUDIO_SR / rate;
+        let mut stations = self.stations.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ended: Vec<usize> = Vec::new();
+        for (idx, st) in stations.iter_mut().enumerate() {
+            let offset = st.freq as f64 - freq as f64;
+            if offset.abs() > rate * 0.49 || st.audio.is_empty() {
+                continue;
+            }
+            let len = st.audio.len();
+            let amp = sigma * std::f32::consts::SQRT_2 * 10.0f32.powf(st.snr_db as f32 / 20.0);
+            let mode = st.mode.clone();
+            let dev = if mode == "nfm" { 3500.0 } else { 75000.0 };
+            let is_am = mode == "am";
+            let is_fm = mode == "nfm" || mode == "wfm";
+            let mut phase = st.iq_phase;
+            let mut cphase = st.iq_carrier;
+            let omega = 2.0 * PI * offset / rate;
+            let fm_k = 2.0 * PI * dev / rate;
+            for i in 0..n {
+                let p = st.iq_pos;
+                let lo = (p.floor() as usize) % len;
+                let hi = (lo + 1) % len;
+                let frac = (p - p.floor()) as f32;
+                let a = st.audio[lo] * (1.0 - frac) + st.audio[hi] * frac;
+                st.iq_pos += audio_step;
+                let base = if is_am {
+                    Complex32::new((0.35 + 0.75 * a) * amp, 0.0)
+                } else if is_fm {
+                    phase += fm_k * a as f64;
+                    Complex32::new(phase.cos() as f32 * amp, phase.sin() as f32 * amp)
+                } else {
+                    Complex32::new(0.7 * a * amp, 0.0)
+                };
+                let carrier = Complex32::new(cphase.cos() as f32, cphase.sin() as f32);
+                iq[i] += base * carrier;
+                cphase += omega;
+            }
+            st.iq_phase = phase % (2.0 * PI);
+            st.iq_carrier = cphase % (2.0 * PI);
+            if st.iq_pos >= len as f64 {
+                ended.push(idx);
+            }
+        }
+        let _ = duration;
+        for idx in ended {
+            if idx < stations.len() {
+                self.retune_station(&mut stations, idx, &mut rng);
+            }
+        }
+        let peak = iq.iter().map(|c| c.norm()).fold(0.0f32, f32::max);
+        if peak > 0.95 {
+            let sc = 0.95 / peak;
+            for c in iq.iter_mut() {
+                *c *= sc;
+            }
+        }
+        Ok(Arc::new(iq))
+    }
+
     fn read_block(&self) -> Result<AudioChunk, String> {
         let mut stations = self.stations.lock().unwrap_or_else(|e| e.into_inner());
         if stations.is_empty() {
@@ -605,6 +689,8 @@ impl MockDevice {
             recv_mode: Mutex::new("nfm".into()),
             noise_state: Mutex::new(Vec::new()),
             next_emit_ms: Mutex::new(0),
+            next_iq_emit_ms: Mutex::new(0),
+            wideband_iq: std::sync::atomic::AtomicBool::new(false),
             bins: AtomicUsize::new(SPECTRUM_BINS),
             bandwidth: Mutex::new(None),
             offset: Mutex::new(0),
@@ -647,6 +733,10 @@ impl SdrDevice for MockDevice {
 
     fn normalize_sample_rate(&self, hz: u32) -> u32 {
         MockDevice::normalize_sample_rate(hz as u64)
+    }
+
+    fn set_wideband_iq_enabled(&self, enabled: bool) {
+        self.inner.wideband_iq.store(enabled, Ordering::SeqCst);
     }
 
     fn hardware_options(&self) -> Option<Value> {
@@ -737,6 +827,49 @@ impl SdrDevice for MockDevice {
     }
 
     async fn read(&self) -> Result<AudioChunk, String> {
+        if self.inner.wideband_iq.load(Ordering::SeqCst) {
+            let inner = self.inner.clone();
+            let iq = tokio::task::spawn_blocking(move || inner.render_raw_iq())
+                .await
+                .map_err(|e| format!("mock IQ worker failed: {e}"))??;
+            let rate = self.sample_rate().max(1) as u64;
+            let period_ms = ((iq.len() as u64 * 1000) / rate).max(1);
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let delay_ms = {
+                let mut next = self
+                    .inner
+                    .next_iq_emit_ms
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if *next == 0 || now_ms > next.saturating_add(300) {
+                    *next = now_ms + period_ms;
+                }
+                if *next > now_ms {
+                    let wait = *next - now_ms;
+                    *next += period_ms;
+                    wait
+                } else {
+                    *next = now_ms + period_ms;
+                    0
+                }
+            };
+            if delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            let snr = self.inner.settings.lock().unwrap_or_else(|e| e.into_inner()).snr_db;
+            return Ok(AudioChunk {
+                pcm: Vec::new(),
+                rssi: -80.0 + snr.min(50.0),
+                ts: now_secs(),
+                raw_iq: Some(iq),
+                raw_iq_scale: 1.0,
+                noise_db: Some(-80.0),
+                ..Default::default()
+            });
+        }
         let inner = self.inner.clone();
         let chunk = tokio::task::spawn_blocking(move || inner.read_block())
             .await
