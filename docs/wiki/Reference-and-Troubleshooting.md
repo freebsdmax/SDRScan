@@ -80,6 +80,7 @@
 | `rtl_tcp_host`, `rtl_tcp_port` | `"127.0.0.1"`, `1234` | Адреса `rtl_tcp` для legacy-фолбеку/явного `rtltcp`; у звичайному `auto` з `librtlsdr` не використовується |
 | `rtl_sample_rate` | `240000` | Початкова частота IQ для RTL-SDR (`librtlsdr` або `rtl_tcp`; далі діє спільна `sample_rate`) |
 | `rtl_gain` | `"auto"` | RF gain RTL-SDR: `auto` (AGC) або число дБ (для прямого `librtlsdr` і `rtl_tcp`-фолбеку) |
+| `device_options` | `{}` | Додаткові апаратні налаштування за id приймача: `bias_tee`, `baseband_filter_hz`, `ppm`, `offset_tuning`, `direct_sampling`, `digital_agc` |
 | `noise_gate` | `true` | Фільтр спектральної пласкості |
 | `noise_flatness` | `0.50` | Поріг пласкості |
 | `wideband_scan_channels` | `3` | Багатоканальний широкосмуговий сканер: скільки частот профілю одночасно слухати в поточній смузі RTL-SDR (0…32; 0/1 — вимкнути) |

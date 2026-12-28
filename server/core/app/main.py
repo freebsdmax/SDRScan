@@ -732,6 +732,20 @@ async def _handle_ws(msg: dict) -> None:
                     result = await result
                 if result:
                     handled = True
+        for option_key in (
+            "ppm", "bias_tee", "offset_tuning", "direct_sampling",
+            "digital_agc", "baseband_filter_hz",
+        ):
+            if option_key not in msg:
+                continue
+            setter = getattr(engine.device, "set_device_option", None)
+            if not callable(setter):
+                continue
+            result = setter(dev_id, option_key, msg.get(option_key))
+            if inspect.isawaitable(result):
+                result = await result
+            if result:
+                handled = True
         if handled:
             await state.hub.publish_json({"type": "state", **engine.snapshot()})
     elif kind == "record":

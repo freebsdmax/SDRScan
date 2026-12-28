@@ -25,7 +25,7 @@ import numpy as np
 
 from .. import config
 from ..models import SdrInfo
-from .base import AudioChunk, run_dsp_thread
+from .base import AudioChunk, parse_option_bool, parse_option_int, run_dsp_thread
 from .rtltcp import RtltcpDevice, parse_cu8_iq
 
 log = logging.getLogger(__name__)
@@ -126,6 +126,15 @@ def _configure_lib(lib: C.CDLL) -> C.CDLL:
     lib.rtlsdr_set_tuner_gain.restype = C.c_int
     lib.rtlsdr_set_agc_mode.argtypes = [vp, C.c_int]
     lib.rtlsdr_set_agc_mode.restype = C.c_int
+    for _name in (
+        "rtlsdr_set_bias_tee",
+        "rtlsdr_set_offset_tuning",
+        "rtlsdr_set_direct_sampling",
+    ):
+        _fn = getattr(lib, _name, None)
+        if _fn is not None:
+            _fn.argtypes = [vp, C.c_int]
+            _fn.restype = C.c_int
     lib.rtlsdr_set_freq_correction.argtypes = [vp, C.c_int]
     lib.rtlsdr_set_freq_correction.restype = C.c_int
     lib.rtlsdr_reset_buffer.argtypes = [vp]
@@ -221,6 +230,10 @@ class RtlSdrDevice(RtltcpDevice):
         self._index = int(index)
         self._gain_db = gain_db
         self._ppm = float(ppm or 0.0)
+        self._bias_tee = False
+        self._offset_tuning = False
+        self._direct_sampling = 0
+        self._digital_agc = False
         self._lib: C.CDLL | None = None
         self._handle: C.c_void_p | None = None
         self._reader_thread: threading.Thread | None = None
@@ -281,6 +294,82 @@ class RtlSdrDevice(RtltcpDevice):
         self.info.gain_db = round(chosen / 10.0, 1)
         return ok_mode and ok_gain
 
+    def _apply_hardware_options_sync(self) -> bool:
+        lib, handle = self._lib, self._handle
+        if lib is None or handle is None:
+            return False
+        ok = True
+        try:
+            if int(lib.rtlsdr_set_freq_correction(handle, int(round(self._ppm)))) < 0:
+                ok = False
+        except Exception:  # noqa: BLE001
+            ok = False
+        for name, enabled in (
+            ("rtlsdr_set_bias_tee", bool(self._bias_tee)),
+            ("rtlsdr_set_offset_tuning", bool(self._offset_tuning)),
+            ("rtlsdr_set_agc_mode", bool(self._digital_agc)),
+        ):
+            fn = getattr(lib, name, None)
+            if fn is None:
+                ok = False
+                continue
+            try:
+                if int(fn(handle, 1 if enabled else 0)) < 0:
+                    ok = False
+            except Exception:  # noqa: BLE001
+                ok = False
+        fn = getattr(lib, "rtlsdr_set_direct_sampling", None)
+        if fn is None:
+            ok = False
+        else:
+            try:
+                if int(fn(handle, int(self._direct_sampling))) < 0:
+                    ok = False
+            except Exception:  # noqa: BLE001
+                ok = False
+        return ok
+
+    def hardware_options(self) -> dict:
+        return {
+            "ppm": int(round(self._ppm)),
+            "ppm_supported": True,
+            "bias_tee": bool(self._bias_tee),
+            "bias_tee_supported": True,
+            "offset_tuning": bool(self._offset_tuning),
+            "offset_tuning_supported": True,
+            "direct_sampling": int(self._direct_sampling),
+            "direct_sampling_supported": True,
+            "digital_agc": bool(self._digital_agc),
+            "digital_agc_supported": True,
+        }
+
+    async def set_hardware_option(self, key: str, value: object) -> bool:
+        key = str(key or "").strip().lower()
+        if key == "ppm":
+            parsed = parse_option_int(value, -1000, 1000)
+            if parsed is None:
+                return False
+            self._ppm = float(parsed)
+            self.ppm = parsed
+        elif key in ("bias_tee", "offset_tuning", "digital_agc"):
+            parsed = parse_option_bool(value)
+            if parsed is None:
+                return False
+            setattr(self, f"_{key}", parsed)
+        elif key == "direct_sampling":
+            parsed = parse_option_int(value, 0, 2)
+            if parsed is None:
+                return False
+            self._direct_sampling = parsed
+        else:
+            return False
+        if self._opened and self._lib is not None and self._handle is not None:
+            ok = await asyncio.to_thread(self._apply_hardware_options_sync)
+            if not ok:
+                return False
+        self._reset_spectrum_filters()
+        return True
+
     async def open(self) -> None:
         if self._opened and self._handle is not None:
             return
@@ -309,9 +398,8 @@ class RtlSdrDevice(RtltcpDevice):
             self.max_sample_rate = RTL_MAX_RATE
             self._apply_rate_sync(self.sample_rate)
             self._apply_gain_sync()
-            if self._ppm:
-                with contextlib.suppress(Exception):
-                    lib.rtlsdr_set_freq_correction(handle, int(round(self._ppm)))
+            with contextlib.suppress(Exception):
+                self._apply_hardware_options_sync()
             if self._freq:
                 with contextlib.suppress(Exception):
                     lib.rtlsdr_set_center_freq(handle, int(self._freq))

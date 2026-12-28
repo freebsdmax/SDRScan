@@ -814,10 +814,31 @@ class MultiDevice(SdrDevice):
                     log.warning("multi: cannot restore gain profile on %s: %s", slot.name, exc)
         return applied
 
+    async def _apply_saved_options(self, slot: _Slot) -> bool:
+        saved = config.receiver_settings().get("device_options") or {}
+        entry = saved.get(str(slot.device.info.id))
+        if not isinstance(entry, dict) or not entry:
+            return False
+        setter = getattr(slot.device, "set_hardware_option", None)
+        if not callable(setter):
+            return False
+        applied = False
+        for key, value in entry.items():
+            try:
+                result = setter(key, value)
+                if inspect.isawaitable(result):
+                    result = await result
+                if result:
+                    applied = True
+            except Exception as exc:  # noqa: BLE001
+                log.warning("multi: cannot restore option %s on %s: %s", key, slot.name, exc)
+        return applied
+
     async def _apply_saved_gains(self) -> None:
         for slot in self.slots:
             if slot.connected:
                 await self._apply_saved_gain(slot)
+                await self._apply_saved_options(slot)
         self.info.gain_db = self._gain_db
 
     @staticmethod
@@ -1164,6 +1185,7 @@ class MultiDevice(SdrDevice):
                                     log.warning("multi: cannot set %s sample rate on reconnect: %s", slot.name, exc)
                         # Re-apply settings lost by the reconnect.
                         await self._apply_saved_gain(slot)
+                        await self._apply_saved_options(slot)
                         self._sync_call(slot, "set_spectrum_bins", self.spectrum_bins)
                         self._sync_call(slot, "set_waterfall_config", avg=self.spectrum_avg, flatten=self.spectrum_flatten)
                         slot_bw = slot.bandwidth_hz
@@ -2208,6 +2230,54 @@ class MultiDevice(SdrDevice):
             self._level_offsets = None
         return ok
 
+    async def set_device_option(
+        self, dev_id: object = None, key: object = None, value: object = None
+    ) -> bool:
+        """Apply and persist one extra hardware option for a receiver."""
+        name = str(key or "").strip()
+        if not name:
+            return False
+        target_id = str(dev_id or "")
+        slots = [
+            s for s in self.slots
+            if not target_id or str(s.device.info.id) == target_id
+        ]
+        ok = False
+        saved = dict(config.receiver_settings().get("device_options") or {})
+        changed = False
+        option_keys = (
+            "baseband_filter_hz", "bias_tee", "ppm",
+            "offset_tuning", "direct_sampling", "digital_agc",
+        )
+        for slot in slots:
+            setter = getattr(slot.device, "set_hardware_option", None)
+            if not callable(setter):
+                continue
+            try:
+                async with slot.io_lock:
+                    result = setter(name, value)
+                    if inspect.isawaitable(result):
+                        result = await result
+            except Exception as exc:  # noqa: BLE001
+                log.warning("multi: set option %s on %s failed: %s", name, slot.name, exc)
+                continue
+            if result:
+                ok = True
+                getter = getattr(slot.device, "hardware_options", None)
+                opts = getter() if callable(getter) else None
+                if isinstance(opts, dict):
+                    entry = dict(saved.get(str(slot.device.info.id)) or {})
+                    for opt_key in option_keys:
+                        if opt_key in opts:
+                            entry[opt_key] = opts[opt_key]
+                    saved[str(slot.device.info.id)] = entry
+                    changed = True
+        if changed:
+            config.save_receiver_settings({"device_options": saved})
+        if ok and name in ("baseband_filter_hz", "ppm", "direct_sampling"):
+            self._level_offsets = None
+        return ok
+
     async def set_sample_rate(self, hz: int) -> bool:
         try:
             hz = int(hz)
@@ -2280,6 +2350,14 @@ class MultiDevice(SdrDevice):
                     prof = gain_profile()
                     if isinstance(prof, dict):
                         item.update(prof)
+                except Exception:  # noqa: BLE001
+                    pass
+            hardware_options = getattr(slot.device, "hardware_options", None)
+            if callable(hardware_options):
+                try:
+                    opts = hardware_options()
+                    if isinstance(opts, dict):
+                        item.update(opts)
                 except Exception:  # noqa: BLE001
                     pass
             current_rate = int(

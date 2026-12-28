@@ -767,42 +767,78 @@ class MultiDevice(SdrDevice):
     async def _apply_saved_gain(self, slot: _Slot) -> bool:
         """Restore the per-device RF gain remembered for this receiver id.
 
-        Also refreshes the multi-device manual gain reported to clients, so a
-        remembered gain shows up after a server restart / reconnect instead of
-        falling back to "auto" in the UI.
+        Also restores the optional separate LNA/VGA/AMP profile (HackRF,
+        Fobos) and refreshes the multi-device manual gain reported to clients.
         """
-        saved_gains = config.receiver_settings().get("device_gains") or {}
+        settings = config.receiver_settings()
+        saved_gains = settings.get("device_gains") or {}
+        saved_profiles = settings.get("device_gain_profiles") or {}
         slot_id = str(slot.device.info.id)
-        if slot_id not in saved_gains:
+        applied = False
+        if slot_id in saved_gains:
+            setter = getattr(slot.device, "set_gain", None)
+            if callable(setter):
+                value = saved_gains[slot_id]
+                try:
+                    result = setter(value)
+                    if inspect.isawaitable(result):
+                        result = await result
+                    if result is not False:
+                        applied = True
+                        if value is not None:
+                            numeric = float(value)
+                            if self._gain_db is None:
+                                self._gain_db = numeric
+                            elif abs(float(self._gain_db) - numeric) > 0.01:
+                                # Different receivers remember different
+                                # manual gains: no single multi value.
+                                self._gain_db = None
+                            self.info.gain_db = self._gain_db
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("multi: cannot restore gain on %s: %s", slot.name, exc)
+        profile = saved_profiles.get(slot_id)
+        if isinstance(profile, dict):
+            profile_setter = getattr(slot.device, "set_gain_profile", None)
+            if callable(profile_setter):
+                try:
+                    result = profile_setter(
+                        lna_db=profile.get("lna"),
+                        vga_db=profile.get("vga"),
+                        amp=profile.get("amp"),
+                    )
+                    if inspect.isawaitable(result):
+                        result = await result
+                    if result is not False:
+                        applied = True
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("multi: cannot restore gain profile on %s: %s", slot.name, exc)
+        return applied
+
+    async def _apply_saved_options(self, slot: _Slot) -> bool:
+        saved = config.receiver_settings().get("device_options") or {}
+        entry = saved.get(str(slot.device.info.id))
+        if not isinstance(entry, dict) or not entry:
             return False
-        setter = getattr(slot.device, "set_gain", None)
+        setter = getattr(slot.device, "set_hardware_option", None)
         if not callable(setter):
             return False
-        value = saved_gains[slot_id]
-        try:
-            result = setter(value)
-            if inspect.isawaitable(result):
-                result = await result
-            if result is False:
-                return False
-        except Exception as exc:  # noqa: BLE001
-            log.warning("multi: cannot restore gain on %s: %s", slot.name, exc)
-            return False
-        if value is not None:
-            numeric = float(value)
-            if self._gain_db is None:
-                self._gain_db = numeric
-            elif abs(float(self._gain_db) - numeric) > 0.01:
-                # Different receivers remember different manual gains: there
-                # is no single multi-device value to report as "auto".
-                self._gain_db = None
-            self.info.gain_db = self._gain_db
-        return True
+        applied = False
+        for key, value in entry.items():
+            try:
+                result = setter(key, value)
+                if inspect.isawaitable(result):
+                    result = await result
+                if result:
+                    applied = True
+            except Exception as exc:  # noqa: BLE001
+                log.warning("multi: cannot restore option %s on %s: %s", key, slot.name, exc)
+        return applied
 
     async def _apply_saved_gains(self) -> None:
         for slot in self.slots:
             if slot.connected:
                 await self._apply_saved_gain(slot)
+                await self._apply_saved_options(slot)
         self.info.gain_db = self._gain_db
 
     @staticmethod
@@ -1149,6 +1185,7 @@ class MultiDevice(SdrDevice):
                                     log.warning("multi: cannot set %s sample rate on reconnect: %s", slot.name, exc)
                         # Re-apply settings lost by the reconnect.
                         await self._apply_saved_gain(slot)
+                        await self._apply_saved_options(slot)
                         self._sync_call(slot, "set_spectrum_bins", self.spectrum_bins)
                         self._sync_call(slot, "set_waterfall_config", avg=self.spectrum_avg, flatten=self.spectrum_flatten)
                         slot_bw = slot.bandwidth_hz
@@ -2111,7 +2148,11 @@ class MultiDevice(SdrDevice):
             value = max(0.0, min(50.0, value))
         ok = False
         saved_gains = dict(config.receiver_settings().get("device_gains") or {})
+        saved_profiles = dict(
+            config.receiver_settings().get("device_gain_profiles") or {}
+        )
         saved_gains_changed = False
+        profiles_changed = False
         for slot in self.slots:
             setter = getattr(slot.device, "set_gain", None)
             if not callable(setter):
@@ -2123,15 +2164,117 @@ class MultiDevice(SdrDevice):
                 if result:
                     ok = True
                     if slot.connected:
-                        saved_gains[str(slot.device.info.id)] = value
+                        slot_id = str(slot.device.info.id)
+                        saved_gains[slot_id] = value
+                        if saved_profiles.pop(slot_id, None) is not None:
+                            profiles_changed = True
                         saved_gains_changed = True
             except Exception as exc:  # noqa: BLE001
                 log.warning("multi: set gain on %s failed: %s", slot.name, exc)
-        if saved_gains_changed:
-            config.save_receiver_settings({"device_gains": saved_gains})
+        if saved_gains_changed or profiles_changed:
+            config.save_receiver_settings({
+                "device_gains": saved_gains,
+                "device_gain_profiles": saved_profiles,
+            })
         if ok:
             self._gain_db = value
             self.info.gain_db = value
+            self._level_offsets = None
+        return ok
+
+    async def set_device_gain_profile(
+        self,
+        dev_id: object = None,
+        *,
+        lna_db: object = None,
+        vga_db: object = None,
+        amp: object = None,
+    ) -> bool:
+        """Apply separate LNA / VGA / RF-AMP stages to one receiver."""
+        target_id = str(dev_id or "")
+        slots = [
+            s for s in self.slots
+            if not target_id or str(s.device.info.id) == target_id
+        ]
+        ok = False
+        saved_profiles = dict(
+            config.receiver_settings().get("device_gain_profiles") or {}
+        )
+        changed = False
+        for slot in slots:
+            setter = getattr(slot.device, "set_gain_profile", None)
+            if not callable(setter):
+                continue
+            try:
+                async with slot.io_lock:
+                    result = setter(lna_db=lna_db, vga_db=vga_db, amp=amp)
+                    if inspect.isawaitable(result):
+                        result = await result
+            except Exception as exc:  # noqa: BLE001
+                log.warning("multi: set gain profile on %s failed: %s", slot.name, exc)
+                continue
+            if result:
+                ok = True
+                getter = getattr(slot.device, "gain_profile", None)
+                prof = getter() if callable(getter) else None
+                if isinstance(prof, dict):
+                    saved_profiles[str(slot.device.info.id)] = {
+                        "lna": prof.get("lna_db"),
+                        "vga": prof.get("vga_db"),
+                        "amp": prof.get("amp"),
+                    }
+                    changed = True
+        if changed:
+            config.save_receiver_settings({"device_gain_profiles": saved_profiles})
+        if ok:
+            self._level_offsets = None
+        return ok
+
+    async def set_device_option(
+        self, dev_id: object = None, key: object = None, value: object = None
+    ) -> bool:
+        """Apply and persist one extra hardware option for a receiver."""
+        name = str(key or "").strip()
+        if not name:
+            return False
+        target_id = str(dev_id or "")
+        slots = [
+            s for s in self.slots
+            if not target_id or str(s.device.info.id) == target_id
+        ]
+        ok = False
+        saved = dict(config.receiver_settings().get("device_options") or {})
+        changed = False
+        option_keys = (
+            "baseband_filter_hz", "bias_tee", "ppm",
+            "offset_tuning", "direct_sampling", "digital_agc",
+        )
+        for slot in slots:
+            setter = getattr(slot.device, "set_hardware_option", None)
+            if not callable(setter):
+                continue
+            try:
+                async with slot.io_lock:
+                    result = setter(name, value)
+                    if inspect.isawaitable(result):
+                        result = await result
+            except Exception as exc:  # noqa: BLE001
+                log.warning("multi: set option %s on %s failed: %s", name, slot.name, exc)
+                continue
+            if result:
+                ok = True
+                getter = getattr(slot.device, "hardware_options", None)
+                opts = getter() if callable(getter) else None
+                if isinstance(opts, dict):
+                    entry = dict(saved.get(str(slot.device.info.id)) or {})
+                    for opt_key in option_keys:
+                        if opt_key in opts:
+                            entry[opt_key] = opts[opt_key]
+                    saved[str(slot.device.info.id)] = entry
+                    changed = True
+        if changed:
+            config.save_receiver_settings({"device_options": saved})
+        if ok and name in ("baseband_filter_hz", "ppm", "direct_sampling"):
             self._level_offsets = None
         return ok
 
@@ -2201,6 +2344,22 @@ class MultiDevice(SdrDevice):
         pano_ids = {id(s) for s in self._pano_slots(connected=False)}
         for slot in self.slots:
             item = slot.device.info.model_dump()
+            gain_profile = getattr(slot.device, "gain_profile", None)
+            if callable(gain_profile):
+                try:
+                    prof = gain_profile()
+                    if isinstance(prof, dict):
+                        item.update(prof)
+                except Exception:  # noqa: BLE001
+                    pass
+            hardware_options = getattr(slot.device, "hardware_options", None)
+            if callable(hardware_options):
+                try:
+                    opts = hardware_options()
+                    if isinstance(opts, dict):
+                        item.update(opts)
+                except Exception:  # noqa: BLE001
+                    pass
             current_rate = int(
                 slot.desired_rate
                 or getattr(slot.device, "sample_rate", 0)

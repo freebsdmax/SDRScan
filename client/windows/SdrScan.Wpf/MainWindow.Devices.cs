@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Input;
 
 namespace SdrScan.Wpf;
 
@@ -29,6 +30,20 @@ public partial class MainWindow
         public override string ToString() => Label;
     }
 
+    private sealed class DeviceFilterOption
+    {
+        public double? Hz { get; init; }
+        public string Label { get; init; } = "";
+        public override string ToString() => Label;
+    }
+
+    private sealed class DeviceChoiceOption
+    {
+        public int Value { get; init; }
+        public string Label { get; init; } = "";
+        public override string ToString() => Label;
+    }
+
     private static readonly DeviceRoleOption[] DeviceRoles =
     {
         new() { Value = "both", Label = "Універсальний (спектр + скан)" },
@@ -49,7 +64,9 @@ public partial class MainWindow
         var multi = devices.Count > 1 || state.Multi == true;
         var key = string.Join("|", devices.Select(d =>
             $"{d.Id}:{d.Connected}:{d.WorkRole}:{d.DesiredRate}:{string.Join(',', d.RateChoices ?? new List<int>())}:{d.Driver}:{d.Name}:" +
-            $"lna={d.LnaDb}:vga={d.VgaDb}:amp={d.Amp}"))
+            $"lna={d.LnaDb}:vga={d.VgaDb}:amp={d.Amp}:" +
+            $"bias={d.BiasTee}:filter={d.BasebandFilterHz}:ppm={d.Ppm}:" +
+            $"off={d.OffsetTuning}:ds={d.DirectSampling}:agc={d.DigitalAgc}"))
             + $"|multi={multi}";
         if (key != _devicesUiKey)
         {
@@ -119,11 +136,14 @@ public partial class MainWindow
         };
         var grid = new Grid();
         var hasGain = device.LnaChoices != null && device.LnaChoices.Count > 0;
+        var hasOptions = device.BiasTeeSupported || device.BasebandFilterSupported
+            || device.PpmSupported || device.OffsetTuningSupported
+            || device.DirectSamplingSupported || device.DigitalAgcSupported;
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
-        if (hasGain)
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(200) });
+        if (hasGain || hasOptions)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(hasOptions ? 230 : 200) });
 
         var info = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
         info.Children.Add(new TextBlock
@@ -244,89 +264,248 @@ public partial class MainWindow
         Grid.SetColumn(ratePanel, 2);
         grid.Children.Add(ratePanel);
 
-        if (hasGain)
+        if (hasGain || hasOptions)
         {
-            var gainPanel = new StackPanel
+            var extra = new StackPanel
             {
                 Margin = new Thickness(10, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
             };
-            gainPanel.Children.Add(new TextBlock
+            if (hasGain)
             {
-                Text = "LNA / VGA",
-                FontSize = 10,
-                Foreground = Brush("Muted"),
-                Margin = new Thickness(0, 0, 0, 3),
-            });
-            var lnaChoices = (device.LnaChoices ?? new List<double>())
-                .Select(db => new DeviceGainOption { Db = db, Label = $"{db:0.#} дБ" })
-                .ToList();
-            var lnaCombo = new ComboBox
-            {
-                ItemsSource = lnaChoices,
-                IsEnabled = device.Connected,
-                ToolTip = "LNA — підсилювач радіочастотного входу (чутливість до слабких сигналів).",
-            };
-            lnaCombo.SelectedItem = lnaChoices
-                .OrderBy(o => Math.Abs(o.Db - (device.LnaDb ?? 0)))
-                .FirstOrDefault();
-            lnaCombo.SelectionChanged += async (_, _) =>
-            {
-                if (_buildingDevicesUi) return;
-                if (lnaCombo.SelectedItem is DeviceGainOption opt &&
-                    Math.Abs(opt.Db - (device.LnaDb ?? double.NaN)) > 0.05)
+                extra.Children.Add(new TextBlock
                 {
-                    await SendDeviceConfigAsync(device.Id, lnaGain: opt.Db);
-                }
-            };
-            gainPanel.Children.Add(lnaCombo);
-
-            var vgaChoices = new List<DeviceGainOption>();
-            var vgaMin = device.VgaMin ?? 0;
-            var vgaMax = device.VgaMax ?? 62;
-            var vgaStep = device.VgaStep is > 0 ? device.VgaStep.Value : 2.0;
-            for (var v = vgaMin; v <= vgaMax + 1e-6; v += vgaStep)
-                vgaChoices.Add(new DeviceGainOption { Db = v, Label = $"VGA {v:0.#} дБ" });
-            var vgaCombo = new ComboBox
-            {
-                ItemsSource = vgaChoices,
-                IsEnabled = device.Connected,
-                Margin = new Thickness(0, 3, 0, 0),
-                ToolTip = "VGA — підсилення базової смуги перед АЦП (рівень без кліпінгу).",
-            };
-            vgaCombo.SelectedItem = vgaChoices
-                .OrderBy(o => Math.Abs(o.Db - (device.VgaDb ?? 0)))
-                .FirstOrDefault();
-            vgaCombo.SelectionChanged += async (_, _) =>
-            {
-                if (_buildingDevicesUi) return;
-                if (vgaCombo.SelectedItem is DeviceGainOption opt &&
-                    Math.Abs(opt.Db - (device.VgaDb ?? double.NaN)) > 0.05)
+                    Text = "LNA / VGA",
+                    FontSize = 10,
+                    Foreground = Brush("Muted"),
+                    Margin = new Thickness(0, 0, 0, 3),
+                });
+                var lnaChoices = (device.LnaChoices ?? new List<double>())
+                    .Select(db => new DeviceGainOption { Db = db, Label = $"{db:0.#} дБ" })
+                    .ToList();
+                var lnaCombo = new ComboBox
                 {
-                    await SendDeviceConfigAsync(device.Id, vgaGain: opt.Db);
-                }
-            };
-            gainPanel.Children.Add(vgaCombo);
-
-            if (device.AmpSupported)
-            {
-                var ampCheck = new CheckBox
-                {
-                    Content = "AMP (+14 дБ)",
-                    IsChecked = device.Amp == true,
+                    ItemsSource = lnaChoices,
                     IsEnabled = device.Connected,
-                    Margin = new Thickness(0, 4, 0, 0),
-                    ToolTip = "Додатковий підсилювач HackRF +14 дБ (для потужних станцій краще вимкнути).",
+                    ToolTip = "LNA — підсилювач радіочастотного входу (чутливість до слабких сигналів).",
                 };
-                ampCheck.Click += async (_, _) =>
+                lnaCombo.SelectedItem = lnaChoices
+                    .OrderBy(o => Math.Abs(o.Db - (device.LnaDb ?? 0)))
+                    .FirstOrDefault();
+                lnaCombo.SelectionChanged += async (_, _) =>
                 {
                     if (_buildingDevicesUi) return;
-                    await SendDeviceConfigAsync(device.Id, amp: ampCheck.IsChecked == true);
+                    if (lnaCombo.SelectedItem is DeviceGainOption opt &&
+                        Math.Abs(opt.Db - (device.LnaDb ?? double.NaN)) > 0.05)
+                    {
+                        await SendDeviceConfigAsync(device.Id, lnaGain: opt.Db);
+                    }
                 };
-                gainPanel.Children.Add(ampCheck);
+                extra.Children.Add(lnaCombo);
+
+                var vgaChoices = new List<DeviceGainOption>();
+                var vgaMin = device.VgaMin ?? 0;
+                var vgaMax = device.VgaMax ?? 62;
+                var vgaStep = device.VgaStep is > 0 ? device.VgaStep.Value : 2.0;
+                for (var v = vgaMin; v <= vgaMax + 1e-6; v += vgaStep)
+                    vgaChoices.Add(new DeviceGainOption { Db = v, Label = $"VGA {v:0.#} дБ" });
+                var vgaCombo = new ComboBox
+                {
+                    ItemsSource = vgaChoices,
+                    IsEnabled = device.Connected,
+                    Margin = new Thickness(0, 3, 0, 0),
+                    ToolTip = "VGA — підсилення базової смуги перед АЦП (рівень без кліпінгу).",
+                };
+                vgaCombo.SelectedItem = vgaChoices
+                    .OrderBy(o => Math.Abs(o.Db - (device.VgaDb ?? 0)))
+                    .FirstOrDefault();
+                vgaCombo.SelectionChanged += async (_, _) =>
+                {
+                    if (_buildingDevicesUi) return;
+                    if (vgaCombo.SelectedItem is DeviceGainOption opt &&
+                        Math.Abs(opt.Db - (device.VgaDb ?? double.NaN)) > 0.05)
+                    {
+                        await SendDeviceConfigAsync(device.Id, vgaGain: opt.Db);
+                    }
+                };
+                extra.Children.Add(vgaCombo);
+
+                if (device.AmpSupported)
+                {
+                    var ampCheck = new CheckBox
+                    {
+                        Content = "AMP (+14 дБ)",
+                        IsChecked = device.Amp == true,
+                        IsEnabled = device.Connected,
+                        Margin = new Thickness(0, 4, 0, 0),
+                        ToolTip = "Додатковий підсилювач HackRF +14 дБ (для потужних станцій краще вимкнути).",
+                    };
+                    ampCheck.Click += async (_, _) =>
+                    {
+                        if (_buildingDevicesUi) return;
+                        await SendDeviceConfigAsync(device.Id, amp: ampCheck.IsChecked == true);
+                    };
+                    extra.Children.Add(ampCheck);
+                }
             }
-            Grid.SetColumn(gainPanel, 3);
-            grid.Children.Add(gainPanel);
+
+            if (hasOptions)
+            {
+                if (device.BiasTeeSupported)
+                {
+                    var biasCheck = new CheckBox
+                    {
+                        Content = "Bias tee 3.3 В",
+                        IsChecked = device.BiasTee == true,
+                        IsEnabled = device.Connected,
+                        Margin = new Thickness(0, 4, 0, 0),
+                        ToolTip = "Живлення активної антени / LNA (3.3 В на антенному роз'ємі).",
+                    };
+                    biasCheck.Click += async (_, _) =>
+                    {
+                        if (_buildingDevicesUi) return;
+                        await SendDeviceConfigAsync(device.Id, biasTee: biasCheck.IsChecked == true);
+                    };
+                    extra.Children.Add(biasCheck);
+                }
+                if (device.BasebandFilterSupported)
+                {
+                    var filterChoices = new List<DeviceFilterOption>
+                    {
+                        new() { Hz = null, Label = "Фільтр: Авто" },
+                    };
+                    filterChoices.AddRange((device.BasebandFilterChoices ?? new List<double>())
+                        .Where(hz => hz > 0)
+                        .Distinct()
+                        .OrderBy(hz => hz)
+                        .Select(hz => new DeviceFilterOption
+                        {
+                            Hz = hz,
+                            Label = string.Format(CultureInfo.InvariantCulture, "Фільтр: {0:0.##} МГц", hz / 1e6),
+                        }));
+                    var filterCombo = new ComboBox
+                    {
+                        ItemsSource = filterChoices,
+                        IsEnabled = device.Connected,
+                        Margin = new Thickness(0, 3, 0, 0),
+                        ToolTip = "Апаратний фільтр НЧ baseband: Авто або фіксована смуга в МГц.",
+                    };
+                    filterCombo.SelectedItem = device.BasebandFilterHz is > 0
+                        ? filterChoices.OrderBy(o => Math.Abs((o.Hz ?? 0) - device.BasebandFilterHz.Value)).First()
+                        : filterChoices[0];
+                    filterCombo.SelectionChanged += async (_, _) =>
+                    {
+                        if (_buildingDevicesUi) return;
+                        if (filterCombo.SelectedItem is DeviceFilterOption opt)
+                        {
+                            var current = device.BasebandFilterHz ?? 0;
+                            if ((opt.Hz ?? 0) == current) return;
+                            await SendDeviceConfigAsync(device.Id, setBasebandFilter: true, basebandFilterHz: opt.Hz);
+                        }
+                    };
+                    extra.Children.Add(filterCombo);
+                }
+                if (device.PpmSupported)
+                {
+                    var ppmPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
+                    ppmPanel.Children.Add(new TextBlock
+                    {
+                        Text = "PPM",
+                        FontSize = 10,
+                        Foreground = Brush("Muted"),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(0, 0, 6, 0),
+                    });
+                    var ppmBox = new TextBox
+                    {
+                        Width = 64,
+                        Text = ((int)Math.Round(device.Ppm ?? 0)).ToString(CultureInfo.InvariantCulture),
+                        IsEnabled = device.Connected,
+                        ToolTip = "Корекція частоти RTL-SDR у ppm (-1000…1000).",
+                    };
+                    void ApplyPpm()
+                    {
+                        if (_buildingDevicesUi) return;
+                        if (int.TryParse(ppmBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) &&
+                            value >= -1000 && value <= 1000 &&
+                            value != (int)Math.Round(device.Ppm ?? 0))
+                        {
+                            _ = SendDeviceConfigAsync(device.Id, ppm: value);
+                        }
+                    }
+                    ppmBox.KeyDown += (_, e) =>
+                    {
+                        if (e.Key == Key.Enter)
+                        {
+                            ApplyPpm();
+                            Keyboard.ClearFocus();
+                        }
+                    };
+                    ppmBox.LostKeyboardFocus += (_, _) => ApplyPpm();
+                    ppmPanel.Children.Add(ppmBox);
+                    extra.Children.Add(ppmPanel);
+                }
+                if (device.OffsetTuningSupported)
+                {
+                    var offsetCheck = new CheckBox
+                    {
+                        Content = "Offset tuning",
+                        IsChecked = device.OffsetTuning == true,
+                        IsEnabled = device.Connected,
+                        Margin = new Thickness(0, 4, 0, 0),
+                        ToolTip = "Зсув налаштування R820T (для низьких частот / DC-піку).",
+                    };
+                    offsetCheck.Click += async (_, _) =>
+                    {
+                        if (_buildingDevicesUi) return;
+                        await SendDeviceConfigAsync(device.Id, offsetTuning: offsetCheck.IsChecked == true);
+                    };
+                    extra.Children.Add(offsetCheck);
+                }
+                if (device.DirectSamplingSupported)
+                {
+                    var directChoices = new List<DeviceChoiceOption>
+                    {
+                        new() { Value = 0, Label = "Пряме вкл.: Вимк" },
+                        new() { Value = 1, Label = "Пряме вкл.: I" },
+                        new() { Value = 2, Label = "Пряме вкл.: Q (HF)" },
+                    };
+                    var directCombo = new ComboBox
+                    {
+                        ItemsSource = directChoices,
+                        IsEnabled = device.Connected,
+                        Margin = new Thickness(0, 3, 0, 0),
+                        ToolTip = "Direct sampling RTL-SDR: вимк, I-гілка або Q-гілка (HF вхід).",
+                    };
+                    directCombo.SelectedItem = directChoices.FirstOrDefault(o => o.Value == (device.DirectSampling ?? 0)) ?? directChoices[0];
+                    directCombo.SelectionChanged += async (_, _) =>
+                    {
+                        if (_buildingDevicesUi) return;
+                        if (directCombo.SelectedItem is DeviceChoiceOption opt && opt.Value != (device.DirectSampling ?? 0))
+                            await SendDeviceConfigAsync(device.Id, directSampling: opt.Value);
+                    };
+                    extra.Children.Add(directCombo);
+                }
+                if (device.DigitalAgcSupported)
+                {
+                    var agcCheck = new CheckBox
+                    {
+                        Content = "Цифровий AGC",
+                        IsChecked = device.DigitalAgc == true,
+                        IsEnabled = device.Connected,
+                        Margin = new Thickness(0, 4, 0, 0),
+                        ToolTip = "Цифровий AGC RTL2832U (окремо від tuner AGC).",
+                    };
+                    agcCheck.Click += async (_, _) =>
+                    {
+                        if (_buildingDevicesUi) return;
+                        await SendDeviceConfigAsync(device.Id, digitalAgc: agcCheck.IsChecked == true);
+                    };
+                    extra.Children.Add(agcCheck);
+                }
+            }
+            Grid.SetColumn(extra, 3);
+            grid.Children.Add(extra);
         }
 
         card.Child = grid;
@@ -374,7 +553,14 @@ public partial class MainWindow
         int? sampleRate = null,
         double? lnaGain = null,
         double? vgaGain = null,
-        bool? amp = null)
+        bool? amp = null,
+        bool? biasTee = null,
+        bool setBasebandFilter = false,
+        double? basebandFilterHz = null,
+        int? ppm = null,
+        bool? offsetTuning = null,
+        int? directSampling = null,
+        bool? digitalAgc = null)
     {
         try
         {
@@ -384,6 +570,12 @@ public partial class MainWindow
             if (lnaGain.HasValue) payload["lna_gain"] = lnaGain.Value;
             if (vgaGain.HasValue) payload["vga_gain"] = vgaGain.Value;
             if (amp.HasValue) payload["amp"] = amp.Value;
+            if (biasTee.HasValue) payload["bias_tee"] = biasTee.Value;
+            if (setBasebandFilter) payload["baseband_filter_hz"] = basebandFilterHz.HasValue ? (object)Math.Round(basebandFilterHz.Value) : null;
+            if (ppm.HasValue) payload["ppm"] = ppm.Value;
+            if (offsetTuning.HasValue) payload["offset_tuning"] = offsetTuning.Value;
+            if (directSampling.HasValue) payload["direct_sampling"] = directSampling.Value;
+            if (digitalAgc.HasValue) payload["digital_agc"] = digitalAgc.Value;
             await SendSafe(payload);
             if (lnaGain.HasValue || vgaGain.HasValue || amp.HasValue)
             {
@@ -392,6 +584,18 @@ public partial class MainWindow
                 if (vgaGain.HasValue) parts.Add($"VGA {vgaGain.Value:0.#} дБ");
                 if (amp.HasValue) parts.Add(amp.Value ? "AMP увімк." : "AMP вимк.");
                 SetStatus("Підсилення: " + string.Join(", ", parts));
+                return;
+            }
+            if (biasTee.HasValue || setBasebandFilter || ppm.HasValue || offsetTuning.HasValue || directSampling.HasValue || digitalAgc.HasValue)
+            {
+                var parts = new List<string>();
+                if (biasTee.HasValue) parts.Add(biasTee.Value ? "Bias tee увімк." : "Bias tee вимк.");
+                if (setBasebandFilter) parts.Add(basebandFilterHz.HasValue ? $"фільтр {basebandFilterHz.Value / 1e6:0.##} МГц" : "фільтр Авто");
+                if (ppm.HasValue) parts.Add($"PPM {ppm.Value}");
+                if (offsetTuning.HasValue) parts.Add(offsetTuning.Value ? "offset tuning увімк." : "offset tuning вимк.");
+                if (directSampling.HasValue) parts.Add($"direct sampling {directSampling.Value}");
+                if (digitalAgc.HasValue) parts.Add(digitalAgc.Value ? "цифровий AGC увімк." : "цифровий AGC вимк.");
+                SetStatus("Налаштування: " + string.Join(", ", parts));
                 return;
             }
             var roleText = role switch

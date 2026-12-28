@@ -13,7 +13,8 @@
 //! executable, the working directory, SDRSCAN_HOME and the repo layout, and
 //! `SDRSCAN_FOBOS_LIBUSB` can point at an explicit copy.
 use super::base::{
-    default_bandwidth, is_digital, now_ts, AudioChunk, GainProfile, SdrDevice, SPECTRUM_HI_DB, SPECTRUM_LO_DB,
+    default_bandwidth, is_digital, now_ts, parse_option_i64, AudioChunk, GainProfile,
+    SdrDevice, SPECTRUM_HI_DB, SPECTRUM_LO_DB,
 };
 use super::fastdecim::{split_fast_decim, FastStage};
 use crate::analysis::percentile;
@@ -21,6 +22,7 @@ use crate::models::SdrInfo;
 use async_trait::async_trait;
 use num_complex::Complex32;
 use serde::Serialize;
+use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{c_void, CStr};
 use std::f64::consts::PI;
@@ -55,6 +57,12 @@ const CMD_SET_BANDWIDTH: u8 = 0x12;
 const CMD_SET_AUTO_BANDWIDTH: u8 = 0x13;
 const CMD_SET_LNA: u8 = 0x22;
 const CMD_SET_VGA: u8 = 0x23;
+const FILTER_PRESETS: [u32; 19] = [
+    500_000, 1_000_000, 1_500_000, 2_000_000, 2_400_000, 3_200_000,
+    4_000_000, 5_000_000, 6_000_000, 7_000_000, 8_000_000, 10_000_000,
+    12_500_000, 16_000_000, 20_000_000, 25_000_000, 32_000_000,
+    40_000_000, 50_000_000,
+];
 
 const INFO_HW_REVISION: u16 = 0;
 const INFO_FW_VERSION: u16 = 1;
@@ -2373,6 +2381,7 @@ struct FobosInner {
     gain_db: Mutex<Option<f64>>,
     /// Current hardware stages: (LNA code 0..3, VGA code 0..31 = 2 dB steps).
     gain_state: Mutex<(i32, i32)>,
+    baseband_filter_hz: Mutex<Option<u32>>,
     opened: AtomicBool,
     closing: AtomicBool,
     last_error: Mutex<String>,
@@ -2410,6 +2419,25 @@ impl FobosInner {
         let (transfer_samples, _) = rate_sizes(rate);
         self.transfer_samples.store(transfer_samples, Ordering::SeqCst);
     }
+}
+
+fn fobos_filter_choices(limits: &Limits, current: Option<u32>) -> Vec<u32> {
+    let limit = ((limits.max_rate as f64) * 0.9) as u32;
+    let mut choices: Vec<u32> = FILTER_PRESETS
+        .iter()
+        .copied()
+        .filter(|v| *v <= limit)
+        .collect();
+    if let Some(hz) = current {
+        if !choices.contains(&hz) {
+            choices.push(hz);
+            choices.sort_unstable();
+        }
+    }
+    if choices.is_empty() {
+        choices.push(limit);
+    }
+    choices
 }
 
 fn apply_gain_sync(inner: &FobosInner, stream: &Arc<UsbStream>) {
@@ -2674,9 +2702,18 @@ fn open_sync(inner: &Arc<FobosInner>) -> Result<(), String> {
     };
 
     let init_res: Result<(), String> = (|| {
+        let filter = *inner
+            .baseband_filter_hz
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         stream.send_cmd(CMD_OPEN, 0)?;
-        stream.send_u64(CMD_SET_AUTO_BANDWIDTH, (0.9 * 1024.0) as u64)?;
+        if filter.is_none() {
+            stream.send_u64(CMD_SET_AUTO_BANDWIDTH, (0.9 * 1024.0) as u64)?;
+        }
         stream.send_u64(CMD_SET_SAMPLE_RATE, rate as u64)?;
+        if let Some(hz) = filter {
+            stream.send_u64(CMD_SET_BANDWIDTH, hz as u64)?;
+        }
         stream.send_u64(CMD_SET_FREQUENCY, freq)?;
         apply_gain_sync(inner, &stream);
         Ok(())
@@ -2791,6 +2828,7 @@ impl FobosDevice {
                 dsp: Mutex::new(Dsp::new(rate)),
                 gain_db: Mutex::new(None),
                 gain_state: Mutex::new((init_lna, init_vga)),
+                baseband_filter_hz: Mutex::new(None),
                 opened: AtomicBool::new(false),
                 closing: AtomicBool::new(false),
                 last_error: Mutex::new(String::new()),
@@ -3186,6 +3224,77 @@ impl SdrDevice for FobosDevice {
         true
     }
 
+    fn hardware_options(&self) -> Option<Value> {
+        let limits = self
+            .inner
+            .limits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let current = *self
+            .inner
+            .baseband_filter_hz
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Some(json!({
+            "baseband_filter_hz": current,
+            "baseband_filter_supported": true,
+            "baseband_filter_choices": fobos_filter_choices(&limits, current),
+        }))
+    }
+
+    async fn set_hardware_option(&self, key: &str, value: &Value) -> bool {
+        if !key.trim().eq_ignore_ascii_case("baseband_filter_hz") {
+            return false;
+        }
+        let is_auto = value.is_null()
+            || value
+                .as_str()
+                .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "" | "auto" | "0"))
+                .unwrap_or(false)
+            || value.as_f64().map(|v| v == 0.0).unwrap_or(false);
+        let parsed: Option<u32> = if is_auto {
+            None
+        } else {
+            match parse_option_i64(value, 100_000, 64_000_000) {
+                Some(v) => Some(v as u32),
+                None => return false,
+            }
+        };
+        *self
+            .inner
+            .baseband_filter_hz
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = parsed;
+        if self.inner.opened.load(Ordering::SeqCst) {
+            let stream = self
+                .inner
+                .usb
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(stream) = stream {
+                let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                    if let Some(hz) = parsed {
+                        stream.send_u64(CMD_SET_BANDWIDTH, hz as u64)
+                    } else {
+                        stream.send_u64(CMD_SET_AUTO_BANDWIDTH, (0.9 * 1024.0) as u64)
+                    }
+                })
+                .await;
+                if !matches!(res, Ok(Ok(()))) {
+                    return false;
+                }
+            }
+        }
+        self.inner
+            .dsp
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset_filters();
+        true
+    }
+
     fn gain_profile(&self) -> Option<GainProfile> {
         let limits = self
             .inner
@@ -3330,6 +3439,13 @@ impl SdrDevice for FobosDevice {
                 dsp.deemph = 0.0;
             }
             stream.send_u64(CMD_SET_SAMPLE_RATE, target as u64)?;
+            let filter = *bg
+                .baseband_filter_hz
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(hz) = filter {
+                stream.send_u64(CMD_SET_BANDWIDTH, hz as u64)?;
+            }
             start_reader(&bg, &stream)
         })
         .await

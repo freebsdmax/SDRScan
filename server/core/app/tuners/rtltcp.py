@@ -24,6 +24,8 @@ import numpy as np
 from .. import config
 from ..models import SdrInfo
 from .base import (
+    parse_option_bool,
+    parse_option_int,
     DEFAULT_BANDWIDTHS,
     run_dsp_thread,
     DIGITAL_MODES,
@@ -506,6 +508,9 @@ class RtltcpDevice(SdrDevice):
     CMD_SET_GAIN = 0x04
     CMD_SET_PPM = 0x05
     CMD_SET_AGC_MODE = 0x08
+    CMD_SET_DIRECT_SAMPLING = 0x09
+    CMD_SET_OFFSET_TUNING = 0x0A
+    CMD_SET_BIAS_TEE = 0x0E
 
     def __init__(
         self,
@@ -520,7 +525,11 @@ class RtltcpDevice(SdrDevice):
         self.port = port
         self.sample_rate = sample_rate
         self.gain = gain
-        self.ppm = ppm
+        self.ppm = int(ppm or 0)
+        self._bias_tee = False
+        self._offset_tuning = False
+        self._direct_sampling = 0
+        self._digital_agc = False
         self.info = SdrInfo(
             id=dev_id,
             name=f"RTL-SDR @ {host}:{port}",
@@ -626,8 +635,11 @@ class RtltcpDevice(SdrDevice):
                 await self._cmd(self.CMD_SET_GAIN, self.gain)
             else:
                 await self._cmd(self.CMD_SET_GAIN_MODE, 0)
-            if self.ppm:
-                await self._cmd(self.CMD_SET_PPM, self.ppm)
+            await self._cmd(self.CMD_SET_PPM, int(self.ppm))
+            await self._cmd(self.CMD_SET_BIAS_TEE, 1 if self._bias_tee else 0)
+            await self._cmd(self.CMD_SET_OFFSET_TUNING, 1 if self._offset_tuning else 0)
+            await self._cmd(self.CMD_SET_DIRECT_SAMPLING, int(self._direct_sampling))
+            await self._cmd(self.CMD_SET_AGC_MODE, 1 if self._digital_agc else 0)
             await asyncio.sleep(0.05)
             self.info.connected = True
         except BaseException:
@@ -768,6 +780,54 @@ class RtltcpDevice(SdrDevice):
         # A gain change shifts the whole panorama; restart the tracked floor.
         self._reset_spectrum_filters()
         return True
+
+    def hardware_options(self) -> dict:
+        return {
+            "ppm": int(self.ppm),
+            "ppm_supported": True,
+            "bias_tee": bool(self._bias_tee),
+            "bias_tee_supported": True,
+            "offset_tuning": bool(self._offset_tuning),
+            "offset_tuning_supported": True,
+            "direct_sampling": int(self._direct_sampling),
+            "direct_sampling_supported": True,
+            "digital_agc": bool(self._digital_agc),
+            "digital_agc_supported": True,
+        }
+
+    async def set_hardware_option(self, key: str, value: object) -> bool:
+        key = str(key or "").strip().lower()
+        if key == "ppm":
+            parsed = parse_option_int(value, -1000, 1000)
+            if parsed is None:
+                return False
+            if self._writer is not None:
+                await self._cmd(self.CMD_SET_PPM, parsed)
+            self.ppm = parsed
+            return True
+        if key in ("bias_tee", "offset_tuning", "digital_agc"):
+            parsed = parse_option_bool(value)
+            if parsed is None:
+                return False
+            attr = f"_{key}"
+            if self._writer is not None:
+                command = {
+                    "bias_tee": self.CMD_SET_BIAS_TEE,
+                    "offset_tuning": self.CMD_SET_OFFSET_TUNING,
+                    "digital_agc": self.CMD_SET_AGC_MODE,
+                }[key]
+                await self._cmd(command, 1 if parsed else 0)
+            setattr(self, attr, parsed)
+            return True
+        if key == "direct_sampling":
+            parsed = parse_option_int(value, 0, 2)
+            if parsed is None:
+                return False
+            if self._writer is not None:
+                await self._cmd(self.CMD_SET_DIRECT_SAMPLING, parsed)
+            self._direct_sampling = parsed
+            return True
+        return False
 
     async def set_sample_rate(self, hz: int) -> bool:
         """Change the dongle IQ rate (waterfall width), e.g. 2.4 MS/s -> +-1.2 MHz."""

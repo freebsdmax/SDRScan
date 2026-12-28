@@ -10,6 +10,35 @@ from typing import Callable, TypeVar
 
 from ..models import SdrInfo
 
+
+def parse_option_bool(value: object) -> bool | None:
+    """Parse a JSON/UI boolean option; None means invalid."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in ("1", "true", "yes", "on"):
+            return True
+        if text in ("0", "false", "no", "off", ""):
+            return False
+    return None
+
+
+def parse_option_int(value: object, lo: int, hi: int) -> int | None:
+    """Parse a bounded integer option; None means invalid/out of range."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        text = value.strip().replace(",", ".") if isinstance(value, str) else value
+        parsed = int(round(float(text)))
+    except (TypeError, ValueError):
+        return None
+    if parsed < lo or parsed > hi:
+        return None
+    return parsed
+
 _T = TypeVar("_T")
 
 
@@ -101,3 +130,42 @@ class SdrDevice(ABC):
     @abstractmethod
     async def read(self) -> AudioChunk:
         """Return the next audio block. Raises on a broken connection."""
+
+    def gain_profile(self) -> dict | None:
+        """Current LNA/VGA/AMP gain controls for drivers that expose them."""
+        return None
+
+    async def set_gain_profile(
+        self,
+        lna_db: float | None = None,
+        vga_db: float | None = None,
+        amp: bool | None = None,
+    ) -> bool:
+        """Set separate LNA/VGA/AMP stages (HackRF, Fobos)."""
+        return False
+
+    async def set_device_gain_profile(
+        self,
+        dev_id: str | None,
+        lna_db: float | None = None,
+        vga_db: float | None = None,
+        amp: bool | None = None,
+    ) -> bool:
+        if dev_id not in (None, "") and str(dev_id) != str(self.info.id):
+            return False
+        return await self.set_gain_profile(lna_db=lna_db, vga_db=vga_db, amp=amp)
+
+    def hardware_options(self) -> dict:
+        """Extra hardware controls (bias tee, filters, PPM, ...)."""
+        return {}
+
+    async def set_hardware_option(self, key: str, value: object) -> bool:
+        """Set one hardware option by name; unknown options return False."""
+        return False
+
+    async def set_device_option(
+        self, dev_id: str | None, key: str, value: object
+    ) -> bool:
+        if dev_id not in (None, "") and str(dev_id) != str(self.info.id):
+            return False
+        return await self.set_hardware_option(key, value)

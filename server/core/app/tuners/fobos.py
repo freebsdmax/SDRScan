@@ -29,7 +29,7 @@ import numpy as np
 
 from .. import config
 from ..models import SdrInfo
-from .base import run_dsp_thread
+from .base import parse_option_int, run_dsp_thread
 from .rtltcp import RtltcpDevice
 
 log = logging.getLogger(__name__)
@@ -53,6 +53,12 @@ _CMD_SET_FREQUENCY = 0x10
 _CMD_SET_SAMPLE_RATE = 0x11
 _CMD_SET_BANDWIDTH = 0x12
 _CMD_SET_AUTO_BANDWIDTH = 0x13
+_FILTER_PRESETS = (
+    500_000, 1_000_000, 1_500_000, 2_000_000, 2_400_000, 3_200_000,
+    4_000_000, 5_000_000, 6_000_000, 7_000_000, 8_000_000, 10_000_000,
+    12_500_000, 16_000_000, 20_000_000, 25_000_000, 32_000_000,
+    40_000_000, 50_000_000,
+)
 _CMD_SET_LNA = 0x22
 _CMD_SET_VGA = 0x23
 
@@ -518,6 +524,7 @@ class FobosDevice(RtltcpDevice):
         self.max_sample_rate = 50_000_000
         self._gain_db = float(gain) if gain is not None else None
         self._lna_code, self._vga_code = self._gain_codes(self._gain_db)
+        self._baseband_filter_hz: int | None = None
         self._lib = None
         self._lib_path = ""
         self._ctx = None
@@ -670,6 +677,56 @@ class FobosDevice(RtltcpDevice):
         code, vga = int(self._lna_code), int(self._vga_code)
         self._send_cmd(_CMD_SET_LNA, code, ignore_errors=True)
         self._send_cmd(_CMD_SET_VGA, vga, ignore_errors=True)
+        return True
+
+    def _baseband_filter_choices(self) -> list[int]:
+        max_rate = int(self._limits.get("max_rate", 50_000_000))
+        limit = int(max_rate * 0.9)
+        choices = [int(v) for v in _FILTER_PRESETS if int(v) <= limit]
+        current = self._baseband_filter_hz
+        if current is not None and current not in choices:
+            choices.append(int(current))
+        return sorted(set(choices)) or [limit]
+
+    def hardware_options(self) -> dict:
+        return {
+            "baseband_filter_hz": self._baseband_filter_hz,
+            "baseband_filter_supported": True,
+            "baseband_filter_choices": self._baseband_filter_choices(),
+        }
+
+    def _apply_filter_sync(self) -> None:
+        if self._baseband_filter_hz is None:
+            self._send_u64(_CMD_SET_AUTO_BANDWIDTH, int(0.9 * 1024))
+        else:
+            self._send_u64(_CMD_SET_BANDWIDTH, int(self._baseband_filter_hz))
+
+    async def set_hardware_option(self, key: str, value: object) -> bool:
+        if str(key or "").strip().lower() != "baseband_filter_hz":
+            return False
+        is_auto = (
+            value is None
+            or (isinstance(value, str) and value.strip().lower() in ("", "auto", "0"))
+            or (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and value == 0
+            )
+        )
+        if is_auto:
+            parsed: int | None = None
+        else:
+            parsed = parse_option_int(value, 100_000, 64_000_000)
+            if parsed is None:
+                return False
+        self._baseband_filter_hz = parsed
+        if self._opened and self._handle:
+            try:
+                await asyncio.to_thread(self._apply_filter_sync)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Fobos filter apply failed: %s", exc)
+                return False
+        self._reset_spectrum_filters()
         return True
 
     def gain_profile(self) -> dict:
@@ -844,8 +901,11 @@ class FobosDevice(RtltcpDevice):
             self._apply_rate_metadata(rate)
             freq = int(self._freq or 100_000_000)
             self._send_cmd(_CMD_OPEN, 0)
-            self._send_u64(_CMD_SET_AUTO_BANDWIDTH, int(0.9 * 1024))
+            if self._baseband_filter_hz is None:
+                self._send_u64(_CMD_SET_AUTO_BANDWIDTH, int(0.9 * 1024))
             self._send_u64(_CMD_SET_SAMPLE_RATE, rate)
+            if self._baseband_filter_hz is not None:
+                self._send_u64(_CMD_SET_BANDWIDTH, int(self._baseband_filter_hz))
             self._send_u64(_CMD_SET_FREQUENCY, freq)
             self._apply_gain_sync(self._gain_db)
             self._freq = freq
@@ -1503,6 +1563,8 @@ class FobosDevice(RtltcpDevice):
             self._reset_spectrum_filters()
             self._filter_cache.clear()
             self._send_u64(_CMD_SET_SAMPLE_RATE, target)
+            if self._baseband_filter_hz is not None:
+                self._send_u64(_CMD_SET_BANDWIDTH, int(self._baseband_filter_hz))
             self._start_reader()
 
         try:

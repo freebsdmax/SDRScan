@@ -128,7 +128,7 @@
 
 ![Клієнт — вкладка «Пристрої»](../screenshots/client-windows-devices.png)
 
-Персональні налаштування кожного приймача зберігаються за стабільним id (`fobos-A1D610000384`, `rtlsdr0` тощо) у `config.json` (`device_roles`, `device_rates`, `device_gains`), тому не зникають після перепідключення.
+Персональні налаштування кожного приймача зберігаються за стабільним id (`fobos-A1D610000384`, `rtlsdr0` тощо) у `config.json` (`device_roles`, `device_rates`, `device_gains`, `device_gain_profiles`, `device_options`), тому не зникають після перепідключення. У картці пристрою також доступні Bias tee (HackRF/RTL-SDR), апаратний фільтр (HackRF/Fobos), PPM, offset tuning, direct sampling і цифровий AGC (RTL-SDR).
 
 | № | Елемент | Що це і за що відповідає |
 |---:|---|---|

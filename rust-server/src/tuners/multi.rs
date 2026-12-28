@@ -1502,6 +1502,96 @@ impl Core {
         applied
     }
 
+    async fn apply_saved_options(&self, slot: &Arc<Slot>) -> bool {
+        let settings = config::global().receiver_settings();
+        let slot_id = slot.device.info().id;
+        let Some(Value::Object(entry)) = settings.device_options.get(&slot_id) else {
+            return false;
+        };
+        let mut applied = false;
+        for (key, value) in entry {
+            if slot.device.set_hardware_option(key, value).await {
+                applied = true;
+            }
+        }
+        applied
+    }
+
+    async fn set_device_option(
+        &self,
+        dev_id: Option<&str>,
+        key: &str,
+        value: &Value,
+    ) -> bool {
+        if self.closed() {
+            return false;
+        }
+        let name = key.trim();
+        if name.is_empty() {
+            return false;
+        }
+        let target = dev_id.unwrap_or("").trim().to_string();
+        let slots = self.slot_snapshot();
+        let selected: Vec<Arc<Slot>> = if target.is_empty() {
+            slots
+        } else {
+            slots
+                .into_iter()
+                .filter(|s| s.device.info().id == target)
+                .collect()
+        };
+        if selected.is_empty() {
+            return false;
+        }
+        let option_keys = [
+            "baseband_filter_hz",
+            "bias_tee",
+            "ppm",
+            "offset_tuning",
+            "direct_sampling",
+            "digital_agc",
+        ];
+        let mut ok = false;
+        let mut saved = config::global().receiver_settings().device_options;
+        let mut changed = false;
+        for slot in selected {
+            let res = {
+                let _io = slot.io.lock().await;
+                slot.device.set_hardware_option(name, value).await
+            };
+            if res {
+                ok = true;
+                if let Some(Value::Object(hw)) = slot.device.hardware_options() {
+                    let slot_id = slot.device.info().id;
+                    let mut entry = saved
+                        .get(&slot_id)
+                        .and_then(|v| v.as_object())
+                        .cloned()
+                        .unwrap_or_default();
+                    for opt_key in option_keys {
+                        if let Some(v) = hw.get(opt_key) {
+                            entry.insert(opt_key.to_string(), v.clone());
+                        }
+                    }
+                    saved.insert(slot_id, Value::Object(entry));
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            let mut patch = Map::new();
+            patch.insert(
+                "device_options".into(),
+                serde_json::to_value(&saved).unwrap_or(json!({})),
+            );
+            config::global().save_receiver_settings(&patch);
+        }
+        if ok && matches!(name, "baseband_filter_hz" | "ppm" | "direct_sampling") {
+            *self.level_offsets.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        ok
+    }
+
     async fn set_device_gain_profile(
         &self,
         dev_id: Option<&str>,
@@ -1566,6 +1656,7 @@ impl Core {
         for slot in self.slot_snapshot() {
             if slot.connected() {
                 self.apply_saved_gain(&slot).await;
+                self.apply_saved_options(&slot).await;
             }
         }
         let gain = *self.gain_db.lock().unwrap_or_else(|e| e.into_inner());
@@ -3016,6 +3107,13 @@ impl Core {
                     }
                 }
             }
+            if let Some(hw) = slot.device.hardware_options() {
+                if let (Some(obj), Some(extra)) = (item.as_object_mut(), hw.as_object()) {
+                    for (k, v) in extra {
+                        obj.insert(k.clone(), v.clone());
+                    }
+                }
+            }
             let dev_sr = slot.device.sample_rate();
             let current_rate = if st.desired_rate > 0 {
                 st.desired_rate
@@ -3185,6 +3283,7 @@ async fn pump_once(core: &Arc<Core>, slot: &Arc<Slot>) -> Result<(), String> {
             }
         }
         core.apply_saved_gain(slot).await;
+        core.apply_saved_options(slot).await;
         let bins = core.spectrum_bins.load(Ordering::SeqCst);
         let avg = core.spectrum_avg.load(Ordering::SeqCst);
         let flatten = core.spectrum_flatten.load(Ordering::SeqCst);
@@ -3656,6 +3755,20 @@ impl SdrDevice for MultiDevice {
             .set_device_gain_profile(id, lna_db, vga_db, amp)
             .await
     }
+    fn hardware_options(&self) -> Option<Value> {
+        None
+    }
+    async fn set_hardware_option(&self, key: &str, value: &Value) -> bool {
+        self.core.set_device_option(None, key, value).await
+    }
+    async fn set_device_option(
+        &self,
+        id: Option<&str>,
+        key: &str,
+        value: &Value,
+    ) -> bool {
+        self.core.set_device_option(id, key, value).await
+    }
     async fn set_sample_rate(&self, hz: u32) -> bool {
         self.core.set_sample_rate(hz).await
     }
@@ -3719,6 +3832,8 @@ mod tests {
         p.insert("device_roles".into(), json!({}));
         p.insert("device_rates".into(), json!({}));
         p.insert("device_gains".into(), json!({}));
+        p.insert("device_gain_profiles".into(), json!({}));
+        p.insert("device_options".into(), json!({}));
         p.insert("multi_overlap_percent".into(), json!(25.0));
         p.insert("sample_rate".into(), json!(2_400_000));
         p.insert("spectrum_fft".into(), json!(1024));
@@ -3741,6 +3856,7 @@ mod tests {
         iq_enabled: AtomicBool,
         compute_modes: Mutex<Vec<String>>,
         iq_chunks: Mutex<VecDeque<Vec<u8>>>,
+        options: Mutex<HashMap<String, Value>>,
     }
 
     impl FakeSdr {
@@ -3766,6 +3882,7 @@ mod tests {
                 iq_enabled: AtomicBool::new(false),
                 compute_modes: Mutex::new(Vec::new()),
                 iq_chunks: Mutex::new(VecDeque::new()),
+                options: Mutex::new(HashMap::new()),
             })
         }
 
@@ -3856,6 +3973,26 @@ mod tests {
         }
         fn set_iq_recording_enabled(&self, enabled: bool) {
             self.iq_enabled.store(enabled, Ordering::SeqCst);
+        }
+        fn hardware_options(&self) -> Option<Value> {
+            let opts = self.options.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            Some(json!({
+                "bias_tee": opts.get("bias_tee").cloned().unwrap_or(json!(false)),
+                "bias_tee_supported": true,
+                "baseband_filter_hz": opts
+                    .get("baseband_filter_hz")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+                "baseband_filter_supported": true,
+                "baseband_filter_choices": [1_750_000u32, 10_000_000u32],
+            }))
+        }
+        async fn set_hardware_option(&self, key: &str, value: &Value) -> bool {
+            self.options
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key.to_string(), value.clone());
+            true
         }
     }
 
@@ -4483,6 +4620,58 @@ mod tests {
             ]
         );
         let _ = md.core.close().await;
+    }
+
+    #[tokio::test]
+    async fn hardware_options_are_persisted_and_restored() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_settings();
+        let dev = FakeSdr::new("hackrf-opt", "HackRF One", "hackrf", 8_000_000, 20_000_000);
+        let md = make_multi(vec![dev.clone()]);
+        for slot in md.core.slot_snapshot() {
+            slot.st.lock().unwrap().connected = true;
+        }
+        md.core.opened.store(true, Ordering::SeqCst);
+        assert!(md
+            .core
+            .set_device_option(Some("hackrf-opt"), "bias_tee", &json!(true))
+            .await);
+        assert!(md
+            .core
+            .set_device_option(Some("hackrf-opt"), "baseband_filter_hz", &json!(10_000_000))
+            .await);
+        let saved = config::global().receiver_settings().device_options;
+        let entry = saved.get("hackrf-opt").cloned().unwrap();
+        assert_eq!(entry["bias_tee"], true);
+        assert_eq!(entry["baseband_filter_hz"], 10_000_000);
+        let desc = md.core.describe_devices();
+        assert_eq!(desc[0]["bias_tee"], true);
+        assert_eq!(desc[0]["baseband_filter_hz"], 10_000_000);
+        assert!(desc[0]["baseband_filter_choices"].as_array().unwrap().len() >= 2);
+
+        let dev2 = FakeSdr::new("hackrf-opt", "HackRF One", "hackrf", 8_000_000, 20_000_000);
+        let md2 = make_multi(vec![dev2.clone()]);
+        for slot in md2.core.slot_snapshot() {
+            slot.st.lock().unwrap().connected = true;
+        }
+        md2.core.apply_saved_gains().await;
+        let desc2 = md2.core.describe_devices();
+        assert_eq!(desc2[0]["bias_tee"], true);
+        assert_eq!(desc2[0]["baseband_filter_hz"], 10_000_000);
+        assert!(md2
+            .core
+            .set_device_option(Some("hackrf-opt"), "baseband_filter_hz", &Value::Null)
+            .await);
+        assert!(config::global()
+            .receiver_settings()
+            .device_options
+            .get("hackrf-opt")
+            .unwrap()
+            .get("baseband_filter_hz")
+            .unwrap()
+            .is_null());
+        let _ = md.core.close().await;
+        let _ = md2.core.close().await;
     }
 
     #[tokio::test]

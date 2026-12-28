@@ -503,6 +503,81 @@ class DevicePreferenceTests(unittest.TestCase):
             self.assertEqual((hp["lna_db"], hp["vga_db"], hp["amp"]), (16.0, 20.0, True))
             self.assertEqual((fp["lna_db"], fp["vga_db"], fp["amp"]), (16.0, 10.0, False))
 
+    def test_hardware_options_saved_restored_and_exposed(self) -> None:
+        from app.tuners.fobos import FobosDevice
+        from app.tuners.hackrf import HackrfDevice
+        from app.tuners.rtlsdr import RtlSdrDevice
+
+        saved = self._saved()
+        saved["device_options"] = {}
+
+        def save(patch: dict) -> None:
+            saved.update(patch)
+
+        with mock.patch.object(multi.config, "receiver_settings", side_effect=lambda: saved), \
+                mock.patch.object(multi.config, "save_receiver_settings", side_effect=save):
+            h = HackrfDevice(dev_id="hackrf-opt", sample_rate=8_000_000)
+            f = FobosDevice(dev_id="fobos-opt", sample_rate=8_000_000)
+            r = RtlSdrDevice(dev_id="rtlsdr-opt", index=0, sample_rate=2_400_000)
+            device = multi.MultiDevice([h, f, r])
+            for slot in device.slots:
+                slot.connected = True
+            self.assertTrue(asyncio.run(device.set_device_option("hackrf-opt", "bias_tee", True)))
+            self.assertTrue(asyncio.run(device.set_device_option(
+                "hackrf-opt", "baseband_filter_hz", 10_000_000
+            )))
+            self.assertTrue(asyncio.run(device.set_device_option(
+                "fobos-opt", "baseband_filter_hz", 8_000_000
+            )))
+            self.assertTrue(asyncio.run(device.set_device_option("rtlsdr-opt", "ppm", -3)))
+            self.assertTrue(asyncio.run(device.set_device_option("rtlsdr-opt", "bias_tee", True)))
+            self.assertTrue(asyncio.run(device.set_device_option("rtlsdr-opt", "offset_tuning", True)))
+            self.assertTrue(asyncio.run(device.set_device_option("rtlsdr-opt", "direct_sampling", 2)))
+            self.assertTrue(asyncio.run(device.set_device_option("rtlsdr-opt", "digital_agc", True)))
+            desc = {item["id"]: item for item in device.describe_devices()}
+            self.assertTrue(desc["hackrf-opt"]["bias_tee_supported"])
+            self.assertTrue(desc["hackrf-opt"]["bias_tee"])
+            self.assertEqual(desc["hackrf-opt"]["baseband_filter_hz"], 10_000_000)
+            self.assertIn(10_000_000, desc["hackrf-opt"]["baseband_filter_choices"])
+            self.assertTrue(desc["fobos-opt"]["baseband_filter_supported"])
+            self.assertEqual(desc["fobos-opt"]["baseband_filter_hz"], 8_000_000)
+            self.assertIn(8_000_000, desc["fobos-opt"]["baseband_filter_choices"])
+            self.assertEqual(desc["rtlsdr-opt"]["ppm"], -3)
+            self.assertTrue(desc["rtlsdr-opt"]["bias_tee"])
+            self.assertTrue(desc["rtlsdr-opt"]["offset_tuning"])
+            self.assertEqual(desc["rtlsdr-opt"]["direct_sampling"], 2)
+            self.assertTrue(desc["rtlsdr-opt"]["digital_agc"])
+            self.assertIn("hackrf-opt", saved["device_options"])
+            self.assertIn("fobos-opt", saved["device_options"])
+            self.assertIn("rtlsdr-opt", saved["device_options"])
+            # Auto baseband filter is saved as null.
+            self.assertTrue(asyncio.run(device.set_device_option(
+                "hackrf-opt", "baseband_filter_hz", None
+            )))
+            self.assertIsNone(saved["device_options"]["hackrf-opt"]["baseband_filter_hz"])
+
+            h2 = HackrfDevice(dev_id="hackrf-opt", sample_rate=8_000_000)
+            f2 = FobosDevice(dev_id="fobos-opt", sample_rate=8_000_000)
+            r2 = RtlSdrDevice(dev_id="rtlsdr-opt", index=0, sample_rate=2_400_000)
+            restored = multi.MultiDevice([h2, f2, r2])
+            for slot in restored.slots:
+                slot.connected = True
+            asyncio.run(restored._apply_saved_gains())
+            self.assertIsNone(h2.hardware_options()["baseband_filter_hz"])
+            self.assertTrue(h2.hardware_options()["bias_tee"])
+            self.assertEqual(f2.hardware_options()["baseband_filter_hz"], 8_000_000)
+            ropts = r2.hardware_options()
+            self.assertEqual(ropts["ppm"], -3)
+            self.assertTrue(ropts["bias_tee"])
+            self.assertTrue(ropts["offset_tuning"])
+            self.assertEqual(ropts["direct_sampling"], 2)
+            self.assertTrue(ropts["digital_agc"])
+
+            # Invalid option values are rejected without corrupting state.
+            self.assertFalse(asyncio.run(device.set_device_option("hackrf-opt", "baseband_filter_hz", "bad")))
+            self.assertFalse(asyncio.run(device.set_device_option("rtlsdr-opt", "ppm", 5000)))
+            self.assertFalse(asyncio.run(device.set_device_option("rtlsdr-opt", "direct_sampling", 9)))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

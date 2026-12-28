@@ -9,7 +9,8 @@
 //! software VFO + decimation, channel/audio FIR filtering, WFM/NFM/AM/SSB
 //! demodulation and the digital-modes discriminator output.
 use super::base::{
-    default_bandwidth, is_digital, now_ts, AudioChunk, GainProfile, SdrDevice, SPECTRUM_BINS, SPECTRUM_HI_DB, SPECTRUM_LO_DB,
+    default_bandwidth, is_digital, now_ts, parse_option_bool, parse_option_i64,
+    AudioChunk, GainProfile, SdrDevice, SPECTRUM_BINS, SPECTRUM_HI_DB, SPECTRUM_LO_DB,
 };
 use super::fastdecim::{split_fast_decim, FastStage};
 use crate::analysis::percentile;
@@ -26,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
@@ -44,6 +46,12 @@ pub const HACKRF_PID_RAD1O: u16 = 0xCC15;
 
 pub const MIN_SAMPLE_RATE: u32 = 2_000_000;
 pub const MAX_SAMPLE_RATE: u32 = 20_000_000;
+const BASEBAND_FILTER_CHOICES: [u32; 16] = [
+    1_750_000, 2_500_000, 3_500_000, 5_000_000,
+    5_500_000, 6_000_000, 7_000_000, 8_000_000,
+    9_000_000, 10_000_000, 12_000_000, 14_000_000,
+    15_000_000, 20_000_000, 24_000_000, 28_000_000,
+];
 pub const DEFAULT_SAMPLE_RATE: u32 = 8_000_000;
 pub const MIN_FREQ: u64 = 1_000_000;
 pub const MAX_FREQ: u64 = 6_000_000_000;
@@ -1799,6 +1807,8 @@ struct Inner {
     gain_db: Mutex<Option<f64>>,
     /// Current hardware stages: (LNA dB 0..40 step 8, VGA dB 0..62 step 2, AMP).
     gain_state: Mutex<(u32, u32, bool)>,
+    bias_tee: AtomicBool,
+    baseband_filter_hz: Mutex<Option<u32>>,
     lib_state: Mutex<LibState>,
     opened: AtomicBool,
     rx: Arc<RxShared>,
@@ -1837,6 +1847,8 @@ impl Inner {
             serial: Mutex::new(serial.trim().to_string()),
             gain_db: Mutex::new(gain),
             gain_state: Mutex::new((init_lna, init_vga, init_amp != 0)),
+            bias_tee: AtomicBool::new(false),
+            baseband_filter_hz: Mutex::new(None),
             lib_state: Mutex::new(LibState::default()),
             opened: AtomicBool::new(false),
             rx: Arc::new(RxShared::new()),
@@ -1974,12 +1986,27 @@ impl Inner {
             let rate = self.rate();
             self.apply_rate_metadata(rate);
 
-            // Bias tee off (best effort; the firmware disables it on idle too).
-            let _ = unsafe { (lib.hackrf_set_antenna_enable)(handle, 0) };
+            let bias = self.bias_tee.load(Ordering::SeqCst);
+            let _ = unsafe {
+                (lib.hackrf_set_antenna_enable)(handle, if bias { 1 } else { 0 })
+            };
 
             let rc = unsafe { (lib.hackrf_set_sample_rate)(handle, rate as f64) };
             if rc != 0 {
                 return Err(format!("HackRF set sample rate failed: {}", error_text(&lib, rc)));
+            }
+            let manual_filter = *self
+                .baseband_filter_hz
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(hz) = manual_filter {
+                let rc = unsafe { (lib.hackrf_set_baseband_filter_bandwidth)(handle, hz) };
+                if rc != 0 {
+                    return Err(format!(
+                        "HackRF baseband filter setup failed: {}",
+                        error_text(&lib, rc)
+                    ));
+                }
             }
             let freq = {
                 let dsp = self.dsp.lock().unwrap_or_else(|p| p.into_inner());
@@ -2088,6 +2115,59 @@ impl Inner {
                 "HackRF rejected rate {target}: {}",
                 error_text(lib, rc)
             ));
+        }
+        let manual_filter = *self
+            .baseband_filter_hz
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(hz) = manual_filter {
+            let rc = unsafe { (lib.hackrf_set_baseband_filter_bandwidth)(handle.0, hz) };
+            if rc != 0 {
+                return Err(format!(
+                    "HackRF baseband filter setup failed: {}",
+                    error_text(lib, rc)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_hardware_options_sync(&self, restore_auto_filter: bool) -> Result<(), String> {
+        let st = self.lib_state.lock().unwrap_or_else(|p| p.into_inner());
+        let (Some(lib), Some(handle)) = (st.lib.as_ref(), st.handle) else {
+            return Ok(());
+        };
+        let bias = self.bias_tee.load(Ordering::SeqCst);
+        let rc = unsafe {
+            (lib.hackrf_set_antenna_enable)(handle.0, if bias { 1 } else { 0 })
+        };
+        if rc != 0 {
+            return Err(format!(
+                "HackRF bias-tee setup failed: {}",
+                error_text(lib, rc)
+            ));
+        }
+        let manual_filter = *self
+            .baseband_filter_hz
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(hz) = manual_filter {
+            let rc = unsafe { (lib.hackrf_set_baseband_filter_bandwidth)(handle.0, hz) };
+            if rc != 0 {
+                return Err(format!(
+                    "HackRF baseband filter setup failed: {}",
+                    error_text(lib, rc)
+                ));
+            }
+        } else if restore_auto_filter {
+            let rate = self.rate() as f64;
+            let rc = unsafe { (lib.hackrf_set_sample_rate)(handle.0, rate) };
+            if rc != 0 {
+                return Err(format!(
+                    "HackRF auto filter restore failed: {}",
+                    error_text(lib, rc)
+                ));
+            }
         }
         Ok(())
     }
@@ -2467,6 +2547,86 @@ impl SdrDevice for HackrfDevice {
         if self.inner.opened.load(Ordering::SeqCst) && self.inner.has_handle() {
             let inner = self.inner.clone();
             let res = run_blocking(move || inner.apply_gain_sync()).await;
+            match res {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    *self.inner.last_error.lock().unwrap_or_else(|p| p.into_inner()) = e;
+                    return false;
+                }
+                Err(e) => {
+                    *self.inner.last_error.lock().unwrap_or_else(|p| p.into_inner()) = e;
+                    return false;
+                }
+            }
+        }
+        self.inner
+            .dsp
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .reset_filters();
+        true
+    }
+
+    fn hardware_options(&self) -> Option<Value> {
+        let bias = self.inner.bias_tee.load(Ordering::SeqCst);
+        let filter = *self
+            .inner
+            .baseband_filter_hz
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Some(json!({
+            "bias_tee": bias,
+            "bias_tee_supported": true,
+            "baseband_filter_hz": filter,
+            "baseband_filter_supported": true,
+            "baseband_filter_choices": BASEBAND_FILTER_CHOICES,
+        }))
+    }
+
+    async fn set_hardware_option(&self, key: &str, value: &Value) -> bool {
+        let name = key.trim().to_ascii_lowercase();
+        let mut restore_auto_filter = false;
+        match name.as_str() {
+            "bias_tee" => {
+                let Some(parsed) = parse_option_bool(value) else {
+                    return false;
+                };
+                self.inner.bias_tee.store(parsed, Ordering::SeqCst);
+            }
+            "baseband_filter_hz" => {
+                let is_auto = value.is_null()
+                    || value
+                        .as_str()
+                        .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "" | "auto" | "0"))
+                        .unwrap_or(false)
+                    || value.as_f64().map(|v| v == 0.0).unwrap_or(false);
+                if is_auto {
+                    *self
+                        .inner
+                        .baseband_filter_hz
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = None;
+                    restore_auto_filter = true;
+                } else {
+                    let Some(raw) = parse_option_i64(value, 1_000_000, 30_000_000) else {
+                        return false;
+                    };
+                    let chosen = *BASEBAND_FILTER_CHOICES
+                        .iter()
+                        .min_by_key(|hz| ((**hz as i64) - raw).abs())
+                        .unwrap_or(&BASEBAND_FILTER_CHOICES[0]);
+                    *self
+                        .inner
+                        .baseband_filter_hz
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = Some(chosen);
+                }
+            }
+            _ => return false,
+        }
+        if self.inner.opened.load(Ordering::SeqCst) && self.inner.has_handle() {
+            let inner = self.inner.clone();
+            let res = run_blocking(move || inner.apply_hardware_options_sync(restore_auto_filter)).await;
             match res {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => {

@@ -29,7 +29,7 @@ import numpy as np
 
 from .. import config
 from ..models import SdrInfo
-from .base import run_dsp_thread
+from .base import parse_option_int, run_dsp_thread
 from .rtltcp import RtltcpDevice
 
 log = logging.getLogger(__name__)
@@ -53,6 +53,12 @@ _CMD_SET_FREQUENCY = 0x10
 _CMD_SET_SAMPLE_RATE = 0x11
 _CMD_SET_BANDWIDTH = 0x12
 _CMD_SET_AUTO_BANDWIDTH = 0x13
+_FILTER_PRESETS = (
+    500_000, 1_000_000, 1_500_000, 2_000_000, 2_400_000, 3_200_000,
+    4_000_000, 5_000_000, 6_000_000, 7_000_000, 8_000_000, 10_000_000,
+    12_500_000, 16_000_000, 20_000_000, 25_000_000, 32_000_000,
+    40_000_000, 50_000_000,
+)
 _CMD_SET_LNA = 0x22
 _CMD_SET_VGA = 0x23
 
@@ -517,6 +523,8 @@ class FobosDevice(RtltcpDevice):
         self.min_sample_rate = 8_000_000
         self.max_sample_rate = 50_000_000
         self._gain_db = float(gain) if gain is not None else None
+        self._lna_code, self._vga_code = self._gain_codes(self._gain_db)
+        self._baseband_filter_hz: int | None = None
         self._lib = None
         self._lib_path = ""
         self._ctx = None
@@ -665,10 +673,115 @@ class FobosDevice(RtltcpDevice):
         vga = max(0, min(int(self._limits.get("vga_max_code", 31)), vga))
         return code, vga
 
-    def _apply_gain_sync(self, db: float | None) -> bool:
-        code, vga = self._gain_codes(db)
+    def _apply_gain_sync(self, db: float | None = None) -> bool:
+        code, vga = int(self._lna_code), int(self._vga_code)
         self._send_cmd(_CMD_SET_LNA, code, ignore_errors=True)
         self._send_cmd(_CMD_SET_VGA, vga, ignore_errors=True)
+        return True
+
+    def _baseband_filter_choices(self) -> list[int]:
+        max_rate = int(self._limits.get("max_rate", 50_000_000))
+        limit = int(max_rate * 0.9)
+        choices = [int(v) for v in _FILTER_PRESETS if int(v) <= limit]
+        current = self._baseband_filter_hz
+        if current is not None and current not in choices:
+            choices.append(int(current))
+        return sorted(set(choices)) or [limit]
+
+    def hardware_options(self) -> dict:
+        return {
+            "baseband_filter_hz": self._baseband_filter_hz,
+            "baseband_filter_supported": True,
+            "baseband_filter_choices": self._baseband_filter_choices(),
+        }
+
+    def _apply_filter_sync(self) -> None:
+        if self._baseband_filter_hz is None:
+            self._send_u64(_CMD_SET_AUTO_BANDWIDTH, int(0.9 * 1024))
+        else:
+            self._send_u64(_CMD_SET_BANDWIDTH, int(self._baseband_filter_hz))
+
+    async def set_hardware_option(self, key: str, value: object) -> bool:
+        if str(key or "").strip().lower() != "baseband_filter_hz":
+            return False
+        is_auto = (
+            value is None
+            or (isinstance(value, str) and value.strip().lower() in ("", "auto", "0"))
+            or (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and value == 0
+            )
+        )
+        if is_auto:
+            parsed: int | None = None
+        else:
+            parsed = parse_option_int(value, 100_000, 64_000_000)
+            if parsed is None:
+                return False
+        self._baseband_filter_hz = parsed
+        if self._opened and self._handle:
+            try:
+                await asyncio.to_thread(self._apply_filter_sync)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Fobos filter apply failed: %s", exc)
+                return False
+        self._reset_spectrum_filters()
+        return True
+
+    def gain_profile(self) -> dict:
+        lna_values = tuple(self._limits.get("lna_db", (0, 0, 16, 33)))
+        code = max(0, min(len(lna_values) - 1, int(self._lna_code)))
+        vga_max = int(self._limits.get("vga_max_code", 31))
+        return {
+            "lna_db": round(float(lna_values[code]), 1),
+            "vga_db": round(float(self._vga_code) * 2.0, 1),
+            "amp": False,
+            "lna_choices": sorted({round(float(x), 1) for x in lna_values}),
+            "vga_min": 0.0,
+            "vga_max": round(float(vga_max) * 2.0, 1),
+            "vga_step": 2.0,
+            "amp_supported": False,
+        }
+
+    async def set_gain_profile(
+        self,
+        lna_db: float | None = None,
+        vga_db: float | None = None,
+        amp: bool | None = None,
+    ) -> bool:
+        lna_values = tuple(self._limits.get("lna_db", (0, 0, 16, 33)))
+        if lna_db is not None:
+            try:
+                target = float(lna_db)
+            except (TypeError, ValueError):
+                return False
+            if not math.isfinite(target):
+                return False
+            codes = [i for i in range(len(lna_values)) if i != 1] or [0]
+            self._lna_code = min(
+                codes, key=lambda i: abs(float(lna_values[i]) - target)
+            )
+        if vga_db is not None:
+            try:
+                target = float(vga_db)
+            except (TypeError, ValueError):
+                return False
+            if not math.isfinite(target):
+                return False
+            vga_max = int(self._limits.get("vga_max_code", 31))
+            code = int(round(max(0.0, min(vga_max * 2.0, target)) / 2.0))
+            self._vga_code = max(0, min(vga_max, code))
+        total = float(lna_values[int(self._lna_code)]) + float(self._vga_code) * 2.0
+        self._gain_db = total
+        self.info.gain_db = round(total, 1)
+        if self._opened and self._handle:
+            try:
+                await asyncio.to_thread(self._apply_gain_sync, self._gain_db)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Fobos gain profile apply failed: %s", exc)
+                return False
+        self._reset_spectrum_filters()
         return True
 
     def _read_info_values(self) -> None:
@@ -788,8 +901,11 @@ class FobosDevice(RtltcpDevice):
             self._apply_rate_metadata(rate)
             freq = int(self._freq or 100_000_000)
             self._send_cmd(_CMD_OPEN, 0)
-            self._send_u64(_CMD_SET_AUTO_BANDWIDTH, int(0.9 * 1024))
+            if self._baseband_filter_hz is None:
+                self._send_u64(_CMD_SET_AUTO_BANDWIDTH, int(0.9 * 1024))
             self._send_u64(_CMD_SET_SAMPLE_RATE, rate)
+            if self._baseband_filter_hz is not None:
+                self._send_u64(_CMD_SET_BANDWIDTH, int(self._baseband_filter_hz))
             self._send_u64(_CMD_SET_FREQUENCY, freq)
             self._apply_gain_sync(self._gain_db)
             self._freq = freq
@@ -1416,6 +1532,7 @@ class FobosDevice(RtltcpDevice):
             if not math.isfinite(value):
                 return False
             self._gain_db = max(0.0, min(50.0, value))
+        self._lna_code, self._vga_code = self._gain_codes(self._gain_db)
         self.info.gain_db = round(self._gain_db, 1) if self._gain_db is not None else None
         if self._opened and self._handle:
             await asyncio.to_thread(self._apply_gain_sync, self._gain_db)
@@ -1446,6 +1563,8 @@ class FobosDevice(RtltcpDevice):
             self._reset_spectrum_filters()
             self._filter_cache.clear()
             self._send_u64(_CMD_SET_SAMPLE_RATE, target)
+            if self._baseband_filter_hz is not None:
+                self._send_u64(_CMD_SET_BANDWIDTH, int(self._baseband_filter_hz))
             self._start_reader()
 
         try:

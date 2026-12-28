@@ -906,6 +906,13 @@ impl Engine {
                 }
             }
         }
+        if let Some(hw) = self.device.hardware_options() {
+            if let (Some(obj), Some(extra)) = (item.as_object_mut(), hw.as_object()) {
+                for (k, v) in extra {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
         if let Some(obj) = item.as_object_mut() {
             obj.insert("role".into(), json!(if connected { "active" } else { "waiting" }));
             obj.insert("connected".into(), json!(connected));

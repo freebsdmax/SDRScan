@@ -2,14 +2,18 @@
 //! RTL-SDR backend speaking the rtl_tcp protocol (port of tuners/rtltcp.py).
 //! Raw cu8 IQ arrives over TCP; decimation, channel/audio filtering, demodulation
 //! and the Welch panorama are implemented in pure Rust.
-use super::base::{default_bandwidth, is_digital, now_ts, AudioChunk, SdrDevice, SPECTRUM_HI_DB, SPECTRUM_LO_DB};
+use super::base::{
+    default_bandwidth, is_digital, now_ts, parse_option_bool, parse_option_i64,
+    AudioChunk, SdrDevice, SPECTRUM_HI_DB, SPECTRUM_LO_DB,
+};
+use serde_json::{json, Value};
 use crate::analysis::percentile;
 use crate::models::SdrInfo;
 use async_trait::async_trait;
 use num_complex::Complex32;
 use std::collections::HashMap;
 use std::f64::consts::PI;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -303,6 +307,10 @@ const CMD_SET_SAMPLE_RATE: u8 = 0x02;
 const CMD_SET_GAIN_MODE: u8 = 0x03;
 const CMD_SET_GAIN: u8 = 0x04;
 const CMD_SET_PPM: u8 = 0x05;
+const CMD_SET_AGC_MODE: u8 = 0x08;
+const CMD_SET_DIRECT_SAMPLING: u8 = 0x09;
+const CMD_SET_OFFSET_TUNING: u8 = 0x0A;
+const CMD_SET_BIAS_TEE: u8 = 0x0E;
 
 pub(crate) use super::fastdecim::{split_fast_decim, FastStage};
 
@@ -893,7 +901,11 @@ pub struct RtltcpDevice {
     port: u16,
     info: Mutex<SdrInfo>,
     gain_tenths: Mutex<Option<i32>>,
-    ppm: i32,
+    ppm: Mutex<i32>,
+    bias_tee: AtomicBool,
+    offset_tuning: AtomicBool,
+    direct_sampling: Mutex<i32>,
+    digital_agc: AtomicBool,
     dsp: Arc<Mutex<Dsp>>,
     conn: tokio::sync::Mutex<Option<Conn>>,
     last_error: Mutex<String>,
@@ -926,7 +938,11 @@ impl RtltcpDevice {
             port,
             info: Mutex::new(info),
             gain_tenths: Mutex::new(gain_tenths),
-            ppm,
+            ppm: Mutex::new(ppm),
+            bias_tee: AtomicBool::new(false),
+            offset_tuning: AtomicBool::new(false),
+            direct_sampling: Mutex::new(0),
+            digital_agc: AtomicBool::new(false),
             dsp: Arc::new(Mutex::new(Dsp::new(sr))),
             conn: tokio::sync::Mutex::new(None),
             last_error: Mutex::new(String::new()),
@@ -964,6 +980,17 @@ impl RtltcpDevice {
 
     pub fn endpoint(&self) -> String {
         format!("{}:{}", self.host, self.port)
+    }
+
+    async fn send_option_cmd(&self, cmd: u8, param: u32) -> bool {
+        let mut conn = self.conn.lock().await;
+        if let Some(c) = conn.as_mut() {
+            if let Err(e) = write_cmd(&mut c.stream, cmd, param).await {
+                *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = e;
+                return false;
+            }
+        }
+        true
     }
 
     async fn send_cmd(cmd: u8, param: u32) -> Result<(), String> {
@@ -1039,9 +1066,19 @@ impl SdrDevice for RtltcpDevice {
                 }
                 None => write_cmd(&mut stream, CMD_SET_GAIN_MODE, 0).await?,
             }
-            if self.ppm != 0 {
-                write_cmd(&mut stream, CMD_SET_PPM, self.ppm as u32).await?;
-            }
+            let ppm = *self.ppm.lock().unwrap_or_else(|e| e.into_inner());
+            let bias_tee = self.bias_tee.load(Ordering::SeqCst);
+            let offset_tuning = self.offset_tuning.load(Ordering::SeqCst);
+            let direct_sampling = *self
+                .direct_sampling
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let digital_agc = self.digital_agc.load(Ordering::SeqCst);
+            write_cmd(&mut stream, CMD_SET_PPM, ppm as u32).await?;
+            write_cmd(&mut stream, CMD_SET_BIAS_TEE, bias_tee as u32).await?;
+            write_cmd(&mut stream, CMD_SET_OFFSET_TUNING, offset_tuning as u32).await?;
+            write_cmd(&mut stream, CMD_SET_DIRECT_SAMPLING, direct_sampling as u32).await?;
+            write_cmd(&mut stream, CMD_SET_AGC_MODE, digital_agc as u32).await?;
             tokio::time::sleep(Duration::from_millis(50)).await;
             {
                 let mut info = self.info.lock().unwrap();
@@ -1220,6 +1257,73 @@ impl SdrDevice for RtltcpDevice {
         }
         *self.gain_tenths.lock().unwrap() = tenths;
         self.info.lock().unwrap().gain_db = tenths.map(|t| (t as f64 / 10.0 * 10.0).round() / 10.0);
+        true
+    }
+    fn hardware_options(&self) -> Option<Value> {
+        Some(json!({
+            "ppm": *self.ppm.lock().unwrap_or_else(|e| e.into_inner()),
+            "ppm_supported": true,
+            "bias_tee": self.bias_tee.load(Ordering::SeqCst),
+            "bias_tee_supported": true,
+            "offset_tuning": self.offset_tuning.load(Ordering::SeqCst),
+            "offset_tuning_supported": true,
+            "direct_sampling": *self.direct_sampling.lock().unwrap_or_else(|e| e.into_inner()),
+            "direct_sampling_supported": true,
+            "digital_agc": self.digital_agc.load(Ordering::SeqCst),
+            "digital_agc_supported": true,
+        }))
+    }
+    async fn set_hardware_option(&self, key: &str, value: &Value) -> bool {
+        let name = key.trim().to_ascii_lowercase();
+        match name.as_str() {
+            "ppm" => {
+                let Some(parsed) = parse_option_i64(value, -1000, 1000) else {
+                    return false;
+                };
+                let param = parsed as i32 as u32;
+                if !self.send_option_cmd(CMD_SET_PPM, param).await {
+                    return false;
+                }
+                *self.ppm.lock().unwrap_or_else(|e| e.into_inner()) = parsed as i32;
+            }
+            "bias_tee" => {
+                let Some(parsed) = parse_option_bool(value) else {
+                    return false;
+                };
+                if !self.send_option_cmd(CMD_SET_BIAS_TEE, parsed as u32).await {
+                    return false;
+                }
+                self.bias_tee.store(parsed, Ordering::SeqCst);
+            }
+            "offset_tuning" => {
+                let Some(parsed) = parse_option_bool(value) else {
+                    return false;
+                };
+                if !self.send_option_cmd(CMD_SET_OFFSET_TUNING, parsed as u32).await {
+                    return false;
+                }
+                self.offset_tuning.store(parsed, Ordering::SeqCst);
+            }
+            "digital_agc" => {
+                let Some(parsed) = parse_option_bool(value) else {
+                    return false;
+                };
+                if !self.send_option_cmd(CMD_SET_AGC_MODE, parsed as u32).await {
+                    return false;
+                }
+                self.digital_agc.store(parsed, Ordering::SeqCst);
+            }
+            "direct_sampling" => {
+                let Some(parsed) = parse_option_i64(value, 0, 2) else {
+                    return false;
+                };
+                if !self.send_option_cmd(CMD_SET_DIRECT_SAMPLING, parsed as u32).await {
+                    return false;
+                }
+                *self.direct_sampling.lock().unwrap_or_else(|e| e.into_inner()) = parsed as i32;
+            }
+            _ => return false,
+        }
         true
     }
     async fn set_sample_rate(&self, hz: u32) -> bool {

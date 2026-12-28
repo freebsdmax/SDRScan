@@ -863,6 +863,29 @@ async fn handle_ws(st: &AppState, engine: &Arc<Engine>, cfg: &Arc<config::Config
                     handled = true;
                 }
             }
+            for option_key in [
+                "ppm",
+                "bias_tee",
+                "offset_tuning",
+                "direct_sampling",
+                "digital_agc",
+                "baseband_filter_hz",
+            ] {
+                let Some(value) = obj.get(option_key) else { continue };
+                let dev_id = if id_text.trim().is_empty() {
+                    None
+                } else {
+                    Some(id_text.as_str())
+                };
+                if st
+                    .engine
+                    .device
+                    .set_device_option(dev_id, option_key, value)
+                    .await
+                {
+                    handled = true;
+                }
+            }
             if handled {
                 publish_state().await;
             }

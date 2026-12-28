@@ -517,6 +517,14 @@ class ScanEngine:
                     info.update(prof)
             except Exception:  # noqa: BLE001
                 pass
+        hardware_options = getattr(self.device, "hardware_options", None)
+        if callable(hardware_options):
+            try:
+                opts = hardware_options()
+                if isinstance(opts, dict):
+                    info.update(opts)
+            except Exception:  # noqa: BLE001
+                pass
         info.update(
             {
                 "role": "active" if connected else "waiting",

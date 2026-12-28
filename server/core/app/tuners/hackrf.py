@@ -27,7 +27,7 @@ import numpy as np
 
 from .. import config
 from ..models import SdrInfo
-from .base import run_dsp_thread
+from .base import parse_option_bool, run_dsp_thread
 from .rtltcp import RtltcpDevice
 
 log = logging.getLogger(__name__)
@@ -44,6 +44,12 @@ _MIN_FREQ = 1_000_000
 _MAX_FREQ = 6_000_000_000
 _ADC_SCALE = 128.0
 _CHUNK_SECONDS = 0.016           # ~16 ms DSP blocks
+_BASEBAND_FILTER_CHOICES = (
+    1_750_000, 2_500_000, 3_500_000, 5_000_000,
+    5_500_000, 6_000_000, 7_000_000, 8_000_000,
+    9_000_000, 10_000_000, 12_000_000, 14_000_000,
+    15_000_000, 20_000_000, 24_000_000, 28_000_000,
+)
 _SPECTRUM_EVERY = 1              # candidates each chunk; wall-time gate below
 _SPECTRUM_MIN_INTERVAL = 0.056   # ~64 ms waterfall rows (~15.6 fps)
 _CALLBACK_BYTES = 262_144        # libhackrf TRANSFER_BUFFER_SIZE
@@ -303,6 +309,8 @@ class HackrfDevice(RtltcpDevice):
         # these values; the Devices tab can also set LNA / VGA / AMP directly.
         self._lna_db, self._vga_db, _amp = self._gain_values(self._gain_db)
         self._amp = bool(_amp)
+        self._bias_tee = False
+        self._baseband_filter_hz: int | None = None
         self._lib = None
         self._handle = None
         self._callback = None
@@ -378,6 +386,83 @@ class HackrfDevice(RtltcpDevice):
         vga = max(0, min(62, vga))
         amp = 0
         return lna, vga, amp
+
+    def _apply_hardware_options_sync(self, *, restore_auto_filter: bool = False) -> None:
+        lib, handle = self._lib, self._handle
+        if lib is None or not handle:
+            return
+        with self._ctrl_lock:
+            rc = int(lib.hackrf_set_antenna_enable(handle, 1 if self._bias_tee else 0))
+            if rc != 0:
+                raise RuntimeError(f"HackRF bias-tee setup failed: {_error_text(lib, rc)}")
+            if self._baseband_filter_hz is not None:
+                rc = int(lib.hackrf_set_baseband_filter_bandwidth(
+                    handle, int(self._baseband_filter_hz)
+                ))
+                if rc != 0:
+                    raise RuntimeError(
+                        f"HackRF baseband filter setup failed: {_error_text(lib, rc)}"
+                    )
+            elif restore_auto_filter:
+                rc = int(lib.hackrf_set_sample_rate(handle, float(self.sample_rate)))
+                if rc != 0:
+                    raise RuntimeError(
+                        f"HackRF auto filter restore failed: {_error_text(lib, rc)}"
+                    )
+
+    def hardware_options(self) -> dict:
+        return {
+            "bias_tee": bool(self._bias_tee),
+            "bias_tee_supported": True,
+            "baseband_filter_hz": self._baseband_filter_hz,
+            "baseband_filter_supported": True,
+            "baseband_filter_choices": list(_BASEBAND_FILTER_CHOICES),
+        }
+
+    async def set_hardware_option(self, key: str, value: object) -> bool:
+        key = str(key or "").strip().lower()
+        if key == "bias_tee":
+            parsed = parse_option_bool(value)
+            if parsed is None:
+                return False
+            self._bias_tee = parsed
+            restore_auto = False
+        elif key == "baseband_filter_hz":
+            is_auto = (
+                value is None
+                or (isinstance(value, str) and value.strip().lower() in ("", "auto", "0"))
+                or (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and value == 0
+                )
+            )
+            if is_auto:
+                parsed_filter: int | None = None
+            else:
+                try:
+                    text = value.strip().replace(",", ".") if isinstance(value, str) else value
+                    raw = float(text)
+                except (TypeError, ValueError):
+                    return False
+                if not math.isfinite(raw) or raw < 1_000_000 or raw > 30_000_000:
+                    return False
+                parsed_filter = min(_BASEBAND_FILTER_CHOICES, key=lambda hz: abs(hz - raw))
+            self._baseband_filter_hz = parsed_filter
+            restore_auto = parsed_filter is None
+        else:
+            return False
+        if self._opened and self._handle:
+            try:
+                await asyncio.to_thread(
+                    self._apply_hardware_options_sync,
+                    restore_auto_filter=restore_auto,
+                )
+            except Exception as exc:  # noqa: BLE001
+                log.warning("HackRF hardware option apply failed: %s", exc)
+                return False
+        self._reset_spectrum_filters()
+        return True
 
     def _apply_gain_sync(self, db: float | None = None) -> None:
         lib, handle = self._lib, self._handle
@@ -589,9 +674,6 @@ class HackrfDevice(RtltcpDevice):
             self.max_sample_rate = _MAX_RATE
             self._apply_rate_metadata(self.sample_rate)
             with self._ctrl_lock:
-                rc = int(lib.hackrf_set_antenna_enable(handle, 0))
-                if rc != 0:
-                    log.debug("HackRF bias-tee off failed: %s", _error_text(lib, rc))
                 rc = int(lib.hackrf_set_sample_rate(handle, float(self.sample_rate)))
                 if rc != 0:
                     raise RuntimeError(
@@ -603,6 +685,7 @@ class HackrfDevice(RtltcpDevice):
                     raise RuntimeError(f"HackRF set freq failed: {_error_text(lib, rc)}")
             self._freq = freq
             self._apply_gain_sync(self._gain_db)
+            self._apply_hardware_options_sync()
             self.info.gain_db = (
                 round(float(self._gain_db), 1) if self._gain_db is not None else None
             )
@@ -737,6 +820,10 @@ class HackrfDevice(RtltcpDevice):
         try:
             with self._ctrl_lock:
                 rc = int(lib.hackrf_set_sample_rate(handle, float(target)))
+                if rc == 0 and self._baseband_filter_hz is not None:
+                    rc = int(lib.hackrf_set_baseband_filter_bandwidth(
+                        handle, int(self._baseband_filter_hz)
+                    ))
             if rc != 0:
                 log.warning("HackRF rejected rate %s: %s", target, _error_text(lib, rc))
                 return False

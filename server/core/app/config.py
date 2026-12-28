@@ -97,6 +97,7 @@ DEFAULTS: dict = {
     "device_rates": {},
     "device_gains": {},
     "device_gain_profiles": {},
+    "device_options": {},
     # Scanner recording filter ("Фільтр запису…"): which signal types are
     # recorded and how strict each detector is; see app.analysis.
     "record_filter": {},
@@ -446,6 +447,46 @@ def receiver_settings() -> dict:
                 entry["amp"] = bool(amp)
             if entry:
                 profiles[key.strip()] = entry
+    raw_options = _config.get("device_options")
+    options: dict[str, dict] = {}
+    if isinstance(raw_options, dict):
+        for key, value in raw_options.items():
+            if not isinstance(key, str) or not key.strip() or not isinstance(value, dict):
+                continue
+            entry: dict = {}
+            if "ppm" in value:
+                try:
+                    ppm = int(round(float(value["ppm"])))
+                    if -1000 <= ppm <= 1000:
+                        entry["ppm"] = ppm
+                except (TypeError, ValueError):
+                    pass
+            for name in ("bias_tee", "offset_tuning", "digital_agc"):
+                if name in value:
+                    entry[name] = bool(value[name])
+            if "direct_sampling" in value:
+                try:
+                    ds = int(value["direct_sampling"])
+                    if ds in (0, 1, 2):
+                        entry["direct_sampling"] = ds
+                except (TypeError, ValueError):
+                    pass
+            if "baseband_filter_hz" in value:
+                raw_filter = value["baseband_filter_hz"]
+                if raw_filter is None or (
+                    isinstance(raw_filter, str)
+                    and raw_filter.strip().lower() in ("", "auto", "0")
+                ):
+                    entry["baseband_filter_hz"] = None
+                else:
+                    try:
+                        hz = int(round(float(raw_filter)))
+                        if 100_000 <= hz <= 64_000_000:
+                            entry["baseband_filter_hz"] = hz
+                    except (TypeError, ValueError):
+                        pass
+            if entry:
+                options[key.strip()] = entry
     return {
         "fft": fft,
         "sample_rate": sample_rate,
@@ -460,6 +501,7 @@ def receiver_settings() -> dict:
         "device_rates": rates,
         "device_gains": gains,
         "device_gain_profiles": profiles,
+        "device_options": options,
     }
 
 

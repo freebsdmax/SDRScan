@@ -96,6 +96,39 @@ impl GainProfile {
     }
 }
 
+pub fn parse_option_bool(value: &Value) -> Option<bool> {
+    match value {
+        Value::Bool(b) => Some(*b),
+        Value::Number(n) => n.as_i64().map(|x| x != 0),
+        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Some(true),
+            "0" | "false" | "no" | "off" | "" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub fn parse_option_i64(value: &Value, lo: i64, hi: i64) -> Option<i64> {
+    if value.is_null() || value.is_boolean() {
+        return None;
+    }
+    let parsed = match value {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().replace(',', ".").parse::<f64>().ok(),
+        _ => None,
+    }?;
+    if !parsed.is_finite() {
+        return None;
+    }
+    let value = parsed.round() as i64;
+    if value < lo || value > hi {
+        None
+    } else {
+        Some(value)
+    }
+}
+
 pub fn now_ts() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -157,6 +190,27 @@ pub trait SdrDevice: Send + Sync {
             }
         }
         self.set_gain_profile(lna_db, vga_db, amp).await
+    }
+    /// Extra hardware controls (bias tee, filters, PPM, ...) for /api/sdrs.
+    fn hardware_options(&self) -> Option<Value> {
+        None
+    }
+    async fn set_hardware_option(&self, _key: &str, _value: &Value) -> bool {
+        false
+    }
+    /// Route a per-device hardware option request (MultiDevice overrides by id).
+    async fn set_device_option(
+        &self,
+        id: Option<&str>,
+        key: &str,
+        value: &Value,
+    ) -> bool {
+        if let Some(id) = id {
+            if !id.trim().is_empty() && id != self.info().id {
+                return false;
+            }
+        }
+        self.set_hardware_option(key, value).await
     }
     async fn set_sample_rate(&self, _hz: u32) -> bool {
         false

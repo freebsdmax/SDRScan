@@ -120,6 +120,19 @@ public sealed class SdrDevice
     public double? VgaMax { get; set; }
     public double? VgaStep { get; set; }
     public bool AmpSupported { get; set; }
+    public bool BiasTeeSupported { get; set; }
+    public bool? BiasTee { get; set; }
+    public bool BasebandFilterSupported { get; set; }
+    public double? BasebandFilterHz { get; set; }
+    public List<double>? BasebandFilterChoices { get; set; }
+    public bool PpmSupported { get; set; }
+    public double? Ppm { get; set; }
+    public bool OffsetTuningSupported { get; set; }
+    public bool? OffsetTuning { get; set; }
+    public bool DirectSamplingSupported { get; set; }
+    public int? DirectSampling { get; set; }
+    public bool DigitalAgcSupported { get; set; }
+    public bool? DigitalAgc { get; set; }
 }
 
 public sealed class PanoramaSlice

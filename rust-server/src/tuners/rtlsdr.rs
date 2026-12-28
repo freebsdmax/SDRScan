@@ -9,7 +9,10 @@
 //! buffer, and the shared `Dsp` from `rtltcp.rs` performs decimation, channel
 //! filtering, demodulation and the Welch panorama.
 #![allow(dead_code)]
-use super::base::{AudioChunk, SdrDevice};
+use super::base::{
+    parse_option_bool, parse_option_i64, AudioChunk, SdrDevice,
+};
+use serde_json::{json, Value};
 use super::rtltcp::Dsp;
 use crate::models::SdrInfo;
 use async_trait::async_trait;
@@ -73,6 +76,8 @@ type FnResetBuffer = unsafe extern "C" fn(*mut c_void) -> c_int;
 type FnReadAsync = unsafe extern "C" fn(*mut c_void, RtlSdrReadCb, *mut c_void, u32, u32) -> c_int;
 type FnCancelAsync = unsafe extern "C" fn(*mut c_void) -> c_int;
 type FnSetTestmode = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+type FnSetBiasTee = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+type FnSetDirectSampling = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
 
 /// Loaded `librtlsdr` plus its function table.
 // Field order matters: `_library` is dropped before `_deps`.
@@ -97,6 +102,8 @@ struct RtlLib {
     set_freq_correction: FnSetFreqCorrection,
     get_tuner_type: Option<FnGetTunerType>,
     set_agc_mode: Option<FnSetAgcMode>,
+    set_bias_tee: Option<FnSetBiasTee>,
+    set_direct_sampling: Option<FnSetDirectSampling>,
     set_offset_tuning: Option<FnSetOffsetTuning>,
     reset_buffer: FnResetBuffer,
     read_async: FnReadAsync,
@@ -213,6 +220,9 @@ impl RtlLib {
             req!("rtlsdr_set_freq_correction", FnSetFreqCorrection);
         let get_tuner_type: Option<FnGetTunerType> = opt!("rtlsdr_get_tuner_type", FnGetTunerType);
         let set_agc_mode: Option<FnSetAgcMode> = opt!("rtlsdr_set_agc_mode", FnSetAgcMode);
+        let set_bias_tee: Option<FnSetBiasTee> = opt!("rtlsdr_set_bias_tee", FnSetBiasTee);
+        let set_direct_sampling: Option<FnSetDirectSampling> =
+            opt!("rtlsdr_set_direct_sampling", FnSetDirectSampling);
         let set_offset_tuning: Option<FnSetOffsetTuning> =
             opt!("rtlsdr_set_offset_tuning", FnSetOffsetTuning);
         let reset_buffer: FnResetBuffer = req!("rtlsdr_reset_buffer", FnResetBuffer);
@@ -239,6 +249,8 @@ impl RtlLib {
             set_freq_correction,
             get_tuner_type,
             set_agc_mode,
+            set_bias_tee,
+            set_direct_sampling,
             set_offset_tuning,
             reset_buffer,
             read_async,
@@ -671,7 +683,11 @@ struct ConnState {
 /// RTL-SDR receiver driven directly through librtlsdr's async API.
 pub struct RtlsdrDevice {
     index: usize,
-    ppm: i32,
+    ppm: Mutex<i32>,
+    bias_tee: AtomicBool,
+    offset_tuning: AtomicBool,
+    direct_sampling: Mutex<i32>,
+    digital_agc: AtomicBool,
     info: Mutex<SdrInfo>,
     gain_db: Mutex<Option<f64>>,
     dsp: Arc<Mutex<Dsp>>,
@@ -718,7 +734,11 @@ impl RtlsdrDevice {
         let block = block_bytes(rate);
         Self {
             index,
-            ppm,
+            ppm: Mutex::new(ppm),
+            bias_tee: AtomicBool::new(false),
+            offset_tuning: AtomicBool::new(false),
+            direct_sampling: Mutex::new(0),
+            digital_agc: AtomicBool::new(false),
             info: Mutex::new(info),
             gain_db: Mutex::new(gain_db),
             dsp: Arc::new(Mutex::new(dsp)),
@@ -798,6 +818,49 @@ impl RtlsdrDevice {
         ok_mode && ok_gain
     }
 
+    fn apply_hardware_options_sync(&self) -> bool {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let (Some(lib), Some(handle)) = (conn.lib.as_ref(), conn.handle.as_ref()) else {
+            return false;
+        };
+        let ppm = *self.ppm.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ok = unsafe { (lib.set_freq_correction)(handle.0, ppm as c_int) } >= 0;
+        match lib.set_bias_tee {
+            Some(f) => {
+                if unsafe { f(handle.0, self.bias_tee.load(Ordering::SeqCst) as c_int) } < 0 {
+                    ok = false;
+                }
+            }
+            None => ok = false,
+        }
+        match lib.set_offset_tuning {
+            Some(f) => {
+                if unsafe { f(handle.0, self.offset_tuning.load(Ordering::SeqCst) as c_int) } < 0 {
+                    ok = false;
+                }
+            }
+            None => ok = false,
+        }
+        let mode = *self.direct_sampling.lock().unwrap_or_else(|e| e.into_inner());
+        match lib.set_direct_sampling {
+            Some(f) => {
+                if unsafe { f(handle.0, mode as c_int) } < 0 {
+                    ok = false;
+                }
+            }
+            None => ok = false,
+        }
+        match lib.set_agc_mode {
+            Some(f) => {
+                if unsafe { f(handle.0, self.digital_agc.load(Ordering::SeqCst) as c_int) } < 0 {
+                    ok = false;
+                }
+            }
+            None => ok = false,
+        }
+        ok
+    }
+
     fn set_last_error(&self, message: String) {
         *self.last_error.lock().unwrap_or_else(|e| e.into_inner()) = message;
     }
@@ -844,9 +907,7 @@ impl RtlsdrDevice {
             }
             let _ = self.apply_rate_sync(rate);
             let _ = self.apply_gain_sync();
-            if self.ppm != 0 {
-                let _ = unsafe { (lib.set_freq_correction)(handle.0, self.ppm as c_int) };
-            }
+            let _ = self.apply_hardware_options_sync();
             let freq = self.dsp.lock().unwrap_or_else(|e| e.into_inner()).freq;
             if freq != 0 {
                 let _ = unsafe { (lib.set_center_freq)(handle.0, freq as u32) };
@@ -1210,6 +1271,69 @@ impl SdrDevice for RtlsdrDevice {
             let _ = self.apply_gain_sync();
         }
         self.dsp.lock().unwrap_or_else(|e| e.into_inner()).reset_filters();
+        true
+    }
+
+    fn hardware_options(&self) -> Option<Value> {
+        let ppm = *self.ppm.lock().unwrap_or_else(|e| e.into_inner());
+        let direct = *self.direct_sampling.lock().unwrap_or_else(|e| e.into_inner());
+        Some(json!({
+            "ppm": ppm,
+            "ppm_supported": true,
+            "bias_tee": self.bias_tee.load(Ordering::SeqCst),
+            "bias_tee_supported": true,
+            "offset_tuning": self.offset_tuning.load(Ordering::SeqCst),
+            "offset_tuning_supported": true,
+            "direct_sampling": direct,
+            "direct_sampling_supported": true,
+            "digital_agc": self.digital_agc.load(Ordering::SeqCst),
+            "digital_agc_supported": true,
+        }))
+    }
+
+    async fn set_hardware_option(&self, key: &str, value: &Value) -> bool {
+        let name = key.trim().to_ascii_lowercase();
+        match name.as_str() {
+            "ppm" => {
+                let Some(parsed) = parse_option_i64(value, -1000, 1000) else {
+                    return false;
+                };
+                *self.ppm.lock().unwrap_or_else(|e| e.into_inner()) = parsed as i32;
+            }
+            "bias_tee" => {
+                let Some(parsed) = parse_option_bool(value) else {
+                    return false;
+                };
+                self.bias_tee.store(parsed, Ordering::SeqCst);
+            }
+            "offset_tuning" => {
+                let Some(parsed) = parse_option_bool(value) else {
+                    return false;
+                };
+                self.offset_tuning.store(parsed, Ordering::SeqCst);
+            }
+            "digital_agc" => {
+                let Some(parsed) = parse_option_bool(value) else {
+                    return false;
+                };
+                self.digital_agc.store(parsed, Ordering::SeqCst);
+            }
+            "direct_sampling" => {
+                let Some(parsed) = parse_option_i64(value, 0, 2) else {
+                    return false;
+                };
+                *self.direct_sampling.lock().unwrap_or_else(|e| e.into_inner()) = parsed as i32;
+            }
+            _ => return false,
+        }
+        let opened = self.conn.lock().unwrap_or_else(|e| e.into_inner()).opened;
+        if opened && !self.apply_hardware_options_sync() {
+            return false;
+        }
+        self.dsp
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset_filters();
         true
     }
 

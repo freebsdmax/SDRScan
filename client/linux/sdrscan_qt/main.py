@@ -1369,7 +1369,10 @@ class MainWindow(QMainWindow):
             f"{d.get('id')}:{d.get('connected')}:{d.get('work_role')}:{d.get('desired_rate')}:"
             f"{','.join(str(x) for x in (d.get('rate_choices') or []))}:{d.get('driver')}:"
             f"{d.get('name')}:{d.get('tuner')}:"
-            f"lna={d.get('lna_db')}:vga={d.get('vga_db')}:amp={d.get('amp')}"
+            f"lna={d.get('lna_db')}:vga={d.get('vga_db')}:amp={d.get('amp')}:"
+            f"bias={d.get('bias_tee')}:filter={d.get('baseband_filter_hz')}:"
+            f"ppm={d.get('ppm')}:off={d.get('offset_tuning')}:"
+            f"ds={d.get('direct_sampling')}:agc={d.get('digital_agc')}"
             for d in devices
         ) + f"|multi={int(multi)}|online={int(self.connected)}"
         if key != self._devices_ui_key:
@@ -1530,16 +1533,23 @@ class MainWindow(QMainWindow):
         grid.addWidget(rate_panel)
 
         lna_choices = list(dev.get("lna_choices") or [])
-        if lna_choices:
-            gain_panel = QWidget()
-            gain_panel.setFixedWidth(200)
-            gl = QVBoxLayout(gain_panel)
+        has_options = any(
+            bool(dev.get(flag))
+            for flag in (
+                "bias_tee_supported",
+                "baseband_filter_supported",
+                "ppm_supported",
+                "offset_tuning_supported",
+                "direct_sampling_supported",
+                "digital_agc_supported",
+            )
+        )
+        if lna_choices or has_options:
+            panel = QWidget()
+            panel.setFixedWidth(230 if has_options else 200)
+            gl = QVBoxLayout(panel)
             gl.setContentsMargins(10, 0, 0, 0)
             gl.setSpacing(3)
-            gl.addStretch(1)
-            gain_cap = QLabel("LNA / VGA")
-            gain_cap.setStyleSheet(f"font-size: 10px; color: {T.MUTED};")
-            gl.addWidget(gain_cap)
 
             def _nearest_index(values: list[float], current: object) -> int:
                 try:
@@ -1548,62 +1558,168 @@ class MainWindow(QMainWindow):
                     target = 0.0
                 return min(range(len(values)), key=lambda i: abs(values[i] - target))
 
-            lna_values = [float(x) for x in lna_choices]
-            lna_combo = QComboBox()
-            for value in lna_values:
-                lna_combo.addItem(f"{value:g} дБ", value)
-            lna_combo.setCurrentIndex(_nearest_index(lna_values, dev.get("lna_db")))
-            lna_combo.setEnabled(connected)
-            lna_combo.setToolTip(
-                "LNA — підсилювач радіочастотного входу (чутливість до слабких сигналів)."
-            )
-            lna_combo.currentIndexChanged.connect(
-                lambda _idx, d=did, cb=lna_combo, old=dev.get("lna_db"):
-                    self._on_device_lna_changed(d, cb, old)
-            )
-            gl.addWidget(lna_combo)
+            if lna_choices:
+                gain_cap = QLabel("LNA / VGA")
+                gain_cap.setStyleSheet(f"font-size: 10px; color: {T.MUTED};")
+                gl.addWidget(gain_cap)
 
-            try:
-                vga_min = float(dev.get("vga_min") or 0.0)
-                vga_max = float(dev.get("vga_max") if dev.get("vga_max") is not None else 62.0)
-                vga_step = float(dev.get("vga_step") or 2.0)
-            except (TypeError, ValueError):
-                vga_min, vga_max, vga_step = 0.0, 62.0, 2.0
-            if vga_step <= 0:
-                vga_step = 2.0
-            vga_values: list[float] = []
-            value = vga_min
-            while value <= vga_max + 1e-6:
-                vga_values.append(round(value, 1))
-                value += vga_step
-            vga_combo = QComboBox()
-            for value in vga_values:
-                vga_combo.addItem(f"VGA {value:g} дБ", value)
-            if vga_values:
-                vga_combo.setCurrentIndex(_nearest_index(vga_values, dev.get("vga_db")))
-            vga_combo.setEnabled(connected)
-            vga_combo.setToolTip(
-                "VGA — підсилення базової смуги перед АЦП (рівень без кліпінгу)."
-            )
-            vga_combo.currentIndexChanged.connect(
-                lambda _idx, d=did, cb=vga_combo, old=dev.get("vga_db"):
-                    self._on_device_vga_changed(d, cb, old)
-            )
-            gl.addWidget(vga_combo)
+                lna_values = [float(x) for x in lna_choices]
+                lna_combo = QComboBox()
+                for value in lna_values:
+                    lna_combo.addItem(f"{value:g} дБ", value)
+                lna_combo.setCurrentIndex(_nearest_index(lna_values, dev.get("lna_db")))
+                lna_combo.setEnabled(connected)
+                lna_combo.setToolTip(
+                    "LNA — підсилювач радіочастотного входу (чутливість до слабких сигналів)."
+                )
+                lna_combo.currentIndexChanged.connect(
+                    lambda _idx, d=did, cb=lna_combo, old=dev.get("lna_db"):
+                        self._on_device_lna_changed(d, cb, old)
+                )
+                gl.addWidget(lna_combo)
 
-            if bool(dev.get("amp_supported")):
-                amp_check = QCheckBox("AMP (+14 дБ)")
-                amp_check.setChecked(bool(dev.get("amp")))
-                amp_check.setEnabled(connected)
-                amp_check.setToolTip(
-                    "Додатковий підсилювач HackRF +14 дБ (для потужних станцій краще вимкнути)."
+                try:
+                    vga_min = float(dev.get("vga_min") or 0.0)
+                    vga_max = float(dev.get("vga_max") if dev.get("vga_max") is not None else 62.0)
+                    vga_step = float(dev.get("vga_step") or 2.0)
+                except (TypeError, ValueError):
+                    vga_min, vga_max, vga_step = 0.0, 62.0, 2.0
+                if vga_step <= 0:
+                    vga_step = 2.0
+                vga_values: list[float] = []
+                value = vga_min
+                while value <= vga_max + 1e-6:
+                    vga_values.append(round(value, 1))
+                    value += vga_step
+                vga_combo = QComboBox()
+                for value in vga_values:
+                    vga_combo.addItem(f"VGA {value:g} дБ", value)
+                if vga_values:
+                    vga_combo.setCurrentIndex(_nearest_index(vga_values, dev.get("vga_db")))
+                vga_combo.setEnabled(connected)
+                vga_combo.setToolTip(
+                    "VGA — підсилення базової смуги перед АЦП (рівень без кліпінгу)."
                 )
-                amp_check.toggled.connect(
-                    lambda checked, d=did: self._on_device_amp_changed(d, bool(checked))
+                vga_combo.currentIndexChanged.connect(
+                    lambda _idx, d=did, cb=vga_combo, old=dev.get("vga_db"):
+                        self._on_device_vga_changed(d, cb, old)
                 )
-                gl.addWidget(amp_check)
+                gl.addWidget(vga_combo)
+
+                if bool(dev.get("amp_supported")):
+                    amp_check = QCheckBox("AMP (+14 дБ)")
+                    amp_check.setChecked(bool(dev.get("amp")))
+                    amp_check.setEnabled(connected)
+                    amp_check.setToolTip(
+                        "Додатковий підсилювач HackRF +14 дБ (для потужних станцій краще вимкнути)."
+                    )
+                    amp_check.toggled.connect(
+                        lambda checked, d=did: self._on_device_amp_changed(d, bool(checked))
+                    )
+                    gl.addWidget(amp_check)
+
+            if has_options:
+                if bool(dev.get("bias_tee_supported")):
+                    bias_check = QCheckBox("Bias tee 3.3 В")
+                    bias_check.setChecked(bool(dev.get("bias_tee")))
+                    bias_check.setEnabled(connected)
+                    bias_check.setToolTip(
+                        "Живлення активної антени / LNA (3.3 В на антенному роз'ємі)."
+                    )
+                    bias_check.toggled.connect(
+                        lambda checked, d=did: self._on_device_bool_option_changed(d, "bias_tee", bool(checked))
+                    )
+                    gl.addWidget(bias_check)
+
+                if bool(dev.get("baseband_filter_supported")):
+                    filter_combo = QComboBox()
+                    filter_combo.addItem("Фільтр: Авто", None)
+                    filter_choices = sorted({
+                        float(hz) for hz in (dev.get("baseband_filter_choices") or [])
+                        if hz is not None and float(hz) > 0
+                    })
+                    for hz in filter_choices:
+                        filter_combo.addItem(f"Фільтр: {hz / 1e6:g} МГц", hz)
+                    current_filter = dev.get("baseband_filter_hz")
+                    if current_filter not in (None, "", 0, 0.0) and filter_choices:
+                        try:
+                            target = float(current_filter)
+                            idx = min(range(len(filter_choices)), key=lambda i: abs(filter_choices[i] - target))
+                            filter_combo.setCurrentIndex(idx + 1)
+                        except (TypeError, ValueError):
+                            filter_combo.setCurrentIndex(0)
+                    filter_combo.setEnabled(connected)
+                    filter_combo.setToolTip(
+                        "Апаратний фільтр НЧ baseband: Авто або фіксована смуга в МГц."
+                    )
+                    filter_combo.currentIndexChanged.connect(
+                        lambda _idx, d=did, cb=filter_combo, old=dev.get("baseband_filter_hz"):
+                            self._on_device_filter_changed(d, cb, old)
+                    )
+                    gl.addWidget(filter_combo)
+
+                if bool(dev.get("ppm_supported")):
+                    ppm_row = QHBoxLayout()
+                    ppm_row.setContentsMargins(0, 0, 0, 0)
+                    ppm_row.setSpacing(6)
+                    ppm_cap = QLabel("PPM")
+                    ppm_cap.setStyleSheet(f"font-size: 10px; color: {T.MUTED};")
+                    ppm_edit = QLineEdit(str(int(round(float(dev.get("ppm") or 0)))))
+                    ppm_edit.setFixedWidth(64)
+                    ppm_edit.setEnabled(connected)
+                    ppm_edit.setToolTip("Корекція частоти RTL-SDR у ppm (-1000…1000).")
+                    ppm_edit.editingFinished.connect(
+                        lambda d=did, e=ppm_edit, old=dev.get("ppm"):
+                            self._on_device_ppm_changed(d, e, old)
+                    )
+                    ppm_row.addWidget(ppm_cap)
+                    ppm_row.addWidget(ppm_edit)
+                    gl.addLayout(ppm_row)
+
+                if bool(dev.get("offset_tuning_supported")):
+                    offset_check = QCheckBox("Offset tuning")
+                    offset_check.setChecked(bool(dev.get("offset_tuning")))
+                    offset_check.setEnabled(connected)
+                    offset_check.setToolTip(
+                        "Зсув налаштування R820T (для низьких частот / DC-піку)."
+                    )
+                    offset_check.toggled.connect(
+                        lambda checked, d=did: self._on_device_bool_option_changed(d, "offset_tuning", bool(checked))
+                    )
+                    gl.addWidget(offset_check)
+
+                if bool(dev.get("direct_sampling_supported")):
+                    direct_combo = QComboBox()
+                    direct_combo.addItem("Пряме вкл.: Вимк", 0)
+                    direct_combo.addItem("Пряме вкл.: I", 1)
+                    direct_combo.addItem("Пряме вкл.: Q (HF)", 2)
+                    try:
+                        direct_value = int(dev.get("direct_sampling") or 0)
+                    except (TypeError, ValueError):
+                        direct_value = 0
+                    direct_combo.setCurrentIndex(max(0, min(2, direct_value)))
+                    direct_combo.setEnabled(connected)
+                    direct_combo.setToolTip(
+                        "Direct sampling RTL-SDR: вимк, I-гілка або Q-гілка (HF вхід)."
+                    )
+                    direct_combo.currentIndexChanged.connect(
+                        lambda _idx, d=did, cb=direct_combo, old=dev.get("direct_sampling"):
+                            self._on_device_direct_sampling_changed(d, cb, old)
+                    )
+                    gl.addWidget(direct_combo)
+
+                if bool(dev.get("digital_agc_supported")):
+                    agc_check = QCheckBox("Цифровий AGC")
+                    agc_check.setChecked(bool(dev.get("digital_agc")))
+                    agc_check.setEnabled(connected)
+                    agc_check.setToolTip("Цифровий AGC RTL2832U (окремо від tuner AGC).")
+                    agc_check.toggled.connect(
+                        lambda checked, d=did: self._on_device_bool_option_changed(d, "digital_agc", bool(checked))
+                    )
+                    gl.addWidget(agc_check)
+
             gl.addStretch(1)
-            grid.addWidget(gain_panel)
+            grid.addWidget(panel)
 
         self._device_activity_labels[did] = activity
         self._device_center_labels[did] = center
@@ -1653,6 +1769,57 @@ class MainWindow(QMainWindow):
             return
         self._send_device_config(dev_id, amp=bool(checked))
 
+    def _on_device_bool_option_changed(self, dev_id: str, key: str, checked: bool) -> None:
+        if self._devices_building:
+            return
+        self._send_device_config(dev_id, **{key: bool(checked)})
+
+    def _on_device_filter_changed(self, dev_id: str, combo: QComboBox, old: object) -> None:
+        if self._devices_building:
+            return
+        value = combo.currentData()
+        try:
+            new_hz = None if value in (None, "") else int(round(float(value)))
+            old_hz = None if old in (None, "", 0, 0.0) else int(round(float(old)))
+        except (TypeError, ValueError):
+            return
+        if new_hz == old_hz:
+            return
+        self._send_device_config(
+            dev_id, set_baseband_filter=True, baseband_filter_hz=new_hz
+        )
+
+    def _on_device_ppm_changed(self, dev_id: str, edit: QLineEdit, old: object) -> None:
+        if self._devices_building:
+            return
+        try:
+            old_value = int(round(float(old or 0)))
+        except (TypeError, ValueError):
+            old_value = 0
+        try:
+            value = int(round(float(edit.text().strip().replace(",", "."))))
+        except (TypeError, ValueError):
+            edit.setText(str(old_value))
+            return
+        if not (-1000 <= value <= 1000):
+            edit.setText(str(old_value))
+            return
+        if value != old_value:
+            self._send_device_config(dev_id, ppm=value)
+
+    def _on_device_direct_sampling_changed(
+        self, dev_id: str, combo: QComboBox, old: object
+    ) -> None:
+        if self._devices_building:
+            return
+        try:
+            value = int(combo.currentData() or 0)
+            old_value = int(old or 0)
+        except (TypeError, ValueError):
+            return
+        if value != old_value:
+            self._send_device_config(dev_id, direct_sampling=value)
+
     def _send_device_config(
         self,
         dev_id: str,
@@ -1662,6 +1829,13 @@ class MainWindow(QMainWindow):
         lna_gain: float | None = None,
         vga_gain: float | None = None,
         amp: bool | None = None,
+        bias_tee: bool | None = None,
+        set_baseband_filter: bool = False,
+        baseband_filter_hz: int | None = None,
+        ppm: int | None = None,
+        offset_tuning: bool | None = None,
+        direct_sampling: int | None = None,
+        digital_agc: bool | None = None,
     ) -> None:
         if not self.connected:
             return
@@ -1676,6 +1850,20 @@ class MainWindow(QMainWindow):
             payload["vga_gain"] = float(vga_gain)
         if amp is not None:
             payload["amp"] = bool(amp)
+        if bias_tee is not None:
+            payload["bias_tee"] = bool(bias_tee)
+        if set_baseband_filter:
+            payload["baseband_filter_hz"] = (
+                None if baseband_filter_hz is None else int(baseband_filter_hz)
+            )
+        if ppm is not None:
+            payload["ppm"] = int(ppm)
+        if offset_tuning is not None:
+            payload["offset_tuning"] = bool(offset_tuning)
+        if direct_sampling is not None:
+            payload["direct_sampling"] = int(direct_sampling)
+        if digital_agc is not None:
+            payload["digital_agc"] = bool(digital_agc)
         self.send(payload)
         if lna_gain is not None or vga_gain is not None or amp is not None:
             parts = []
@@ -1686,6 +1874,29 @@ class MainWindow(QMainWindow):
             if amp is not None:
                 parts.append("AMP увімк." if amp else "AMP вимк.")
             self.set_status("Підсилення: " + ", ".join(parts))
+        elif (
+            bias_tee is not None or set_baseband_filter or ppm is not None
+            or offset_tuning is not None or direct_sampling is not None
+            or digital_agc is not None
+        ):
+            parts = []
+            if bias_tee is not None:
+                parts.append("Bias tee увімк." if bias_tee else "Bias tee вимк.")
+            if set_baseband_filter:
+                parts.append(
+                    "фільтр Авто"
+                    if baseband_filter_hz is None
+                    else f"фільтр {baseband_filter_hz / 1e6:g} МГц"
+                )
+            if ppm is not None:
+                parts.append(f"PPM {ppm}")
+            if offset_tuning is not None:
+                parts.append("offset tuning увімк." if offset_tuning else "offset tuning вимк.")
+            if direct_sampling is not None:
+                parts.append(f"direct sampling {direct_sampling}")
+            if digital_agc is not None:
+                parts.append("цифровий AGC увімк." if digital_agc else "цифровий AGC вимк.")
+            self.set_status("Налаштування: " + ", ".join(parts))
         elif sample_rate:
             self.set_status(f"Смугу приймача змінено на {self._format_msps(sample_rate)}")
         elif role is not None:

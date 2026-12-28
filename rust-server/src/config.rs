@@ -69,6 +69,7 @@ pub fn defaults() -> Map<String, Value> {
         "device_rates": {},
         "device_gains": {},
         "device_gain_profiles": {},
+        "device_options": {},
         "record_filter": {},
         "record_filter_presets": {}
     });
@@ -93,6 +94,7 @@ pub struct ReceiverSettings {
     pub device_rates: HashMap<String, u32>,
     pub device_gains: HashMap<String, Option<f64>>,
     pub device_gain_profiles: HashMap<String, Value>,
+    pub device_options: HashMap<String, Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -573,6 +575,72 @@ impl Config {
                 }
             }
         }
+        let mut device_options = HashMap::new();
+        if let Some(Value::Object(map)) = raw.get("device_options") {
+            for (key, value) in map {
+                if key.trim().is_empty() {
+                    continue;
+                }
+                let Some(obj) = value.as_object() else { continue };
+                let mut entry = Map::new();
+                if let Some(v) = obj.get("ppm") {
+                    let parsed = parse_f64(v, f64::NAN);
+                    if parsed.is_finite() {
+                        let ppm = parsed.round() as i64;
+                        if (-1000..=1000).contains(&ppm) {
+                            entry.insert("ppm".into(), json!(ppm));
+                        }
+                    }
+                }
+                for name in ["bias_tee", "offset_tuning", "digital_agc"] {
+                    if let Some(v) = obj.get(name) {
+                        let parsed = match v {
+                            Value::Bool(b) => Some(*b),
+                            Value::Number(n) => n.as_i64().map(|x| x != 0),
+                            Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                                "1" | "true" | "yes" | "on" => Some(true),
+                                "0" | "false" | "no" | "off" | "" => Some(false),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some(flag) = parsed {
+                            entry.insert(name.into(), json!(flag));
+                        }
+                    }
+                }
+                if let Some(v) = obj.get("direct_sampling") {
+                    let parsed = parse_f64(v, f64::NAN);
+                    if parsed.is_finite() {
+                        let mode = parsed.round() as i64;
+                        if (0..=2).contains(&mode) {
+                            entry.insert("direct_sampling".into(), json!(mode));
+                        }
+                    }
+                }
+                if let Some(v) = obj.get("baseband_filter_hz") {
+                    if v.is_null() {
+                        entry.insert("baseband_filter_hz".into(), Value::Null);
+                    } else {
+                        let text = val_str(v).trim().to_ascii_lowercase();
+                        if text.is_empty() || text == "auto" || text == "0" {
+                            entry.insert("baseband_filter_hz".into(), Value::Null);
+                        } else {
+                            let parsed = parse_f64(v, f64::NAN);
+                            if parsed.is_finite() {
+                                let hz = parsed.round() as i64;
+                                if (100_000..=64_000_000).contains(&hz) {
+                                    entry.insert("baseband_filter_hz".into(), json!(hz));
+                                }
+                            }
+                        }
+                    }
+                }
+                if !entry.is_empty() {
+                    device_options.insert(key.trim().to_string(), Value::Object(entry));
+                }
+            }
+        }
         ReceiverSettings {
             fft,
             sample_rate,
@@ -587,6 +655,7 @@ impl Config {
             device_rates,
             device_gains,
             device_gain_profiles,
+            device_options,
         }
     }
 
