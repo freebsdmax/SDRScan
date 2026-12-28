@@ -65,7 +65,19 @@ public partial class MainWindow : Window
                 StartServer();
         };
 
-        Closed += (_, _) => StopServer();
+        // Closing the GUI only cleans up a core that this window spawned itself.
+        // An agent-owned core keeps running in the background (the agent owns
+        // its lifecycle and the client can still manage it).
+        Closed += (_, _) =>
+        {
+            if (_process is not { HasExited: false }) return;
+            try
+            {
+                _process.Kill(entireProcessTree: true);
+                _process.WaitForExit(3000);
+            }
+            catch { /* already gone */ }
+        };
     }
 
     /* ------------------------------------------------------------------ */
@@ -455,20 +467,54 @@ public partial class MainWindow : Window
 
     private bool IsCoreListening()
     {
-        // Run the async connect on the thread pool: waiting directly on the UI
-        // thread can deadlock the ConnectAsync continuation and false-report
-        // a running agent-owned core as stopped.
+        // Capture UI-thread values before entering Task.Run: reading PortBox.Text
+        // from a worker thread throws (WPF thread affinity).
+        var port = CorePort();
         return RunAgent(async () =>
         {
             using var probe = new TcpClient();
             using var cts = new System.Threading.CancellationTokenSource(300);
             try
             {
-                await probe.ConnectAsync("127.0.0.1", CorePort(), cts.Token);
+                await probe.ConnectAsync("127.0.0.1", port, cts.Token);
                 return probe.Connected;
             }
             catch { return false; }
         }, false);
+    }
+
+    private static string ExecutableBaseDir() =>
+        Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+
+    private bool IsAgentInstalled() =>
+        File.Exists(Path.Combine(ExecutableBaseDir(), "sdrscan-agent.exe"));
+
+    private bool? AgentCoreRunning()
+    {
+        if (!IsAgentInstalled()) return null;
+        var port = CorePort();
+        return RunAgent<bool?>(async () =>
+        {
+            try
+            {
+                using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(500) };
+                var text = await http.GetStringAsync($"http://127.0.0.1:{port + 1}/agent/health");
+                using var doc = JsonDocument.Parse(text);
+                return doc.RootElement.TryGetProperty("core_running", out var r) && r.GetBoolean();
+            }
+            catch { return null; }
+        }, null);
+    }
+
+    private bool IsCoreRunning()
+    {
+        if (_process is { HasExited: false }) return true;
+        // With the agent installed it is the single source of truth: it reports
+        // the core as running as soon as the process is spawned, before the
+        // HTTP port starts listening.
+        var agentState = AgentCoreRunning();
+        if (agentState.HasValue) return agentState.Value;
+        return IsCoreListening();
     }
 
     private static T RunAgent<T>(Func<Task<T>> action, T fallback)
@@ -482,14 +528,13 @@ public partial class MainWindow : Window
         // The agent is installed next to the GUI. At login both start almost
         // simultaneously, so wait briefly for the agent HTTP port instead of
         // falling through and spawning a duplicate core on the same port.
-        var baseDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
-        var agentExe = Path.Combine(baseDir, "sdrscan-agent.exe");
-        if (!File.Exists(agentExe)) return false;
+        if (!IsAgentInstalled()) return false;
+        var port = CorePort();
         var lastError = "";
         var ok = RunAgent(async () =>
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(700) };
-            var url = $"http://127.0.0.1:{CorePort() + 1}/agent";
+            var url = $"http://127.0.0.1:{port + 1}/agent";
             for (var attempt = 0; attempt < 25; attempt++)
             {
                 try
@@ -520,24 +565,36 @@ public partial class MainWindow : Window
 
     private bool TryAgentStop()
     {
+        var port = CorePort();
         return RunAgent(async () =>
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+            var url = $"http://127.0.0.1:{port + 1}/agent";
             using var content = new StringContent("{}", Encoding.UTF8, "application/json");
-            var response = await http.PostAsync($"http://127.0.0.1:{CorePort() + 1}/agent/stop", content);
+            var response = await http.PostAsync(url + "/stop", content);
             response.EnsureSuccessStatusCode();
-            return true;
+            // POST only queues the supervisor command; wait until the agent
+            // reports the core stopped so the GUI does not flicker "running".
+            for (var attempt = 0; attempt < 40; attempt++)
+            {
+                await Task.Delay(100);
+                var text = await http.GetStringAsync(url + "/health");
+                using var doc = JsonDocument.Parse(text);
+                if (!(doc.RootElement.TryGetProperty("core_running", out var r) && r.GetBoolean()))
+                    return true;
+            }
+            return false;
         }, false);
     }
 
-    private void UpdateControls()
+    private void UpdateControls(bool? running = null)
     {
-        var running = _process is { HasExited: false } || IsCoreListening();
-        StartBtn.IsEnabled = !running;
-        StopBtn.IsEnabled = running;
-        DemoCheck.IsEnabled = !running;
-        RustEngineCheck.IsEnabled = !running;
-        if (!running)
+        var active = running ?? IsCoreRunning();
+        StartBtn.IsEnabled = !active;
+        StopBtn.IsEnabled = active;
+        DemoCheck.IsEnabled = !active;
+        RustEngineCheck.IsEnabled = !active;
+        if (!active)
             ClientsText.Text = "сервер зупинено";
     }
 
@@ -720,8 +777,11 @@ public partial class MainWindow : Window
     private void RefreshState()
     {
         RefreshAgentLog();
-        if (_process is not { HasExited: false } && !IsCoreListening())
+        var running = IsCoreRunning();
+        UpdateControls(running);
+        if (!running)
         {
+            SetStatus("сервер зупинено", false);
             ClientsText.Text = "сервер зупинено";
             ScanStateText.Text = "сервер зупинено";
             ProfileText.Text = "";
@@ -731,6 +791,9 @@ public partial class MainWindow : Window
             RefreshUvdStopped();
             return;
         }
+        if (StatusText.Text == "сервер зупинено" || StatusText.Text == "зупинено" ||
+            StatusText.Text == "агент не відповідає")
+            SetStatus("сервер запускається…", true);
 
         try
         {
@@ -827,7 +890,7 @@ public partial class MainWindow : Window
             ProfileText.Text = string.Join(Environment.NewLine, lines);
 
             if (StatusText.Text.StartsWith("сервер запускається", StringComparison.Ordinal))
-                StatusText.Text = "сервер працює";
+                SetStatus("сервер працює", true);
         }
         catch
         {
@@ -847,9 +910,7 @@ public partial class MainWindow : Window
 
         // The background agent owns the core when installed; delegate start to it
         // instead of spawning a duplicate listener on the same port.
-        var baseDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
-        var agentInstalled = File.Exists(Path.Combine(baseDir, "sdrscan-agent.exe"));
-        if (agentInstalled)
+        if (IsAgentInstalled())
         {
             if (TryAgentStart())
             {
@@ -940,12 +1001,6 @@ public partial class MainWindow : Window
     {
         var process = _process;
         _process = null;
-        if (process == null && TryAgentStop())
-        {
-            SetStatus("зупинено", false);
-            UpdateControls();
-            return;
-        }
         if (process != null)
         {
             try
@@ -957,8 +1012,25 @@ public partial class MainWindow : Window
                 }
             }
             catch { /* already gone */ }
+            SetStatus("зупинено", false);
+            UpdateControls();
+            return;
         }
-        SetStatus("зупинено", false);
+
+        if (IsAgentInstalled())
+        {
+            if (TryAgentStop())
+            {
+                SetStatus("сервер зупинено", false);
+                UpdateControls(false);
+                return;
+            }
+            SetStatus("агент не відповідає", false);
+            UpdateControls();
+            return;
+        }
+
+        SetStatus(IsCoreListening() ? "сервер запущено поза GUI" : "сервер зупинено", false);
         UpdateControls();
     }
 
