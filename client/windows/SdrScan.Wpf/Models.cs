@@ -353,6 +353,8 @@ public sealed class RecordFilter
     public double TonePurity { get; set; } = 0.94;
     public double ToneFlatness { get; set; } = 0.025;
     public int ConfirmPercent { get; set; } = 33;
+    public bool TrimLead { get; set; } = true;
+    public bool AutoWeak { get; set; } = true;
 
     public RecordFilter Clone() => (RecordFilter)MemberwiseClone();
 }

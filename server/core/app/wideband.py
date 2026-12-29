@@ -24,7 +24,7 @@ import numpy as np
 
 from . import analysis, config
 from .models import RecordingInfo, public_recording
-from .recorder import WavWriter
+from .recorder import WavWriter, wav_header
 from .tuners.base import (
     DIGITAL_MODES,
     SPECTRUM_HI_DB,
@@ -445,6 +445,10 @@ class WidebandChannel:
         self.reject_reason: str | None = None
         self.candidate_snr_sum = 0.0
         self.candidate_snr_blocks = 0
+        # Leading-silence trimming (toggle: record_filter.trim_lead).
+        self.trim_lead_bytes = 0
+        self._written_bytes = 0
+        self._first_signal_offset: int | None = None
         self._gate = analysis.AudioWindow(filter_getter=self._gate_filter)
         self.recent: deque[bool] = deque(maxlen=16)
         self.wav: WavWriter | None = None
@@ -516,6 +520,11 @@ class WidebandChannel:
             self.noise_floor += 0.02
         self.noise_floor = max(-130.0, min(-20.0, self.noise_floor))
 
+    def _reset_trim_state(self) -> None:
+        self.trim_lead_bytes = 0
+        self._written_bytes = 0
+        self._first_signal_offset = None
+
     def _close_candidate(self, delete: bool) -> None:
         wav, path = self.wav, self.path
         self.wav = None
@@ -525,6 +534,7 @@ class WidebandChannel:
         self.peak = -120.0
         self.snr = 0.0
         self.recent.clear()
+        self._reset_trim_state()
         if wav is not None:
             with contextlib.suppress(Exception):
                 wav.close()
@@ -546,6 +556,22 @@ class WidebandChannel:
         if wav is None or info is None or path is None:
             return
         size = wav.close()
+        skip = int(self.trim_lead_bytes)
+        self._reset_trim_state()
+        if skip > 0 and size > skip:
+            skip -= skip % 2
+            if skip > 0:
+                try:
+                    raw = path.read_bytes()
+                    if len(raw) >= 44 + skip + 2:
+                        data = raw[44 + skip:]
+                        data = data[: len(data) - (len(data) % 2)]
+                        path.write_bytes(
+                            wav_header(config.AUDIO_SR, 1, 16, len(data)) + data
+                        )
+                        size = len(data)
+                except Exception:  # noqa: BLE001
+                    log.exception("wideband: cannot trim leading silence")
         info.ended_at = datetime.now(timezone.utc)
         info.duration_ms = int(size / 2 / config.AUDIO_SR * 1000)
         info.size_bytes = size + 44
@@ -642,7 +668,11 @@ class WidebandChannel:
                 path=str(path),
                 wideband=True,
             )
+            self._reset_trim_state()
+            if signal_ok:
+                self._first_signal_offset = 0
             wav.write(pcm)
+            self._written_bytes = len(pcm)
             self.wav = wav
             self.path = path
             self.info = info
@@ -670,7 +700,10 @@ class WidebandChannel:
             if self.wav is None or self.info is None:
                 self.state = "idle"
                 return
+            if signal_ok and self._first_signal_offset is None:
+                self._first_signal_offset = self._written_bytes
             self.wav.write(pcm)
+            self._written_bytes += len(pcm)
             self.candidate_total += 1
             block_s = (len(pcm) / 2.0) / float(config.AUDIO_SR)
             if not config.NOISE_GATE or self._gate.ready:
@@ -778,6 +811,12 @@ class WidebandChannel:
             info = self.info
             info.peak_snr = round(max(0.0, self.peak - floor), 1)
             info.rssi = round(self.peak, 1)
+            trim_enabled = bool(
+                (rf if rf is not None else config.record_filter()).get("trim_lead", True)
+            )
+            self.trim_lead_bytes = (
+                int(self._first_signal_offset or 0) if trim_enabled else 0
+            )
             self.state = "recording"
             self.last_active = now if record_ok else self.started_candidate_at
             self.recent = deque([bool(record_ok)], maxlen=16)

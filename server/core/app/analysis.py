@@ -132,8 +132,12 @@ RECORD_FILTER_DEFAULTS: dict = {
     "tone_purity": TONE_PURITY,
     "tone_flatness": TONE_FLATNESS,
     "confirm_percent": 33,             # share of blocks needed to confirm
+    "trim_lead": True,                 # cut leading silence from confirmed clips
+    "auto_weak": True,                 # SNR/mode-aware relaxation (weak <= 14 dB)
 }
-_RECORD_FILTER_BOOLS = ("voice_enabled", "weak_enabled", "tone_enabled")
+_RECORD_FILTER_BOOLS = (
+    "voice_enabled", "weak_enabled", "tone_enabled", "trim_lead", "auto_weak",
+)
 _RECORD_FILTER_RANGES: dict[str, tuple[float, float]] = {
     "voice_std_db": (0.5, 12.0),
     "voice_jitter_db": (0.2, 10.0),
@@ -197,6 +201,8 @@ def effective_record_filter(base: dict, mode: str, snr_db: float) -> dict:
     strong signals (>14 dB) keep the configured thresholds unchanged.
     """
     if not isinstance(base, dict) or not base.get("weak_enabled", True):
+        return base
+    if not base.get("auto_weak", True):
         return base
     if not base.get("voice_enabled", True):
         return base

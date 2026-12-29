@@ -77,6 +77,8 @@ public sealed class RecordFilterDialog : Window
     private readonly CheckBox _voiceEnabled = new();
     private readonly CheckBox _weakEnabled = new();
     private readonly CheckBox _toneEnabled = new();
+    private readonly CheckBox _trimLead = new();
+    private readonly CheckBox _autoWeak = new();
     private Button _deleteButton = null!;
     private PresetItem? _selectedPreset;
     private bool _modified;
@@ -226,6 +228,8 @@ public sealed class RecordFilterDialog : Window
         _voiceEnabled.Click += (_, _) => OnAnyEdited();
         _weakEnabled.Click += (_, _) => OnAnyEdited();
         _toneEnabled.Click += (_, _) => OnAnyEdited();
+        _trimLead.Click += (_, _) => OnAnyEdited();
+        _autoWeak.Click += (_, _) => OnAnyEdited();
 
         _loading = true;
         LoadFilter(_initial);
@@ -428,8 +432,35 @@ public sealed class RecordFilterDialog : Window
         var grid = MakeParamGrid();
         AddParamRow(grid, 0, "confirm_percent", "Частка блоків, %",
             "скільки блоків мають бути сигналом (33 % ≈ 1/3); більше — суворіше", 10, 90, isInt: true);
+        var stack = new StackPanel();
+        stack.Children.Add(grid);
+        StyleOptionCheckBox(
+            _trimLead, _autoWeak,
+            "Обрізати провідну тишу (pre-roll)",
+            "Прибирає тишу/шум на початку підтвердженого запису до першого голосового блоку. Вимкни, щоб зберігати запис від моменту появи кандидата.",
+            "Автоматично пом’якшувати пороги для слабких AM/NFM/SSB (<14 дБ)",
+            "Якщо увімкнено «слабкий голос», gate сам знижує пороги для вузькосмугових сигналів до 14 дБ. Вимкни, щоб завжди діяли лише введені нижче значення.");
         return MakeTitledSection("Загальне",
-            "Спільне для всіх типів: коли починати запис і коли його продовжувати.", grid);
+            "Спільне для всіх типів: коли починати запис, обрізати тишу та чи адаптувати пороги.", stack);
+    }
+
+    private void StyleOptionCheckBox(
+        CheckBox first, CheckBox second,
+        string firstText, string firstTip, string secondText, string secondTip)
+    {
+        foreach (var (box, text, tip) in new[]
+                 {
+                     (first, firstText, firstTip),
+                     (second, secondText, secondTip),
+                 })
+        {
+            box.Content = text;
+            box.ToolTip = tip;
+            box.Foreground = Fg;
+            box.FontSize = 12;
+            box.Margin = new Thickness(0, 8, 0, 0);
+            box.VerticalContentAlignment = VerticalAlignment.Center;
+        }
     }
 
     private Border MakeTitledSection(string title, string hint, Panel fields)
@@ -582,7 +613,8 @@ public sealed class RecordFilterDialog : Window
         && Near(a.WeakMinStdDb, b.WeakMinStdDb) && Near(a.WeakWaitMs, b.WeakWaitMs)
         && Near(a.WeakMinLevelDbfs, b.WeakMinLevelDbfs)
         && Near(a.TonePurity, b.TonePurity) && Near(a.ToneFlatness, b.ToneFlatness)
-        && a.ConfirmPercent == b.ConfirmPercent;
+        && a.ConfirmPercent == b.ConfirmPercent
+        && a.TrimLead == b.TrimLead && a.AutoWeak == b.AutoWeak;
 
     private static bool Near(double a, double b) => Math.Abs(a - b) < 1e-4;
 
@@ -593,6 +625,8 @@ public sealed class RecordFilterDialog : Window
         _voiceEnabled.IsChecked = filter.VoiceEnabled;
         _weakEnabled.IsChecked = filter.WeakEnabled;
         _toneEnabled.IsChecked = filter.ToneEnabled;
+        _trimLead.IsChecked = filter.TrimLead;
+        _autoWeak.IsChecked = filter.AutoWeak;
         _fields["voice_std_db"].Box.Text = Fmt(filter.VoiceStdDb);
         _fields["voice_jitter_db"].Box.Text = Fmt(filter.VoiceJitterDb);
         _fields["voice_window_ms"].Box.Text = Fmt(filter.VoiceWindowMs);
@@ -664,6 +698,8 @@ public sealed class RecordFilterDialog : Window
             TonePurity = tonePurity,
             ToneFlatness = toneFlatness,
             ConfirmPercent = (int)Math.Round(confirm),
+            TrimLead = _trimLead.IsChecked == true,
+            AutoWeak = _autoWeak.IsChecked == true,
         };
     }
 

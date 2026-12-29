@@ -286,6 +286,8 @@ class ShortBlockClassifierTests(unittest.TestCase):
         self.assertTrue(builtins["weak_am"]["tone_enabled"])
         self.assertLess(builtins["weak_am"]["confirm_percent"], builtins["balanced"]["confirm_percent"])
         self.assertTrue(builtins["balanced"]["weak_enabled"])
+        self.assertTrue(builtins["balanced"]["trim_lead"])
+        self.assertTrue(builtins["balanced"]["auto_weak"])
         self.assertFalse(builtins["strict"]["weak_enabled"])
         self.assertLess(builtins["sensitive"]["weak_min_corr"], builtins["balanced"]["weak_min_corr"])
         # SNR/mode-aware relaxation: weak narrow-band at 8 dB, strict/WFM untouched.
@@ -298,6 +300,9 @@ class ShortBlockClassifierTests(unittest.TestCase):
         self.assertEqual(wfm_same["voice_std_db"], builtins["balanced"]["voice_std_db"])
         strong_same = analysis.effective_record_filter(builtins["balanced"], "am", 20.0)
         self.assertEqual(strong_same["voice_std_db"], builtins["balanced"]["voice_std_db"])
+        no_auto_base = dict(builtins["balanced"], auto_weak=False)
+        no_auto = analysis.effective_record_filter(no_auto_base, "am", 8.0)
+        self.assertEqual(no_auto["voice_std_db"], builtins["balanced"]["voice_std_db"])
 
     def test_record_filter_can_disable_types(self) -> None:
         t = np.arange(16000) / 16000.0

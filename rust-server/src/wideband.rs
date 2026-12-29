@@ -9,7 +9,7 @@
 use crate::analysis::{self, AudioWindow, RecordFilter};
 use crate::config::{self, AUDIO_CODEC, AUDIO_SR};
 use crate::models::{new_id, RecordingInfo};
-use crate::recorder::WavWriter;
+use crate::recorder::{wav_header, WavWriter};
 use crate::scan::{
     path_for, ActiveChannelInfo, ActivityGuard, Engine, ScanItem, ScanTileInfo,
     ACTIVITY_EMIT_MIN_INTERVAL,
@@ -617,6 +617,10 @@ pub struct WidebandChannel {
     reject_reason: Option<&'static str>,
     candidate_snr_sum: f64,
     candidate_snr_blocks: u32,
+    /// Leading-silence trimming (toggle: record_filter.trim_lead).
+    trim_lead_bytes: u64,
+    written_bytes: u64,
+    first_signal_offset: Option<u64>,
     gate: AudioWindow,
     recent: VecDeque<bool>,
     wav: Option<WavWriter>,
@@ -690,6 +694,9 @@ impl WidebandChannel {
             reject_reason: None,
             candidate_snr_sum: 0.0,
             candidate_snr_blocks: 0,
+            trim_lead_bytes: 0,
+            written_bytes: 0,
+            first_signal_offset: None,
             gate: AudioWindow::new(AUDIO_SR),
             recent: VecDeque::with_capacity(16),
             wav: None,
@@ -744,11 +751,18 @@ impl WidebandChannel {
         });
     }
 
+    fn reset_trim_state(&mut self) {
+        self.trim_lead_bytes = 0;
+        self.written_bytes = 0;
+        self.first_signal_offset = None;
+    }
+
     fn close_candidate(&mut self, delete: bool) {
         let wav = self.wav.take();
         let path = self.path.take();
         self.info = None;
         self.rec_id.clear();
+        self.reset_trim_state();
         self.peak = -120.0;
         self.snr = 0.0;
         self.recent.clear();
@@ -774,7 +788,28 @@ impl WidebandChannel {
         let (Some(mut wav), Some(mut info), Some(path)) = (wav, info, path) else {
             return;
         };
-        let size = wav.close();
+        let mut size = wav.close();
+        let skip = self.trim_lead_bytes;
+        self.reset_trim_state();
+        if skip > 0 && size > skip {
+            let skip_even = skip & !1u64;
+            if skip_even > 0 {
+                if let Ok(raw) = std::fs::read(&path) {
+                    let start = 44usize + skip_even as usize;
+                    if raw.len() >= start + 2 {
+                        let mut data = &raw[start..];
+                        let even_len = data.len() & !1usize;
+                        data = &data[..even_len];
+                        let mut out = Vec::with_capacity(44 + even_len);
+                        out.extend_from_slice(&wav_header(AUDIO_SR, 1, 16, even_len as u32));
+                        out.extend_from_slice(data);
+                        if std::fs::write(&path, &out).is_ok() {
+                            size = even_len as u64;
+                        }
+                    }
+                }
+            }
+        }
         info.ended_at = Some(Utc::now());
         info.duration_ms = (size / 2 * 1000 / AUDIO_SR as u64) as i64;
         info.size_bytes = size + 44;
@@ -903,7 +938,12 @@ impl WidebandChannel {
                     path: path.to_string_lossy().to_string(),
                     wideband: true,
                 };
+                self.reset_trim_state();
+                if signal_ok {
+                    self.first_signal_offset = Some(0);
+                }
                 wav.write(&pcm);
+                self.written_bytes = pcm.len() as u64;
                 self.wav = Some(wav);
                 self.path = Some(path);
                 self.info = Some(info);
@@ -933,9 +973,13 @@ impl WidebandChannel {
                     self.state = "idle";
                     return Ok(());
                 }
+                if signal_ok && self.first_signal_offset.is_none() {
+                    self.first_signal_offset = Some(self.written_bytes);
+                }
                 if let Some(wav) = self.wav.as_mut() {
                     wav.write(&pcm);
                 }
+                self.written_bytes = self.written_bytes.saturating_add(pcm.len() as u64);
                 self.candidate_total += 1;
                 let block_s = pcm.len() as f64 / 2.0 / AUDIO_SR as f64;
                 if !noise_gate || self.gate.ready {
@@ -1062,6 +1106,15 @@ impl WidebandChannel {
                 };
                 self.state = "recording";
                 self.reject_reason = None;
+                let trim_enabled = rf
+                    .as_ref()
+                    .map(|r| r.trim_lead)
+                    .unwrap_or_else(|| config::global().record_filter().trim_lead);
+                self.trim_lead_bytes = if trim_enabled {
+                    self.first_signal_offset.unwrap_or(0)
+                } else {
+                    0
+                };
                 self.last_active = if record_ok {
                     now
                 } else {

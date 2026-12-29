@@ -70,6 +70,10 @@ pub struct RecordFilter {
     pub tone_purity: f64,
     pub tone_flatness: f64,
     pub confirm_percent: i64,
+    /// Cut leading silence/static from a confirmed candidate recording.
+    pub trim_lead: bool,
+    /// SNR/mode-aware relaxation for weak narrow-band voice.
+    pub auto_weak: bool,
 }
 
 impl Default for RecordFilter {
@@ -91,6 +95,8 @@ impl Default for RecordFilter {
             tone_purity: TONE_RATIO,
             tone_flatness: TONE_FLATNESS,
             confirm_percent: 33,
+            trim_lead: true,
+            auto_weak: true,
         }
     }
 }
@@ -136,6 +142,12 @@ pub fn normalize_record_filter(data: Option<&Value>, base: Option<&RecordFilter>
         if let Some(v) = get("tone_enabled") {
             out.tone_enabled = filter_bool(Some(v), def.tone_enabled);
         }
+        if let Some(v) = get("trim_lead") {
+            out.trim_lead = filter_bool(Some(v), def.trim_lead);
+        }
+        if let Some(v) = get("auto_weak") {
+            out.auto_weak = filter_bool(Some(v), def.auto_weak);
+        }
         let mut num = |key: &str, lo: f64, hi: f64, field: &mut f64| {
             if let Some(v) = get(key) {
                 let val = filter_num(Some(v), *field);
@@ -172,7 +184,7 @@ pub fn effective_record_filter(base: &RecordFilter, mode: &str, snr_db: f64) -> 
         mode.trim().to_lowercase().as_str(),
         "am" | "nfm" | "usb" | "lsb"
     );
-    if !narrow || !base.weak_enabled || !base.voice_enabled {
+    if !narrow || !base.weak_enabled || !base.voice_enabled || !base.auto_weak {
         return base.clone();
     }
     if !snr_db.is_finite() || snr_db >= 14.0 {
