@@ -1677,6 +1677,14 @@ fn b200_command(program: &Path) -> Command {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // A stale system UHD_IMAGES_DIR (system UHD without the B200 images)
+    // must not hide the uhd-images folder shipped next to the bridge/server.
+    if let Some(dir) = program.parent() {
+        let images = dir.join("uhd-images");
+        if images.join("usrp_b200_fw.hex").is_file() {
+            cmd.env("UHD_IMAGES_DIR", &images);
+        }
+    }
     #[cfg(windows)]
     {
         cmd.creation_flags(0x0800_0000);

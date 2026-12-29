@@ -101,7 +101,17 @@ fs::path executable_dir() {
 void configure_images_dir() {
     std::error_code ec;
     auto dir = executable_dir() / "uhd-images";
-    if (!fs::is_directory(dir, ec)) return;
+    // Prefer the images bundled with the server/bridge even when a machine
+    // wide UHD_IMAGES_DIR points at a system UHD install that lacks the B200
+    // firmware/FPGA files.
+    if (fs::is_directory(dir, ec) && fs::is_regular_file(dir / "usrp_b200_fw.hex", ec)) {
+#ifdef _WIN32
+        _putenv_s("UHD_IMAGES_DIR", dir.string().c_str());
+#else
+        setenv("UHD_IMAGES_DIR", dir.string().c_str(), 1);
+#endif
+        return;
+    }
     const char* existing = std::getenv("UHD_IMAGES_DIR");
     if (existing && *existing) return;
 #ifdef _WIN32

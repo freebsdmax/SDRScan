@@ -127,9 +127,56 @@ def find_uhd_bridge() -> Path | None:
     return None
 
 
+def _bridge_env(bridge_cmd: list[str]) -> dict[str, str]:
+    """Prefer the UHD images bundled next to the bridge over a stale global env.
+
+    A machine-level UHD_IMAGES_DIR (for example from a system UHD install
+    without the B200 images) otherwise makes every bridge call fail with
+    "Could not find usrp_b200_fw.hex" even though the server ships its own
+    uhd-images directory.
+    """
+    env = os.environ.copy()
+    bridge_path = Path(bridge_cmd[0]) if bridge_cmd else None
+    bases: list[Path] = []
+    if bridge_path is not None:
+        bases.append(bridge_path.parent)
+    for base in (config.SERVER_DIR, config.PROJECT_DIR):
+        try:
+            bases.append(Path(base))
+        except (TypeError, ValueError):
+            continue
+    bases.extend([
+        Path(sys.executable).resolve().parent,
+        Path(__file__).resolve().parents[4] / "vendor" / "windows-uhd",
+    ])
+    seen: set[str] = set()
+    for base in bases:
+        for candidate in (base / "uhd-images", base / "windows-uhd" / "uhd-images",
+                          base / "vendor" / "windows-uhd" / "uhd-images"):
+            key = str(candidate).lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                if (candidate / "usrp_b200_fw.hex").is_file() and (
+                    (candidate / "usrp_b200mini_fpga.bin").is_file()
+                    or (candidate / "usrp_b200mini_fpga.rpt").is_file()
+                ):
+                    env["UHD_IMAGES_DIR"] = str(candidate)
+                    return env
+            except OSError:
+                continue
+    return env
+
+
 def _run_bridge_list(bridge_cmd: list[str]) -> list[dict]:
     try:
-        kwargs: dict = {"capture_output": True, "text": True, "timeout": 8}
+        kwargs: dict = {
+            "capture_output": True,
+            "text": True,
+            "timeout": 8,
+            "env": _bridge_env(bridge_cmd),
+        }
         if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         res = subprocess.run(bridge_cmd + ["--list"], **kwargs)
@@ -574,6 +621,7 @@ class B200Device(RtltcpDevice):
             "stdin": subprocess.DEVNULL,
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
+            "env": _bridge_env(cmd),
         }
         if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
