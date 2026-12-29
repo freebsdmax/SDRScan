@@ -1,8 +1,11 @@
+using System.Diagnostics;
+using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Threading;
+using Microsoft.Win32;
 
 namespace SdrScan.Wpf;
 
@@ -11,6 +14,70 @@ public partial class MainWindow
     private static readonly HttpClient AgentHttp = new() { Timeout = TimeSpan.FromSeconds(3) };
     private DispatcherTimer? _agentTimer;
     private bool _agentPolling;
+    private DateTime _lastAgentLaunchUtc = DateTime.MinValue;
+
+    private bool AgentIsLocal()
+    {
+        var (host, _) = AgentEndpoint();
+        host = host.Trim().Trim('[', ']');
+        return host.Length == 0
+            || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || host == "127.0.0.1"
+            || host == "::1";
+    }
+
+    private static string? FindLocalAgentExe()
+    {
+        var env = Environment.GetEnvironmentVariable("SDRSCAN_AGENT");
+        if (!string.IsNullOrWhiteSpace(env) && File.Exists(env)) return env;
+        foreach (var root in new[] { Registry.LocalMachine, Registry.CurrentUser })
+        {
+            try
+            {
+                using var unkey = root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall");
+                if (unkey == null) continue;
+                foreach (var name in unkey.GetSubKeyNames())
+                {
+                    if (!name.StartsWith("{8F2A1C64-7B3E-4D2A-9E51-3C6B0A1D5E71}", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    using var key = unkey.OpenSubKey(name);
+                    if (key?.GetValue("InstallLocation") is not string loc || string.IsNullOrWhiteSpace(loc))
+                        continue;
+                    var candidate = Path.Combine(loc, "sdrscan-agent.exe");
+                    if (File.Exists(candidate)) return candidate;
+                }
+            }
+            catch { /* registry unavailable */ }
+        }
+        var fallback = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            "SDR Scan Server", "sdrscan-agent.exe");
+        return File.Exists(fallback) ? fallback : null;
+    }
+
+    /// <summary>Launches the local background agent (a user-session process)
+    /// when the client runs on the server PC and the agent is not running.</summary>
+    private bool TryLaunchLocalAgent()
+    {
+        if (!AgentIsLocal()) return false;
+        var now = DateTime.UtcNow;
+        if (now - _lastAgentLaunchUtc < TimeSpan.FromSeconds(5)) return false;
+        _lastAgentLaunchUtc = now;
+        try
+        {
+            if (Process.GetProcessesByName("sdrscan-agent").Length > 0) return false;
+            var exe = FindLocalAgentExe();
+            if (exe == null) return false;
+            Process.Start(new ProcessStartInfo(exe)
+            {
+                WorkingDirectory = Path.GetDirectoryName(exe) ?? ".",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            return true;
+        }
+        catch { return false; }
+    }
 
     private void InitServerAgent()
     {
@@ -96,11 +163,14 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            AgentStateText.Text = "агент не підключений";
+            var launching = TryLaunchLocalAgent();
+            AgentStateText.Text = launching ? "агент запускається…" : "агент не підключений";
             AgentStateText.Foreground = (System.Windows.Media.Brush)FindResource("Muted");
             AgentDetailText.Text = $"{AgentEndpoint().Host}:{AgentEndpoint().Port} · {ex.Message}";
-            AgentAddressesText.Text = "Агент не відповідає. Перевірте, що служба/процес sdrscan-agent встановлені та запущені.";
-            AgentStartBtn.IsEnabled = false;
+            AgentAddressesText.Text = launching
+                ? "Локальний агент не відповідав — запускаю фоновий sdrscan-agent.exe…"
+                : "Агент не відповідає. Це фоновий процес sdrscan-agent.exe (не служба Windows): на серверному ПК його запускає вхід у Windows або GUI сервера; вручну — \"C:\\Program Files\\SDR Scan Server\\sdrscan-agent.exe\".";
+            AgentStartBtn.IsEnabled = launching;
             AgentStopBtn.IsEnabled = false;
             AgentRestartBtn.IsEnabled = false;
             AgentSettingsBtn.IsEnabled = false;
@@ -154,7 +224,24 @@ public partial class MainWindow
             await Task.Delay(250);
             await PollServerAgentAsync();
         }
-        catch (Exception ex) { SetStatus("Агент: помилка запуску — " + ex.Message); }
+        catch (Exception ex)
+        {
+            // Offline agent: on the server PC start sdrscan-agent.exe and retry.
+            if (TryLaunchLocalAgent())
+            {
+                SetStatus("Агент: запускаю локальний sdrscan-agent.exe…");
+                await Task.Delay(1800);
+                try
+                {
+                    await PostAgentAsync(AgentUri("/agent/start"));
+                    await Task.Delay(250);
+                    await PollServerAgentAsync();
+                    return;
+                }
+                catch (Exception retry) { ex = retry; }
+            }
+            SetStatus("Агент: помилка запуску — " + ex.Message);
+        }
     }
 
     private async void AgentStop_Click(object sender, RoutedEventArgs e)

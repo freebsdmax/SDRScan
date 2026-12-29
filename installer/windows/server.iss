@@ -47,6 +47,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Icons]
 Name: "{group}\SDR Scan Server"; Filename: "{app}\SdrScanServerGui.exe"; WorkingDir: "{app}"
+Name: "{group}\SDR Scan Agent (фоновий процес)"; Filename: "{app}\sdrscan-agent.exe"; WorkingDir: "{app}"
 Name: "{group}\SDR Scan Server (console)"; Filename: "{app}\sdrscan-server.exe"; WorkingDir: "{app}"
 Name: "{group}\SDR Scan Server (Rust, console)"; Filename: "{app}\sdrscan-server-rust.exe"; WorkingDir: "{app}"
 Name: "{group}\Zadig (драйвер RTL-SDR)"; Filename: "{app}\zadig.exe"; WorkingDir: "{app}"

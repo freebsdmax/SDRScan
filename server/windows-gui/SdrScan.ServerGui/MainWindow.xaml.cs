@@ -62,6 +62,7 @@ public partial class MainWindow : Window
             AppendLog($"config: {AppPaths.ConfigPath}");
             VersionText.Text = $"Версія {UpdateChecker.CurrentVersion}";
             _ = CheckUpdatesAsync(silent: true);
+            StartLocalAgentIfNeeded();
             if (_autoStart || AutoStartCheck.IsChecked == true)
                 StartServer();
         };
@@ -532,12 +533,45 @@ public partial class MainWindow : Window
         catch { return fallback; }
     }
 
+    private static bool AgentProcessRunning()
+    {
+        try { return Process.GetProcessesByName("sdrscan-agent").Length > 0; }
+        catch { return false; }
+    }
+
+    /// <summary>Owner GUI starts the background agent when it is not running
+    /// (e.g. after a reinstall, or when the GUI was opened manually without
+    /// the login autostart).  The agent is a normal user-session process, not
+    /// a Windows service.</summary>
+    private bool StartLocalAgentIfNeeded()
+    {
+        if (!IsAgentInstalled() || AgentProcessRunning()) return false;
+        try
+        {
+            var exe = Path.Combine(ExecutableBaseDir(), "sdrscan-agent.exe");
+            Process.Start(new ProcessStartInfo(exe)
+            {
+                WorkingDirectory = ExecutableBaseDir(),
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+            AppendLog("agent: запускаю фоновий sdrscan-agent.exe");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"agent: не вдалося запустити ({ex.Message})");
+            return false;
+        }
+    }
+
     private bool TryAgentStart()
     {
         // The agent is installed next to the GUI. At login both start almost
         // simultaneously, so wait briefly for the agent HTTP port instead of
         // falling through and spawning a duplicate core on the same port.
         if (!IsAgentInstalled()) return false;
+        StartLocalAgentIfNeeded();
         var port = CorePort();
         var lastError = "";
         var ok = RunAgent(async () =>
