@@ -1110,6 +1110,11 @@ class AutoDiscovery:
             for s in slots:
                 self._missing.pop(str(s.device.info.id), None)
             return
+        if any_down:
+            # The slot pump is already opening the UHD bridge (FPGA firmware
+            # load can take 5-10 s).  Starting a second bridge --list here
+            # fights for the USB device and makes the real open time out.
+            return
         items = await asyncio.to_thread(list_b200_devices)
         keep: set[str] = set()
         if items:
@@ -1270,7 +1275,7 @@ def _make_b200(serial: str = "", dev_id: str = "b2000") -> B200Device:
         gain=config.RTL_GAIN,
         serial=serial,
         antenna=config.B200_ANTENNA,
-        args=config.B200_ARGS,
+        args=config.b200_effective_args(),
     )
 
 

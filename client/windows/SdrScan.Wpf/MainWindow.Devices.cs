@@ -44,6 +44,13 @@ public partial class MainWindow
         public override string ToString() => Label;
     }
 
+    private sealed class DeviceIntOption
+    {
+        public int? Value { get; init; }
+        public string Label { get; init; } = "";
+        public override string ToString() => Label;
+    }
+
     private sealed class DeviceChoiceOption
     {
         public int Value { get; init; }
@@ -72,6 +79,7 @@ public partial class MainWindow
         var key = string.Join("|", devices.Select(d =>
             $"{d.Id}:{d.Connected}:{d.WorkRole}:{d.DesiredRate}:{string.Join(',', d.RateChoices ?? new List<int>())}:{d.Driver}:{d.Name}:" +
             $"lna={d.LnaDb}:vga={d.VgaDb}:amp={d.Amp}:antenna={d.Antenna}:" +
+            $"wire={d.WireFormat}:frames={d.NumRecvFrames}:frame_size={d.RecvFrameSize}:" +
             $"bias={d.BiasTee}:filter={d.BasebandFilterHz}:ppm={d.Ppm}:" +
             $"off={d.OffsetTuning}:ds={d.DirectSampling}:agc={d.DigitalAgc}"))
             + $"|multi={multi}";
@@ -144,6 +152,8 @@ public partial class MainWindow
         var grid = new Grid();
         var hasGain = device.LnaChoices != null && device.LnaChoices.Count > 0;
         var hasOptions = device.AntennaSupported
+            || device.WireFormatSupported || device.NumRecvFramesSupported
+            || device.RecvFrameSizeSupported
             || device.BiasTeeSupported || device.BasebandFilterSupported
             || device.PpmSupported || device.OffsetTuningSupported
             || device.DirectSamplingSupported || device.DigitalAgcSupported;
@@ -408,6 +418,93 @@ public partial class MainWindow
                     };
                     extra.Children.Add(antennaCombo);
                 }
+                if (device.WireFormatSupported)
+                {
+                    var wireChoices = (device.WireFormatOptions ?? new List<string> { "sc16", "sc12", "sc8" })
+                        .Where(value => !string.IsNullOrWhiteSpace(value))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .Select(value => new DeviceTextOption
+                        {
+                            Value = value,
+                            Label = $"USB {value} ({(value.Equals("sc16", StringComparison.OrdinalIgnoreCase) ? "16" : value.Equals("sc12", StringComparison.OrdinalIgnoreCase) ? "12" : "8")} біт)",
+                        })
+                        .ToList();
+                    var currentWire = device.WireFormat ?? "sc16";
+                    var wireCombo = new ComboBox
+                    {
+                        ItemsSource = wireChoices,
+                        IsEnabled = device.Connected,
+                        ToolTip = "Формат IQ на USB (otw_format): sc16 — 16 біт, sc12 — 12 біт (-25% трафіку), sc8 — 8 біт (-50% трафіку).",
+                    };
+                    wireCombo.SelectedItem = wireChoices
+                        .FirstOrDefault(opt => string.Equals(opt.Value, currentWire, StringComparison.OrdinalIgnoreCase))
+                        ?? wireChoices.FirstOrDefault();
+                    wireCombo.SelectionChanged += async (_, _) =>
+                    {
+                        if (_buildingDevicesUi ||
+                            (!wireCombo.IsKeyboardFocusWithin && !wireCombo.IsDropDownOpen)) return;
+                        if (wireCombo.SelectedItem is DeviceTextOption opt &&
+                            !string.Equals(opt.Value, device.WireFormat ?? "sc16", StringComparison.OrdinalIgnoreCase))
+                        {
+                            await SendDeviceConfigAsync(device.Id, wireFormat: opt.Value);
+                        }
+                    };
+                    extra.Children.Add(wireCombo);
+                }
+                if (device.NumRecvFramesSupported)
+                {
+                    var frameChoices = new List<DeviceIntOption> { new() { Value = null, Label = "USB буфери: Авто" } };
+                    frameChoices.AddRange((device.NumRecvFramesOptions ?? new List<int> { 16, 32, 64, 128, 256 })
+                        .Where(n => n > 0).Distinct().OrderBy(n => n)
+                        .Select(n => new DeviceIntOption { Value = n, Label = $"USB буфери: {n}" }));
+                    var framesCombo = new ComboBox
+                    {
+                        ItemsSource = frameChoices,
+                        IsEnabled = device.Connected,
+                        Margin = new Thickness(0, 3, 0, 0),
+                        ToolTip = "Кількість USB-буферів прийому (num_recv_frames); більше — стійкіше на високих смугах.",
+                    };
+                    framesCombo.SelectedItem = device.NumRecvFrames.HasValue
+                        ? frameChoices.FirstOrDefault(opt => opt.Value == device.NumRecvFrames.Value) ?? frameChoices[0]
+                        : frameChoices[0];
+                    framesCombo.SelectionChanged += async (_, _) =>
+                    {
+                        if (_buildingDevicesUi ||
+                            (!framesCombo.IsKeyboardFocusWithin && !framesCombo.IsDropDownOpen)) return;
+                        if (framesCombo.SelectedItem is DeviceIntOption opt && opt.Value != device.NumRecvFrames)
+                        {
+                            await SendDeviceConfigAsync(device.Id, numRecvFrames: opt.Value, setNumRecvFrames: true);
+                        }
+                    };
+                    extra.Children.Add(framesCombo);
+                }
+                if (device.RecvFrameSizeSupported)
+                {
+                    var sizeChoices = new List<DeviceIntOption> { new() { Value = null, Label = "USB кадр: Авто" } };
+                    sizeChoices.AddRange((device.RecvFrameSizeOptions ?? new List<int> { 8176, 16360 })
+                        .Where(n => n > 0).Distinct().OrderBy(n => n)
+                        .Select(n => new DeviceIntOption { Value = n, Label = $"USB кадр: {n} Б" }));
+                    var sizeCombo = new ComboBox
+                    {
+                        ItemsSource = sizeChoices,
+                        IsEnabled = device.Connected,
+                        Margin = new Thickness(0, 3, 0, 0),
+                        ToolTip = "Розмір одного USB-буфера прийому (recv_frame_size), байти.",
+                    };
+                    sizeCombo.SelectedItem = device.RecvFrameSize.HasValue
+                        ? sizeChoices.FirstOrDefault(opt => opt.Value == device.RecvFrameSize.Value) ?? sizeChoices[0]
+                        : sizeChoices[0];
+                    sizeCombo.SelectionChanged += async (_, _) =>
+                    {
+                        if (_buildingDevicesUi ||
+                            (!sizeCombo.IsKeyboardFocusWithin && !sizeCombo.IsDropDownOpen)) return;
+                        if (sizeCombo.SelectedItem is DeviceIntOption opt && opt.Value != device.RecvFrameSize)
+                        {
+                            await SendDeviceConfigAsync(device.Id, recvFrameSize: opt.Value, setRecvFrameSize: true);
+                        }
+                    };
+                    extra.Children.Add(sizeCombo);
+                }
                 if (device.BiasTeeSupported)
                 {
                     var biasCheck = new CheckBox
@@ -619,7 +716,12 @@ public partial class MainWindow
         bool? offsetTuning = null,
         int? directSampling = null,
         bool? digitalAgc = null,
-        string? antenna = null)
+        string? antenna = null,
+        string? wireFormat = null,
+        int? numRecvFrames = null,
+        bool setNumRecvFrames = false,
+        int? recvFrameSize = null,
+        bool setRecvFrameSize = false)
     {
         try
         {
@@ -636,6 +738,9 @@ public partial class MainWindow
             if (directSampling.HasValue) payload["direct_sampling"] = directSampling.Value;
             if (digitalAgc.HasValue) payload["digital_agc"] = digitalAgc.Value;
             if (antenna != null) payload["antenna"] = antenna;
+            if (wireFormat != null) payload["wire_format"] = wireFormat;
+            if (setNumRecvFrames) payload["num_recv_frames"] = numRecvFrames.HasValue ? (object)numRecvFrames.Value : null;
+            if (setRecvFrameSize) payload["recv_frame_size"] = recvFrameSize.HasValue ? (object)recvFrameSize.Value : null;
             await SendSafe(payload);
             if (lnaGain.HasValue || vgaGain.HasValue || amp.HasValue)
             {
@@ -646,10 +751,14 @@ public partial class MainWindow
                 SetStatus("Підсилення: " + string.Join(", ", parts));
                 return;
             }
-            if (antenna != null || biasTee.HasValue || setBasebandFilter || ppm.HasValue || offsetTuning.HasValue || directSampling.HasValue || digitalAgc.HasValue)
+            if (antenna != null || wireFormat != null || setNumRecvFrames || setRecvFrameSize ||
+                biasTee.HasValue || setBasebandFilter || ppm.HasValue || offsetTuning.HasValue || directSampling.HasValue || digitalAgc.HasValue)
             {
                 var parts = new List<string>();
                 if (antenna != null) parts.Add($"антена {antenna}");
+                if (wireFormat != null) parts.Add($"USB {wireFormat}");
+                if (setNumRecvFrames) parts.Add(numRecvFrames.HasValue ? $"буфери {numRecvFrames.Value}" : "буфери Авто");
+                if (setRecvFrameSize) parts.Add(recvFrameSize.HasValue ? $"кадр {recvFrameSize.Value} Б" : "кадр Авто");
                 if (biasTee.HasValue) parts.Add(biasTee.Value ? "Bias tee увімк." : "Bias tee вимк.");
                 if (setBasebandFilter) parts.Add(basebandFilterHz.HasValue ? $"фільтр {basebandFilterHz.Value / 1e6:0.##} МГц" : "фільтр Авто");
                 if (ppm.HasValue) parts.Add($"PPM {ppm.Value}");

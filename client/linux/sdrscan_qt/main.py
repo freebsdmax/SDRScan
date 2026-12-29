@@ -1704,7 +1704,8 @@ class MainWindow(QMainWindow):
             f"{d.get('name')}:{d.get('tuner')}:"
             f"lna={d.get('lna_db')}:vga={d.get('vga_db')}:amp={d.get('amp')}:"
             f"bias={d.get('bias_tee')}:filter={d.get('baseband_filter_hz')}:"
-            f"antenna={d.get('antenna')}:"
+            f"antenna={d.get('antenna')}:wire={d.get('wire_format')}:"
+            f"frames={d.get('num_recv_frames')}:frame_size={d.get('recv_frame_size')}:"
             f"ppm={d.get('ppm')}:off={d.get('offset_tuning')}:"
             f"ds={d.get('direct_sampling')}:agc={d.get('digital_agc')}"
             for d in devices
@@ -1871,6 +1872,9 @@ class MainWindow(QMainWindow):
             bool(dev.get(flag))
             for flag in (
                 "antenna_supported",
+                "wire_format_supported",
+                "num_recv_frames_supported",
+                "recv_frame_size_supported",
                 "bias_tee_supported",
                 "baseband_filter_supported",
                 "ppm_supported",
@@ -1981,6 +1985,83 @@ class MainWindow(QMainWindow):
                             self._on_device_antenna_changed(d, cb, old)
                     )
                     gl.addWidget(antenna_combo)
+
+                if bool(dev.get("wire_format_supported")):
+                    wire_combo = QComboBox()
+                    wire_options = [
+                        str(item).lower()
+                        for item in (dev.get("wire_format_options") or ["sc16", "sc12", "sc8"])
+                        if str(item).strip()
+                    ]
+                    wire_labels = {"sc16": "USB sc16 (16 біт)", "sc12": "USB sc12 (12 біт)", "sc8": "USB sc8 (8 біт)"}
+                    for name in wire_options:
+                        wire_combo.addItem(wire_labels.get(name, f"USB {name}"), name)
+                    current_wire = str(dev.get("wire_format") or "sc16").lower()
+                    wire_idx = wire_options.index(current_wire) if current_wire in wire_options else 0
+                    wire_combo.setCurrentIndex(wire_idx)
+                    wire_combo.setEnabled(connected)
+                    wire_combo.setToolTip(
+                        "Формат IQ на USB (otw_format): sc16 — 16 біт, sc12 — 12 біт (-25% трафіку), sc8 — 8 біт (-50% трафіку)."
+                    )
+                    wire_combo.activated.connect(
+                        lambda _idx, d=did, cb=wire_combo, old=current_wire:
+                            self._on_device_wire_format_changed(d, cb, old)
+                    )
+                    gl.addWidget(wire_combo)
+
+                if bool(dev.get("num_recv_frames_supported")):
+                    frames_combo = QComboBox()
+                    frames_combo.addItem("USB буфери: Авто", None)
+                    frame_options = [
+                        int(x) for x in (dev.get("num_recv_frames_options") or [16, 32, 64, 128, 256])
+                        if int(x) > 0
+                    ]
+                    for frames in frame_options:
+                        frames_combo.addItem(f"USB буфери: {frames}", frames)
+                    current_frames = dev.get("num_recv_frames")
+                    if current_frames not in (None, ""):
+                        try:
+                            target_frames = int(current_frames)
+                            idx = frame_options.index(target_frames) + 1 if target_frames in frame_options else 0
+                            frames_combo.setCurrentIndex(idx)
+                        except (TypeError, ValueError):
+                            pass
+                    frames_combo.setEnabled(connected)
+                    frames_combo.setToolTip(
+                        "Кількість USB-буферів прийому (num_recv_frames); більше — стійкіше на високих смугах."
+                    )
+                    frames_combo.activated.connect(
+                        lambda _idx, d=did, cb=frames_combo, old=dev.get("num_recv_frames"):
+                            self._on_device_recv_frames_changed(d, cb, old)
+                    )
+                    gl.addWidget(frames_combo)
+
+                if bool(dev.get("recv_frame_size_supported")):
+                    size_combo = QComboBox()
+                    size_combo.addItem("USB кадр: Авто", None)
+                    size_options = [
+                        int(x) for x in (dev.get("recv_frame_size_options") or [8176, 16360])
+                        if int(x) > 0
+                    ]
+                    for size in size_options:
+                        size_combo.addItem(f"USB кадр: {size} Б", size)
+                    current_size = dev.get("recv_frame_size")
+                    if current_size not in (None, ""):
+                        try:
+                            target_size = int(current_size)
+                            idx = size_options.index(target_size) + 1 if target_size in size_options else 0
+                            size_combo.setCurrentIndex(idx)
+                        except (TypeError, ValueError):
+                            pass
+                    size_combo.setEnabled(connected)
+                    size_combo.setToolTip(
+                        "Розмір одного USB-буфера прийому (recv_frame_size), байти."
+                    )
+                    size_combo.activated.connect(
+                        lambda _idx, d=did, cb=size_combo, old=dev.get("recv_frame_size"):
+                            self._on_device_recv_frame_size_changed(d, cb, old)
+                    )
+                    gl.addWidget(size_combo)
 
                 if bool(dev.get("bias_tee_supported")):
                     bias_check = QCheckBox("Bias tee 3.3 В")
@@ -2137,6 +2218,31 @@ class MainWindow(QMainWindow):
             return
         self._send_device_config(dev_id, **{key: bool(checked)})
 
+    def _on_device_wire_format_changed(self, dev_id: str, combo: QComboBox, old: str) -> None:
+        if self._devices_building:
+            return
+        value = str(combo.currentData() or "").strip().lower()
+        if value and value != str(old or "").strip().lower():
+            self._send_device_config(dev_id, wire_format=value)
+
+    def _on_device_recv_frames_changed(self, dev_id: str, combo: QComboBox, old: object) -> None:
+        if self._devices_building:
+            return
+        value = combo.currentData()
+        old_value = None if old in (None, "", 0, "0") else int(old)
+        new_value = None if value in (None, "", 0, "0") else int(value)
+        if new_value != old_value:
+            self._send_device_config(dev_id, set_num_recv_frames=True, num_recv_frames=new_value)
+
+    def _on_device_recv_frame_size_changed(self, dev_id: str, combo: QComboBox, old: object) -> None:
+        if self._devices_building:
+            return
+        value = combo.currentData()
+        old_value = None if old in (None, "", 0, "0") else int(old)
+        new_value = None if value in (None, "", 0, "0") else int(value)
+        if new_value != old_value:
+            self._send_device_config(dev_id, set_recv_frame_size=True, recv_frame_size=new_value)
+
     def _on_device_antenna_changed(self, dev_id: str, combo: QComboBox, old: str) -> None:
         if self._devices_building:
             return
@@ -2207,6 +2313,11 @@ class MainWindow(QMainWindow):
         direct_sampling: int | None = None,
         digital_agc: bool | None = None,
         antenna: str | None = None,
+        wire_format: str | None = None,
+        set_num_recv_frames: bool = False,
+        num_recv_frames: int | None = None,
+        set_recv_frame_size: bool = False,
+        recv_frame_size: int | None = None,
     ) -> None:
         if not self.connected:
             return
@@ -2237,6 +2348,12 @@ class MainWindow(QMainWindow):
             payload["digital_agc"] = bool(digital_agc)
         if antenna is not None:
             payload["antenna"] = str(antenna)
+        if wire_format is not None:
+            payload["wire_format"] = str(wire_format)
+        if set_num_recv_frames:
+            payload["num_recv_frames"] = None if num_recv_frames is None else int(num_recv_frames)
+        if set_recv_frame_size:
+            payload["recv_frame_size"] = None if recv_frame_size is None else int(recv_frame_size)
         self.send(payload)
         if lna_gain is not None or vga_gain is not None or amp is not None:
             parts = []
@@ -2248,7 +2365,8 @@ class MainWindow(QMainWindow):
                 parts.append("AMP увімк." if amp else "AMP вимк.")
             self.set_status("Підсилення: " + ", ".join(parts))
         elif (
-            antenna is not None
+            antenna is not None or wire_format is not None
+            or set_num_recv_frames or set_recv_frame_size
             or bias_tee is not None or set_baseband_filter or ppm is not None
             or offset_tuning is not None or direct_sampling is not None
             or digital_agc is not None
@@ -2256,6 +2374,12 @@ class MainWindow(QMainWindow):
             parts = []
             if antenna is not None:
                 parts.append(f"антена {antenna}")
+            if wire_format is not None:
+                parts.append(f"USB {wire_format}")
+            if set_num_recv_frames:
+                parts.append("буфери Авто" if num_recv_frames is None else f"буфери {num_recv_frames}")
+            if set_recv_frame_size:
+                parts.append("кадр Авто" if recv_frame_size is None else f"кадр {recv_frame_size} Б")
             if bias_tee is not None:
                 parts.append("Bias tee увімк." if bias_tee else "Bias tee вимк.")
             if set_baseband_filter:

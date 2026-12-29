@@ -1469,6 +1469,12 @@ impl AutoDiscovery {
                 .retain(|k, _| !keep.contains(k));
             return;
         }
+        if any_down {
+            // The slot pump is already opening the UHD bridge (FPGA firmware
+            // load can take 5-10 s).  A concurrent bridge --list fights for
+            // the USB device and makes the real open time out.
+            return;
+        }
         let items = rtltcp::list_b200_devices().await;
         let mut keep: HashSet<String> = HashSet::new();
         if !items.is_empty() {
@@ -1500,7 +1506,7 @@ impl AutoDiscovery {
                     &dev_id,
                     cfg.rtl_gain,
                     &cfg.b200_antenna,
-                    &cfg.b200_args,
+                    &config::b200_effective_args(cfg),
                 );
                 if self.device.add_device(Arc::new(dev)).await {
                     existing.insert(dev_id);
@@ -1536,7 +1542,7 @@ impl AutoDiscovery {
                 &dev_id,
                 cfg.rtl_gain,
                 &cfg.b200_antenna,
-                &cfg.b200_args,
+                &config::b200_effective_args(cfg),
             );
             if self.device.add_device(Arc::new(dev)).await {
                 keep.insert(dev_id);
@@ -1938,7 +1944,7 @@ async fn build_auto() -> (Arc<dyn SdrDevice>, Option<Arc<DiscoveryHandle>>) {
             &dev_id,
             cfg.rtl_gain,
             &cfg.b200_antenna,
-            &cfg.b200_args,
+            &config::b200_effective_args(cfg),
         );
         candidates.push(Arc::new(dev));
     }
@@ -1953,7 +1959,7 @@ async fn build_auto() -> (Arc<dyn SdrDevice>, Option<Arc<DiscoveryHandle>>) {
             &format!("b200-wait{i}"),
             cfg.rtl_gain,
             &cfg.b200_antenna,
-            &cfg.b200_args,
+            &config::b200_effective_args(cfg),
         );
         candidates.push(Arc::new(dev));
     }
@@ -2041,7 +2047,7 @@ pub async fn create_devices(
                 "b2000",
                 cfg.rtl_gain,
                 &cfg.b200_antenna,
-                &cfg.b200_args,
+                &config::b200_effective_args(cfg),
             );
             let driver = dev.info().driver;
             (Arc::new(dev), driver, None)

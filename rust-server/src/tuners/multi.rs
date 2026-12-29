@@ -1570,6 +1570,9 @@ impl Core {
             "direct_sampling",
             "digital_agc",
             "antenna",
+            "wire_format",
+            "num_recv_frames",
+            "recv_frame_size",
         ];
         let mut ok = false;
         let mut saved = config::global().receiver_settings().device_options;

@@ -78,6 +78,43 @@ _FRAME_FLAG_OVERFLOW = 1
 _FRAME_FLAG_FATAL = 2
 
 _bridge_missing_logged = False
+B200_WIRE_FORMATS = ("sc16", "sc12", "sc8")
+B200_NUM_RECV_FRAMES_OPTIONS = [16, 32, 64, 128, 256]
+B200_RECV_FRAME_SIZE_OPTIONS = [8176, 16360]
+
+
+def _parse_b200_args(args: str) -> tuple[str, int | None, int | None, str]:
+    """Split managed UHD args (OTW format / USB buffers) from extra args."""
+    wire = "sc16"
+    frames: int | None = None
+    frame_size: int | None = None
+    extra: list[str] = []
+    for raw in str(args or "").replace(";", ",").split(","):
+        token = raw.strip()
+        if not token:
+            continue
+        key, sep, value = token.partition("=")
+        key_low = key.strip().lower()
+        value = value.strip() if sep else ""
+        if key_low == "otw_format" and value.lower() in B200_WIRE_FORMATS:
+            wire = value.lower()
+        elif key_low == "num_recv_frames":
+            try:
+                parsed = int(round(float(value)))
+                if 1 <= parsed <= 4096:
+                    frames = parsed
+            except ValueError:
+                pass
+        elif key_low == "recv_frame_size":
+            try:
+                parsed = int(round(float(value)))
+                if 512 <= parsed <= 32768:
+                    frame_size = parsed
+            except ValueError:
+                pass
+        else:
+            extra.append(token)
+    return wire, frames, frame_size, ",".join(extra)
 
 
 def find_uhd_bridge() -> Path | None:
@@ -266,7 +303,12 @@ class B200Device(RtltcpDevice):
         self._serial = str(serial or "").strip()
         self._antenna = str(antenna or "").strip()
         self._baseband_filter_hz: int | None = None
-        self._uhd_args = str(args or "").strip()
+        (
+            self._wire_format,
+            self._num_recv_frames,
+            self._recv_frame_size,
+            self._uhd_args,
+        ) = _parse_b200_args(str(args or "").strip())
         self._bridge_cmd = list(bridge_cmd) if bridge_cmd else None
         try:
             self._gain_db = float(gain) if gain is not None else B200_DEFAULT_GAIN
@@ -397,6 +439,18 @@ class B200Device(RtltcpDevice):
         target = max(B200_MIN_GAIN, min(B200_MAX_GAIN, round(value)))
         return await self.set_gain(target)
 
+    def _effective_uhd_args(self) -> str:
+        tokens: list[str] = []
+        if self._uhd_args:
+            tokens.append(self._uhd_args)
+        if self._wire_format and self._wire_format != "sc16":
+            tokens.append(f"otw_format={self._wire_format}")
+        if self._num_recv_frames is not None:
+            tokens.append(f"num_recv_frames={int(self._num_recv_frames)}")
+        if self._recv_frame_size is not None:
+            tokens.append(f"recv_frame_size={int(self._recv_frame_size)}")
+        return ",".join(tokens)
+
     def hardware_options(self) -> dict:
         return {
             "antenna": self._antenna,
@@ -405,9 +459,32 @@ class B200Device(RtltcpDevice):
             "baseband_filter_hz": self._baseband_filter_hz,
             "baseband_filter_supported": True,
             "baseband_filter_choices": list(B200_FILTER_CHOICES),
+            "wire_format": self._wire_format,
+            "wire_format_supported": True,
+            "wire_format_options": list(B200_WIRE_FORMATS),
+            "num_recv_frames": self._num_recv_frames,
+            "num_recv_frames_supported": True,
+            "num_recv_frames_options": list(B200_NUM_RECV_FRAMES_OPTIONS),
+            "recv_frame_size": self._recv_frame_size,
+            "recv_frame_size_supported": True,
+            "recv_frame_size_options": list(B200_RECV_FRAME_SIZE_OPTIONS),
             "serial": self._serial,
             "max_sample_rate": B200_MAX_RATE,
         }
+
+    async def _reopen_with_options(self) -> bool:
+        """Reopen the UHD bridge so stream/USB options take effect."""
+        if not self._opened:
+            return True
+        saved_freq = int(self._freq or 100_000_000)
+        try:
+            await self.close()
+            self._freq = saved_freq
+            await self.open()
+            return True
+        except Exception as exc:  # noqa: BLE001
+            log.warning("B200 reopen after option change failed: %s", exc)
+            return False
 
     async def set_hardware_option(self, key: str, value: object) -> bool:
         key = str(key or "").strip().lower()
@@ -460,6 +537,60 @@ class B200Device(RtltcpDevice):
                     log.warning("B200 bandwidth apply failed: %s", exc)
                     return False
             self._reset_spectrum_filters()
+            return True
+        if key in ("wire_format", "otw_format", "usb_format"):
+            wire = str(value or "").strip().lower()
+            if wire not in B200_WIRE_FORMATS:
+                return False
+            if wire == self._wire_format:
+                return True
+            previous = self._wire_format
+            self._wire_format = wire
+            if not await self._reopen_with_options():
+                self._wire_format = previous
+                if self._opened:
+                    await self._reopen_with_options()
+                return False
+            return True
+        if key == "num_recv_frames":
+            if value is None or (isinstance(value, str) and value.strip().lower() in ("", "auto", "0")):
+                parsed_frames = None
+            else:
+                try:
+                    parsed_frames = int(round(float(value)))
+                except (TypeError, ValueError):
+                    return False
+                if not 1 <= parsed_frames <= 4096:
+                    return False
+            if parsed_frames == self._num_recv_frames:
+                return True
+            previous = self._num_recv_frames
+            self._num_recv_frames = parsed_frames
+            if not await self._reopen_with_options():
+                self._num_recv_frames = previous
+                if self._opened:
+                    await self._reopen_with_options()
+                return False
+            return True
+        if key == "recv_frame_size":
+            if value is None or (isinstance(value, str) and value.strip().lower() in ("", "auto", "0")):
+                parsed_size = None
+            else:
+                try:
+                    parsed_size = int(round(float(value)))
+                except (TypeError, ValueError):
+                    return False
+                if not 512 <= parsed_size <= 32768:
+                    return False
+            if parsed_size == self._recv_frame_size:
+                return True
+            previous = self._recv_frame_size
+            self._recv_frame_size = parsed_size
+            if not await self._reopen_with_options():
+                self._recv_frame_size = previous
+                if self._opened:
+                    await self._reopen_with_options()
+                return False
             return True
         return False
 
@@ -612,8 +743,9 @@ class B200Device(RtltcpDevice):
             cmd += ["--antenna", self._antenna]
         if self._baseband_filter_hz is not None:
             cmd += ["--bandwidth", str(int(self._baseband_filter_hz))]
-        if self._uhd_args:
-            cmd += ["--args", self._uhd_args]
+        effective_args = self._effective_uhd_args()
+        if effective_args:
+            cmd += ["--args", effective_args]
 
         kwargs: dict = {
             "stdin": subprocess.DEVNULL,

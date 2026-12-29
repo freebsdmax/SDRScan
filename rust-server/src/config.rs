@@ -40,6 +40,7 @@ pub fn defaults() -> Map<String, Value> {
         "b200_sample_rate": 8000000,
         "b200_antenna": "",
         "b200_args": "",
+        "b200_wire_format": "",
         "mock_folder": "",
         "mock_stations": 4,
         "mock_modulation": "random",
@@ -150,6 +151,7 @@ pub struct Config {
     pub b200_sample_rate: u32,
     pub b200_antenna: String,
     pub b200_args: String,
+    pub b200_wire_format: String,
     pub max_record_seconds: u64,
     pub retention_hours: u64,
     pub purge_interval_seconds: u64,
@@ -219,6 +221,27 @@ fn parse_f64(v: &Value, default: f64) -> f64 {
         Value::String(s) => s.trim().replace(',', ".").parse::<f64>().unwrap_or(default),
         _ => default,
     }
+}
+
+/// Merge the explicit b200_wire_format option into `b200_args` as
+/// `otw_format=sc8/sc12` (the bridge parses it before calling UHD).
+pub fn b200_effective_args(cfg: &Config) -> String {
+    let wire = cfg.b200_wire_format.trim().to_ascii_lowercase();
+    if wire.is_empty() {
+        return cfg.b200_args.clone();
+    }
+    let mut parts: Vec<String> = cfg
+        .b200_args
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .filter(|p| !p.to_ascii_lowercase().starts_with("otw_format="))
+        .map(str::to_string)
+        .collect();
+    if wire != "sc16" {
+        parts.push(format!("otw_format={wire}"));
+    }
+    parts.join(",")
 }
 
 pub fn normalize_filter_window(raw: &str) -> String {
@@ -396,6 +419,11 @@ impl Config {
             parse_u32(&get("SDRSCAN_B200_SAMPLE_RATE", "b200_sample_rate"), 8_000_000).clamp(1_000_000, 56_000_000);
         let b200_antenna = val_str(&get("SDRSCAN_B200_ANTENNA", "b200_antenna")).trim().to_string();
         let b200_args = val_str(&get("SDRSCAN_B200_ARGS", "b200_args")).trim().to_string();
+        let mut b200_wire_format =
+            val_str(&get("SDRSCAN_B200_WIRE_FORMAT", "b200_wire_format")).trim().to_ascii_lowercase();
+        if !matches!(b200_wire_format.as_str(), "sc16" | "sc12" | "sc8") {
+            b200_wire_format.clear();
+        }
         let noise_gate = parse_bool(&val_str(&get("SDRSCAN_NOISE_GATE", "noise_gate")), true);
         let wideband_scan_channels =
             parse_u32(&get("SDRSCAN_WIDEBAND_SCAN_CHANNELS", "wideband_scan_channels"), 3).clamp(0, 32);
@@ -473,6 +501,7 @@ impl Config {
             b200_sample_rate,
             b200_antenna,
             b200_args,
+            b200_wire_format,
             max_record_seconds,
             retention_hours,
             purge_interval_seconds,
@@ -661,6 +690,38 @@ impl Config {
                                 let hz = parsed.round() as i64;
                                 if (100_000..=64_000_000).contains(&hz) {
                                     entry.insert("baseband_filter_hz".into(), json!(hz));
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(v) = obj.get("wire_format") {
+                    let wire = val_str(v).trim().to_ascii_lowercase();
+                    if matches!(wire.as_str(), "sc16" | "sc12" | "sc8") {
+                        entry.insert("wire_format".into(), json!(wire));
+                    }
+                }
+                for (name, lo, hi) in [
+                    ("num_recv_frames", 1i64, 4096i64),
+                    ("recv_frame_size", 512i64, 32768i64),
+                ] {
+                    if let Some(v) = obj.get(name) {
+                        if v.is_null()
+                            || v.as_str()
+                                .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "" | "auto" | "0"))
+                                .unwrap_or(false)
+                        {
+                            entry.insert(name.into(), Value::Null);
+                        } else {
+                            let parsed = match v {
+                                Value::Number(n) => n.as_f64(),
+                                Value::String(s) => s.trim().replace(',', ".").parse::<f64>().ok(),
+                                _ => None,
+                            };
+                            if let Some(parsed) = parsed.filter(|n| n.is_finite()) {
+                                let num = parsed.round() as i64;
+                                if (lo..=hi).contains(&num) {
+                                    entry.insert(name.into(), json!(num));
                                 }
                             }
                         }

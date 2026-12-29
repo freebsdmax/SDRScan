@@ -61,6 +61,7 @@ DEFAULTS: dict = {
     "b200_sample_rate": 8000000,
     "b200_antenna": "",
     "b200_args": "",
+    "b200_wire_format": "",
     # Configurable mock SDR emulator: WAV folder -> modulated stations in the
     # currently visible span (see tuners/mock.py and /api/mock/config).
     "mock_folder": "",
@@ -191,6 +192,26 @@ except (TypeError, ValueError):
 B200_SAMPLE_RATE = max(1_000_000, min(56_000_000, B200_SAMPLE_RATE))
 B200_ANTENNA = str(_get("SDRSCAN_B200_ANTENNA", "b200_antenna") or "").strip()
 B200_ARGS = str(_get("SDRSCAN_B200_ARGS", "b200_args") or "").strip()
+B200_WIRE_FORMAT = str(
+    _get("SDRSCAN_B200_WIRE_FORMAT", "b200_wire_format") or ""
+).strip().lower()
+if B200_WIRE_FORMAT not in ("sc16", "sc12", "sc8"):
+    B200_WIRE_FORMAT = ""
+
+
+def b200_effective_args() -> str:
+    """Merge b200_wire_format into UHD device args (otw_format=sc8/sc12)."""
+    wire = B200_WIRE_FORMAT
+    if not wire:
+        return B200_ARGS
+    parts = [
+        part.strip()
+        for part in B200_ARGS.replace(";", ",").split(",")
+        if part.strip() and not part.strip().lower().startswith("otw_format=")
+    ]
+    if wire != "sc16":
+        parts.append(f"otw_format={wire}")
+    return ",".join(parts)
 
 
 _MOCK_MODULATIONS = ("random", "am", "nfm", "wfm", "usb", "lsb")
@@ -599,6 +620,25 @@ def receiver_settings() -> dict:
                             entry["baseband_filter_hz"] = hz
                     except (TypeError, ValueError):
                         pass
+            if "wire_format" in value:
+                wire = str(value.get("wire_format") or "").strip().lower()
+                if wire in ("sc16", "sc12", "sc8"):
+                    entry["wire_format"] = wire
+            for name, lo, hi in (("num_recv_frames", 1, 4096), ("recv_frame_size", 512, 32768)):
+                if name in value:
+                    raw_num = value[name]
+                    if raw_num is None or (
+                        isinstance(raw_num, str)
+                        and raw_num.strip().lower() in ("", "auto", "0")
+                    ):
+                        entry[name] = None
+                    else:
+                        try:
+                            num = int(round(float(raw_num)))
+                            if lo <= num <= hi:
+                                entry[name] = num
+                        except (TypeError, ValueError):
+                            pass
             if entry:
                 options[key.strip()] = entry
     return {

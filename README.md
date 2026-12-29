@@ -137,7 +137,9 @@ Linux і Android слухають ефір, керують сервером, а�
 - **Ettus/NI USRP B200mini (UHD, Python і Rust ядра):** 70 МГц–6 ГГц,
   1–56 MS/s (16-біт IQ, sc16). Якщо USB 3.0 кабель/порт не тримає 200+ МБ/с, UHD
   може переповнюватись на 50–56 MS/s (звук щілкає); тоді швидкість можна обмежити
-  через `SDRSCAN_B200_MAX_RATE`, наприклад `20000000`. Windows-інсталятор сервера тепер містить UHD 4.11
+  через `SDRSCAN_B200_MAX_RATE`, наприклад `20000000`. У картці пристрою також доступні
+  USB-формат IQ (`wire_format`: `sc16`/`sc12`/`sc8`, або `otw_format=` у `b200_args`)
+  і USB-буфери (`num_recv_frames`, `recv_frame_size`). Windows-інсталятор сервера тепер містить UHD 4.11
   runtime (`uhd.dll`, `libusb-1.0.dll`, MSVC runtime), FPGA-образ B200mini
   (`usrp_b200mini_fpga.bin`, `usrp_b200_fw.hex`), підписаний USB-драйвер
   (`erllc_uhd_b200mini.inf` + каталог) і тихо ставить його в машинне сховище драйверів

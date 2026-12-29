@@ -73,6 +73,7 @@ struct Options {
     double freq = 100000000.0;
     double gain = 40.0;
     double bandwidth = 0.0;
+    std::string otw_format = "sc16";
 };
 
 void close_socket(socket_t s) {
@@ -123,6 +124,7 @@ void configure_images_dir() {
 
 Options parse_options(int argc, char** argv) {
     Options opt;
+    bool otw_explicit = false;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         auto next = [&](const char* name) -> std::string {
@@ -137,14 +139,50 @@ Options parse_options(int argc, char** argv) {
         else if (arg == "--freq") opt.freq = std::stod(next("--freq"));
         else if (arg == "--gain") opt.gain = std::stod(next("--gain"));
         else if (arg == "--bandwidth") opt.bandwidth = std::stod(next("--bandwidth"));
+        else if (arg == "--otw-format" || arg == "--wirefmt") {
+            opt.otw_format = next(arg.c_str());
+            otw_explicit = true;
+        }
         else if (arg == "--help" || arg == "-h") {
             std::cout << "sdrscan-uhd-bridge [--list] [--serial S] [--args ARGS] "
                          "[--rate HZ] [--freq HZ] [--gain DB] [--antenna NAME] "
-                         "[--bandwidth HZ]\n";
+                         "[--bandwidth HZ] [--otw-format sc16|sc12|sc8]\n";
             std::exit(0);
         } else {
             throw std::runtime_error("unknown option: " + arg);
         }
+    }
+    // UHD stream format can be supplied in b200_args (otw_format=sc8) or
+    // with --otw-format.  It is a stream setting, not a device address, so
+    // strip it before passing the device args to UHD.
+    if (!opt.args.empty()) {
+        std::string kept;
+        size_t start = 0;
+        while (start <= opt.args.size()) {
+            size_t comma = opt.args.find(',', start);
+            std::string token = opt.args.substr(start,
+                comma == std::string::npos ? std::string::npos : comma - start);
+            size_t a = token.find_first_not_of(" \t");
+            size_t b = token.find_last_not_of(" \t");
+            token = (a == std::string::npos) ? std::string() : token.substr(a, b - a + 1);
+            std::string low = token;
+            for (auto& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (low.rfind("otw_format=", 0) == 0) {
+                if (!otw_explicit) opt.otw_format = token.substr(11);
+            } else if (!token.empty()) {
+                if (!kept.empty()) kept += ',';
+                kept += token;
+            }
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+        }
+        opt.args = kept;
+    }
+    for (auto& c : opt.otw_format) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (opt.otw_format.empty()) opt.otw_format = "sc16";
+    if (opt.otw_format != "sc16" && opt.otw_format != "sc12" && opt.otw_format != "sc8") {
+        throw std::runtime_error("unsupported otw_format: " + opt.otw_format +
+                                 " (expected sc16, sc12 or sc8)");
     }
     return opt;
 }
@@ -332,7 +370,9 @@ int run_bridge(const Options& opt) {
     } catch (const std::exception&) {
     }
 
-    uhd::stream_args_t stream_args("sc16", "sc16");
+    // CPU format stays sc16 so the wire/protocol to the server is unchanged;
+    // only the USB over-the-wire format is sc16/sc12/sc8.
+    uhd::stream_args_t stream_args("sc16", opt.otw_format);
     stream_args.channels = {0};
     auto rx_stream = usrp->get_rx_stream(stream_args);
 
@@ -370,6 +410,7 @@ int run_bridge(const Options& opt) {
         " gain=" + format_double(actual_gain, 3) +
         " bandwidth=" + format_double(bandwidth_hz, 3) +
         " antenna=" + actual_antenna +
+        " otw=" + opt.otw_format +
         " serial=" + serial +
         " product=" + safe_product;
     if (!send_line(ctrl, hello)) {

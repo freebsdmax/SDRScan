@@ -350,9 +350,12 @@ Backend сервера (`config.json` → `backend`): `auto` (типово: ус
 `sdrplay_ppm`), `fobos` (явно Fobos SDR: `fobos_serial`, `fobos_sample_rate`),
 `hackrf` (явно HackRF One: `hackrf_serial`, `hackrf_sample_rate` 2–20 MS/s),
 `b200` (явно USRP B200mini через UHD-міст: `b200_serial`, `b200_sample_rate` 1–56 MS/s
-(можна обмежити `SDRSCAN_B200_MAX_RATE`), `b200_antenna`, `b200_args`;
-Python і Rust ядра; у картці пристрою — підсилення RX 0–76 дБ, антена `TX/RX`/`RX2` і
-апаратний фільтр `baseband_filter_hz` 0.2–56 МГц або авто). У `auto`:
+(можна обмежити `SDRSCAN_B200_MAX_RATE`), `b200_antenna`, `b200_args`,
+`b200_wire_format` = `sc16`/`sc12`/`sc8` (або `otw_format=` у `b200_args`);
+Python і Rust ядра; у картці пристрою — підсилення RX 0–76 дБ, антена `TX/RX`/`RX2`,
+апаратний фільтр `baseband_filter_hz` 0.2–56 МГц або авто, USB-формат IQ і USB-буфери
+`num_recv_frames`/`recv_frame_size`; у `device_config` відповідні поля `wire_format`,
+`num_recv_frames`, `recv_frame_size`). У `auto`:
 `rtl_gain` (`auto` або число дБ), `rtl_sample_rate`, `multi_overlap_percent` (0–50, типово
 25 — перекриття двох внутрішніх ділянок; менше дає ширшу панораму, але VFO в центрі
 ближче до краю смуги); для legacy-фолбеку `rtl_tcp` — `auto_rtl_tcp`, `rtl_tcp_port`

@@ -650,6 +650,36 @@ class DevicePreferenceTests(unittest.TestCase):
             self.assertFalse(asyncio.run(device.set_device_option(
                 "b200-test", "baseband_filter_hz", "bad"
             )))
+            # UHD USB stream/buffer parameters are exposed and persisted too.
+            self.assertTrue(asyncio.run(device.set_device_option(
+                "b200-test", "wire_format", "sc8"
+            )))
+            self.assertTrue(asyncio.run(device.set_device_option(
+                "b200-test", "num_recv_frames", 256
+            )))
+            self.assertTrue(asyncio.run(device.set_device_option(
+                "b200-test", "recv_frame_size", 16360
+            )))
+            desc2 = device.describe_devices()[0]
+            self.assertEqual(desc2["wire_format"], "sc8")
+            self.assertEqual(desc2["wire_format_options"], ["sc16", "sc12", "sc8"])
+            self.assertEqual(desc2["num_recv_frames"], 256)
+            self.assertEqual(desc2["recv_frame_size"], 16360)
+            self.assertEqual(saved["device_options"]["b200-test"]["wire_format"], "sc8")
+            self.assertEqual(saved["device_options"]["b200-test"]["num_recv_frames"], 256)
+            self.assertEqual(saved["device_options"]["b200-test"]["recv_frame_size"], 16360)
+            self.assertIn("otw_format=sc8", b._effective_uhd_args())
+            self.assertIn("num_recv_frames=256", b._effective_uhd_args())
+            self.assertFalse(asyncio.run(device.set_device_option(
+                "b200-test", "wire_format", "sc99"
+            )))
+            self.assertFalse(asyncio.run(device.set_device_option(
+                "b200-test", "num_recv_frames", 0
+            )))
+            self.assertTrue(asyncio.run(device.set_device_option(
+                "b200-test", "num_recv_frames", None
+            )))
+            self.assertIsNone(device.describe_devices()[0]["num_recv_frames"])
 
 
 if __name__ == "__main__":

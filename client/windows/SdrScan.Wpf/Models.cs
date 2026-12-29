@@ -137,6 +137,15 @@ public sealed class SdrDevice
     public int? DirectSampling { get; set; }
     public bool DigitalAgcSupported { get; set; }
     public bool? DigitalAgc { get; set; }
+    public bool WireFormatSupported { get; set; }
+    public string? WireFormat { get; set; }
+    public List<string>? WireFormatOptions { get; set; }
+    public bool NumRecvFramesSupported { get; set; }
+    public int? NumRecvFrames { get; set; }
+    public List<int>? NumRecvFramesOptions { get; set; }
+    public bool RecvFrameSizeSupported { get; set; }
+    public int? RecvFrameSize { get; set; }
+    public List<int>? RecvFrameSizeOptions { get; set; }
 }
 
 public sealed class PanoramaSlice
