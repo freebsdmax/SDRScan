@@ -282,14 +282,6 @@ def plan_slot_shards(
 
 
 def wideband_span_hz(source: RtltcpDevice, engine) -> int:
-    override = getattr(source, "wideband_sample_rate", None)
-    if callable(override):
-        try:
-            rate = int(override() or 0)
-            if rate > 0:
-                return max(240_000, rate)
-        except (TypeError, ValueError):
-            pass
     try:
         rate = int(getattr(source, "sample_rate", 0) or 0)
     except (TypeError, ValueError):
@@ -709,7 +701,18 @@ class WidebandChannel:
                     voice_wait_s,
                     CANDIDATE_EVIDENCE_S + 0.15,
                 )
-                if not accept and elapsed < hold_s:
+                # A slow source (e.g. the mock emulator synthesizing a 50 MHz
+                # span) accumulates audio evidence slower than wall time.  Do
+                # not reject a candidate before enough audio was evaluated:
+                # wait up to a generous safety cap for the evidence window.
+                evidence_ok = (
+                    self.candidate_eval_s >= CANDIDATE_EVIDENCE_S
+                    or self.candidate_tone_s >= CANDIDATE_TONE_EVIDENCE_S
+                )
+                if not accept and (
+                    elapsed < hold_s
+                    or (not evidence_ok and elapsed < hold_s * 12.0)
+                ):
                     return
             if not accept:
                 self._close_candidate(delete=True)
@@ -1693,6 +1696,9 @@ async def _scan_tile_peak_mode(
                 )
                 ranked = _rank_peak_candidates(scored, bw_by_mode)
                 added = 0
+                disp_bins = max(1, len(spectrum))
+                disp_bin_hz = float(span_hz) / float(disp_bins)
+                fine_cache: dict[int, tuple[np.ndarray, float] | None] = {}
                 if ranked:
                     for snr, item in ranked:
                         if added >= free:
@@ -1707,13 +1713,47 @@ async def _scan_tile_peak_mode(
                         guard = channel_guard_hz(bw)
                         if record_cooldown.get(int(freq), 0.0) > now:
                             continue
+                        cand_freq = int(freq)
+                        # Wide spans with few display bins (e.g. 50 MHz / 1024
+                        # = 48.8 kHz per bin) cannot localise a narrow channel
+                        # to its passband.  Refine the displayed peak on the
+                        # raw-IQ fine PSD before demodulating it.
+                        if disp_bin_hz > bw * 0.5 and iq is not None:
+                            info_pk = _displayed_channel_peak_info(
+                                spectrum, center, span_hz, float(freq), bw
+                            )
+                            if info_pk is not None:
+                                nfft = _band_search_fft_bins(
+                                    len(iq), float(sample_rate), bw
+                                )
+                                if nfft >= 64:
+                                    if nfft not in fine_cache:
+                                        fine_cache[nfft] = _band_search_fine_psd(iq, nfft)
+                                    fine = fine_cache[nfft]
+                                    if fine is not None:
+                                        clean, noise_bin = fine
+                                        fine_bin_hz = float(sample_rate) / float(nfft)
+                                        width = max(
+                                            1,
+                                            int(round(bw / float(sample_rate) * nfft)),
+                                        )
+                                        coarse_offset = (
+                                            float(info_pk[2]) - disp_bins / 2.0
+                                        ) * disp_bin_hz
+                                        refined = _refine_band_peak(
+                                            clean, coarse_offset, disp_bin_hz,
+                                            width, noise_bin, fine_bin_hz,
+                                        )
+                                        rf = int(round(float(center) + refined))
+                                        if rf > 0 and abs(rf - int(freq)) <= max(disp_bin_hz, bw):
+                                            cand_freq = rf
                         if any(
-                            abs(int(channel.freq) - int(freq)) < guard
+                            abs(int(channel.freq) - cand_freq) < guard
                             for channel in active
                         ):
                             continue
                         channel = WidebandChannel(
-                            engine, freq, mode, name,
+                            engine, cand_freq, mode, name,
                             center, sample_rate, iq_scale,
                         )
                         if parallel:

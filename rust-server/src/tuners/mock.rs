@@ -4,8 +4,8 @@
 //! WAV files from a folder are played as simultaneous virtual stations inside
 //! the current visible span (up to 50 MS/s); a finished file retunes only its
 //! own station.  Audio and spectrum are synthesized analytically; the wideband
-//! scanner additionally gets real IQ at up to 8 MS/s plus the matching
-//! panorama, so scanning/recording/filter tests work even on a 50 MHz span.
+//! scanner additionally gets real IQ together with the matching panorama at
+//! the full selected span (up to 50 MHz).
 use super::base::{AudioChunk, SdrDevice};
 use crate::config::{self, MockSettings};
 use crate::models::SdrInfo;
@@ -595,11 +595,7 @@ impl Inner {
     }
 
     fn render_raw_iq(&self) -> Result<(Arc<Vec<Complex32>>, Vec<u8>), String> {
-        let rate = self
-            .sample_rate
-            .load(Ordering::Relaxed)
-            .min(8_000_000)
-            .max(MIN_RATE as u64) as f64;
+        let rate = self.sample_rate.load(Ordering::Relaxed) as f64;
         // Whole number of 16 kHz audio samples per IQ block, like the Python
         // emulator, so iq_pos stays integral and playback drifts by <1 sample.
         let mut audio_per_block = 256usize;
@@ -838,14 +834,6 @@ impl SdrDevice for MockDevice {
         self.inner.wideband_iq.store(enabled, Ordering::SeqCst);
     }
 
-    fn wideband_sample_rate(&self) -> Option<u64> {
-        Some(
-            (self.sample_rate().max(1) as u64)
-                .min(8_000_000)
-                .max(MIN_RATE as u64),
-        )
-    }
-
     fn hardware_options(&self) -> Option<Value> {
         Some(json!({
             "mock": true,
@@ -940,9 +928,7 @@ impl SdrDevice for MockDevice {
                 tokio::task::spawn_blocking(move || inner.render_raw_iq())
                     .await
                     .map_err(|e| format!("mock IQ worker failed: {e}"))??;
-            let rate = (self.sample_rate().max(1) as u64)
-                .min(8_000_000)
-                .max(MIN_RATE as u64);
+            let rate = self.sample_rate().max(1) as u64;
             let period_ms = ((iq.len() as u64 * 1000) / rate).max(1);
             let now_ms = SystemTime::now()
                 .duration_since(UNIX_EPOCH)

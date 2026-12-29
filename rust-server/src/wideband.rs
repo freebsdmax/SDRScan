@@ -165,9 +165,6 @@ pub fn slot_view(
 
 /// Receiver span in Hz used for a wideband tile.
 pub fn wideband_span_hz(source: &Arc<dyn SdrDevice>, engine: &Engine) -> u64 {
-    if let Some(rate) = source.wideband_sample_rate().filter(|r| *r > 0) {
-        return rate.max(240_000);
-    }
     let rate = source.sample_rate() as u64;
     let rate = if rate == 0 {
         engine.device.info().sample_rate
@@ -947,7 +944,16 @@ impl WidebandChannel {
                         .max(wait_s)
                         .max(voice_wait_s)
                         .max(CANDIDATE_EVIDENCE_S + 0.15);
-                    if !accept && elapsed < hold_s {
+                    // A slow source (e.g. the mock emulator synthesizing a
+                    // 50 MHz span) accumulates audio evidence slower than
+                    // wall time.  Wait for the evidence window before a
+                    // negative verdict, with a generous safety cap.
+                    let evidence_ok = self.candidate_eval_s >= CANDIDATE_EVIDENCE_S
+                        || self.candidate_tone_s >= CANDIDATE_TONE_EVIDENCE_S;
+                    if !accept
+                        && (elapsed < hold_s
+                            || (!evidence_ok && elapsed < hold_s * 12.0))
+                    {
                         return Ok(());
                     }
                 }
@@ -1932,6 +1938,9 @@ async fn scan_tile_peak_mode(
             );
             let ranked = rank_peak_candidates(&scored, &bw_by_mode);
             let mut added = 0usize;
+            let disp_bins = spectrum.len().max(1);
+            let disp_bin_hz = *span_hz / disp_bins as f64;
+            let mut fine_cache: HashMap<usize, Option<(Vec<f64>, f64)>> = HashMap::new();
             for (snr, item) in ranked {
                 if added >= free {
                     break;
@@ -1953,15 +1962,58 @@ async fn scan_tile_peak_mode(
                 {
                     continue;
                 }
+                let mut cand_freq = freq;
+                // Wide spans with few display bins (e.g. 50 MHz / 1024 =
+                // 48.8 kHz per bin) cannot localise a narrow channel to its
+                // passband; refine the displayed peak on the raw-IQ fine PSD
+                // before demodulating it.
+                if disp_bin_hz > bw * 0.5 {
+                    if let Some((_, _, centre_bin)) = displayed_channel_peak_info(
+                        spectrum.as_slice(),
+                        center,
+                        *span_hz,
+                        freq as f64,
+                        bw,
+                    ) {
+                        let nfft = band_search_fft_bins(iq.len(), sample_rate as f64, bw);
+                        if nfft >= 64 {
+                            let fine = fine_cache
+                                .entry(nfft)
+                                .or_insert_with(|| band_search_fine_psd(&iq, nfft));
+                            if let Some((clean, noise_bin)) = fine.as_ref() {
+                                let fine_bin_hz = sample_rate as f64 / nfft as f64;
+                                let width = ((bw / sample_rate as f64 * nfft as f64).round()
+                                    as usize)
+                                    .max(1);
+                                let coarse_offset =
+                                    (centre_bin - disp_bins as f64 / 2.0) * disp_bin_hz;
+                                let refined = refine_band_peak(
+                                    clean,
+                                    coarse_offset,
+                                    disp_bin_hz,
+                                    width,
+                                    *noise_bin,
+                                    fine_bin_hz,
+                                );
+                                let rf = (center as f64 + refined).round();
+                                if rf > 0.0
+                                    && (rf - freq as f64).abs() <= disp_bin_hz.max(bw)
+                                {
+                                    cand_freq = rf as u64;
+                                }
+                            }
+                        }
+                    }
+                }
                 if active
                     .iter()
-                    .any(|ch| ((ch.freq as i64 - freq as i64).abs() as f64) < guard)
+                    .any(|ch| ((ch.freq as i64 - cand_freq as i64).abs() as f64) < guard)
                 {
                     continue;
                 }
                 let mut channel = WidebandChannel::new(
                     engine.clone(),
-                    freq,
+                    cand_freq,
                     mode,
                     name,
                     center,
