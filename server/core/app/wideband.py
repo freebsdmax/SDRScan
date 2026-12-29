@@ -443,7 +443,9 @@ class WidebandChannel:
         # reason a candidate was rejected (None while it is still active).
         self.last_gate_kind = ""
         self.reject_reason: str | None = None
-        self._gate = analysis.AudioWindow(filter_getter=config.record_filter)
+        self.candidate_snr_sum = 0.0
+        self.candidate_snr_blocks = 0
+        self._gate = analysis.AudioWindow(filter_getter=self._gate_filter)
         self.recent: deque[bool] = deque(maxlen=16)
         self.wav: WavWriter | None = None
         self.path = None
@@ -474,6 +476,13 @@ class WidebandChannel:
         clone._mix_phase = 0.0
         clone._deemph = 0.0
         self.clone = clone
+
+    def _gate_filter(self) -> dict:
+        base = config.record_filter()
+        try:
+            return analysis.effective_record_filter(base, self.mode, self.snr)
+        except Exception:  # noqa: BLE001
+            return base
 
     # ------------------------------------------------------------------
     def _update_floor(self, main_chunk: AudioChunk, result: AudioChunk) -> None:
@@ -639,6 +648,9 @@ class WidebandChannel:
             self.info = info
             self.rec_id = rec_id
             self.state = "candidate"
+            self.reject_reason = None
+            self.candidate_snr_sum = float(snr)
+            self.candidate_snr_blocks = 1
             self.started_candidate_at = now
             self.candidate_total = 1
             block_s = (len(pcm) / 2.0) / float(config.AUDIO_SR)
@@ -674,12 +686,33 @@ class WidebandChannel:
                 self.last_signal_at = now
             if kind == "noise":
                 self.candidate_noise += 1
+            self.candidate_snr_sum += float(snr)
+            self.candidate_snr_blocks += 1
+            avg_snr = (
+                self.candidate_snr_sum / self.candidate_snr_blocks
+                if self.candidate_snr_blocks > 0 else 0.0
+            )
             elapsed = now - self.started_candidate_at
             if elapsed < CANDIDATE_CONFIRM_S:
                 return
             accept = True
             reject_reason = ""
-            if rf is not None:
+            # Noise peaks admitted by a low squelch quickly lose channel SNR;
+            # drop them before the full voice-evidence window expires so they
+            # stop occupying channel slots.  A genuinely weak station (e.g.
+            # 8 dB with squelch 5) stays far above this floor.
+            # Absolute 2.5 dB floor: noise peaks admitted by a very low
+            # squelch average ~1 dB channel SNR even when their spectral peak
+            # looks tall; real 8 dB stations stay safely above this.
+            min_cand_snr = max(2.5, float(profile.squelch_db) * 0.65)
+            if (
+                self.candidate_eval_s >= 0.30
+                and self.candidate_snr_blocks >= 3
+                and avg_snr < min_cand_snr
+            ):
+                accept = False
+                reject_reason = "low_snr"
+            elif rf is not None:
                 # Confirm as soon as enough gate-evaluated audio has accumulated
                 # and the signal share over the candidate window (time-weighted)
                 # reaches confirm_percent.  If the first 0.6 s are a silent WAV
@@ -731,10 +764,10 @@ class WidebandChannel:
                     if self.candidate_eval_s > 0.0 else 0.0
                 )
                 log.info(
-                    "wideband %.4f MHz %s: rejected (%s, snr %.1f dB, kind=%s, "
-                    "voice %.2f/%.2fs = %.0f%%, %d/%d blocks)",
+                    "wideband %.4f MHz %s: rejected (%s, snr %.1f dB avg %.1f dB, "
+                    "kind=%s, voice %.2f/%.2fs = %.0f%%, %d/%d blocks)",
                     self.freq / 1e6, self.mode, reject_reason or "rejected",
-                    self.snr, self.last_gate_kind,
+                    self.snr, avg_snr, self.last_gate_kind,
                     self.candidate_signal_s, self.candidate_eval_s, share,
                     self.candidate_signal, self.candidate_total,
                 )

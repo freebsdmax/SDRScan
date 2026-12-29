@@ -162,6 +162,31 @@ pub fn normalize_record_filter(data: Option<&Value>, base: Option<&RecordFilter>
     out
 }
 
+/// Relax the configured record filter for weak narrow-band voice.
+///
+/// Only filters that already enable the weak-voice and voice detectors are
+/// relaxed (the "strict" preset stays strict).  WFM/music and strong signals
+/// (>= 14 dB) keep the configured thresholds unchanged.
+pub fn effective_record_filter(base: &RecordFilter, mode: &str, snr_db: f64) -> RecordFilter {
+    let narrow = matches!(
+        mode.trim().to_lowercase().as_str(),
+        "am" | "nfm" | "usb" | "lsb"
+    );
+    if !narrow || !base.weak_enabled || !base.voice_enabled {
+        return base.clone();
+    }
+    if !snr_db.is_finite() || snr_db >= 14.0 {
+        return base.clone();
+    }
+    let mut out = base.clone();
+    out.voice_std_db = out.voice_std_db.min(2.2);
+    out.voice_jitter_db = out.voice_jitter_db.min(1.2);
+    out.weak_min_corr = out.weak_min_corr.min(0.06);
+    out.weak_min_share = out.weak_min_share.min(0.30);
+    out.weak_min_std_db = out.weak_min_std_db.min(0.8);
+    out
+}
+
 pub fn builtin_record_filters() -> Value {
     let mut m = Map::new();
     m.insert(
@@ -344,6 +369,7 @@ pub struct AudioWindow {
     band_pf: VecDeque<f64>,
     comod_corr: Option<f64>,
     comod_share: Option<f64>,
+    override_params: Option<RecordFilter>,
 }
 
 impl AudioWindow {
@@ -398,7 +424,13 @@ impl AudioWindow {
             band_pf: VecDeque::with_capacity(106),
             comod_corr: None,
             comod_share: None,
+            override_params: None,
         }
+    }
+
+    /// Optional per-channel filter override (e.g. SNR/mode-aware relaxation).
+    pub fn set_override(&mut self, params: Option<RecordFilter>) {
+        self.override_params = params;
     }
 
     pub fn reset(&mut self) {
@@ -670,7 +702,10 @@ impl AudioWindow {
     }
 
     fn evaluate(&mut self) -> &'static str {
-        let params = crate::config::global().record_filter();
+        let params = self
+            .override_params
+            .clone()
+            .unwrap_or_else(|| crate::config::global().record_filter());
         let (rms, flatness, _tonality, _zcr, pf) = features_full(&self.buf, 0);
         let wframes = ((params.voice_window_ms / ENV_FRAME_MS).round() as usize).max(ENV_MIN_FRAMES);
         let total = self.env.len();

@@ -615,6 +615,8 @@ pub struct WidebandChannel {
     last_gate_kind: &'static str,
     /// Reason the last candidate was rejected (diagnostics).
     reject_reason: Option<&'static str>,
+    candidate_snr_sum: f64,
+    candidate_snr_blocks: u32,
     gate: AudioWindow,
     recent: VecDeque<bool>,
     wav: Option<WavWriter>,
@@ -686,6 +688,8 @@ impl WidebandChannel {
             initial_tone: false,
             last_gate_kind: "",
             reject_reason: None,
+            candidate_snr_sum: 0.0,
+            candidate_snr_blocks: 0,
             gate: AudioWindow::new(AUDIO_SR),
             recent: VecDeque::with_capacity(16),
             wav: None,
@@ -839,6 +843,10 @@ impl WidebandChannel {
         let noise_gate = config::global().noise_gate();
         let mut kind: &'static str = "voice";
         if noise_gate {
+            // SNR/mode-aware relaxation for weak narrow-band voice.
+            let base_filter = config::global().record_filter();
+            let eff = analysis::effective_record_filter(&base_filter, &self.mode, snr);
+            self.gate.set_override(Some(eff));
             kind = self.gate.push(&pcm);
         }
         self.last_gate_kind = kind;
@@ -902,6 +910,8 @@ impl WidebandChannel {
                 self.rec_id = rec_id;
                 self.state = "candidate";
                 self.reject_reason = None;
+                self.candidate_snr_sum = snr;
+                self.candidate_snr_blocks = 1;
                 self.started_candidate_at = now;
                 self.candidate_total = 1;
                 let block_s = pcm.len() as f64 / 2.0 / AUDIO_SR as f64;
@@ -946,6 +956,13 @@ impl WidebandChannel {
                 if kind == "noise" {
                     self.candidate_noise += 1;
                 }
+                self.candidate_snr_sum += snr;
+                self.candidate_snr_blocks = self.candidate_snr_blocks.saturating_add(1);
+                let avg_snr = if self.candidate_snr_blocks > 0 {
+                    self.candidate_snr_sum / self.candidate_snr_blocks as f64
+                } else {
+                    0.0
+                };
                 let elapsed = now
                     .saturating_duration_since(self.started_candidate_at)
                     .as_secs_f64();
@@ -954,7 +971,17 @@ impl WidebandChannel {
                 }
                 let mut accept = true;
                 let mut reject_reason: &'static str = "rejected";
-                if let Some(rf) = rf.as_ref() {
+                // Absolute 2.5 dB floor: noise peaks admitted by a very low
+                // squelch average ~1 dB channel SNR; real 8 dB stations stay
+                // safely above this.
+                let min_cand_snr = (profile.squelch_db * 0.65).max(2.5);
+                if self.candidate_eval_s >= 0.30
+                    && self.candidate_snr_blocks >= 3
+                    && avg_snr < min_cand_snr
+                {
+                    accept = false;
+                    reject_reason = "low_snr";
+                } else if let Some(rf) = rf.as_ref() {
                     // Confirm as soon as enough gate-evaluated audio accumulated
                     // and the signal share over the candidate window reaches
                     // confirm_percent.  If the first 0.6 s are a silent WAV
@@ -1008,11 +1035,12 @@ impl WidebandChannel {
                         0.0
                     };
                     eprintln!(
-                        "[wideband] {:.4} MHz {}: rejected ({}, snr {:.1} dB, kind={}, voice {:.2}/{:.2}s = {:.0}%, {}/{} blocks)",
+                        "[wideband] {:.4} MHz {}: rejected ({}, snr {:.1} dB avg {:.1} dB, kind={}, voice {:.2}/{:.2}s = {:.0}%, {}/{} blocks)",
                         self.freq as f64 / 1e6,
                         self.mode,
                         reject_reason,
                         self.snr,
+                        avg_snr,
                         self.last_gate_kind,
                         self.candidate_signal_s,
                         self.candidate_eval_s,
