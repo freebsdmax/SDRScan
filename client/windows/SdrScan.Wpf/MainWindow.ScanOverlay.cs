@@ -213,6 +213,15 @@ public partial class MainWindow
         sb.Append(FormatMhzTrim(channel.Freq, 1)).Append(" МГц");
         if (!string.IsNullOrWhiteSpace(channel.Mode))
             sb.Append(' ').Append(channel.Mode.ToUpperInvariant());
+        if (!string.IsNullOrWhiteSpace(channel.GateKind))
+        {
+            sb.Append(" · gate ").Append(channel.GateKind);
+            if (channel.SharePct is double sharePct && double.IsFinite(sharePct))
+                sb.Append(string.Format(
+                    CultureInfo.InvariantCulture,
+                    " {0:0}% ({1:0.00}/{2:0.00} с)",
+                    sharePct, channel.SignalMs / 1000.0, channel.EvalMs / 1000.0));
+        }
         var demod = channel.Snr is double snr && double.IsFinite(snr) ? snr : (double?)null;
         var spectral = channel.SpectralSnr is double spec && double.IsFinite(spec) ? spec : (double?)null;
         if (IsCandidateChannel(channel) && spectral is double spectralSnr)

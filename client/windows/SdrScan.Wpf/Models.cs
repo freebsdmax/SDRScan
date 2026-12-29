@@ -184,6 +184,12 @@ public sealed class ActiveChannel
     public bool BandSearch { get; set; }
     /// <summary>"profile" or "peak".</summary>
     public string Kind { get; set; } = "";
+    /// <summary>Last voice/noise-gate verdict for this candidate.</summary>
+    public string? GateKind { get; set; }
+    public int SignalMs { get; set; }
+    public int EvalMs { get; set; }
+    public double? SharePct { get; set; }
+    public string? RejectReason { get; set; }
 }
 
 public sealed class ScanEntry

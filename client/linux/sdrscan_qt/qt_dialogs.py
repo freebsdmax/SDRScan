@@ -778,11 +778,12 @@ _RF_READ_ORDER = (
     "confirm_percent",
 )
 _RF_BUILTIN_LABELS = {
+    "weak_am": "Слабкий AM (8 дБ)",
     "sensitive": "Чутливий",
     "balanced": "Збалансований",
     "strict": "Суворий",
 }
-_RF_RESERVED_NAMES = ("Чутливий", "Збалансований", "Суворий")
+_RF_RESERVED_NAMES = ("Слабкий AM (8 дБ)", "Чутливий", "Збалансований", "Суворий")
 
 _PRESET_SELECTED_QSS = (
     "QPushButton { background-color: #1f3a2c; color: #39d98a; "
@@ -1361,7 +1362,7 @@ class RecordFilterDialog(QDialog):
     def _rebuild_presets(self) -> None:
         self._preset_items = []
         self._preset_buttons = []
-        for key in ("sensitive", "balanced", "strict"):
+        for key in ("weak_am", "sensitive", "balanced", "strict"):
             filter_value = self._builtins.get(key)
             if filter_value is not None:
                 self._preset_items.append(

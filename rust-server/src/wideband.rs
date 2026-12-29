@@ -526,6 +526,17 @@ fn active_channel_infos(channels: &[WidebandChannel], band_search: bool) -> Vec<
                 .map(round1),
             band_search,
             kind: if band_search { "peak".into() } else { "profile".into() },
+            gate_kind: ch.last_gate_kind.to_string(),
+            signal_ms: (ch.candidate_signal_s.max(0.0) * 1000.0).round() as u64,
+            eval_ms: (ch.candidate_eval_s.max(0.0) * 1000.0).round() as u64,
+            share_pct: if ch.candidate_eval_s > 0.0 {
+                Some(round1(
+                    100.0 * ch.candidate_signal_s / ch.candidate_eval_s,
+                ))
+            } else {
+                None
+            },
+            reject_reason: ch.reject_reason.map(|r| r.to_string()),
         })
         .collect();
     list.sort_by_key(|c| (c.freq, c.state != "recording"));
@@ -600,6 +611,10 @@ pub struct WidebandChannel {
     candidate_signal_s: f64,
     candidate_tone_s: f64,
     initial_tone: bool,
+    /// Last voice/noise-gate verdict for this channel.
+    last_gate_kind: &'static str,
+    /// Reason the last candidate was rejected (diagnostics).
+    reject_reason: Option<&'static str>,
     gate: AudioWindow,
     recent: VecDeque<bool>,
     wav: Option<WavWriter>,
@@ -624,7 +639,7 @@ impl WidebandChannel {
     ) -> Self {
         let mode = if mode.is_empty() { "nfm".to_string() } else { mode };
         let bandwidth = engine.mode_bandwidth_hz(&mode).await;
-        let (filter_window, filter_order, filter_audio) =
+        let (filter_window, filter_order, _filter_audio) =
             engine.channel_filter_settings().await;
         let current_mode = engine.current_mode_name().await;
         let ref_bw = engine.mode_bandwidth_hz(&current_mode).await.max(1);
@@ -639,7 +654,10 @@ impl WidebandChannel {
         dsp.bandwidth = Some(bandwidth);
         dsp.filter_window = filter_window;
         dsp.filter_order = filter_order;
-        dsp.filter_audio = filter_audio;
+        // The voice/noise gate must always analyse band-limited audio, even
+        // when the live audio filter toggle is off; unfiltered wideband hiss
+        // makes every weak signal look like noise.
+        dsp.filter_audio = true;
         dsp.offset_hz = freq as i64 - center as i64;
         let now = Instant::now();
         Self {
@@ -666,6 +684,8 @@ impl WidebandChannel {
             candidate_signal_s: 0.0,
             candidate_tone_s: 0.0,
             initial_tone: false,
+            last_gate_kind: "",
+            reject_reason: None,
             gate: AudioWindow::new(AUDIO_SR),
             recent: VecDeque::with_capacity(16),
             wav: None,
@@ -756,12 +776,25 @@ impl WidebandChannel {
         info.size_bytes = size + 44;
         let profile = self.engine.profile();
         if info.duration_ms < profile.min_signal_ms as i64 {
+            eprintln!(
+                "[wideband] {:.4} MHz {}: discarded short recording ({} ms)",
+                self.freq as f64 / 1e6,
+                self.mode,
+                info.duration_ms
+            );
             let _ = std::fs::remove_file(&path);
             self.engine.hub.publish_json(&json!({
                 "type": "signal_discard",
                 "rec_id": rec_id,
             }));
         } else {
+            eprintln!(
+                "[wideband] {:.4} MHz {}: saved {} ms (snr {:.1} dB)",
+                self.freq as f64 / 1e6,
+                self.mode,
+                info.duration_ms,
+                info.peak_snr.unwrap_or(0.0)
+            );
             self.engine.storage.add(&info);
             self.engine.hub.publish_json(&json!({
                 "type": "signal_end",
@@ -808,6 +841,7 @@ impl WidebandChannel {
         if noise_gate {
             kind = self.gate.push(&pcm);
         }
+        self.last_gate_kind = kind;
         let signal_kind = analysis::is_signal(kind);
         let profile = self.engine.profile();
         // Live threshold re-check: a raised squelch immediately drops a
@@ -867,6 +901,7 @@ impl WidebandChannel {
                 self.info = Some(info);
                 self.rec_id = rec_id;
                 self.state = "candidate";
+                self.reject_reason = None;
                 self.started_candidate_at = now;
                 self.candidate_total = 1;
                 let block_s = pcm.len() as f64 / 2.0 / AUDIO_SR as f64;
@@ -918,14 +953,18 @@ impl WidebandChannel {
                     return Ok(());
                 }
                 let mut accept = true;
+                let mut reject_reason: &'static str = "rejected";
                 if let Some(rf) = rf.as_ref() {
-                    // Require enough evaluated audio and a sustained signal
-                    // share over the whole candidate window (audio-duration
-                    // weighted), so a brief false "voice" burst in WFM static
-                    // cannot confirm a noise channel.
+                    // Confirm as soon as enough gate-evaluated audio accumulated
+                    // and the signal share over the candidate window reaches
+                    // confirm_percent.  If the first 0.6 s are a silent WAV
+                    // intro, keep observing up to the voice/weak hold window
+                    // (>= 0.6 s, ~1.3-1.8 s of *audio*, not wall time) before a
+                    // negative verdict; slow sources need much more wall time.
                     let pct = rf.confirm_percent as f64;
-                    let share_ok = (self.candidate_eval_s >= CANDIDATE_EVIDENCE_S
-                        || self.candidate_tone_s >= CANDIDATE_TONE_EVIDENCE_S)
+                    let evidence_ok = self.candidate_eval_s >= CANDIDATE_EVIDENCE_S
+                        || self.candidate_tone_s >= CANDIDATE_TONE_EVIDENCE_S;
+                    let share_ok = evidence_ok
                         && self.candidate_signal_s > 0.0
                         && self.candidate_signal_s * 100.0
                             >= self.candidate_eval_s * pct;
@@ -944,20 +983,43 @@ impl WidebandChannel {
                         .max(wait_s)
                         .max(voice_wait_s)
                         .max(CANDIDATE_EVIDENCE_S + 0.15);
-                    // A slow source (e.g. the mock emulator synthesizing a
-                    // 50 MHz span) accumulates audio evidence slower than
-                    // wall time.  Wait for the evidence window before a
-                    // negative verdict, with a generous safety cap.
-                    let evidence_ok = self.candidate_eval_s >= CANDIDATE_EVIDENCE_S
-                        || self.candidate_tone_s >= CANDIDATE_TONE_EVIDENCE_S;
-                    if !accept
-                        && (elapsed < hold_s
-                            || (!evidence_ok && elapsed < hold_s * 12.0))
-                    {
-                        return Ok(());
+                    let window_s = hold_s.max(CANDIDATE_EVIDENCE_S);
+                    let hard_wall_s = (window_s * 25.0).max(10.0);
+                    if !accept {
+                        if self.candidate_eval_s < window_s && elapsed < hard_wall_s {
+                            return Ok(());
+                        }
+                        reject_reason = if elapsed >= hard_wall_s
+                            && self.candidate_eval_s < window_s
+                        {
+                            "timeout"
+                        } else if self.candidate_signal_s <= 0.0 {
+                            "no_voice_share"
+                        } else {
+                            "low_voice_share"
+                        };
                     }
                 }
                 if !accept {
+                    self.reject_reason = Some(reject_reason);
+                    let share = if self.candidate_eval_s > 0.0 {
+                        100.0 * self.candidate_signal_s / self.candidate_eval_s
+                    } else {
+                        0.0
+                    };
+                    eprintln!(
+                        "[wideband] {:.4} MHz {}: rejected ({}, snr {:.1} dB, kind={}, voice {:.2}/{:.2}s = {:.0}%, {}/{} blocks)",
+                        self.freq as f64 / 1e6,
+                        self.mode,
+                        reject_reason,
+                        self.snr,
+                        self.last_gate_kind,
+                        self.candidate_signal_s,
+                        self.candidate_eval_s,
+                        share,
+                        self.candidate_signal,
+                        self.candidate_total,
+                    );
                     self.close_candidate(true);
                     self.state = "idle";
                     self.visit_done = true;
@@ -971,6 +1033,7 @@ impl WidebandChannel {
                     Value::Null
                 };
                 self.state = "recording";
+                self.reject_reason = None;
                 self.last_active = if record_ok {
                     now
                 } else {
@@ -978,6 +1041,16 @@ impl WidebandChannel {
                 };
                 self.recent.clear();
                 self.recent.push_back(record_ok);
+                eprintln!(
+                    "[wideband] {:.4} MHz {}: signal_start ({}, snr {:.1} dB, gate {:.0}%, voice {:.2}/{:.2}s)",
+                    self.freq as f64 / 1e6,
+                    self.mode,
+                    kind,
+                    self.snr,
+                    if self.candidate_eval_s > 0.0 { 100.0 * self.candidate_signal_s / self.candidate_eval_s } else { 0.0 },
+                    self.candidate_signal_s,
+                    self.candidate_eval_s,
+                );
                 self.engine.hub.publish_json(&json!({
                     "type": "signal_start",
                     "recording": public,

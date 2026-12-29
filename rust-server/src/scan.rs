@@ -91,6 +91,14 @@ pub struct ActiveChannelInfo {
     pub band_search: bool,
     /// "profile" for profile points, "peak" for arbitrary band_search peaks.
     pub kind: String,
+    /// Last voice/noise-gate verdict for this channel.
+    pub gate_kind: String,
+    /// Candidate evidence accumulated so far (audio milliseconds).
+    pub signal_ms: u64,
+    pub eval_ms: u64,
+    pub share_pct: Option<f64>,
+    /// Why the candidate was rejected (only set on a rejected channel).
+    pub reject_reason: Option<String>,
 }
 
 impl ActiveChannelInfo {
@@ -104,6 +112,11 @@ impl ActiveChannelInfo {
             "spectral_snr": self.spectral_snr,
             "band_search": self.band_search,
             "kind": self.kind,
+            "gate_kind": self.gate_kind,
+            "signal_ms": self.signal_ms,
+            "eval_ms": self.eval_ms,
+            "share_pct": self.share_pct,
+            "reject_reason": self.reject_reason,
         })
     }
 }

@@ -821,6 +821,19 @@ class RustPortParityTests(unittest.TestCase):
             info = wideband.active_channel_infos([channel], False)
             self.assertIsNone(info[0]["spectral_snr"])
 
+    def test_wideband_channel_forces_audio_filter_for_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = _FakeEngine(_FakeDevice([]), Path(tmp))
+            engine.filter_audio = False
+            channel = wideband.WidebandChannel(
+                engine, 102_400_000, "am", "A",
+                center=102_500_000, sample_rate=SR, iq_scale=1.0,
+            )
+            self.assertTrue(
+                channel.clone.filter_audio,
+                "gate/recording must stay band-limited even if live audio filter is off",
+            )
+
     def test_spectrum_channel_scores_nearest_peak_option(self):
         frame = np.full(512, 64, dtype=np.uint8)
         frame[85] = 119  # bin 85 centre = 91_300_781.25 Hz (50 MHz span)

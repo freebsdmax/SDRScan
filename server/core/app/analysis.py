@@ -192,6 +192,16 @@ def normalize_record_filter(data: object, base: dict | None = None) -> dict:
 def builtin_record_filters() -> dict[str, dict]:
     """Shipped presets; clients show localised labels for these keys."""
     return {
+        "weak_am": normalize_record_filter({
+            "confirm_percent": 15,
+            "voice_std_db": 2.2,
+            "voice_jitter_db": 1.2,
+            "weak_min_corr": 0.06,
+            "weak_min_share": 0.30,
+            "weak_min_std_db": 0.8,
+            "weak_wait_ms": 1800.0,
+            "tone_enabled": True,
+        }),
         "sensitive": normalize_record_filter({
             "voice_std_db": 2.8,
             "voice_jitter_db": 1.5,

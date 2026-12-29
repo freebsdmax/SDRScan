@@ -165,6 +165,14 @@ pub fn normalize_record_filter(data: Option<&Value>, base: Option<&RecordFilter>
 pub fn builtin_record_filters() -> Value {
     let mut m = Map::new();
     m.insert(
+        "weak_am".into(),
+        serde_json::json!({
+            "confirm_percent": 15, "voice_std_db": 2.2, "voice_jitter_db": 1.2,
+            "weak_min_corr": 0.06, "weak_min_share": 0.30, "weak_min_std_db": 0.8,
+            "weak_wait_ms": 1800.0, "tone_enabled": true
+        }),
+    );
+    m.insert(
         "sensitive".into(),
         serde_json::json!({
             "voice_std_db": 2.8, "voice_jitter_db": 1.5, "weak_min_corr": 0.08,

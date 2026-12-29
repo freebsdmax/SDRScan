@@ -439,6 +439,10 @@ class WidebandChannel:
         self.candidate_signal_s = 0.0
         self.candidate_tone_s = 0.0
         self.initial_tone = False
+        # Diagnostics for the live scanner UI/log: last gate verdict and the
+        # reason a candidate was rejected (None while it is still active).
+        self.last_gate_kind = ""
+        self.reject_reason: str | None = None
         self._gate = analysis.AudioWindow(filter_getter=config.record_filter)
         self.recent: deque[bool] = deque(maxlen=16)
         self.wav: WavWriter | None = None
@@ -458,7 +462,10 @@ class WidebandChannel:
             clone.bandwidth_hz = int(bandwidth)
         clone.filter_window = engine.filter_window
         clone.filter_order = engine.filter_order
-        clone.filter_audio = engine.filter_audio
+        # The voice/noise gate must always analyse band-limited audio, even if
+        # the user turned the live audio filter toggle off.  Unfiltered wideband
+        # hiss makes every weak signal look like noise.
+        clone.filter_audio = True
         clone._offset_hz = float(self.freq - int(center))
         clone._iq_tail = np.zeros(0, dtype=np.complex64)
         clone._decim_tail = np.zeros(0, dtype=np.complex64)
@@ -581,6 +588,7 @@ class WidebandChannel:
                 kind = self._gate.push(pcm)
             except Exception:  # noqa: BLE001
                 kind = "noise"
+        self.last_gate_kind = kind
         signal_kind = kind in ("voice", "tone")
         # Live threshold re-check: a raised squelch immediately drops a
         # candidate whose spectral selection SNR no longer clears it.
@@ -670,18 +678,22 @@ class WidebandChannel:
             if elapsed < CANDIDATE_CONFIRM_S:
                 return
             accept = True
+            reject_reason = ""
             if rf is not None:
-                # Confirm only after enough gate-evaluated audio and judge the
-                # signal share over the WHOLE candidate window (time-weighted,
-                # not a short sliding window of tiny blocks).  This rejects
-                # WFM static/hiss whose occasional false "voice" bursts would
-                # otherwise pass a 6-block/33 % check.
+                # Confirm as soon as enough gate-evaluated audio has accumulated
+                # and the signal share over the candidate window (time-weighted)
+                # reaches confirm_percent.  If the first 0.6 s are a silent WAV
+                # intro, keep observing up to the voice/weak hold window
+                # (>= 0.6 s, ~1.3-1.8 s of *audio*, not wall time) before a
+                # negative verdict; slow sources (50 MHz mock) need much more
+                # wall time for the same amount of audio.
                 pct = float(rf.get("confirm_percent", 33))
+                evidence_ok = (
+                    self.candidate_eval_s >= CANDIDATE_EVIDENCE_S
+                    or self.candidate_tone_s >= CANDIDATE_TONE_EVIDENCE_S
+                )
                 share_ok = (
-                    (
-                        self.candidate_eval_s >= CANDIDATE_EVIDENCE_S
-                        or self.candidate_tone_s >= CANDIDATE_TONE_EVIDENCE_S
-                    )
+                    evidence_ok
                     and self.candidate_signal_s > 0.0
                     and self.candidate_signal_s * 100.0
                     >= self.candidate_eval_s * pct
@@ -701,27 +713,34 @@ class WidebandChannel:
                     voice_wait_s,
                     CANDIDATE_EVIDENCE_S + 0.15,
                 )
-                # A slow source (e.g. the mock emulator synthesizing a 50 MHz
-                # span) accumulates audio evidence slower than wall time.  Do
-                # not reject a candidate before enough audio was evaluated:
-                # wait up to a generous safety cap for the evidence window.
-                evidence_ok = (
-                    self.candidate_eval_s >= CANDIDATE_EVIDENCE_S
-                    or self.candidate_tone_s >= CANDIDATE_TONE_EVIDENCE_S
-                )
-                if not accept and (
-                    elapsed < hold_s
-                    or (not evidence_ok and elapsed < hold_s * 12.0)
-                ):
-                    return
+                window_s = max(CANDIDATE_EVIDENCE_S, hold_s)
+                hard_wall_s = max(10.0, window_s * 25.0)
+                if not accept:
+                    if self.candidate_eval_s < window_s and elapsed < hard_wall_s:
+                        return
+                    if elapsed >= hard_wall_s and self.candidate_eval_s < window_s:
+                        reject_reason = "timeout"
+                    elif self.candidate_signal_s <= 0.0:
+                        reject_reason = "no_voice_share"
+                    else:
+                        reject_reason = "low_voice_share"
             if not accept:
+                self.reject_reason = reject_reason or "rejected"
+                share = (
+                    100.0 * self.candidate_signal_s / self.candidate_eval_s
+                    if self.candidate_eval_s > 0.0 else 0.0
+                )
+                log.info(
+                    "wideband %.4f MHz %s: rejected (%s, snr %.1f dB, kind=%s, "
+                    "voice %.2f/%.2fs = %.0f%%, %d/%d blocks)",
+                    self.freq / 1e6, self.mode, reject_reason or "rejected",
+                    self.snr, self.last_gate_kind,
+                    self.candidate_signal_s, self.candidate_eval_s, share,
+                    self.candidate_signal, self.candidate_total,
+                )
                 self._close_candidate(delete=True)
                 self.state = "idle"
                 self._visit_done = True
-                log.debug(
-                    "wideband %.4f MHz: rejected noise candidate (%d/%d signal)",
-                    self.freq / 1e6, self.candidate_signal, self.candidate_total,
-                )
                 return
             info = self.info
             info.peak_snr = round(max(0.0, self.peak - floor), 1)
@@ -1253,6 +1272,10 @@ def active_channel_infos(channels: list["WidebandChannel"], band_search: bool) -
             spectral = None
         if spectral is not None and not math.isfinite(spectral):
             spectral = None
+        eval_s = float(getattr(channel, "candidate_eval_s", 0.0) or 0.0)
+        sig_s = float(getattr(channel, "candidate_signal_s", 0.0) or 0.0)
+        gate_kind = str(getattr(channel, "last_gate_kind", "") or "")
+        reject_reason = getattr(channel, "reject_reason", None)
         out.append(
             {
                 "freq": int(channel.freq),
@@ -1263,6 +1286,11 @@ def active_channel_infos(channels: list["WidebandChannel"], band_search: bool) -
                 "spectral_snr": round(spectral, 1) if spectral is not None else None,
                 "band_search": bool(band_search),
                 "kind": "peak" if band_search else "profile",
+                "gate_kind": gate_kind,
+                "signal_ms": int(round(sig_s * 1000.0)),
+                "eval_ms": int(round(eval_s * 1000.0)),
+                "share_pct": round(100.0 * sig_s / eval_s, 1) if eval_s > 0.0 else None,
+                "reject_reason": str(reject_reason) if reject_reason else None,
             }
         )
     out.sort(key=lambda c: (c["freq"], c["state"] != "recording"))

@@ -504,6 +504,7 @@ public sealed class RecordFilterDialog : Window
 
     private static string BuiltinLabel(string key) => key switch
     {
+        "weak_am" => "Слабкий AM (8 дБ)",
         "sensitive" => "Чутливий",
         "balanced" => "Збалансований",
         "strict" => "Суворий",
@@ -513,7 +514,7 @@ public sealed class RecordFilterDialog : Window
     private void RebuildPresets()
     {
         _presetItems.Clear();
-        foreach (var key in new[] { "sensitive", "balanced", "strict" })
+        foreach (var key in new[] { "weak_am", "sensitive", "balanced", "strict" })
         {
             if (_builtins.TryGetValue(key, out var filter))
                 _presetItems.Add(new PresetItem { Kind = "builtin", Key = key, Label = BuiltinLabel(key), Filter = filter.Clone() });
