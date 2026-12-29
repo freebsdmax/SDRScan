@@ -39,19 +39,17 @@ B200_HW_MAX_RATE = 56_000_000
 
 
 def _b200_max_rate() -> int:
-    """Highest host sample rate we allow by default.
+    """Full B200mini host sample-rate range (1–56 MS/s).
 
-    Sustaining sc16 above ~20 MS/s needs ~80+ MB/s of reliable USB 3.0
-    throughput.  Many cables/ports/hubs on Windows cannot sustain that, and
-    UHD then silently overflows so IQ arrives at a tiny fraction of the
-    requested rate (audio clicks, stretched/wrong waterfall).  Keep the safe
-    default and allow capable setups to opt into the full 56 MS/s range.
+    UHD can overflow above ~20 MS/s sc16 on weak USB 3.0 cables/ports (audio
+    clicks, stretched waterfall).  The default keeps all rates available;
+    SDRSCAN_B200_MAX_RATE can lower (or restore) the limit for a specific link.
     """
     raw = os.environ.get("SDRSCAN_B200_MAX_RATE", "").strip()
     try:
-        value = int(raw) if raw else 20_000_000
+        value = int(raw) if raw else B200_HW_MAX_RATE
     except ValueError:
-        value = 20_000_000
+        value = B200_HW_MAX_RATE
     return max(B200_MIN_RATE, min(B200_HW_MAX_RATE, value))
 
 

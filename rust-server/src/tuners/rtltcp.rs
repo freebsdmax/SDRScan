@@ -1572,10 +1572,9 @@ impl SdrDevice for RtltcpDevice {
 // Ettus/NI USRP B200mini backend via sdrscan-uhd-bridge
 // ---------------------------------------------------------------------------
 fn b200_max_rate() -> u32 {
-    // sc16 above ~20 MS/s needs a reliable ~80+ MB/s USB 3.0 link; weak
-    // cables/ports on Windows make UHD overflow silently, so default to a
-    // safe rate.  SDRSCAN_B200_MAX_RATE=56000000 opts into the full range.
-    let fallback = 20_000_000u32;
+    // Default to the full B200mini range.  On weak USB 3.0 links UHD can
+    // overflow above ~20 MS/s sc16; SDRSCAN_B200_MAX_RATE can cap the rate.
+    let fallback = 56_000_000u32;
     std::env::var("SDRSCAN_B200_MAX_RATE")
         .ok()
         .and_then(|v| v.trim().parse::<u32>().ok())
