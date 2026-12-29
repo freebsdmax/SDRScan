@@ -1704,6 +1704,7 @@ class MainWindow(QMainWindow):
             f"{d.get('name')}:{d.get('tuner')}:"
             f"lna={d.get('lna_db')}:vga={d.get('vga_db')}:amp={d.get('amp')}:"
             f"bias={d.get('bias_tee')}:filter={d.get('baseband_filter_hz')}:"
+            f"antenna={d.get('antenna')}:"
             f"ppm={d.get('ppm')}:off={d.get('offset_tuning')}:"
             f"ds={d.get('direct_sampling')}:agc={d.get('digital_agc')}"
             for d in devices
@@ -1869,6 +1870,7 @@ class MainWindow(QMainWindow):
         has_options = any(
             bool(dev.get(flag))
             for flag in (
+                "antenna_supported",
                 "bias_tee_supported",
                 "baseband_filter_supported",
                 "ppm_supported",
@@ -1877,6 +1879,7 @@ class MainWindow(QMainWindow):
                 "digital_agc_supported",
             )
         )
+        is_uhd = str(dev.get("driver") or "").lower() in ("b200", "uhd")
         if lna_choices or has_options:
             panel = QWidget()
             panel.setFixedWidth(230 if has_options else 200)
@@ -1892,7 +1895,7 @@ class MainWindow(QMainWindow):
                 return min(range(len(values)), key=lambda i: abs(values[i] - target))
 
             if lna_choices:
-                gain_cap = QLabel("LNA / VGA")
+                gain_cap = QLabel("Підсилення RX" if is_uhd else "LNA / VGA")
                 gain_cap.setStyleSheet(f"font-size: 10px; color: {T.MUTED};")
                 gl.addWidget(gain_cap)
 
@@ -1903,7 +1906,9 @@ class MainWindow(QMainWindow):
                 lna_combo.setCurrentIndex(_nearest_index(lna_values, dev.get("lna_db")))
                 lna_combo.setEnabled(connected)
                 lna_combo.setToolTip(
-                    "LNA — підсилювач радіочастотного входу (чутливість до слабких сигналів)."
+                    "Підсилення приймача USRP B200mini (0–76 дБ, крок 1 дБ)."
+                    if is_uhd
+                    else "LNA — підсилювач радіочастотного входу (чутливість до слабких сигналів)."
                 )
                 lna_combo.currentIndexChanged.connect(
                     lambda _idx, d=did, cb=lna_combo, old=dev.get("lna_db"):
@@ -1911,33 +1916,34 @@ class MainWindow(QMainWindow):
                 )
                 gl.addWidget(lna_combo)
 
-                try:
-                    vga_min = float(dev.get("vga_min") or 0.0)
-                    vga_max = float(dev.get("vga_max") if dev.get("vga_max") is not None else 62.0)
-                    vga_step = float(dev.get("vga_step") or 2.0)
-                except (TypeError, ValueError):
-                    vga_min, vga_max, vga_step = 0.0, 62.0, 2.0
-                if vga_step <= 0:
-                    vga_step = 2.0
-                vga_values: list[float] = []
-                value = vga_min
-                while value <= vga_max + 1e-6:
-                    vga_values.append(round(value, 1))
-                    value += vga_step
-                vga_combo = QComboBox()
-                for value in vga_values:
-                    vga_combo.addItem(f"VGA {value:g} дБ", value)
-                if vga_values:
-                    vga_combo.setCurrentIndex(_nearest_index(vga_values, dev.get("vga_db")))
-                vga_combo.setEnabled(connected)
-                vga_combo.setToolTip(
-                    "VGA — підсилення базової смуги перед АЦП (рівень без кліпінгу)."
-                )
-                vga_combo.currentIndexChanged.connect(
-                    lambda _idx, d=did, cb=vga_combo, old=dev.get("vga_db"):
-                        self._on_device_vga_changed(d, cb, old)
-                )
-                gl.addWidget(vga_combo)
+                if dev.get("vga_supported", True) is not False:
+                    try:
+                        vga_min = float(dev.get("vga_min") or 0.0)
+                        vga_max = float(dev.get("vga_max") if dev.get("vga_max") is not None else 62.0)
+                        vga_step = float(dev.get("vga_step") or 2.0)
+                    except (TypeError, ValueError):
+                        vga_min, vga_max, vga_step = 0.0, 62.0, 2.0
+                    if vga_step <= 0:
+                        vga_step = 2.0
+                    vga_values: list[float] = []
+                    value = vga_min
+                    while value <= vga_max + 1e-6:
+                        vga_values.append(round(value, 1))
+                        value += vga_step
+                    vga_combo = QComboBox()
+                    for value in vga_values:
+                        vga_combo.addItem(f"VGA {value:g} дБ", value)
+                    if vga_values:
+                        vga_combo.setCurrentIndex(_nearest_index(vga_values, dev.get("vga_db")))
+                    vga_combo.setEnabled(connected)
+                    vga_combo.setToolTip(
+                        "VGA — підсилення базової смуги перед АЦП (рівень без кліпінгу)."
+                    )
+                    vga_combo.currentIndexChanged.connect(
+                        lambda _idx, d=did, cb=vga_combo, old=dev.get("vga_db"):
+                            self._on_device_vga_changed(d, cb, old)
+                    )
+                    gl.addWidget(vga_combo)
 
                 if bool(dev.get("amp_supported")):
                     amp_check = QCheckBox("AMP (+14 дБ)")
@@ -1952,6 +1958,30 @@ class MainWindow(QMainWindow):
                     gl.addWidget(amp_check)
 
             if has_options:
+                if bool(dev.get("antenna_supported")):
+                    antenna_combo = QComboBox()
+                    antenna_names = [
+                        str(item) for item in (dev.get("antenna_options") or ["TX/RX", "RX2"])
+                        if str(item).strip()
+                    ]
+                    current_antenna = str(dev.get("antenna") or "")
+                    for name in antenna_names:
+                        antenna_combo.addItem(f"Антена: {name}", name)
+                    try:
+                        antenna_idx = antenna_names.index(current_antenna)
+                    except ValueError:
+                        antenna_idx = 0
+                    antenna_combo.setCurrentIndex(antenna_idx)
+                    antenna_combo.setEnabled(connected)
+                    antenna_combo.setToolTip(
+                        "Вхід антени USRP B200mini: TX/RX (основний) або RX2 (тільки прийом)."
+                    )
+                    antenna_combo.activated.connect(
+                        lambda _idx, d=did, cb=antenna_combo, old=current_antenna:
+                            self._on_device_antenna_changed(d, cb, old)
+                    )
+                    gl.addWidget(antenna_combo)
+
                 if bool(dev.get("bias_tee_supported")):
                     bias_check = QCheckBox("Bias tee 3.3 В")
                     bias_check.setChecked(bool(dev.get("bias_tee")))
@@ -2107,6 +2137,13 @@ class MainWindow(QMainWindow):
             return
         self._send_device_config(dev_id, **{key: bool(checked)})
 
+    def _on_device_antenna_changed(self, dev_id: str, combo: QComboBox, old: str) -> None:
+        if self._devices_building:
+            return
+        value = str(combo.currentData() or "").strip()
+        if value and value != str(old or "").strip():
+            self._send_device_config(dev_id, antenna=value)
+
     def _on_device_filter_changed(self, dev_id: str, combo: QComboBox, old: object) -> None:
         if self._devices_building:
             return
@@ -2169,6 +2206,7 @@ class MainWindow(QMainWindow):
         offset_tuning: bool | None = None,
         direct_sampling: int | None = None,
         digital_agc: bool | None = None,
+        antenna: str | None = None,
     ) -> None:
         if not self.connected:
             return
@@ -2197,22 +2235,27 @@ class MainWindow(QMainWindow):
             payload["direct_sampling"] = int(direct_sampling)
         if digital_agc is not None:
             payload["digital_agc"] = bool(digital_agc)
+        if antenna is not None:
+            payload["antenna"] = str(antenna)
         self.send(payload)
         if lna_gain is not None or vga_gain is not None or amp is not None:
             parts = []
             if lna_gain is not None:
-                parts.append(f"LNA {lna_gain:g} дБ")
+                parts.append(f"підсилення {lna_gain:g} дБ")
             if vga_gain is not None:
                 parts.append(f"VGA {vga_gain:g} дБ")
             if amp is not None:
                 parts.append("AMP увімк." if amp else "AMP вимк.")
             self.set_status("Підсилення: " + ", ".join(parts))
         elif (
-            bias_tee is not None or set_baseband_filter or ppm is not None
+            antenna is not None
+            or bias_tee is not None or set_baseband_filter or ppm is not None
             or offset_tuning is not None or direct_sampling is not None
             or digital_agc is not None
         ):
             parts = []
+            if antenna is not None:
+                parts.append(f"антена {antenna}")
             if bias_tee is not None:
                 parts.append("Bias tee увімк." if bias_tee else "Bias tee вимк.")
             if set_baseband_filter:

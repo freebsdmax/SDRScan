@@ -633,6 +633,12 @@ impl Config {
                         }
                     }
                 }
+                if let Some(v) = obj.get("antenna") {
+                    let antenna = val_str(v).trim().to_string();
+                    if antenna == "TX/RX" || antenna == "RX2" {
+                        entry.insert("antenna".into(), json!(antenna));
+                    }
+                }
                 if let Some(v) = obj.get("direct_sampling") {
                     let parsed = parse_f64(v, f64::NAN);
                     if parsed.is_finite() {

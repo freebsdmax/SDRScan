@@ -546,7 +546,7 @@ def receiver_settings() -> dict:
                 if lna is not None:
                     lna_f = float(lna)
                     if lna_f == lna_f:
-                        entry["lna"] = max(0.0, min(62.0, lna_f))
+                        entry["lna"] = max(0.0, min(76.0, lna_f))
                 if vga is not None:
                     vga_f = float(vga)
                     if vga_f == vga_f:
@@ -574,6 +574,10 @@ def receiver_settings() -> dict:
             for name in ("bias_tee", "offset_tuning", "digital_agc"):
                 if name in value:
                     entry[name] = bool(value[name])
+            if "antenna" in value:
+                antenna = str(value.get("antenna") or "").strip()
+                if antenna in ("TX/RX", "RX2"):
+                    entry["antenna"] = antenna
             if "direct_sampling" in value:
                 try:
                     ds = int(value["direct_sampling"])

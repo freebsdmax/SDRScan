@@ -120,6 +120,8 @@ Windows-версії; Linux Qt має ті самі вікна, вкладки, 
   <li><b>HackRF One:</b> libhackrf, 1–6000 МГц, 2–20 MS/s.</li>
   <li><b>Ettus/NI USRP B200mini:</b> UHD 4.11 (через <code>sdrscan-uhd-bridge</code>),
       70 МГц–6 ГГц, 1–56 MS/s, sc16 IQ; обидва ядра — Python і Rust.
+      У картці пристрою налаштовуються підсилення RX 0–76 дБ, антена
+      (<code>TX/RX</code>/<code>RX2</code>) та апаратний фільтр 0.2–56 МГц або авто.
       Windows-інсталятор містить UHD runtime, FPGA-образ, USB-драйвер для всіх
       користувачів і утиліти <code>uhd_find_devices</code>/<code>uhd_usrp_probe</code>.</li>
   <li><b>Mock SDR (емулятор):</b> одночасно програє WAV-файли з вибраної теки як станції

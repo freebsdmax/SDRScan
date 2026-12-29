@@ -915,6 +915,7 @@ async fn handle_ws(st: &AppState, engine: &Arc<Engine>, cfg: &Arc<config::Config
                 "direct_sampling",
                 "digital_agc",
                 "baseband_filter_hz",
+                "antenna",
             ] {
                 let Some(value) = obj.get(option_key) else { continue };
                 let dev_id = if id_text.trim().is_empty() {

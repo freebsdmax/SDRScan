@@ -42,6 +42,13 @@ B200_MAX_FREQ = 6_000_000_000
 B200_MIN_GAIN = 0.0
 B200_MAX_GAIN = 76.0
 B200_DEFAULT_GAIN = 40.0
+B200_FILTER_MIN = 200_000
+B200_FILTER_MAX = 56_000_000
+B200_FILTER_CHOICES = [
+    200_000, 500_000, 1_000_000, 2_000_000, 4_000_000, 8_000_000,
+    10_000_000, 16_000_000, 20_000_000, 25_000_000, 32_000_000,
+    40_000_000, 50_000_000, 56_000_000,
+]
 _CHUNK_SECONDS = 0.016
 _ADC_SCALE = 32768.0
 _SPECTRUM_EVERY = 1
@@ -193,6 +200,7 @@ class B200Device(RtltcpDevice):
         )
         self._serial = str(serial or "").strip()
         self._antenna = str(antenna or "").strip()
+        self._baseband_filter_hz: int | None = None
         self._uhd_args = str(args or "").strip()
         self._bridge_cmd = list(bridge_cmd) if bridge_cmd else None
         try:
@@ -292,31 +300,103 @@ class B200Device(RtltcpDevice):
         self._spectrum_min_interval = max(0.010, 1.0 / value - 0.006)
         return True
 
+    def gain_profile(self) -> dict:
+        choices = [float(db) for db in range(int(B200_MIN_GAIN), int(B200_MAX_GAIN) + 1)]
+        return {
+            "lna_db": round(float(self._gain_db), 1),
+            "vga_db": 0.0,
+            "amp": False,
+            "lna_choices": choices,
+            "vga_min": 0.0,
+            "vga_max": 0.0,
+            "vga_step": 1.0,
+            "vga_supported": False,
+            "amp_supported": False,
+        }
+
+    async def set_gain_profile(
+        self,
+        lna_db: float | None = None,
+        vga_db: float | None = None,
+        amp: bool | None = None,
+    ) -> bool:
+        del vga_db, amp  # B200mini has one RF gain stage and no RF amp switch.
+        if lna_db is None:
+            return True
+        try:
+            value = float(lna_db)
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(value):
+            return False
+        target = max(B200_MIN_GAIN, min(B200_MAX_GAIN, round(value)))
+        return await self.set_gain(target)
+
     def hardware_options(self) -> dict:
         return {
             "antenna": self._antenna,
+            "antenna_supported": True,
             "antenna_options": ["TX/RX", "RX2"],
+            "baseband_filter_hz": self._baseband_filter_hz,
+            "baseband_filter_supported": True,
+            "baseband_filter_choices": list(B200_FILTER_CHOICES),
             "serial": self._serial,
             "max_sample_rate": B200_MAX_RATE,
         }
 
     async def set_hardware_option(self, key: str, value: object) -> bool:
         key = str(key or "").strip().lower()
-        if key not in ("antenna", "rx_antenna"):
-            return False
-        text = str(value or "").strip()
-        if text not in ("TX/RX", "RX2"):
-            return False
-        if self._opened:
-            try:
-                actual = await asyncio.to_thread(self._set_antenna_sync, text)
-            except Exception as exc:  # noqa: BLE001
-                log.warning("B200 antenna apply failed: %s", exc)
+        if key in ("antenna", "rx_antenna"):
+            text = str(value or "").strip()
+            if text not in ("TX/RX", "RX2"):
                 return False
-            self._antenna = actual or text
-        else:
-            self._antenna = text
-        return True
+            if self._antenna == text:
+                return True
+            if self._opened:
+                try:
+                    actual = await asyncio.to_thread(self._set_antenna_sync, text)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("B200 antenna apply failed: %s", exc)
+                    return False
+                self._antenna = actual or text
+            else:
+                self._antenna = text
+            return True
+        if key in ("baseband_filter_hz", "bandwidth_hz"):
+            is_auto = (
+                value is None
+                or (isinstance(value, str) and value.strip().lower() in ("", "auto", "0"))
+                or (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and value == 0
+                )
+            )
+            if is_auto:
+                parsed: int | None = None
+            else:
+                try:
+                    text = value.strip().replace(",", ".") if isinstance(value, str) else value
+                    raw = float(text)
+                except (TypeError, ValueError):
+                    return False
+                if not math.isfinite(raw) or raw < B200_FILTER_MIN or raw > B200_FILTER_MAX:
+                    return False
+                parsed = min(B200_FILTER_CHOICES, key=lambda hz: abs(hz - raw))
+            previous = self._baseband_filter_hz
+            if parsed == previous:
+                return True
+            self._baseband_filter_hz = parsed
+            if self._opened:
+                try:
+                    await asyncio.to_thread(self._set_bandwidth_sync, parsed)
+                except Exception as exc:  # noqa: BLE001
+                    self._baseband_filter_hz = previous
+                    log.warning("B200 bandwidth apply failed: %s", exc)
+                    return False
+            self._reset_spectrum_filters()
+            return True
+        return False
 
     # -- stream state notifications -------------------------------------
     def _notify_stream(self) -> None:
@@ -465,6 +545,8 @@ class B200Device(RtltcpDevice):
             cmd += ["--serial", self._serial]
         if self._antenna:
             cmd += ["--antenna", self._antenna]
+        if self._baseband_filter_hz is not None:
+            cmd += ["--bandwidth", str(int(self._baseband_filter_hz))]
         if self._uhd_args:
             cmd += ["--args", self._uhd_args]
 
@@ -609,6 +691,13 @@ class B200Device(RtltcpDevice):
     def _set_antenna_sync(self, antenna: str) -> str:
         reply = self._ctrl_request(f"ANTENNA {antenna}")
         return reply.split()[0] if reply else antenna
+
+    def _set_bandwidth_sync(self, hz: int | None) -> float:
+        command = "BANDWIDTH auto" if hz is None else f"BANDWIDTH {int(hz)}"
+        reply = self._ctrl_request(command)
+        with contextlib.suppress(ValueError):
+            return float(reply.split()[0])
+        return float(hz or 0)
 
     async def tune(self, freq: int, mode: str) -> None:
         if mode != self._mode:

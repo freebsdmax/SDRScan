@@ -777,7 +777,7 @@ async def _handle_ws(msg: dict) -> None:
                     handled = True
         for option_key in (
             "ppm", "bias_tee", "offset_tuning", "direct_sampling",
-            "digital_agc", "baseband_filter_hz",
+            "digital_agc", "baseband_filter_hz", "antenna",
         ):
             if option_key not in msg:
                 continue

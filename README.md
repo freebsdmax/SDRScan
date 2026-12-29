@@ -148,8 +148,10 @@ Linux і Android слухають ефір, керують сервером, а�
   `b200_sample_rate` (1–56 МГц, типово 8), `b200_antenna` (`TX/RX` або `RX2`, порожньо —
   типово UHD), `b200_args`; явний режим `"backend": "b200"` або автоматичне виявлення.
   Підтримуються обидва ядра — Python (`tuners/b200.py`) і Rust
-  (`tuners/rtltcp.rs::B200Device`), на Windows і Linux. Якщо bridge/UHD відсутні,
-  сервер працює як раніше без B200.
+  (`tuners/rtltcp.rs::B200Device`), на Windows і Linux. У картці пристрою
+  налаштовуються підсилення RX 0–76 дБ, антена (`TX/RX`/`RX2`) та апаратний
+  смуговий фільтр (Авто або 0.2–56 МГц); значення зберігаються в `device_gain_profiles`
+  і `device_options`. Якщо bridge/UHD відсутні, сервер працює як раніше без B200.
 - **RTL-SDR напряму через `librtlsdr`:** Windows-інсталятор містить `librtlsdr.dll`
   (плюс `libusb-1.0.dll` і `libwinpthread-1.dll`), Linux використовує `librtlsdr.so`
   (пакет `librtlsdr0`). Сервер відкриває донгли напряму, без допоміжного `rtl_tcp.exe`;

@@ -14,7 +14,7 @@
 //! serves:
 //!   control: line commands -> `OK ...` / `ERR ...`
 //!            PING, STATE, TUNE <hz>, RATE <hz>, GAIN <db>,
-//!            ANTENNA <name>, QUIT
+//!            BANDWIDTH <hz|auto>, ANTENNA <name>, QUIT
 //!   data:    16-byte little-endian header "UHDB" + samples(u32) +
 //!            flags(u32: bit0 overflow, bit1 fatal) + seq(u32), followed by
 //!            samples * 4 bytes of interleaved int16 LE I/Q (sc16).
@@ -129,7 +129,8 @@ Options parse_options(int argc, char** argv) {
         else if (arg == "--bandwidth") opt.bandwidth = std::stod(next("--bandwidth"));
         else if (arg == "--help" || arg == "-h") {
             std::cout << "sdrscan-uhd-bridge [--list] [--serial S] [--args ARGS] "
-                         "[--rate HZ] [--freq HZ] [--gain DB] [--antenna NAME]\n";
+                         "[--rate HZ] [--freq HZ] [--gain DB] [--antenna NAME] "
+                         "[--bandwidth HZ]\n";
             std::exit(0);
         } else {
             throw std::runtime_error("unknown option: " + arg);
@@ -280,12 +281,31 @@ int run_bridge(const Options& opt) {
 
     if (!opt.antenna.empty()) usrp->set_rx_antenna(opt.antenna);
     std::string actual_antenna = usrp->get_rx_antenna();
-    if (opt.bandwidth > 0.0) {
-        try {
-            usrp->set_rx_bandwidth(opt.bandwidth);
-        } catch (const std::exception& e) {
-            std::cerr << "[uhd-bridge] bandwidth not applied: " << e.what() << '\n';
+
+    bool bandwidth_auto = true;
+    double bandwidth_hz = 0.0;
+    auto apply_bandwidth = [&](bool auto_mode, double requested) -> double {
+        double target = auto_mode ? usrp->get_rx_rate() : requested;
+        usrp->set_rx_bandwidth(target);
+        double got = usrp->get_rx_bandwidth();
+        bandwidth_auto = auto_mode;
+        bandwidth_hz = got;
+        return got;
+    };
+    try {
+        if (opt.bandwidth > 0.0) {
+            apply_bandwidth(false, opt.bandwidth);
+        } else {
+            apply_bandwidth(true, 0.0);
         }
+    } catch (const std::exception& e) {
+        bandwidth_auto = true;
+        try {
+            bandwidth_hz = usrp->get_rx_bandwidth();
+        } catch (const std::exception&) {
+            bandwidth_hz = 0.0;
+        }
+        std::cerr << "[uhd-bridge] bandwidth not applied: " << e.what() << '\n';
     }
 
     std::string serial = opt.serial;
@@ -338,6 +358,7 @@ int run_bridge(const Options& opt) {
     std::string hello = "OK connected rate=" + format_double(actual_rate, 3) +
         " freq=" + format_double(actual_freq, 3) +
         " gain=" + format_double(actual_gain, 3) +
+        " bandwidth=" + format_double(bandwidth_hz, 3) +
         " antenna=" + actual_antenna +
         " serial=" + serial +
         " product=" + safe_product;
@@ -370,6 +391,7 @@ int run_bridge(const Options& opt) {
                 send_line(ctrl, "OK rate=" + format_double(usrp->get_rx_rate()) +
                     " freq=" + format_double(usrp->get_rx_freq()) +
                     " gain=" + format_double(usrp->get_rx_gain()) +
+                    " bandwidth=" + format_double(usrp->get_rx_bandwidth()) +
                     " antenna=" + usrp->get_rx_antenna());
             } else if (cmd == "TUNE") {
                 std::string value;
@@ -383,9 +405,27 @@ int run_bridge(const Options& opt) {
                 double rate = parse_double(value);
                 usrp->set_rx_rate(rate);
                 double got = usrp->get_rx_rate();
+                if (bandwidth_auto) {
+                    apply_bandwidth(true, 0.0);
+                } else {
+                    apply_bandwidth(false, bandwidth_hz);
+                }
                 buff_samples = static_cast<size_t>(std::max(1024.0, got * 0.016));
                 if (buff.size() != buff_samples) buff.resize(buff_samples);
-                send_line(ctrl, "OK " + format_double(got));
+                send_line(ctrl, "OK " + format_double(got) +
+                    " bandwidth=" + format_double(bandwidth_hz));
+            } else if (cmd == "BANDWIDTH") {
+                std::string value;
+                is >> value;
+                std::string low = value;
+                for (auto& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (low.empty() || low == "auto" || low == "0") {
+                    apply_bandwidth(true, 0.0);
+                } else {
+                    double hz = parse_double(value);
+                    apply_bandwidth(false, hz);
+                }
+                send_line(ctrl, "OK " + format_double(bandwidth_hz));
             } else if (cmd == "GAIN") {
                 std::string value;
                 is >> value;

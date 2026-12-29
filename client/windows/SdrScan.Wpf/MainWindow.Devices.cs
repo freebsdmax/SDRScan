@@ -37,6 +37,13 @@ public partial class MainWindow
         public override string ToString() => Label;
     }
 
+    private sealed class DeviceTextOption
+    {
+        public string Value { get; init; } = "";
+        public string Label { get; init; } = "";
+        public override string ToString() => Label;
+    }
+
     private sealed class DeviceChoiceOption
     {
         public int Value { get; init; }
@@ -64,7 +71,7 @@ public partial class MainWindow
         var multi = devices.Count > 1 || state.Multi == true;
         var key = string.Join("|", devices.Select(d =>
             $"{d.Id}:{d.Connected}:{d.WorkRole}:{d.DesiredRate}:{string.Join(',', d.RateChoices ?? new List<int>())}:{d.Driver}:{d.Name}:" +
-            $"lna={d.LnaDb}:vga={d.VgaDb}:amp={d.Amp}:" +
+            $"lna={d.LnaDb}:vga={d.VgaDb}:amp={d.Amp}:antenna={d.Antenna}:" +
             $"bias={d.BiasTee}:filter={d.BasebandFilterHz}:ppm={d.Ppm}:" +
             $"off={d.OffsetTuning}:ds={d.DirectSampling}:agc={d.DigitalAgc}"))
             + $"|multi={multi}";
@@ -136,9 +143,12 @@ public partial class MainWindow
         };
         var grid = new Grid();
         var hasGain = device.LnaChoices != null && device.LnaChoices.Count > 0;
-        var hasOptions = device.BiasTeeSupported || device.BasebandFilterSupported
+        var hasOptions = device.AntennaSupported
+            || device.BiasTeeSupported || device.BasebandFilterSupported
             || device.PpmSupported || device.OffsetTuningSupported
             || device.DirectSamplingSupported || device.DigitalAgcSupported;
+        var isUhd = string.Equals(device.Driver, "b200", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(device.Driver, "uhd", StringComparison.OrdinalIgnoreCase);
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
@@ -275,7 +285,7 @@ public partial class MainWindow
             {
                 extra.Children.Add(new TextBlock
                 {
-                    Text = "LNA / VGA",
+                    Text = isUhd ? "Підсилення RX" : "LNA / VGA",
                     FontSize = 10,
                     Foreground = Brush("Muted"),
                     Margin = new Thickness(0, 0, 0, 3),
@@ -287,14 +297,17 @@ public partial class MainWindow
                 {
                     ItemsSource = lnaChoices,
                     IsEnabled = device.Connected,
-                    ToolTip = "LNA — підсилювач радіочастотного входу (чутливість до слабких сигналів).",
+                    ToolTip = isUhd
+                        ? "Підсилення приймача USRP B200mini (0–76 дБ, крок 1 дБ)."
+                        : "LNA — підсилювач радіочастотного входу (чутливість до слабких сигналів).",
                 };
                 lnaCombo.SelectedItem = lnaChoices
                     .OrderBy(o => Math.Abs(o.Db - (device.LnaDb ?? 0)))
                     .FirstOrDefault();
                 lnaCombo.SelectionChanged += async (_, _) =>
                 {
-                    if (_buildingDevicesUi) return;
+                    if (_buildingDevicesUi ||
+                        (!lnaCombo.IsKeyboardFocusWithin && !lnaCombo.IsDropDownOpen)) return;
                     if (lnaCombo.SelectedItem is DeviceGainOption opt &&
                         Math.Abs(opt.Db - (device.LnaDb ?? double.NaN)) > 0.05)
                     {
@@ -303,32 +316,36 @@ public partial class MainWindow
                 };
                 extra.Children.Add(lnaCombo);
 
-                var vgaChoices = new List<DeviceGainOption>();
-                var vgaMin = device.VgaMin ?? 0;
-                var vgaMax = device.VgaMax ?? 62;
-                var vgaStep = device.VgaStep is > 0 ? device.VgaStep.Value : 2.0;
-                for (var v = vgaMin; v <= vgaMax + 1e-6; v += vgaStep)
-                    vgaChoices.Add(new DeviceGainOption { Db = v, Label = $"VGA {v:0.#} дБ" });
-                var vgaCombo = new ComboBox
+                if (device.VgaSupported != false)
                 {
-                    ItemsSource = vgaChoices,
-                    IsEnabled = device.Connected,
-                    Margin = new Thickness(0, 3, 0, 0),
-                    ToolTip = "VGA — підсилення базової смуги перед АЦП (рівень без кліпінгу).",
-                };
-                vgaCombo.SelectedItem = vgaChoices
-                    .OrderBy(o => Math.Abs(o.Db - (device.VgaDb ?? 0)))
-                    .FirstOrDefault();
-                vgaCombo.SelectionChanged += async (_, _) =>
-                {
-                    if (_buildingDevicesUi) return;
-                    if (vgaCombo.SelectedItem is DeviceGainOption opt &&
-                        Math.Abs(opt.Db - (device.VgaDb ?? double.NaN)) > 0.05)
+                    var vgaChoices = new List<DeviceGainOption>();
+                    var vgaMin = device.VgaMin ?? 0;
+                    var vgaMax = device.VgaMax ?? 62;
+                    var vgaStep = device.VgaStep is > 0 ? device.VgaStep.Value : 2.0;
+                    for (var v = vgaMin; v <= vgaMax + 1e-6; v += vgaStep)
+                        vgaChoices.Add(new DeviceGainOption { Db = v, Label = $"VGA {v:0.#} дБ" });
+                    var vgaCombo = new ComboBox
                     {
-                        await SendDeviceConfigAsync(device.Id, vgaGain: opt.Db);
-                    }
-                };
-                extra.Children.Add(vgaCombo);
+                        ItemsSource = vgaChoices,
+                        IsEnabled = device.Connected,
+                        Margin = new Thickness(0, 3, 0, 0),
+                        ToolTip = "VGA — підсилення базової смуги перед АЦП (рівень без кліпінгу).",
+                    };
+                    vgaCombo.SelectedItem = vgaChoices
+                        .OrderBy(o => Math.Abs(o.Db - (device.VgaDb ?? 0)))
+                        .FirstOrDefault();
+                    vgaCombo.SelectionChanged += async (_, _) =>
+                    {
+                        if (_buildingDevicesUi ||
+                            (!vgaCombo.IsKeyboardFocusWithin && !vgaCombo.IsDropDownOpen)) return;
+                        if (vgaCombo.SelectedItem is DeviceGainOption opt &&
+                            Math.Abs(opt.Db - (device.VgaDb ?? double.NaN)) > 0.05)
+                        {
+                            await SendDeviceConfigAsync(device.Id, vgaGain: opt.Db);
+                        }
+                    };
+                    extra.Children.Add(vgaCombo);
+                }
 
                 if (device.AmpSupported)
                 {
@@ -351,6 +368,46 @@ public partial class MainWindow
 
             if (hasOptions)
             {
+                if (device.AntennaSupported)
+                {
+                    var antennaChoices = (device.AntennaOptions ?? new List<string> { "TX/RX", "RX2" })
+                        .Where(value => !string.IsNullOrWhiteSpace(value))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .Select(value => new DeviceTextOption { Value = value, Label = $"Антена: {value}" })
+                        .ToList();
+                    var currentAntenna = device.Antenna ?? "";
+                    if (antennaChoices.Count > 0 &&
+                        !antennaChoices.Any(opt => string.Equals(opt.Value, currentAntenna, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        antennaChoices.Insert(0, new DeviceTextOption
+                        {
+                            Value = currentAntenna,
+                            Label = string.IsNullOrWhiteSpace(currentAntenna) ? "Антена: Авто" : $"Антена: {currentAntenna}",
+                        });
+                    }
+                    var antennaCombo = new ComboBox
+                    {
+                        ItemsSource = antennaChoices,
+                        IsEnabled = device.Connected,
+                        ToolTip = "Вхід антени USRP B200mini: TX/RX (основний) або RX2 (тільки прийом).",
+                    };
+                    antennaCombo.SelectedItem = antennaChoices
+                        .FirstOrDefault(opt => string.Equals(opt.Value, currentAntenna, StringComparison.OrdinalIgnoreCase))
+                        ?? antennaChoices.FirstOrDefault();
+                    antennaCombo.SelectionChanged += async (_, _) =>
+                    {
+                        // WPF can re-apply the first item while a card is being
+                        // loaded; only user interaction should change hardware.
+                        if (_buildingDevicesUi ||
+                            (!antennaCombo.IsKeyboardFocusWithin && !antennaCombo.IsDropDownOpen)) return;
+                        if (antennaCombo.SelectedItem is DeviceTextOption opt &&
+                            !string.Equals(opt.Value, device.Antenna ?? "", StringComparison.OrdinalIgnoreCase))
+                        {
+                            await SendDeviceConfigAsync(device.Id, antenna: opt.Value);
+                        }
+                    };
+                    extra.Children.Add(antennaCombo);
+                }
                 if (device.BiasTeeSupported)
                 {
                     var biasCheck = new CheckBox
@@ -395,7 +452,8 @@ public partial class MainWindow
                         : filterChoices[0];
                     filterCombo.SelectionChanged += async (_, _) =>
                     {
-                        if (_buildingDevicesUi) return;
+                        if (_buildingDevicesUi ||
+                            (!filterCombo.IsKeyboardFocusWithin && !filterCombo.IsDropDownOpen)) return;
                         if (filterCombo.SelectedItem is DeviceFilterOption opt)
                         {
                             var current = device.BasebandFilterHz ?? 0;
@@ -560,7 +618,8 @@ public partial class MainWindow
         int? ppm = null,
         bool? offsetTuning = null,
         int? directSampling = null,
-        bool? digitalAgc = null)
+        bool? digitalAgc = null,
+        string? antenna = null)
     {
         try
         {
@@ -576,19 +635,21 @@ public partial class MainWindow
             if (offsetTuning.HasValue) payload["offset_tuning"] = offsetTuning.Value;
             if (directSampling.HasValue) payload["direct_sampling"] = directSampling.Value;
             if (digitalAgc.HasValue) payload["digital_agc"] = digitalAgc.Value;
+            if (antenna != null) payload["antenna"] = antenna;
             await SendSafe(payload);
             if (lnaGain.HasValue || vgaGain.HasValue || amp.HasValue)
             {
                 var parts = new List<string>();
-                if (lnaGain.HasValue) parts.Add($"LNA {lnaGain.Value:0.#} дБ");
+                if (lnaGain.HasValue) parts.Add($"підсилення {lnaGain.Value:0.#} дБ");
                 if (vgaGain.HasValue) parts.Add($"VGA {vgaGain.Value:0.#} дБ");
                 if (amp.HasValue) parts.Add(amp.Value ? "AMP увімк." : "AMP вимк.");
                 SetStatus("Підсилення: " + string.Join(", ", parts));
                 return;
             }
-            if (biasTee.HasValue || setBasebandFilter || ppm.HasValue || offsetTuning.HasValue || directSampling.HasValue || digitalAgc.HasValue)
+            if (antenna != null || biasTee.HasValue || setBasebandFilter || ppm.HasValue || offsetTuning.HasValue || directSampling.HasValue || digitalAgc.HasValue)
             {
                 var parts = new List<string>();
+                if (antenna != null) parts.Add($"антена {antenna}");
                 if (biasTee.HasValue) parts.Add(biasTee.Value ? "Bias tee увімк." : "Bias tee вимк.");
                 if (setBasebandFilter) parts.Add(basebandFilterHz.HasValue ? $"фільтр {basebandFilterHz.Value / 1e6:0.##} МГц" : "фільтр Авто");
                 if (ppm.HasValue) parts.Add($"PPM {ppm.Value}");

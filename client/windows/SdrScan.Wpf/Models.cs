@@ -119,7 +119,11 @@ public sealed class SdrDevice
     public double? VgaMin { get; set; }
     public double? VgaMax { get; set; }
     public double? VgaStep { get; set; }
+    public bool? VgaSupported { get; set; }
     public bool AmpSupported { get; set; }
+    public bool AntennaSupported { get; set; }
+    public string? Antenna { get; set; }
+    public List<string>? AntennaOptions { get; set; }
     public bool BiasTeeSupported { get; set; }
     public bool? BiasTee { get; set; }
     public bool BasebandFilterSupported { get; set; }

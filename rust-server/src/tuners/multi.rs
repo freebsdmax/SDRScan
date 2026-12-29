@@ -1569,6 +1569,7 @@ impl Core {
             "offset_tuning",
             "direct_sampling",
             "digital_agc",
+            "antenna",
         ];
         let mut ok = false;
         let mut saved = config::global().receiver_settings().device_options;

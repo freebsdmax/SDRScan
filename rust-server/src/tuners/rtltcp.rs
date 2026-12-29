@@ -4,7 +4,7 @@
 //! and the Welch panorama are implemented in pure Rust.
 use super::base::{
     default_bandwidth, is_digital, now_ts, parse_option_bool, parse_option_i64,
-    AudioChunk, SdrDevice, SPECTRUM_HI_DB, SPECTRUM_LO_DB,
+    AudioChunk, GainProfile, SdrDevice, SPECTRUM_HI_DB, SPECTRUM_LO_DB,
 };
 use serde_json::{json, Value};
 use crate::analysis::percentile;
@@ -1571,6 +1571,14 @@ impl SdrDevice for RtltcpDevice {
 // ---------------------------------------------------------------------------
 // Ettus/NI USRP B200mini backend via sdrscan-uhd-bridge
 // ---------------------------------------------------------------------------
+const B200_FILTER_MIN: i64 = 200_000;
+const B200_FILTER_MAX: i64 = 56_000_000;
+const B200_FILTER_CHOICES: [u32; 14] = [
+    200_000, 500_000, 1_000_000, 2_000_000, 4_000_000, 8_000_000,
+    10_000_000, 16_000_000, 20_000_000, 25_000_000, 32_000_000,
+    40_000_000, 50_000_000, 56_000_000,
+];
+
 pub struct B200DeviceInfo {
     pub serial: String,
     pub product: String,
@@ -1713,7 +1721,6 @@ async fn b200_read_reply(
 struct B200Conn {
     child: Child,
     ctrl: TcpStream,
-    data: TcpStream,
     ctrl_buf: Vec<u8>,
 }
 
@@ -1767,10 +1774,13 @@ pub struct B200Device {
     info: Mutex<SdrInfo>,
     serial: Mutex<String>,
     antenna: Mutex<String>,
+    baseband_filter_hz: Mutex<Option<u32>>,
     uhd_args: String,
     gain_db: Mutex<f64>,
     dsp: Arc<Mutex<Dsp>>,
     conn: tokio::sync::Mutex<Option<B200Conn>>,
+    frames: tokio::sync::Mutex<Option<tokio::sync::mpsc::Receiver<Result<(Vec<u8>, u32), String>>>>,
+    reader: Mutex<Option<tokio::task::JoinHandle<()>>>,
     opened: AtomicBool,
     wideband_iq: AtomicBool,
     last_error: Mutex<String>,
@@ -1811,10 +1821,13 @@ impl B200Device {
             info: Mutex::new(info),
             serial: Mutex::new(serial.trim().to_string()),
             antenna: Mutex::new(antenna.trim().to_string()),
+            baseband_filter_hz: Mutex::new(None),
             uhd_args: args.trim().to_string(),
             gain_db: Mutex::new(gain_db),
             dsp: Arc::new(Mutex::new(Dsp::new(rate))),
             conn: tokio::sync::Mutex::new(None),
+            frames: tokio::sync::Mutex::new(None),
+            reader: Mutex::new(None),
             opened: AtomicBool::new(false),
             wideband_iq: AtomicBool::new(false),
             last_error: Mutex::new(String::new()),
@@ -1832,6 +1845,16 @@ impl B200Device {
     }
 
     async fn close_impl(&self) -> Result<(), String> {
+        let reader_handle = self
+            .reader
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(handle) = reader_handle {
+            handle.abort();
+            let _ = handle.await;
+        }
+        *self.frames.lock().await = None;
         let conn = self.conn.lock().await.take();
         if let Some(mut conn) = conn {
             let _ = tokio::time::timeout(
@@ -1862,34 +1885,16 @@ impl B200Device {
     }
 
     async fn read_frame(&self) -> Result<(Vec<u8>, u32), String> {
-        let mut guard = self.conn.lock().await;
-        let conn = guard
+        let mut guard = self.frames.lock().await;
+        let rx = guard
             .as_mut()
             .ok_or_else(|| "B200 device is not open".to_string())?;
-        let mut header = [0u8; 16];
-        tokio::time::timeout(Duration::from_millis(1500), conn.data.read_exact(&mut header))
-            .await
-            .map_err(|_| "B200 stream timeout".to_string())?
-            .map_err(|e| e.to_string())?;
-        if &header[0..4] != b"UHDB" {
-            return Err("UHD bridge sent an invalid frame".to_string());
+        match tokio::time::timeout(Duration::from_secs(3), rx.recv()).await {
+            Err(_) => Err("B200 stream timeout".to_string()),
+            Ok(Some(Ok(frame))) => Ok(frame),
+            Ok(Some(Err(e))) => Err(e),
+            Ok(None) => Err("UHD bridge data stream closed".to_string()),
         }
-        let samples = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
-        let flags = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
-        if samples > 4_000_000 {
-            return Err("UHD bridge frame too large".to_string());
-        }
-        let mut payload = vec![0u8; samples as usize * 4];
-        if samples > 0 {
-            tokio::time::timeout(Duration::from_secs(2), conn.data.read_exact(&mut payload))
-                .await
-                .map_err(|_| "B200 stream payload timeout".to_string())?
-                .map_err(|e| e.to_string())?;
-        }
-        if flags & 2 != 0 {
-            return Err("UHD stream error".to_string());
-        }
-        Ok((payload, flags))
     }
 }
 
@@ -1943,6 +1948,10 @@ impl SdrDevice for B200Device {
             let gain = *self.gain_db.lock().unwrap_or_else(|e| e.into_inner());
             let serial = self.serial.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let antenna = self.antenna.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let filter = *self
+                .baseband_filter_hz
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let mut cmd = b200_command(&bridge);
             cmd.arg("--rate").arg(rate.to_string())
                 .arg("--freq").arg(freq.to_string())
@@ -1952,6 +1961,9 @@ impl SdrDevice for B200Device {
             }
             if !antenna.is_empty() {
                 cmd.arg("--antenna").arg(&antenna);
+            }
+            if let Some(hz) = filter {
+                cmd.arg("--bandwidth").arg(hz.to_string());
             }
             if !self.uhd_args.is_empty() {
                 cmd.arg("--args").arg(&self.uhd_args);
@@ -2007,7 +2019,77 @@ impl SdrDevice for B200Device {
             .map_err(|_| "UHD bridge data connect timeout".to_string())?
             .map_err(|e| e.to_string())?;
             let _ = data.set_nodelay(true);
-            let mut conn = B200Conn { child, ctrl, data, ctrl_buf: Vec::new() };
+            let (mut data_read, _data_write) = data.into_split();
+            let (tx, rx) = tokio::sync::mpsc::channel::<Result<(Vec<u8>, u32), String>>(32);
+            let reader_handle = tokio::spawn(async move {
+                let _keep_write = _data_write;
+                loop {
+                    let mut header = [0u8; 16];
+                    match tokio::time::timeout(
+                        Duration::from_secs(3),
+                        data_read.read_exact(&mut header),
+                    )
+                    .await
+                    {
+                        Err(_) => {
+                            let _ = tx.send(Err("B200 stream timeout".to_string())).await;
+                            break;
+                        }
+                        Ok(Err(e)) => {
+                            let _ = tx
+                                .send(Err(format!("UHD bridge closed data stream: {e}")))
+                                .await;
+                            break;
+                        }
+                        Ok(Ok(_)) => {}
+                    }
+                    if &header[0..4] != b"UHDB" {
+                        let _ = tx
+                            .send(Err("UHD bridge sent an invalid frame".to_string()))
+                            .await;
+                        break;
+                    }
+                    let samples = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+                    let flags = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
+                    if samples > 4_000_000 {
+                        let _ = tx.send(Err("UHD bridge frame too large".to_string())).await;
+                        break;
+                    }
+                    let mut payload = vec![0u8; samples as usize * 4];
+                    if samples > 0 {
+                        match tokio::time::timeout(
+                            Duration::from_secs(2),
+                            data_read.read_exact(&mut payload),
+                        )
+                        .await
+                        {
+                            Err(_) => {
+                                let _ = tx
+                                    .send(Err("B200 stream payload timeout".to_string()))
+                                    .await;
+                                break;
+                            }
+                            Ok(Err(e)) => {
+                                let _ = tx
+                                    .send(Err(format!("UHD bridge closed data stream: {e}")))
+                                    .await;
+                                break;
+                            }
+                            Ok(Ok(_)) => {}
+                        }
+                    }
+                    if flags & 2 != 0 {
+                        let _ = tx.send(Err("UHD stream error".to_string())).await;
+                        break;
+                    }
+                    if tx.send(Ok((payload, flags))).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            *self.reader.lock().unwrap_or_else(|e| e.into_inner()) = Some(reader_handle);
+            *self.frames.lock().await = Some(rx);
+            let mut conn = B200Conn { child, ctrl, ctrl_buf: Vec::new() };
             let hello = match b200_read_reply(&mut conn.ctrl, &mut conn.ctrl_buf, 10000).await {
                 Ok(v) => v,
                 Err(e) => {
@@ -2256,42 +2338,135 @@ impl SdrDevice for B200Device {
             Some((value * 10.0).round() / 10.0);
         true
     }
+    fn gain_profile(&self) -> Option<GainProfile> {
+        let gain = *self.gain_db.lock().unwrap_or_else(|e| e.into_inner());
+        let lna_choices = (0..=76).map(|v| v as f64).collect();
+        Some(GainProfile {
+            lna_db: gain,
+            vga_db: 0.0,
+            amp: false,
+            lna_choices,
+            vga_min: 0.0,
+            vga_max: 0.0,
+            vga_step: 1.0,
+            vga_supported: false,
+            amp_supported: false,
+        })
+    }
+    async fn set_gain_profile(
+        &self,
+        lna_db: Option<f64>,
+        vga_db: Option<f64>,
+        amp: Option<bool>,
+    ) -> bool {
+        let _ = (vga_db, amp); // single RF gain stage, no separate VGA/amp
+        let Some(value) = lna_db else {
+            return true;
+        };
+        if !value.is_finite() {
+            return false;
+        }
+        let target = value.round().clamp(0.0, 76.0);
+        self.set_gain(Some(target)).await
+    }
     fn hardware_options(&self) -> Option<Value> {
+        let filter = *self
+            .baseband_filter_hz
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         Some(json!({
             "antenna": *self.antenna.lock().unwrap_or_else(|e| e.into_inner()),
             "antenna_supported": true,
             "antenna_options": ["TX/RX", "RX2"],
+            "baseband_filter_hz": filter,
+            "baseband_filter_supported": true,
+            "baseband_filter_choices": B200_FILTER_CHOICES,
             "serial": *self.serial.lock().unwrap_or_else(|e| e.into_inner()),
             "max_sample_rate": 56_000_000u64,
         }))
     }
     async fn set_hardware_option(&self, key: &str, value: &Value) -> bool {
         let name = key.trim().to_ascii_lowercase();
-        if !matches!(name.as_str(), "antenna" | "rx_antenna") {
-            return false;
-        }
-        let Some(text) = value.as_str().map(|s| s.trim()) else {
-            return false;
-        };
-        if text != "TX/RX" && text != "RX2" {
-            return false;
-        }
-        let mut guard = self.conn.lock().await;
-        if let Some(conn) = guard.as_mut() {
-            match b200_ctrl_request(conn, &format!("ANTENNA {text}")).await {
-                Ok(reply) => {
-                    let actual = reply.split_whitespace().next().unwrap_or(text).to_string();
-                    *self.antenna.lock().unwrap_or_else(|e| e.into_inner()) = actual;
+        if matches!(name.as_str(), "antenna" | "rx_antenna") {
+            let Some(text) = value.as_str().map(|s| s.trim()) else {
+                return false;
+            };
+            if text != "TX/RX" && text != "RX2" {
+                return false;
+            }
+            if *self.antenna.lock().unwrap_or_else(|e| e.into_inner()) == text {
+                return true;
+            }
+            let mut guard = self.conn.lock().await;
+            if let Some(conn) = guard.as_mut() {
+                match b200_ctrl_request(conn, &format!("ANTENNA {text}")).await {
+                    Ok(reply) => {
+                        let actual = reply.split_whitespace().next().unwrap_or(text).to_string();
+                        *self.antenna.lock().unwrap_or_else(|e| e.into_inner()) = actual;
+                    }
+                    Err(e) => {
+                        self.set_error(e);
+                        return false;
+                    }
                 }
-                Err(e) => {
+            } else {
+                *self.antenna.lock().unwrap_or_else(|e| e.into_inner()) = text.to_string();
+            }
+            return true;
+        }
+        if matches!(name.as_str(), "baseband_filter_hz" | "bandwidth_hz") {
+            let is_auto = value.is_null()
+                || value
+                    .as_str()
+                    .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "" | "auto" | "0"))
+                    .unwrap_or(false)
+                || value.as_f64().map(|v| v == 0.0).unwrap_or(false);
+            let parsed: Option<u32> = if is_auto {
+                None
+            } else {
+                let Some(raw) = parse_option_i64(value, B200_FILTER_MIN, B200_FILTER_MAX) else {
+                    return false;
+                };
+                Some(
+                    *B200_FILTER_CHOICES
+                        .iter()
+                        .min_by_key(|hz| ((**hz as i64) - raw).abs())
+                        .unwrap_or(&B200_FILTER_CHOICES[0]),
+                )
+            };
+            let previous = *self
+                .baseband_filter_hz
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if parsed == previous {
+                return true;
+            }
+            *self
+                .baseband_filter_hz
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = parsed;
+            let mut guard = self.conn.lock().await;
+            if let Some(conn) = guard.as_mut() {
+                let command = match parsed {
+                    Some(hz) => format!("BANDWIDTH {hz}"),
+                    None => "BANDWIDTH auto".to_string(),
+                };
+                if let Err(e) = b200_ctrl_request(conn, &command).await {
+                    *self
+                        .baseband_filter_hz
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = previous;
                     self.set_error(e);
                     return false;
                 }
             }
-        } else {
-            *self.antenna.lock().unwrap_or_else(|e| e.into_inner()) = text.to_string();
+            self.dsp
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .reset_filters();
+            return true;
         }
-        true
+        false
     }
     async fn set_sample_rate(&self, hz: u32) -> bool {
         if !(1_000_000..=56_000_000).contains(&hz) {
@@ -2396,4 +2571,50 @@ impl SdrDevice for B200Device {
 #[allow(dead_code)]
 fn _unused() {
     let _ = AtomicU64::new(0);
+}
+
+#[cfg(test)]
+mod b200_option_tests {
+    use super::*;
+    use crate::tuners::base::SdrDevice;
+
+    #[tokio::test]
+    async fn b200_exposes_gain_antenna_and_filter_options() {
+        let dev = B200Device::with_options(
+            "32794A5", 8_000_000, "b200-test", Some(40.0), "RX2", "",
+        );
+        let gp = dev.gain_profile().expect("B200 gain profile");
+        assert_eq!(gp.lna_choices.len(), 77);
+        assert_eq!(gp.lna_choices[76], 76.0);
+        assert!(!gp.vga_supported);
+        assert!(!gp.amp_supported);
+
+        assert!(dev.set_gain_profile(Some(55.4), None, None).await);
+        let gp = dev.gain_profile().unwrap();
+        assert_eq!(gp.lna_db, 55.0);
+        assert_eq!(dev.info().gain_db, Some(55.0));
+
+        assert!(dev.set_hardware_option("antenna", &json!("TX/RX")).await);
+        assert!(dev
+            .set_hardware_option("baseband_filter_hz", &json!(16_000_000))
+            .await);
+        let hw = dev.hardware_options().expect("B200 hardware options");
+        assert_eq!(hw["antenna"], "TX/RX");
+        assert_eq!(hw["antenna_supported"], true);
+        assert_eq!(hw["baseband_filter_hz"], 16_000_000);
+        assert_eq!(hw["baseband_filter_supported"], true);
+        assert!(hw["baseband_filter_choices"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(16_000_000)));
+
+        assert!(!dev.set_hardware_option("antenna", &json!("BAD")).await);
+        assert!(!dev
+            .set_hardware_option("baseband_filter_hz", &json!(100_000.0))
+            .await);
+        assert!(dev
+            .set_hardware_option("baseband_filter_hz", &Value::Null)
+            .await);
+        assert!(dev.hardware_options().unwrap()["baseband_filter_hz"].is_null());
+    }
 }

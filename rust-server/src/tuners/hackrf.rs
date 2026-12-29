@@ -2657,6 +2657,7 @@ impl SdrDevice for HackrfDevice {
             vga_min: 0.0,
             vga_max: 62.0,
             vga_step: 2.0,
+            vga_supported: true,
             amp_supported: true,
         })
     }

@@ -578,6 +578,74 @@ class DevicePreferenceTests(unittest.TestCase):
             self.assertFalse(asyncio.run(device.set_device_option("rtlsdr-opt", "ppm", 5000)))
             self.assertFalse(asyncio.run(device.set_device_option("rtlsdr-opt", "direct_sampling", 9)))
 
+    def test_b200_gain_antenna_and_filter_saved_restored_and_exposed(self) -> None:
+        from app.tuners.b200 import B200Device
+
+        saved = self._saved()
+        saved["device_gain_profiles"] = {}
+        saved["device_options"] = {}
+
+        def save(patch: dict) -> None:
+            saved.update(patch)
+
+        with mock.patch.object(multi.config, "receiver_settings", side_effect=lambda: saved), \
+                mock.patch.object(multi.config, "save_receiver_settings", side_effect=save):
+            b = B200Device(
+                dev_id="b200-test", sample_rate=8_000_000, gain=40.0,
+                serial="32794A5", antenna="RX2",
+            )
+            device = multi.MultiDevice([b])
+            slot = device.slots[0]
+            slot.connected = True
+            self.assertTrue(asyncio.run(device.set_device_gain_profile(
+                "b200-test", lna_db=55, vga_db=0, amp=False
+            )))
+            self.assertTrue(asyncio.run(device.set_device_option(
+                "b200-test", "antenna", "TX/RX"
+            )))
+            self.assertTrue(asyncio.run(device.set_device_option(
+                "b200-test", "baseband_filter_hz", 16_000_000
+            )))
+            self.assertEqual(saved["device_gain_profiles"]["b200-test"]["lna"], 55.0)
+            self.assertEqual(saved["device_options"]["b200-test"]["antenna"], "TX/RX")
+            self.assertEqual(
+                saved["device_options"]["b200-test"]["baseband_filter_hz"], 16_000_000
+            )
+            desc = device.describe_devices()[0]
+            self.assertEqual(desc["lna_db"], 55.0)
+            self.assertFalse(desc["vga_supported"])
+            self.assertFalse(desc["amp_supported"])
+            self.assertEqual(desc["lna_choices"], [float(x) for x in range(0, 77)])
+            self.assertTrue(desc["antenna_supported"])
+            self.assertEqual(desc["antenna"], "TX/RX")
+            self.assertTrue(desc["baseband_filter_supported"])
+            self.assertEqual(desc["baseband_filter_hz"], 16_000_000)
+            self.assertIn(16_000_000, desc["baseband_filter_choices"])
+
+            b2 = B200Device(
+                dev_id="b200-test", sample_rate=8_000_000, gain=40.0,
+                serial="32794A5", antenna="RX2",
+            )
+            restored = multi.MultiDevice([b2])
+            restored.slots[0].connected = True
+            asyncio.run(restored._apply_saved_gains())
+            gp = b2.gain_profile()
+            opts = b2.hardware_options()
+            self.assertEqual(gp["lna_db"], 55.0)
+            self.assertFalse(gp["vga_supported"])
+            self.assertEqual(opts["antenna"], "TX/RX")
+            self.assertEqual(opts["baseband_filter_hz"], 16_000_000)
+
+            self.assertFalse(asyncio.run(device.set_device_option(
+                "b200-test", "antenna", "BAD"
+            )))
+            self.assertFalse(asyncio.run(device.set_device_option(
+                "b200-test", "baseband_filter_hz", 100_000
+            )))
+            self.assertFalse(asyncio.run(device.set_device_option(
+                "b200-test", "baseband_filter_hz", "bad"
+            )))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

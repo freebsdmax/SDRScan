@@ -741,6 +741,7 @@ class FobosDevice(RtltcpDevice):
             "vga_min": 0.0,
             "vga_max": round(float(vga_max) * 2.0, 1),
             "vga_step": 2.0,
+            "vga_supported": True,
             "amp_supported": False,
         }
 

@@ -68,7 +68,8 @@ pub struct WidebandSlotEntry {
     pub order: usize,
 }
 
-/// Separate LNA / VGA / RF-amp stages exposed by HackRF and Fobos SDR.
+/// Separate gain stages exposed by HackRF/Fobos (LNA+VGA+RF amp) and
+/// single-stage receivers such as USRP B200mini (RX gain only).
 #[derive(Clone, Debug)]
 pub struct GainProfile {
     pub lna_db: f64,
@@ -78,6 +79,7 @@ pub struct GainProfile {
     pub vga_min: f64,
     pub vga_max: f64,
     pub vga_step: f64,
+    pub vga_supported: bool,
     pub amp_supported: bool,
 }
 
@@ -91,6 +93,7 @@ impl GainProfile {
             "vga_min": self.vga_min,
             "vga_max": self.vga_max,
             "vga_step": self.vga_step,
+            "vga_supported": self.vga_supported,
             "amp_supported": self.amp_supported,
         })
     }

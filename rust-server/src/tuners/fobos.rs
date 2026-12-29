@@ -3319,6 +3319,7 @@ impl SdrDevice for FobosDevice {
             vga_min: 0.0,
             vga_max: (limits.vga_max_code * 2) as f64,
             vga_step: 2.0,
+            vga_supported: true,
             amp_supported: false,
         })
     }

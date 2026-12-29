@@ -59,7 +59,7 @@ ws://<host>:<port>/ws
 | `stop` | — | зупинити сканування |
 | `tune` | `freq` (Гц), `mode` | ручне налаштування, стан `listening` |
 | `mode` | `mode` (`nfm`/`wfm`/`am`/`usb`/`lsb`/цифрові) | змінити модуляцію на льоту без зміни частоти й зсуву VFO; перезапускає демодулятор із новим режимом |
-| `device_config` | `id` (id приймача), `role` (`both`/`spectrum`/`scan`, необов'язково), `sample_rate` (Гц, необов'язково), `bias_tee` (bool), `baseband_filter_hz` (Гц або `null` = авто), `ppm` (-1000…1000), `offset_tuning` (bool), `direct_sampling` (0/1/2), `digital_agc` (bool) | у мульти-SDR: роль приймача (`spectrum` — панорама й ручне прослуховування, `scan` — сканер частот, `both` — універсальний) та/або індивідуальна смуга IQ (Fs) для цього приймача; зберігається у `config.json` (`device_roles`, `device_rates`) |
+| `device_config` | `id` (id приймача), `role` (`both`/`spectrum`/`scan`, необов'язково), `sample_rate` (Гц, необов'язково), `bias_tee` (bool), `baseband_filter_hz` (Гц або `null` = авто), `antenna` (`TX/RX`/`RX2`), `ppm` (-1000…1000), `offset_tuning` (bool), `direct_sampling` (0/1/2), `digital_agc` (bool) | у мульти-SDR: роль приймача (`spectrum` — панорама й ручне прослуховування, `scan` — сканер частот, `both` — універсальний) та/або індивідуальна смуга IQ (Fs) для цього приймача; зберігається у `config.json` (`device_roles`, `device_rates`) |
 | `profile` | `profile` (об'єкт) | замінити профіль і зберегти на диск |
 | `status` | — | попросити поточний стан |
 | `spectrum_config` | `fft` (128…4096, степінь 2), `avg` (1…8 — усереднення кадрів), `flatten` (`true`/`false` — вирівнювання шумової доріжки), `fps` (`"auto"` або `"5"`/`"10"`/`"12"`/`"15"`/`"20"`/`"30"` — стабільні пресети кадрів/с водоспаду), `window` (`"blackman-harris-4"`/`"blackman-harris-7"`/`"blackman"`/`"hamming"`/`"hann"`/`"none"` — вікно канального FIR-фільтра), `order` (0 = авто: WFM 250, інші 1000; або 32…4096), `audio` (`true`/`false` — ФНЧ аудіо після демодулятора) | обробка RF-панорами, темп водоспаду й фільтри каналу; налаштування зберігаються на сервері (`config.json`: `spectrum_fps`, `channel_filter_window`, `channel_filter_order`, `filter_audio`) і спільні для всіх клієнтів |
@@ -350,7 +350,8 @@ Backend сервера (`config.json` → `backend`): `auto` (типово: ус
 `sdrplay_ppm`), `fobos` (явно Fobos SDR: `fobos_serial`, `fobos_sample_rate`),
 `hackrf` (явно HackRF One: `hackrf_serial`, `hackrf_sample_rate` 2–20 MS/s),
 `b200` (явно USRP B200mini через UHD-міст: `b200_serial`, `b200_sample_rate` 1–56 MS/s,
-`b200_antenna`, `b200_args`; Python і Rust ядра). У `auto`:
+`b200_antenna`, `b200_args`; Python і Rust ядра; у картці пристрою — підсилення RX 0–76 дБ,
+антена `TX/RX`/`RX2` і апаратний фільтр `baseband_filter_hz` 0.2–56 МГц або авто). У `auto`:
 `rtl_gain` (`auto` або число дБ), `rtl_sample_rate`, `multi_overlap_percent` (0–50, типово
 25 — перекриття двох внутрішніх ділянок; менше дає ширшу панораму, але VFO в центрі
 ближче до краю смуги); для legacy-фолбеку `rtl_tcp` — `auto_rtl_tcp`, `rtl_tcp_port`
