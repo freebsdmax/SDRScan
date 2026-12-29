@@ -35,7 +35,27 @@ from .rtltcp import RtltcpDevice
 log = logging.getLogger(__name__)
 
 B200_MIN_RATE = 1_000_000
-B200_MAX_RATE = 56_000_000
+B200_HW_MAX_RATE = 56_000_000
+
+
+def _b200_max_rate() -> int:
+    """Highest host sample rate we allow by default.
+
+    Sustaining sc16 above ~20 MS/s needs ~80+ MB/s of reliable USB 3.0
+    throughput.  Many cables/ports/hubs on Windows cannot sustain that, and
+    UHD then silently overflows so IQ arrives at a tiny fraction of the
+    requested rate (audio clicks, stretched/wrong waterfall).  Keep the safe
+    default and allow capable setups to opt into the full 56 MS/s range.
+    """
+    raw = os.environ.get("SDRSCAN_B200_MAX_RATE", "").strip()
+    try:
+        value = int(raw) if raw else 20_000_000
+    except ValueError:
+        value = 20_000_000
+    return max(B200_MIN_RATE, min(B200_HW_MAX_RATE, value))
+
+
+B200_MAX_RATE = _b200_max_rate()
 B200_DEFAULT_RATE = 8_000_000
 B200_MIN_FREQ = 70_000_000
 B200_MAX_FREQ = 6_000_000_000

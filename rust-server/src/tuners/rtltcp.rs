@@ -1571,6 +1571,18 @@ impl SdrDevice for RtltcpDevice {
 // ---------------------------------------------------------------------------
 // Ettus/NI USRP B200mini backend via sdrscan-uhd-bridge
 // ---------------------------------------------------------------------------
+fn b200_max_rate() -> u32 {
+    // sc16 above ~20 MS/s needs a reliable ~80+ MB/s USB 3.0 link; weak
+    // cables/ports on Windows make UHD overflow silently, so default to a
+    // safe rate.  SDRSCAN_B200_MAX_RATE=56000000 opts into the full range.
+    let fallback = 20_000_000u32;
+    std::env::var("SDRSCAN_B200_MAX_RATE")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(fallback)
+        .clamp(1_000_000, 56_000_000)
+}
+
 const B200_FILTER_MIN: i64 = 200_000;
 const B200_FILTER_MAX: i64 = 56_000_000;
 const B200_FILTER_CHOICES: [u32; 14] = [
@@ -1800,7 +1812,8 @@ impl B200Device {
         antenna: &str,
         args: &str,
     ) -> Self {
-        let rate = sample_rate.clamp(1_000_000, 56_000_000);
+        let max_rate = b200_max_rate();
+        let rate = sample_rate.clamp(1_000_000, max_rate);
         let gain_db = gain
             .filter(|v| v.is_finite())
             .unwrap_or(40.0)
@@ -1814,7 +1827,7 @@ impl B200Device {
             sample_rate: rate as u64,
             connected: false,
             tuner: "USRP B200mini".to_string(),
-            max_sample_rate: 56_000_000,
+            max_sample_rate: max_rate as u64,
             gain_db: Some((gain_db * 10.0).round() / 10.0),
         };
         Self {
@@ -1836,7 +1849,7 @@ impl B200Device {
     }
 
     pub fn normalize_sample_rate(hz: u64) -> u32 {
-        hz.clamp(1_000_000, 56_000_000) as u32
+        hz.clamp(1_000_000, b200_max_rate() as u64) as u32
     }
 
     fn set_error(&self, msg: String) -> String {
@@ -2101,7 +2114,7 @@ impl SdrDevice for B200Device {
             let kv = parse_kv(&hello);
             if let Some(v) = kv.get("rate").and_then(|s| s.parse::<f64>().ok()) {
                 if v.is_finite() && v > 0.0 {
-                    let actual = (v.round() as u32).clamp(1_000_000, 56_000_000);
+                    let actual = (v.round() as u32).clamp(1_000_000, b200_max_rate());
                     self.sr_atomic.store(actual as u64, Ordering::Relaxed);
                     let mut dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
                     dsp.sample_rate = actual;
@@ -2382,7 +2395,7 @@ impl SdrDevice for B200Device {
             "baseband_filter_supported": true,
             "baseband_filter_choices": B200_FILTER_CHOICES,
             "serial": *self.serial.lock().unwrap_or_else(|e| e.into_inner()),
-            "max_sample_rate": 56_000_000u64,
+            "max_sample_rate": b200_max_rate() as u64,
         }))
     }
     async fn set_hardware_option(&self, key: &str, value: &Value) -> bool {
@@ -2469,7 +2482,7 @@ impl SdrDevice for B200Device {
         false
     }
     async fn set_sample_rate(&self, hz: u32) -> bool {
-        if !(1_000_000..=56_000_000).contains(&hz) {
+        if !(1_000_000..=b200_max_rate()).contains(&hz) {
             return false;
         }
         let mut actual = hz;
@@ -2483,7 +2496,7 @@ impl SdrDevice for B200Device {
                         .and_then(|s| s.parse::<f64>().ok())
                     {
                         if v.is_finite() && v > 0.0 {
-                            actual = (v.round() as u32).clamp(1_000_000, 56_000_000);
+                            actual = (v.round() as u32).clamp(1_000_000, b200_max_rate());
                         }
                     }
                 }

@@ -590,6 +590,11 @@ class DevicePreferenceTests(unittest.TestCase):
 
         with mock.patch.object(multi.config, "receiver_settings", side_effect=lambda: saved), \
                 mock.patch.object(multi.config, "save_receiver_settings", side_effect=save):
+            # Default cap must keep B200 at a rate USB 3.0 can sustain (no clicks).
+            self.assertEqual(
+                B200Device(dev_id="b200-cap", sample_rate=56_000_000).sample_rate,
+                20_000_000,
+            )
             b = B200Device(
                 dev_id="b200-test", sample_rate=8_000_000, gain=40.0,
                 serial="32794A5", antenna="RX2",
