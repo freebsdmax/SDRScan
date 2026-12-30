@@ -503,20 +503,38 @@ async def iq_open(
 # Live IQ recordings (raw cu8 from the receiver stream)
 # --------------------------------------------------------------------------
 @app.post("/api/iq/record/start")
-async def iq_record_start(seconds: float | None = None) -> dict:
+async def iq_record_start(
+    seconds: float | None = None,
+    device_id: str | None = None,
+    device_ids: str | None = None,
+) -> dict:
     assert state.engine is not None
     try:
-        info = state.engine.start_iq_recording(seconds)
+        info = state.engine.start_iq_recording(
+            seconds,
+            device_id=device_id,
+            device_ids=device_ids,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return info
 
 
+@app.get("/api/iq/record/devices")
+async def iq_record_devices() -> dict:
+    assert state.engine is not None
+    return {"devices": state.engine.iq_record_devices()}
+
+
 @app.post("/api/iq/record/stop")
 async def iq_record_stop() -> dict:
     assert state.engine is not None
-    meta = state.engine.stop_iq_recording()
-    return {"stopped": meta is not None, "recording": meta}
+    metas = state.engine.stop_iq_recordings()
+    return {
+        "stopped": bool(metas),
+        "recording": metas[0] if metas else None,
+        "recordings": metas,
+    }
 
 
 @app.get("/api/iq/record/status")

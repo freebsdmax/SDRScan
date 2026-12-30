@@ -640,20 +640,30 @@ impl Dsp {
             return AudioChunk { pcm: Vec::new(), rssi: -100.0, ts: now_ts(), ..Default::default() };
         }
         let iq = parse_cu8_iq(raw);
-        self.demod_iq_owned(&iq, true)
+        self.demod_iq_owned(&iq, true, false)
     }
 
     /// Demodulate one shared/baseband IQ block (port of `_demod_iq`).
     /// `compute_spectrum=false` skips the panorama/PSD work for virtual
     /// wideband channels.  Borrows the shared block (no per-channel copy).
-    pub(crate) fn demod_iq(&mut self, iq: &[Complex32], compute_spectrum: bool) -> AudioChunk {
+    pub(crate) fn demod_iq(
+        &mut self,
+        iq: &[Complex32],
+        compute_spectrum: bool,
+        include_raw_iq: bool,
+    ) -> AudioChunk {
         if self.compute_mode == "skip" {
             return AudioChunk { pcm: Vec::new(), rssi: -100.0, ts: now_ts(), ..Default::default() };
         }
-        self.demod_iq_owned(iq, compute_spectrum)
+        self.demod_iq_owned(iq, compute_spectrum, include_raw_iq)
     }
 
-    fn demod_iq_owned(&mut self, iq: &[Complex32], compute_spectrum: bool) -> AudioChunk {
+    fn demod_iq_owned(
+        &mut self,
+        iq: &[Complex32],
+        compute_spectrum: bool,
+        include_raw_iq: bool,
+    ) -> AudioChunk {
         let sr = self.sample_rate as f64;
         // spectrum gating
         let mut spectrum: Vec<u8> = Vec::new();
@@ -707,7 +717,11 @@ impl Dsp {
                 noise_db,
                 psd_db: psd_db.clone(),
                 psd_span_hz,
-                raw_iq: Some(std::sync::Arc::new(iq.to_vec())),
+                raw_iq: if include_raw_iq {
+                    Some(std::sync::Arc::new(iq.to_vec()))
+                } else {
+                    None
+                },
                 raw_iq_scale: 1.0,
                 ..Default::default()
             };
@@ -962,7 +976,7 @@ impl Dsp {
     }
     pub(crate) fn mock_demod_iq(&mut self, iq: &[Complex32]) -> AudioChunk {
         self.emit_psd_db = true;
-        let mut chunk = self.demod_iq(iq, true);
+        let mut chunk = self.demod_iq(iq, true, false);
         if chunk.spectrum.is_some() {
             chunk.spectrum_bins = self.bins;
         }
@@ -2938,7 +2952,7 @@ impl SdrDevice for B200Device {
                 c.im -= mi;
             }
             let mut guard = dsp.lock().unwrap_or_else(|e| e.into_inner());
-            let mut out = guard.demod_iq(&iq, true);
+            let mut out = guard.demod_iq(&iq, true, wideband);
             if out.spectrum.is_some() {
                 out.spectrum_bins = guard.bins;
             }

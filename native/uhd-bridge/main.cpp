@@ -680,7 +680,14 @@ int run_bridge(const Options& opt) {
     stream_cmd.stream_now = true;
     rx_stream->issue_stream_cmd(stream_cmd);
 
-    size_t buff_samples = static_cast<size_t>(std::max(1024.0, actual_rate * 0.016));
+    // Keep the recv buffer well below UHD's internal USB ring (64 frames by
+    // default).  A 16 ms buffer at 50 MS/s is 800k samples, larger than the
+    // ring, so recv(...) waits for more data than can be queued and reports
+    // periodic overflows.  ~5 ms (262144 samples) drains smoothly.
+    auto bridge_buff_samples = [](double rate) -> size_t {
+        return static_cast<size_t>(std::min(262144.0, std::max(1024.0, rate * 0.016)));
+    };
+    size_t buff_samples = bridge_buff_samples(actual_rate);
     std::vector<std::complex<int16_t>> buff(buff_samples);
     std::string ctrl_buf;
     uint32_t seq = 0;
@@ -718,7 +725,7 @@ int run_bridge(const Options& opt) {
                 } else {
                     apply_bandwidth(false, bandwidth_hz);
                 }
-                buff_samples = static_cast<size_t>(std::max(1024.0, got * 0.016));
+                buff_samples = bridge_buff_samples(got);
                 if (buff.size() != buff_samples) buff.resize(buff_samples);
                 send_line(ctrl, "OK " + format_double(got) +
                     " bandwidth=" + format_double(bandwidth_hz));

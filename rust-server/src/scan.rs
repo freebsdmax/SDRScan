@@ -258,6 +258,102 @@ pub fn allocate_scan_shards(
     shards
 }
 
+/// Live IQ recorder with a dedicated disk-writer thread. The async pump only
+/// pushes copied chunks into a bounded queue, so disk stalls never block the
+/// receiver loop / B200 UHD bridge (which would cause UHD overflow drops).
+struct IqSink {
+    rec: Arc<StdMutex<IqRecorder>>,
+    tx: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    device_id: String,
+    device_name: String,
+    path_name: String,
+    dropped: AtomicU64,
+}
+
+impl IqSink {
+    fn spawn(rec: IqRecorder, queue_cap: usize) -> Self {
+        let device_id = rec.device_id.clone();
+        let device_name = rec.device_name.clone();
+        let path_name = rec
+            .path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let rec = Arc::new(StdMutex::new(rec));
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(queue_cap.max(1));
+        let rec_writer = rec.clone();
+        let handle = std::thread::Builder::new()
+            .name("sdrscan-iq-writer".into())
+            .spawn(move || {
+                while let Ok(buf) = rx.recv() {
+                    let mut guard = rec_writer.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.write(&buf);
+                }
+            })
+            .ok();
+        Self {
+            rec,
+            tx: Some(tx),
+            handle,
+            device_id,
+            device_name,
+            path_name,
+            dropped: AtomicU64::new(0),
+        }
+    }
+
+    fn push(&self, raw: &[u8]) -> bool {
+        if raw.is_empty() {
+            return true;
+        }
+        let Some(tx) = self.tx.as_ref() else {
+            return false;
+        };
+        match tx.try_send(raw.to_vec()) {
+            Ok(()) => true,
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+                false
+            }
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => false,
+        }
+    }
+
+    fn status(&self) -> Value {
+        self.rec
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .status()
+    }
+
+    fn error(&self) -> Option<String> {
+        self.rec
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .error()
+            .map(|s| s.to_string())
+    }
+
+    fn finish(mut self) -> Option<Value> {
+        self.tx.take();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        let drops = self.dropped.load(Ordering::Relaxed);
+        if drops > 0 {
+            eprintln!(
+                "[iq] {}: writer queue overflow, dropped {} chunk(s) — disk too slow?",
+                self.path_name, drops
+            );
+        }
+        self.rec
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stop()
+    }
+}
+
 struct Inner {
     state: String,
     current_freq: u64,
@@ -306,7 +402,7 @@ struct Inner {
     worker: bool,
     pano_loop_active: bool,
     last_pano_emit: Option<Instant>,
-    iq_recorders: Vec<IqRecorder>,
+    iq_recorders: Vec<IqSink>,
     iq_record_seconds: Option<f64>,
     iq_record_started: Option<Instant>,
     iq_uses_tap: bool,
@@ -1586,8 +1682,8 @@ impl Engine {
         }
         if let Some(raw) = chunk.iq_cu8.as_deref() {
             if !raw.is_empty() {
-                if let Some(rec) = inner.iq_recorders.first_mut() {
-                    rec.write(raw);
+                if let Some(rec) = inner.iq_recorders.first() {
+                    rec.push(raw);
                 }
             }
         }
@@ -1633,11 +1729,23 @@ impl Engine {
         inner.iq_record_seconds = None;
         inner.iq_record_started = None;
         inner.iq_uses_tap = false;
+        // Flush chunks that were already captured before Stop/deadline.
+        while let Some((dev_id, raw)) = device.try_iq_tap_chunk() {
+            if let Some(rec) = inner
+                .iq_recorders
+                .iter()
+                .find(|r| r.device_id == dev_id)
+            {
+                rec.push(&raw);
+            } else if inner.iq_recorders.len() == 1 {
+                inner.iq_recorders[0].push(&raw);
+            }
+        }
         device.set_iq_recording_selected(false, None);
-        let recs: Vec<IqRecorder> = inner.iq_recorders.drain(..).collect();
+        let recs: Vec<IqSink> = inner.iq_recorders.drain(..).collect();
         let mut metas = Vec::new();
-        for mut rec in recs {
-            if let Some(m) = rec.stop() {
+        for rec in recs {
+            if let Some(m) = rec.finish() {
                 let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let dur = m.get("duration_s").and_then(|v| v.as_f64()).unwrap_or(0.0);
                 let size = m.get("size_bytes").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -1876,7 +1984,10 @@ impl Engine {
             drop(inner);
             return Ok(self.iq_recording_status().await);
         }
-        inner.iq_recorders = recs;
+        inner.iq_recorders = recs
+            .into_iter()
+            .map(|rec| IqSink::spawn(rec, 128))
+            .collect();
         inner.iq_uses_tap = uses_tap;
         if selected_ids.len() > 1 {
             self.device
@@ -1911,12 +2022,12 @@ impl Engine {
                         } else {
                             if let Some(rec) = inner
                                 .iq_recorders
-                                .iter_mut()
+                                .iter()
                                 .find(|r| r.device_id == dev_id)
                             {
-                                rec.write(&raw);
+                                rec.push(&raw);
                             } else if inner.iq_recorders.len() == 1 {
-                                inner.iq_recorders[0].write(&raw);
+                                inner.iq_recorders[0].push(&raw);
                             }
                             let elapsed = match (inner.iq_record_seconds, inner.iq_record_started) {
                                 (Some(secs), Some(started)) => {
@@ -3769,6 +3880,8 @@ mod tests {
         // chunk without iq_cu8 is ignored for the file
         chunks.lock().unwrap().push_back(AudioChunk::default());
         let _ = engine.read_chunk().await.unwrap();
+        // Disk writing runs on a dedicated writer thread; let it flush.
+        tokio::time::sleep(Duration::from_millis(60)).await;
 
         let path = dir.join(&file_name);
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 2000);
@@ -3809,6 +3922,7 @@ mod tests {
             ..Default::default()
         });
         let _ = engine.read_chunk().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(40)).await;
         assert_eq!(
             engine.iq_recording_status().await,
             json!({"active": false, "recording": null, "recordings": []})

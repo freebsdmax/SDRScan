@@ -469,7 +469,7 @@ async fn demod_channels(
         handles.push(tokio::task::spawn_blocking(move || {
             let _t = crate::prof::Timer::start(crate::prof::WB_DEMOD);
             let mut guard = dsp.lock().unwrap_or_else(|e| e.into_inner());
-            guard.demod_iq(iq.as_slice(), false)
+            guard.demod_iq(iq.as_slice(), false, false)
         }));
     }
     let mut results = Vec::with_capacity(handles.len());

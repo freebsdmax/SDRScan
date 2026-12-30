@@ -1286,7 +1286,7 @@ impl Core {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = selected.clone();
         if enabled {
-            let (tx, rx) = tokio::sync::mpsc::channel(64);
+            let (tx, rx) = tokio::sync::mpsc::channel(256);
             *self.iq_tap_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
             *self.iq_tap_rx.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(Arc::new(tokio::sync::Mutex::new(rx)));
@@ -1325,7 +1325,15 @@ impl Core {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(tx) = tx {
-            let _ = tx.try_send((device_id.to_string(), raw.to_vec()));
+            if tx.try_send((device_id.to_string(), raw.to_vec())).is_err() {
+                // The writer/queue is backed up; this is rare after moving
+                // disk I/O to a dedicated thread. Log only the first drop.
+                static DROPS: AtomicU64 = AtomicU64::new(0);
+                let drops = DROPS.fetch_add(1, Ordering::Relaxed) + 1;
+                if drops == 1 || drops % 100 == 0 {
+                    eprintln!("[iq] tap queue full: dropped {} chunk(s)", drops);
+                }
+            }
         }
     }
 
@@ -1337,6 +1345,16 @@ impl Core {
             .clone()?;
         let mut guard = rx.lock().await;
         guard.recv().await
+    }
+
+    fn try_iq_tap_chunk(&self) -> Option<(String, Vec<u8>)> {
+        let rx = self
+            .iq_tap_rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
+        let mut guard = rx.try_lock().ok()?;
+        guard.try_recv().ok()
     }
 
     async fn iq_tap_chunk(&self) -> Option<Vec<u8>> {
@@ -3874,6 +3892,9 @@ impl SdrDevice for MultiDevice {
     }
     async fn iq_tap_tagged_chunk(&self) -> Option<(String, Vec<u8>)> {
         self.core.iq_tap_tagged_chunk().await
+    }
+    fn try_iq_tap_chunk(&self) -> Option<(String, Vec<u8>)> {
+        self.core.try_iq_tap_chunk()
     }
     fn set_iq_recording_selected(&self, enabled: bool, device_id: Option<&str>) {
         self.core.set_iq_recording_selected(enabled, device_id);

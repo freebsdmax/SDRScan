@@ -131,6 +131,10 @@ class SdrDevice(ABC):
     async def read(self) -> AudioChunk:
         """Return the next audio block. Raises on a broken connection."""
 
+    def gain_max_db(self) -> float:
+        """Full-scale RF gain of this receiver for the spectrum slider."""
+        return 50.0
+
     def gain_profile(self) -> dict | None:
         """Current LNA/VGA/AMP gain controls for drivers that expose them."""
         return None

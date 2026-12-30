@@ -55,6 +55,16 @@ def usable_fraction(device: SdrDevice) -> float:
     return _USABLE_FRACTION.get(driver, 0.90)
 
 
+def _device_gain_max(device: object) -> float:
+    """Full RF gain range of one receiver (dB) for shared gain controls."""
+    getter = getattr(device, "gain_max_db", None)
+    try:
+        value = float(getter()) if callable(getter) else float(getter)
+    except Exception:  # noqa: BLE001
+        value = 50.0
+    return value if math.isfinite(value) and value > 0 else 50.0
+
+
 def _device_rate_bounds(device: SdrDevice) -> tuple[int, int]:
     """Allowed IQ sample-rate range for a receiver driver."""
     info = getattr(device, "info", None)
@@ -407,6 +417,8 @@ class MultiDevice(SdrDevice):
         self._uvd_last_emit = 0.0
         self._uvd_last_total = 0
         self._iq_cu8_recording = False
+        self._iq_record_slot_ids: set[str] = set()
+        self._iq_tap_queue: asyncio.Queue = asyncio.Queue(maxsize=64)
         self.spectrum_fps = "auto"
         self.channel_filter_window = config.normalize_filter_window(
             saved.get("filter_window", "blackman-harris-4")
@@ -630,14 +642,93 @@ class MultiDevice(SdrDevice):
     def set_uvd_publisher(self, callback: Any) -> None:
         self._uvd_publish = callback
 
-    def set_iq_recording_enabled(self, enabled: bool) -> None:
-        """Keep raw IQ enabled for the UVD slot even when recording stops."""
-        self._iq_cu8_recording = bool(enabled)
+    def _iq_slot_selected(self, slot: _Slot) -> bool:
+        if not self._iq_cu8_recording:
+            return False
+        if not self._iq_record_slot_ids:
+            return True
+        return str(slot.device.info.id) in self._iq_record_slot_ids
+
+    def _sync_iq_recording_slots(self) -> None:
         for slot in self.slots:
-            setter = getattr(slot.device, "set_iq_recording_enabled", None)
-            if callable(setter):
-                with contextlib.suppress(Exception):
-                    setter(bool(enabled) or slot.role == "uvd")
+            want = slot.role == "uvd" or self._iq_slot_selected(slot)
+            self._set_uvd_iq(slot, want)
+
+    def set_iq_recording_enabled(
+        self,
+        enabled: bool,
+        device_id: str | None = None,
+        device_ids: list[str] | set[str] | tuple[str, ...] | None = None,
+    ) -> None:
+        """Enable raw cu8 IQ on selected receiver(s); empty id = all."""
+        self._iq_cu8_recording = bool(enabled)
+        ids: set[str] = set()
+        if enabled:
+            if device_ids:
+                ids = {str(item) for item in device_ids if str(item).strip()}
+            elif device_id:
+                ids = {str(device_id)}
+        self._iq_record_slot_ids = ids
+        if enabled:
+            self._iq_tap_queue = asyncio.Queue(maxsize=64)
+        else:
+            while not self._iq_tap_queue.empty():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    self._iq_tap_queue.get_nowait()
+        self._sync_iq_recording_slots()
+
+    def iq_record_devices(self) -> list[dict]:
+        """Connected panorama receivers that can supply raw IQ to a file."""
+        drivers = ("rtltcp", "rtlsdr", "sdrplay", "fobos", "hackrf")
+        out: list[dict] = []
+        for slot in self._pano_slots(connected=True):
+            info = slot.device.info
+            driver = str(getattr(info, "driver", "") or "").lower()
+            if driver not in drivers:
+                continue
+            rate = int(
+                getattr(slot.device, "sample_rate", 0)
+                or slot.desired_rate
+                or getattr(info, "sample_rate", 0)
+                or 0
+            )
+            center = int(
+                slot.target_center
+                or getattr(slot.device, "_freq", 0)
+                or 0
+            )
+            out.append({
+                "id": str(info.id),
+                "name": slot.name,
+                "driver": driver,
+                "sample_rate": float(rate),
+                "center_hz": float(center),
+                "active": slot is self._active,
+            })
+        return out
+
+    def iq_tap_available(self) -> bool:
+        return True
+
+    async def iq_read_tagged_chunk(
+        self, timeout: float = 0.5
+    ) -> tuple[str, bytes] | None:
+        queue = self._iq_tap_queue
+        try:
+            item = await asyncio.wait_for(queue.get(), timeout=timeout)
+        except asyncio.TimeoutError:
+            return None
+        if isinstance(item, (tuple, list)) and len(item) == 2:
+            dev_id, data = item
+            if isinstance(data, (bytes, bytearray)):
+                return str(dev_id or ""), bytes(data)
+        if isinstance(item, (bytes, bytearray)):
+            return "", bytes(item)
+        return None
+
+    async def iq_read_chunk(self, timeout: float = 0.5) -> bytes | None:
+        tagged = await self.iq_read_tagged_chunk(timeout=timeout)
+        return tagged[1] if tagged is not None else None
 
     def uvd_snapshot(self) -> dict:
         slot = next((s for s in self.slots if s.role == "uvd"), None)
@@ -1244,6 +1335,9 @@ class MultiDevice(SdrDevice):
                     await self._publish_uvd()
                     continue
                 mode = self._slot_compute_mode(slot)
+                iq_tap = self._iq_slot_selected(slot)
+                if iq_tap and mode == "skip":
+                    mode = "spectrum"
                 scan_like = self._scanning and (
                     slot is self._scan_active or id(slot) in self._extra_scan_slots
                 )
@@ -1251,11 +1345,11 @@ class MultiDevice(SdrDevice):
                 # (settle + two-block measurement).  While the queue is full
                 # drain raw samples instead of demodulating blocks the scanner
                 # would discard anyway; this keeps multi-dongle scans light.
-                if mode == "skip" or (
+                if not iq_tap and (mode == "skip" or (
                     mode in ("full", "spectrum")
                     and scan_like
                     and slot.queue.qsize() >= 2
-                ):
+                )):
                     # Scan-only receiver while idle: keep its stream drained
                     # without running demodulation/FFT on every block.  This
                     # keeps several connected SDRs from starving the active
@@ -1288,6 +1382,11 @@ class MultiDevice(SdrDevice):
                 if gen != self._tune_gen:
                     # A retune happened while this block was in flight.
                     continue
+                if iq_tap and chunk.iq_cu8:
+                    self._enqueue(
+                        self._iq_tap_queue,
+                        (str(slot.device.info.id), bytes(chunk.iq_cu8)),
+                    )
                 psd = _extract_psd(chunk)
                 if psd is not None:
                     now_psd = time.monotonic()
@@ -1694,7 +1793,7 @@ class MultiDevice(SdrDevice):
             elif left_uvd:
                 self._uvd.reset()
                 self._uvd_last_total = 0
-                self._set_uvd_iq(slot, bool(self._iq_cu8_recording))
+                self._sync_iq_recording_slots()
 
             if not changed:
                 return True
@@ -2135,6 +2234,14 @@ class MultiDevice(SdrDevice):
             slot.bandwidth_hz = value
             self._sync_call(slot, "set_bandwidth", value)
 
+    def gain_max_db(self) -> float:
+        """Shared RF gain ceiling: the smallest maximum among connected SDRs."""
+        connected = [slot for slot in self.slots if slot.connected]
+        targets = connected or list(self.slots)
+        if not targets:
+            return 50.0
+        return min(_device_gain_max(slot.device) for slot in targets)
+
     async def set_gain(self, db: float | None) -> bool:
         if db is None:
             value: float | None = None
@@ -2145,7 +2252,7 @@ class MultiDevice(SdrDevice):
                 return False
             if not math.isfinite(value):
                 return False
-            value = max(0.0, min(50.0, value))
+            value = max(0.0, min(self.gain_max_db(), value))
         ok = False
         saved_gains = dict(config.receiver_settings().get("device_gains") or {})
         saved_profiles = dict(
@@ -2396,6 +2503,7 @@ class MultiDevice(SdrDevice):
                     "slice_offset_hz": round(slot.x, 1),
                     "span_hz": round(slot.span_hz, 1),
                     "usable_hz": round(slot.usable_hz, 1),
+                    "gain_max_db": round(_device_gain_max(slot.device), 1),
                     "bandwidth_hz": slot.bandwidth_hz,
                     "psd_age_ms": int((time.monotonic() - slot.psd_time) * 1000) if slot.psd_time else None,
                     "level_db": round(slot.level_db, 1) if slot.level_db is not None else None,

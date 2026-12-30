@@ -259,13 +259,31 @@ def recordings_dir(base_dir: Path, directory: str | Path | None = None) -> Path:
     return path
 
 
+def freq_range_label(center_freq: float, sample_rate: float) -> str:
+    """Filename-friendly frequency range captured by a raw IQ recording."""
+    try:
+        center = float(center_freq or 0.0)
+        rate = float(sample_rate or 0.0)
+    except (TypeError, ValueError):
+        center, rate = 0.0, 0.0
+    if center <= 0.0:
+        return "0MHz"
+    if rate > 0.0 and math.isfinite(rate):
+        low = max(0.0, center - rate / 2.0) / 1e6
+        high = (center + rate / 2.0) / 1e6
+        return f"{low:.4f}-{high:.4f}MHz"
+    return f"{center / 1e6:.4f}MHz"
+
+
 class IqRecorder:
     """Writes incoming raw cu8 IQ blocks to a persistent recording."""
 
     def __init__(self, base_dir: Path, sample_rate: float, center_freq: float,
                  mode: str = "nfm", *, offset_hz: float = 0.0,
                  bandwidth_hz: float = 0.0, fft: int = 1024, avg: int = 8,
-                 flatten: bool = True, directory: str | Path | None = None) -> None:
+                 flatten: bool = True, directory: str | Path | None = None,
+                 device_id: str | None = None,
+                 device_name: str | None = None) -> None:
         if sample_rate <= 0:
             raise ValueError("некоректна частота дискретизації для запису IQ")
         self.base_dir = Path(base_dir)
@@ -273,6 +291,8 @@ class IqRecorder:
         self.sample_rate = float(sample_rate)
         self.center_freq = float(center_freq or 0.0)
         self.mode = str(mode or "")
+        self.device_id = str(device_id or "")
+        self.device_name = str(device_name or "")
         self.offset_hz = float(offset_hz or 0.0)
         self.bandwidth_hz = float(bandwidth_hz or 0.0)
         self.fft = int(fft or 1024)
@@ -281,8 +301,8 @@ class IqRecorder:
         self.started_at = datetime.now(timezone.utc)
         local = self.started_at.astimezone()
         stamp = local.strftime("%Y-%m-%d_%H-%M-%S")
-        freq = f"{self.center_freq / 1e6:.4f}MHz" if self.center_freq > 0 else "0MHz"
-        stem = f"{stamp}_{freq}"
+        band = freq_range_label(self.center_freq, self.sample_rate)
+        stem = f"{stamp}_{band}"
         self.rec_id = stem
         candidate = self.dir / f"{stem}.cu8"
         if candidate.exists():
@@ -301,6 +321,8 @@ class IqRecorder:
         return self.samples / self.sample_rate if self.sample_rate > 0 else 0.0
 
     def status(self) -> dict:
+        low_hz = max(0.0, self.center_freq - self.sample_rate / 2.0) if self.center_freq > 0 else 0.0
+        high_hz = self.center_freq + self.sample_rate / 2.0 if self.center_freq > 0 else 0.0
         return {
             "id": self.rec_id,
             "name": self.path.name,
@@ -308,6 +330,10 @@ class IqRecorder:
             "format": "cu8",
             "sample_rate": self.sample_rate,
             "center_freq": self.center_freq,
+            "freq_low_hz": low_hz,
+            "freq_high_hz": high_hz,
+            "device_id": self.device_id,
+            "device_name": self.device_name,
             "mode": self.mode,
             "offset_hz": self.offset_hz,
             "bandwidth_hz": self.bandwidth_hz,

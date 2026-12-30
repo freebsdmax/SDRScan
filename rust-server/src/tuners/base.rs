@@ -256,6 +256,11 @@ pub trait SdrDevice: Send + Sync {
     async fn iq_tap_tagged_chunk(&self) -> Option<(String, Vec<u8>)> {
         self.iq_tap_chunk().await.map(|raw| (String::new(), raw))
     }
+    /// Non-blocking drain of already queued tap chunks (used when stopping a
+    /// recording so data captured before Stop is not discarded).
+    fn try_iq_tap_chunk(&self) -> Option<(String, Vec<u8>)> {
+        None
+    }
     fn last_error(&self) -> String {
         String::new()
     }
