@@ -1003,7 +1003,7 @@ class DecimatorTests(unittest.TestCase):
 
         rtl = RtltcpDevice("127.0.0.1", 1, dev_id="rtl", sample_rate=SR)
         self.assertIs(wideband.wideband_source(_Engine(rtl)), rtl)
-        for driver in ("fobos", "hackrf", "sdrplay"):
+        for driver in ("fobos", "hackrf", "sdrplay", "b200"):
             other = _NotRtl(driver)
             self.assertIs(wideband.wideband_source(_Engine(other)), other)
         self.assertIsNone(wideband.wideband_source(_Engine(_NotRtl("mock"))))

@@ -94,7 +94,7 @@ fn round1(x: f64) -> f64 {
 fn is_wideband_driver(driver: &str) -> bool {
     matches!(
         driver.trim().to_lowercase().as_str(),
-        "rtltcp" | "rtlsdr" | "fobos" | "hackrf" | "sdrplay" | "mock"
+        "rtltcp" | "rtlsdr" | "fobos" | "hackrf" | "sdrplay" | "mock" | "b200"
     )
 }
 
@@ -3464,7 +3464,7 @@ mod tests {
 
     #[test]
     fn wideband_source_only_accepts_wideband_drivers() {
-        for driver in ["rtltcp", "fobos", "hackrf", "sdrplay", "rtlsdr", "mock"] {
+        for driver in ["rtltcp", "fobos", "hackrf", "sdrplay", "rtlsdr", "mock", "b200"] {
             let dev: Arc<dyn SdrDevice> =
                 Arc::new(FakeDevice::new(driver, Arc::new(Vec::new()), 0.0, 0));
             let slots = wideband_slots(&dev);
