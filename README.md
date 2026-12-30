@@ -139,11 +139,11 @@ Linux і Android слухають ефір, керують сервером, а�
   не тримає 200+ МБ/с, швидкість можна обмежити через `SDRSCAN_B200_MAX_RATE`,
   наприклад `20000000`. У картці пристрою також доступні
   USB-формат IQ (`wire_format`: `sc12` типово, також `sc16`/`sc8`; або `otw_format=` у `b200_args`),
-  USB-буфери (`num_recv_frames=16`, `recv_frame_size=8176` типово; великі значення
-  можна вибрати вручну, UHD приймає `recv_frame_size` до 16360 Б і зводить 16384 до 16360),
+  USB-буфери (`num_recv_frames` / `recv_frame_size`: Windows — 16 / 8176 типово,
+  Linux/macOS — 256 / 16384 типово; UHD приймає `recv_frame_size` до 16360 Б і зводить 16384 до 16360),
   `master_clock_rate` (5–56 МГц, Авто), `clock_source` і `time_source` (`internal`/`external`).
-  Типові 16×8176 Б — перевірена стабільна конфігурація; великі USB-буфери (256×16360)
-  на Windows можуть ламати потік UHD і звук.
+  На Windows WinUSB без RAW_IO тримає лише 16×8176; великі буфери там ламають UHD-потік.
+  На Linux асинхронний USB працює з 256×16384 і високими Fs (40–56 MS/s).
   Windows-інсталятор сервера тепер містить UHD 4.11
   runtime (`uhd.dll`, `libusb-1.0.dll`, MSVC runtime), FPGA-образ B200mini
   (`usrp_b200mini_fpga.bin`, `usrp_b200_fw.hex`), підписаний USB-драйвер

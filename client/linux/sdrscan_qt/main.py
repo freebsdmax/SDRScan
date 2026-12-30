@@ -2015,7 +2015,7 @@ class MainWindow(QMainWindow):
 
                 if bool(dev.get("num_recv_frames_supported")):
                     frames_combo = QComboBox()
-                    frames_combo.addItem("USB буфери: Авто (16)", None)
+                    frames_combo.addItem("USB буфери: Авто", None)
                     frame_options = [
                         int(x) for x in (dev.get("num_recv_frames_options") or [16, 32, 64, 128, 256, 512, 1024])
                         if int(x) > 0
@@ -2032,7 +2032,7 @@ class MainWindow(QMainWindow):
                             pass
                     frames_combo.setEnabled(connected)
                     frames_combo.setToolTip(
-                        "Кількість USB-буферів прийому (num_recv_frames). Авто = 16 (стабільно разом із кадром 8176 Б). Великі значення (256/512/1024) можуть перевантажити UHD-потік на Windows."
+                        "Кількість USB-буферів прийому (num_recv_frames). Авто: Windows 16, Linux 256. На Windows великі значення (256/512/1024) ламають UHD-потік; на Linux вони потрібні для 40–56 MS/s."
                     )
                     frames_combo.activated.connect(
                         lambda _idx, d=did, cb=frames_combo, old=dev.get("num_recv_frames"):
@@ -2042,7 +2042,7 @@ class MainWindow(QMainWindow):
 
                 if bool(dev.get("recv_frame_size_supported")):
                     size_combo = QComboBox()
-                    size_combo.addItem("USB кадр: Авто (8176)", None)
+                    size_combo.addItem("USB кадр: Авто", None)
                     size_options = [
                         int(x) for x in (dev.get("recv_frame_size_options") or [8176, 16360])
                         if int(x) > 0
@@ -2059,7 +2059,7 @@ class MainWindow(QMainWindow):
                             pass
                     size_combo.setEnabled(connected)
                     size_combo.setToolTip(
-                        "Розмір одного USB-буфера прийому (recv_frame_size). Авто = 8176 Б (стабільно); 16360 — максимум UHD (16384 округлюється до 16360)."
+                        "Розмір одного USB-буфера прийому (recv_frame_size). Авто: Windows 8176 Б, Linux 16384 Б (UHD зводить до 16360 Б). На Windows 16360/16384 ламають UHD-потік."
                     )
                     size_combo.activated.connect(
                         lambda _idx, d=did, cb=size_combo, old=dev.get("recv_frame_size"):

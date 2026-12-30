@@ -579,7 +579,10 @@ class DevicePreferenceTests(unittest.TestCase):
             self.assertFalse(asyncio.run(device.set_device_option("rtlsdr-opt", "direct_sampling", 9)))
 
     def test_b200_gain_antenna_and_filter_saved_restored_and_exposed(self) -> None:
+        from app.tuners import b200 as b200_mod
         from app.tuners.b200 import B200Device
+        default_frames = b200_mod.B200_DEFAULT_NUM_RECV_FRAMES
+        default_size = b200_mod.B200_DEFAULT_RECV_FRAME_SIZE
 
         saved = self._saved()
         saved["device_gain_profiles"] = {}
@@ -599,13 +602,13 @@ class DevicePreferenceTests(unittest.TestCase):
                 dev_id="b200-test", sample_rate=8_000_000, gain=40.0,
                 serial="32794A5", antenna="RX2",
             )
-            # Stable USB defaults: sc12 + 16 frames x 8176 bytes.
+            # Platform-safe USB defaults: 16x8176 on Windows, 256x16384 on Linux.
             self.assertEqual(b.hardware_options()["wire_format"], "sc12")
-            self.assertEqual(b.hardware_options()["num_recv_frames"], 16)
-            self.assertEqual(b.hardware_options()["recv_frame_size"], 8176)
+            self.assertEqual(b.hardware_options()["num_recv_frames"], default_frames)
+            self.assertEqual(b.hardware_options()["recv_frame_size"], default_size)
             self.assertIn("otw_format=sc12", b._effective_uhd_args())
-            self.assertIn("num_recv_frames=16", b._effective_uhd_args())
-            self.assertIn("recv_frame_size=8176", b._effective_uhd_args())
+            self.assertIn(f"num_recv_frames={default_frames}", b._effective_uhd_args())
+            self.assertIn(f"recv_frame_size={default_size}", b._effective_uhd_args())
             device = multi.MultiDevice([b])
             slot = device.slots[0]
             slot.connected = True
@@ -688,14 +691,14 @@ class DevicePreferenceTests(unittest.TestCase):
             self.assertTrue(asyncio.run(device.set_device_option(
                 "b200-test", "num_recv_frames", None
             )))
-            # Auto resets to the stable 16x8176 USB ring.
-            self.assertEqual(device.describe_devices()[0]["num_recv_frames"], 16)
+            # Auto resets to the platform-safe USB ring.
+            self.assertEqual(device.describe_devices()[0]["num_recv_frames"], default_frames)
             self.assertTrue(asyncio.run(device.set_device_option(
                 "b200-test", "recv_frame_size", None
             )))
-            self.assertEqual(device.describe_devices()[0]["recv_frame_size"], 8176)
-            self.assertIn("num_recv_frames=16", b._effective_uhd_args())
-            self.assertIn("recv_frame_size=8176", b._effective_uhd_args())
+            self.assertEqual(device.describe_devices()[0]["recv_frame_size"], default_size)
+            self.assertIn(f"num_recv_frames={default_frames}", b._effective_uhd_args())
+            self.assertIn(f"recv_frame_size={default_size}", b._effective_uhd_args())
 
 
 if __name__ == "__main__":

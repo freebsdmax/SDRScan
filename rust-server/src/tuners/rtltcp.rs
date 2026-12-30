@@ -1593,11 +1593,17 @@ const B200_WIRE_FORMATS: [&str; 3] = ["sc16", "sc12", "sc8"];
 const B200_NUM_RECV_FRAMES_OPTIONS: [u32; 7] = [16, 32, 64, 128, 256, 512, 1024];
 const B200_RECV_FRAME_SIZE_OPTIONS: [u32; 3] = [8176, 16360, 16384];
 const B200_DEFAULT_WIRE_FORMAT: &str = "sc12";
-// UHD's default B200 USB ring (16 x 8176 B) is the only combination verified
-// stable on Windows so far.  Large rings (e.g. 256 x 16360) make UHD return
-// single 4k-sample packets with constant overflows, which collapses audio.
+// WinUSB without RAW_IO only sustains ~8500 transfers/s; UHD's default ring
+// (16 x 8176 B) is the only combination verified stable on Windows.  Linux
+// and macOS queue USB transfers asynchronously and handle large rings well.
+#[cfg(windows)]
 const B200_DEFAULT_NUM_RECV_FRAMES: u32 = 16;
+#[cfg(not(windows))]
+const B200_DEFAULT_NUM_RECV_FRAMES: u32 = 256;
+#[cfg(windows)]
 const B200_DEFAULT_RECV_FRAME_SIZE: u32 = 8176;
+#[cfg(not(windows))]
+const B200_DEFAULT_RECV_FRAME_SIZE: u32 = 16384;
 const B200_CLOCK_SOURCES: [&str; 2] = ["internal", "external"];
 const B200_TIME_SOURCES: [&str; 2] = ["internal", "external"];
 const B200_MASTER_CLOCK_MIN: u32 = 5_000_000;
@@ -2993,11 +2999,11 @@ mod b200_option_tests {
             .await);
         assert!(dev.hardware_options().unwrap()["baseband_filter_hz"].is_null());
 
-        // Stable USB defaults: sc12 + 16 frames x 8176 bytes.
+        // Platform-safe USB defaults: 16x8176 on Windows, 256x16384 on Linux.
         let hw = dev.hardware_options().unwrap();
         assert_eq!(hw["wire_format"], "sc12");
-        assert_eq!(hw["num_recv_frames"], 16);
-        assert_eq!(hw["recv_frame_size"], 8176);
+        assert_eq!(hw["num_recv_frames"], B200_DEFAULT_NUM_RECV_FRAMES);
+        assert_eq!(hw["recv_frame_size"], B200_DEFAULT_RECV_FRAME_SIZE);
         assert!(dev
             .set_hardware_option("wire_format", &json!("sc8"))
             .await);
@@ -3024,8 +3030,8 @@ mod b200_option_tests {
             .set_hardware_option("recv_frame_size", &Value::Null)
             .await);
         let hw = dev.hardware_options().unwrap();
-        assert_eq!(hw["num_recv_frames"], 16);
-        assert_eq!(hw["recv_frame_size"], 8176);
+        assert_eq!(hw["num_recv_frames"], B200_DEFAULT_NUM_RECV_FRAMES);
+        assert_eq!(hw["recv_frame_size"], B200_DEFAULT_RECV_FRAME_SIZE);
         assert!(!dev
             .set_hardware_option("wire_format", &json!("sc99"))
             .await);

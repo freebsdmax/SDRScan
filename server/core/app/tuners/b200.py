@@ -84,11 +84,16 @@ B200_WIRE_FORMATS = ("sc16", "sc12", "sc8")
 B200_NUM_RECV_FRAMES_OPTIONS = [16, 32, 64, 128, 256, 512, 1024]
 B200_RECV_FRAME_SIZE_OPTIONS = [8176, 16360, 16384]
 B200_DEFAULT_WIRE_FORMAT = "sc12"
-# UHD's default B200 USB ring (16 x 8176 B) is the only combination verified
-# stable on Windows so far.  Large rings (e.g. 256 x 16360) make UHD return
-# single 4k-sample packets with constant overflows, which collapses audio.
-B200_DEFAULT_NUM_RECV_FRAMES = 16
-B200_DEFAULT_RECV_FRAME_SIZE = 8176
+if os.name == "nt":
+    # WinUSB without RAW_IO only sustains ~8500 transfers/s; UHD's default
+    # ring (16 x 8176 B) is the only combination verified stable on Windows.
+    # Larger rings make UHD return one packet + overflow and collapse audio.
+    B200_DEFAULT_NUM_RECV_FRAMES = 16
+    B200_DEFAULT_RECV_FRAME_SIZE = 8176
+else:
+    # Linux/macOS use asynchronous USB transfers and handle large rings well.
+    B200_DEFAULT_NUM_RECV_FRAMES = 256
+    B200_DEFAULT_RECV_FRAME_SIZE = 16384
 B200_CLOCK_SOURCES = ("internal", "external")
 B200_TIME_SOURCES = ("internal", "external")
 B200_MASTER_CLOCK_MIN = 5_000_000
