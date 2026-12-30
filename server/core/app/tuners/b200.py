@@ -458,6 +458,9 @@ class B200Device(RtltcpDevice):
         self._spectrum_min_interval = max(0.010, 1.0 / value - 0.006)
         return True
 
+    def gain_max_db(self) -> float:
+        return float(B200_MAX_GAIN)
+
     def gain_profile(self) -> dict:
         choices = [float(db) for db in range(int(B200_MIN_GAIN), int(B200_MAX_GAIN) + 1)]
         return {

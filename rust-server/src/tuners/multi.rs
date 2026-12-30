@@ -1211,6 +1211,20 @@ impl Core {
         !self.iq_record_devices().is_empty()
     }
 
+    fn gain_max_db(&self) -> f64 {
+        let slots = self.slot_snapshot();
+        let connected: Vec<Arc<Slot>> = slots.iter().filter(|s| s.connected()).cloned().collect();
+        let targets = if connected.is_empty() { slots } else { connected };
+        let mut best: Option<f64> = None;
+        for slot in targets {
+            let value = slot.device.gain_max_db();
+            if value.is_finite() && value > 0.0 {
+                best = Some(best.map(|b| b.min(value)).unwrap_or(value));
+            }
+        }
+        best.unwrap_or(50.0)
+    }
+
     fn iq_record_devices(&self) -> Vec<Value> {
         let drivers = ["rtltcp", "rtlsdr", "sdrplay", "fobos", "hackrf", "b200"];
         let mut out = Vec::new();
@@ -3092,13 +3106,14 @@ impl Core {
     }
 
     async fn set_gain(&self, db: Option<f64>) -> bool {
+        let limit = self.gain_max_db();
         let value: Option<f64> = match db {
             None => None,
             Some(v) => {
                 if !v.is_finite() {
                     return false;
                 }
-                Some(v.clamp(0.0, 50.0))
+                Some(v.clamp(0.0, limit))
             }
         };
         let mut ok = false;
@@ -3293,6 +3308,7 @@ impl Core {
                 obj.insert("slice_offset_hz".into(), json!(round1(st.x)));
                 obj.insert("span_hz".into(), json!(round1(st.span_hz)));
                 obj.insert("usable_hz".into(), json!(round1(st.usable_hz)));
+                obj.insert("gain_max_db".into(), json!(round1(slot.device.gain_max_db())));
                 obj.insert("bandwidth_hz".into(), json!(st.bandwidth_hz));
                 obj.insert("psd_age_ms".into(), json!(age_ms));
                 obj.insert("level_db".into(), json!(st.level_db.map(round1)));
@@ -3826,6 +3842,9 @@ impl SdrDevice for MultiDevice {
     }
     fn iq_capable(&self) -> bool {
         self.core.iq_capable()
+    }
+    fn gain_max_db(&self) -> f64 {
+        self.core.gain_max_db()
     }
     fn iq_record_devices(&self) -> Vec<Value> {
         self.core.iq_record_devices()

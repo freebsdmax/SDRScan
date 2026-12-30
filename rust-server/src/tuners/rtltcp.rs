@@ -2144,6 +2144,9 @@ impl SdrDevice for B200Device {
         self.wideband_iq.store(enabled, Ordering::Relaxed);
     }
     fn set_iq_recording_enabled(&self, _enabled: bool) {}
+    fn gain_max_db(&self) -> f64 {
+        76.0
+    }
 
     async fn open(&self) -> Result<(), String> {
         if self.opened.load(Ordering::SeqCst) {

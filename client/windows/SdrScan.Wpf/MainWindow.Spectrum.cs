@@ -682,6 +682,44 @@ public partial class MainWindow
 
     /* -------------------------------------------------------- RF gain */
 
+    private double _rfGainMaxDb = 50.0;
+
+    private void ApplyRfGainRange(StateMsg state)
+    {
+        if (RfGainSlider == null) return;
+        var max = state.GainMaxDb ?? 0.0;
+        if (!double.IsFinite(max) || max <= 0.0)
+        {
+            // Fallback for older servers: the smallest full range among
+            // connected receivers (B200mini is 76 dB, the rest are 50 dB).
+            var connected = (state.Devices ?? new List<SdrDevice>())
+                .Where(d => d.Connected)
+                .Select(d => d.GainMaxDb > 0 ? d.GainMaxDb : 50.0)
+                .ToList();
+            max = connected.Count > 0 ? connected.Min() : 50.0;
+        }
+        max = Math.Clamp(max, 1.0, 100.0);
+        if (Math.Abs(_rfGainMaxDb - max) < 0.01 &&
+            Math.Abs(RfGainSlider.Maximum - max) < 0.01)
+            return;
+        _rfGainMaxDb = max;
+        _syncingRfGain = true;
+        try
+        {
+            RfGainSlider.Maximum = max;
+            if (RfGainSlider.Value > max) RfGainSlider.Value = max;
+            RfGainSlider.LargeChange = Math.Max(1.0, Math.Round(max / 10.0, 1));
+            RfGainSlider.ToolTip =
+                $"RF gain (підсилення приймача), дБ: 0…{max:0.#}. " +
+                "У мульти-SDR — до меншого максимуму серед підключених приймачів. " +
+                "Більше — сильніший сигнал, менше — менше шуму";
+        }
+        finally
+        {
+            _syncingRfGain = false;
+        }
+    }
+
     private void ApplyServerGain(double? gainDb)
     {
         if (RfGainSlider == null || RfGainValue == null) return;

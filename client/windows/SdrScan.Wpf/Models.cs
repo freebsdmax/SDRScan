@@ -99,6 +99,7 @@ public sealed class SdrDevice
     public string Tuner { get; set; } = "";
     public int MaxSampleRate { get; set; } = 2_400_000;
     public double? GainDb { get; set; }
+    public double GainMaxDb { get; set; } = 50;
     public bool Connected { get; set; } = true;
     public string Error { get; set; } = "";
     public string? Role { get; set; }
@@ -322,6 +323,7 @@ public sealed class StateMsg
     public double NoiseFloor { get; set; } = -80;
     public string Profile { get; set; } = "default";
     public SdrDevice? Device { get; set; }
+    public double? GainMaxDb { get; set; }
     public bool ManualRecord { get; set; }
     public long LoFreq { get; set; }
     public double OffsetHz { get; set; }

@@ -389,8 +389,18 @@ class ScanEngine:
         return False
 
     # -- public control -------------------------------------------------
+    def gain_max_db(self) -> float:
+        """Full RF gain ceiling of the active receiver(s), dB."""
+        getter = getattr(self.device, "gain_max_db", None)
+        try:
+            value = float(getter()) if callable(getter) else float(getter)
+        except Exception:  # noqa: BLE001
+            value = 50.0
+        return value if math.isfinite(value) and value > 0 else 50.0
+
     def snapshot(self) -> dict:
         device_rate = int(getattr(self.device.info, "sample_rate", 0) or 0)
+        gain_max = round(self.gain_max_db(), 1)
         return {
             "sdr": self.device.info.id,
             "state": self.state,
@@ -400,7 +410,11 @@ class ScanEngine:
             "snr": round(self.snr, 1),
             "noise_floor": round(self.noise_floor, 1),
             "profile": self.profile.name,
-            "device": self.device.info.model_dump(),
+            "device": {
+                **self.device.info.model_dump(),
+                "gain_max_db": gain_max,
+            },
+            "gain_max_db": gain_max,
             "manual_record": self._manual_record,
             "fft": self.spectrum_bins,
             "bandwidth_hz": self.bandwidth_hz
@@ -481,6 +495,7 @@ class ScanEngine:
             item.setdefault("in_panorama", bool(item.get("connected")))
             item.setdefault("desired_rate", int(item.get("sample_rate") or 0))
             item.setdefault("rate_choices", [])
+            item.setdefault("gain_max_db", 50.0)
             if not item.get("connected"):
                 activity = "waiting"
             elif item.get("work_role") == "uvd":
@@ -538,6 +553,7 @@ class ScanEngine:
                 "slice_offset_hz": 0.0,
                 "span_hz": round(span, 1),
                 "usable_hz": round(span, 1),
+                "gain_max_db": round(self.gain_max_db(), 1),
                 "psd_age_ms": None,
             }
         )

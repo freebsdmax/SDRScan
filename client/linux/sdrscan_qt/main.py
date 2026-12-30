@@ -1816,8 +1816,11 @@ class MainWindow(QMainWindow):
         did = str(dev.get("id") or "")
         connected = self._device_connected(dev)
         card = make_card()
-        grid = QHBoxLayout(card)
-        grid.setContentsMargins(12, 10, 12, 10)
+        outer = QVBoxLayout(card)
+        outer.setContentsMargins(12, 10, 12, 10)
+        outer.setSpacing(8)
+        grid = QHBoxLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(10)
 
         # ---- info column: name / driver · id / activity / center · span · Fs
@@ -1940,12 +1943,25 @@ class MainWindow(QMainWindow):
             )
         )
         is_uhd = str(dev.get("driver") or "").lower() in ("b200", "uhd")
+        settings_cells: list[QWidget] = []
         if lna_choices or has_options:
-            panel = QWidget()
-            panel.setFixedWidth(230 if has_options else 200)
-            gl = QVBoxLayout(panel)
-            gl.setContentsMargins(10, 0, 0, 0)
-            gl.setSpacing(3)
+            # Settings flow in a balanced equal-width grid across the full
+            # width of this receiver's card, with a caption above each control.
+            def add_setting(control: QWidget, caption: str | None = None) -> None:
+                cell = QWidget()
+                lay = QHBoxLayout(cell)
+                lay.setContentsMargins(0, 0, 0, 0)
+                lay.setSpacing(8)
+                if caption:
+                    cap = QLabel(caption)
+                    cap.setFixedWidth(130)
+                    cap.setWordWrap(True)
+                    cap.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+                    cap.setStyleSheet(f"font-size: 10.5px; color: {T.MUTED};")
+                    lay.addWidget(cap)
+                control.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+                lay.addWidget(control, 1)
+                settings_cells.append(cell)
 
             def _nearest_index(values: list[float], current: object) -> int:
                 try:
@@ -1955,10 +1971,6 @@ class MainWindow(QMainWindow):
                 return min(range(len(values)), key=lambda i: abs(values[i] - target))
 
             if lna_choices:
-                gain_cap = QLabel("Підсилення RX" if is_uhd else "LNA / VGA")
-                gain_cap.setStyleSheet(f"font-size: 10px; color: {T.MUTED};")
-                gl.addWidget(gain_cap)
-
                 lna_values = [float(x) for x in lna_choices]
                 lna_combo = QComboBox()
                 for value in lna_values:
@@ -1974,7 +1986,7 @@ class MainWindow(QMainWindow):
                     lambda _idx, d=did, cb=lna_combo, old=dev.get("lna_db"):
                         self._on_device_lna_changed(d, cb, old)
                 )
-                gl.addWidget(lna_combo)
+                add_setting(lna_combo, "Підсилення RX" if is_uhd else "LNA")
 
                 if dev.get("vga_supported", True) is not False:
                     try:
@@ -2003,7 +2015,7 @@ class MainWindow(QMainWindow):
                         lambda _idx, d=did, cb=vga_combo, old=dev.get("vga_db"):
                             self._on_device_vga_changed(d, cb, old)
                     )
-                    gl.addWidget(vga_combo)
+                    add_setting(vga_combo, "VGA")
 
                 if bool(dev.get("amp_supported")):
                     amp_check = QCheckBox("AMP (+14 дБ)")
@@ -2015,7 +2027,7 @@ class MainWindow(QMainWindow):
                     amp_check.toggled.connect(
                         lambda checked, d=did: self._on_device_amp_changed(d, bool(checked))
                     )
-                    gl.addWidget(amp_check)
+                    add_setting(amp_check, "Підсилювач")
 
             if has_options:
                 if bool(dev.get("antenna_supported")):
@@ -2026,7 +2038,7 @@ class MainWindow(QMainWindow):
                     ]
                     current_antenna = str(dev.get("antenna") or "")
                     for name in antenna_names:
-                        antenna_combo.addItem(f"Антена: {name}", name)
+                        antenna_combo.addItem(name, name)
                     try:
                         antenna_idx = antenna_names.index(current_antenna)
                     except ValueError:
@@ -2040,7 +2052,7 @@ class MainWindow(QMainWindow):
                         lambda _idx, d=did, cb=antenna_combo, old=current_antenna:
                             self._on_device_antenna_changed(d, cb, old)
                     )
-                    gl.addWidget(antenna_combo)
+                    add_setting(antenna_combo, "Антена")
 
                 if bool(dev.get("wire_format_supported")):
                     wire_combo = QComboBox()
@@ -2049,9 +2061,9 @@ class MainWindow(QMainWindow):
                         for item in (dev.get("wire_format_options") or ["sc16", "sc12", "sc8"])
                         if str(item).strip()
                     ]
-                    wire_labels = {"sc16": "USB sc16 (16 біт)", "sc12": "USB sc12 (12 біт)", "sc8": "USB sc8 (8 біт)"}
+                    wire_labels = {"sc16": "sc16 (16 біт)", "sc12": "sc12 (12 біт)", "sc8": "sc8 (8 біт)"}
                     for name in wire_options:
-                        wire_combo.addItem(wire_labels.get(name, f"USB {name}"), name)
+                        wire_combo.addItem(wire_labels.get(name, name), name)
                     current_wire = str(dev.get("wire_format") or "sc16").lower()
                     wire_idx = wire_options.index(current_wire) if current_wire in wire_options else 0
                     wire_combo.setCurrentIndex(wire_idx)
@@ -2063,17 +2075,17 @@ class MainWindow(QMainWindow):
                         lambda _idx, d=did, cb=wire_combo, old=current_wire:
                             self._on_device_wire_format_changed(d, cb, old)
                     )
-                    gl.addWidget(wire_combo)
+                    add_setting(wire_combo, "Формат IQ (USB)")
 
                 if bool(dev.get("num_recv_frames_supported")):
                     frames_combo = QComboBox()
-                    frames_combo.addItem("USB буфери: Авто", None)
+                    frames_combo.addItem("Авто", None)
                     frame_options = [
                         int(x) for x in (dev.get("num_recv_frames_options") or [16, 32, 64, 128, 256, 512, 1024])
                         if int(x) > 0
                     ]
                     for frames in frame_options:
-                        frames_combo.addItem(f"USB буфери: {frames}", frames)
+                        frames_combo.addItem(str(frames), frames)
                     current_frames = dev.get("num_recv_frames")
                     if current_frames not in (None, ""):
                         try:
@@ -2090,17 +2102,17 @@ class MainWindow(QMainWindow):
                         lambda _idx, d=did, cb=frames_combo, old=dev.get("num_recv_frames"):
                             self._on_device_recv_frames_changed(d, cb, old)
                     )
-                    gl.addWidget(frames_combo)
+                    add_setting(frames_combo, "USB-буфери, кадрів")
 
                 if bool(dev.get("recv_frame_size_supported")):
                     size_combo = QComboBox()
-                    size_combo.addItem("USB кадр: Авто", None)
+                    size_combo.addItem("Авто", None)
                     size_options = [
                         int(x) for x in (dev.get("recv_frame_size_options") or [8176, 16360])
                         if int(x) > 0
                     ]
                     for size in size_options:
-                        size_combo.addItem(f"USB кадр: {size} Б", size)
+                        size_combo.addItem(f"{size} Б", size)
                     current_size = dev.get("recv_frame_size")
                     if current_size not in (None, ""):
                         try:
@@ -2117,11 +2129,11 @@ class MainWindow(QMainWindow):
                         lambda _idx, d=did, cb=size_combo, old=dev.get("recv_frame_size"):
                             self._on_device_recv_frame_size_changed(d, cb, old)
                     )
-                    gl.addWidget(size_combo)
+                    add_setting(size_combo, "USB-буфер, байт")
 
                 if bool(dev.get("master_clock_rate_supported")):
                     mclk_combo = QComboBox()
-                    mclk_combo.addItem("Master clock: Авто", None)
+                    mclk_combo.addItem("Авто", None)
                     mclk_values = sorted({
                         int(hz) for hz in (dev.get("master_clock_rate_choices") or [])
                         if int(hz) > 0
@@ -2131,7 +2143,7 @@ class MainWindow(QMainWindow):
                         mclk_values.append(int(current_mclk))
                         mclk_values.sort()
                     for hz in mclk_values:
-                        mclk_combo.addItem(f"MCLK: {hz / 1e6:g} МГц", hz)
+                        mclk_combo.addItem(f"{hz / 1e6:g} МГц", hz)
                     if current_mclk not in (None, "", 0):
                         idx = mclk_values.index(int(current_mclk)) + 1 if int(current_mclk) in mclk_values else 0
                         mclk_combo.setCurrentIndex(idx)
@@ -2143,7 +2155,7 @@ class MainWindow(QMainWindow):
                         lambda _idx, d=did, cb=mclk_combo, old=dev.get("master_clock_rate"):
                             self._on_device_master_clock_changed(d, cb, old)
                     )
-                    gl.addWidget(mclk_combo)
+                    add_setting(mclk_combo, "Master clock")
 
                 if bool(dev.get("clock_source_supported")):
                     ref_combo = QComboBox()
@@ -2152,7 +2164,7 @@ class MainWindow(QMainWindow):
                         if str(x).strip()
                     ]
                     for name in ref_options:
-                        ref_combo.addItem(f"REF: {name}", name)
+                        ref_combo.addItem(name, name)
                     current_ref = str(dev.get("clock_source") or "internal")
                     ref_idx = ref_options.index(current_ref) if current_ref in ref_options else 0
                     ref_combo.setCurrentIndex(ref_idx)
@@ -2164,7 +2176,7 @@ class MainWindow(QMainWindow):
                         lambda _idx, d=did, cb=ref_combo, old=current_ref:
                             self._on_device_clock_source_changed(d, cb, old)
                     )
-                    gl.addWidget(ref_combo)
+                    add_setting(ref_combo, "Джерело такту (REF)")
 
                 if bool(dev.get("time_source_supported")):
                     pps_combo = QComboBox()
@@ -2173,7 +2185,7 @@ class MainWindow(QMainWindow):
                         if str(x).strip()
                     ]
                     for name in pps_options:
-                        pps_combo.addItem(f"PPS: {name}", name)
+                        pps_combo.addItem(name, name)
                     current_pps = str(dev.get("time_source") or "internal")
                     pps_idx = pps_options.index(current_pps) if current_pps in pps_options else 0
                     pps_combo.setCurrentIndex(pps_idx)
@@ -2183,7 +2195,7 @@ class MainWindow(QMainWindow):
                         lambda _idx, d=did, cb=pps_combo, old=current_pps:
                             self._on_device_time_source_changed(d, cb, old)
                     )
-                    gl.addWidget(pps_combo)
+                    add_setting(pps_combo, "Джерело часу (PPS)")
 
                 if bool(dev.get("bias_tee_supported")):
                     bias_check = QCheckBox("Bias tee 3.3 В")
@@ -2195,17 +2207,17 @@ class MainWindow(QMainWindow):
                     bias_check.toggled.connect(
                         lambda checked, d=did: self._on_device_bool_option_changed(d, "bias_tee", bool(checked))
                     )
-                    gl.addWidget(bias_check)
+                    add_setting(bias_check, "Живлення антени")
 
                 if bool(dev.get("baseband_filter_supported")):
                     filter_combo = QComboBox()
-                    filter_combo.addItem("Фільтр: Авто", None)
+                    filter_combo.addItem("Авто", None)
                     filter_choices = sorted({
                         float(hz) for hz in (dev.get("baseband_filter_choices") or [])
                         if hz is not None and float(hz) > 0
                     })
                     for hz in filter_choices:
-                        filter_combo.addItem(f"Фільтр: {hz / 1e6:g} МГц", hz)
+                        filter_combo.addItem(f"{hz / 1e6:g} МГц", hz)
                     current_filter = dev.get("baseband_filter_hz")
                     if current_filter not in (None, "", 0, 0.0) and filter_choices:
                         try:
@@ -2222,25 +2234,17 @@ class MainWindow(QMainWindow):
                         lambda _idx, d=did, cb=filter_combo, old=dev.get("baseband_filter_hz"):
                             self._on_device_filter_changed(d, cb, old)
                     )
-                    gl.addWidget(filter_combo)
+                    add_setting(filter_combo, "Апаратний фільтр")
 
                 if bool(dev.get("ppm_supported")):
-                    ppm_row = QHBoxLayout()
-                    ppm_row.setContentsMargins(0, 0, 0, 0)
-                    ppm_row.setSpacing(6)
-                    ppm_cap = QLabel("PPM")
-                    ppm_cap.setStyleSheet(f"font-size: 10px; color: {T.MUTED};")
                     ppm_edit = QLineEdit(str(int(round(float(dev.get("ppm") or 0)))))
-                    ppm_edit.setFixedWidth(64)
                     ppm_edit.setEnabled(connected)
                     ppm_edit.setToolTip("Корекція частоти RTL-SDR у ppm (-1000…1000).")
                     ppm_edit.editingFinished.connect(
                         lambda d=did, e=ppm_edit, old=dev.get("ppm"):
                             self._on_device_ppm_changed(d, e, old)
                     )
-                    ppm_row.addWidget(ppm_cap)
-                    ppm_row.addWidget(ppm_edit)
-                    gl.addLayout(ppm_row)
+                    add_setting(ppm_edit, "PPM-корекція")
 
                 if bool(dev.get("offset_tuning_supported")):
                     offset_check = QCheckBox("Offset tuning")
@@ -2252,13 +2256,13 @@ class MainWindow(QMainWindow):
                     offset_check.toggled.connect(
                         lambda checked, d=did: self._on_device_bool_option_changed(d, "offset_tuning", bool(checked))
                     )
-                    gl.addWidget(offset_check)
+                    add_setting(offset_check, "Налаштування R820T")
 
                 if bool(dev.get("direct_sampling_supported")):
                     direct_combo = QComboBox()
-                    direct_combo.addItem("Пряме вкл.: Вимк", 0)
-                    direct_combo.addItem("Пряме вкл.: I", 1)
-                    direct_combo.addItem("Пряме вкл.: Q (HF)", 2)
+                    direct_combo.addItem("Вимк", 0)
+                    direct_combo.addItem("I", 1)
+                    direct_combo.addItem("Q (HF)", 2)
                     try:
                         direct_value = int(dev.get("direct_sampling") or 0)
                     except (TypeError, ValueError):
@@ -2272,7 +2276,7 @@ class MainWindow(QMainWindow):
                         lambda _idx, d=did, cb=direct_combo, old=dev.get("direct_sampling"):
                             self._on_device_direct_sampling_changed(d, cb, old)
                     )
-                    gl.addWidget(direct_combo)
+                    add_setting(direct_combo, "Direct sampling")
 
                 if bool(dev.get("digital_agc_supported")):
                     agc_check = QCheckBox("Цифровий AGC")
@@ -2282,10 +2286,21 @@ class MainWindow(QMainWindow):
                     agc_check.toggled.connect(
                         lambda checked, d=did: self._on_device_bool_option_changed(d, "digital_agc", bool(checked))
                     )
-                    gl.addWidget(agc_check)
+                    add_setting(agc_check, "AGC RTL2832U")
 
-            gl.addStretch(1)
-            grid.addWidget(panel)
+            if settings_cells:
+                n = len(settings_cells)
+                rows = max(1, (n + 3) // 4)
+                cols = max(1, (n + rows - 1) // rows)
+                settings = QGridLayout()
+                settings.setContentsMargins(0, 2, 0, 0)
+                settings.setHorizontalSpacing(12)
+                settings.setVerticalSpacing(8)
+                for idx, cell in enumerate(settings_cells):
+                    settings.addWidget(cell, idx // cols, idx % cols)
+                for col in range(cols):
+                    settings.setColumnStretch(col, 1)
+                outer.addLayout(settings)
 
         self._device_activity_labels[did] = activity
         self._device_center_labels[did] = center

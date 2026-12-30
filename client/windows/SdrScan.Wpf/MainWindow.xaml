@@ -1512,7 +1512,7 @@
                                             HorizontalAlignment="Center"
                                             ValueChanged="RfGainSlider_Changed"
                                             PreviewMouseLeftButtonUp="RfGainSlider_MouseUp"
-                                            ToolTip="RF gain (підсилення донгла), дБ: 0…50. Більше — сильніший сигнал, менше — менше шуму"/>
+                                            ToolTip="RF gain (підсилення приймача), дБ: 0…максимум приймача; у мульти-SDR — до меншого максимуму серед підключених. Більше — сильніший сигнал, менше — менше шуму"/>
                                     <TextBlock Text="RF gain" Foreground="{StaticResource Muted}" FontSize="10"
                                                HorizontalAlignment="Center" Margin="0,2,0,0"/>
                                 </StackPanel>

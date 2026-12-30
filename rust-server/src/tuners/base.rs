@@ -219,6 +219,10 @@ pub trait SdrDevice: Send + Sync {
         false
     }
     fn set_iq_recording_enabled(&self, _enabled: bool) {}
+    /// Full RF gain range (dB) of this receiver for shared gain controls.
+    fn gain_max_db(&self) -> f64 {
+        50.0
+    }
     /// Live IQ device list (multi-SDR overrides with connected panorama slots).
     fn iq_record_devices(&self) -> Vec<Value> {
         if !self.iq_capable() {

@@ -590,6 +590,7 @@ public partial class MainWindow : Window
             UpdateDevicesTab(state);
             if (state.Uvd != null)
                 UpdateUvdTab(state.Uvd);
+            ApplyRfGainRange(state);
             if (state.Device != null)
                 SyncServerGain(state.Device.GainDb);
             FreqText.Text = state.Freq > 0 ? $"{state.Freq / 1e6:0.0000} MHz" : "—";

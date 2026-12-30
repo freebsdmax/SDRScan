@@ -2,6 +2,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Input;
 
@@ -150,6 +151,9 @@ public partial class MainWindow
             Padding = new Thickness(12, 10, 12, 10),
             Margin = new Thickness(0, 0, 0, 8),
         };
+        var cardRoot = new Grid();
+        cardRoot.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        cardRoot.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var grid = new Grid();
         var hasGain = device.LnaChoices != null && device.LnaChoices.Count > 0;
         var hasOptions = device.AntennaSupported
@@ -162,10 +166,10 @@ public partial class MainWindow
         var isUhd = string.Equals(device.Driver, "b200", StringComparison.OrdinalIgnoreCase)
             || string.Equals(device.Driver, "uhd", StringComparison.OrdinalIgnoreCase);
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
-        if (hasGain || hasOptions)
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(hasOptions ? 230 : 200) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(260) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
+        Grid.SetRow(grid, 0);
+        cardRoot.Children.Add(grid);
 
         var info = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
         info.Children.Add(new TextBlock
@@ -286,22 +290,49 @@ public partial class MainWindow
         Grid.SetColumn(ratePanel, 2);
         grid.Children.Add(ratePanel);
 
+        // Receiver settings: one balanced equal-width grid across the full
+        // width of this receiver's card, with a caption above every control.
         if (hasGain || hasOptions)
         {
-            var extra = new StackPanel
+            var extraCells = new List<FrameworkElement>();
+            void AddExtra(UIElement control, string? caption = null)
             {
-                Margin = new Thickness(10, 0, 0, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
+                var cell = new Grid
+                {
+                    Margin = new Thickness(0, 0, 14, 10),
+                };
+                cell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+                cell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                if (!string.IsNullOrWhiteSpace(caption))
+                {
+                    var label = new TextBlock
+                    {
+                        Text = caption,
+                        FontSize = 10.5,
+                        Foreground = Brush("Muted"),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 0, 8, 0),
+                    };
+                    Grid.SetColumn(label, 0);
+                    cell.Children.Add(label);
+                }
+                if (control is FrameworkElement fe)
+                {
+                    fe.Margin = new Thickness(0);
+                    fe.HorizontalAlignment = HorizontalAlignment.Stretch;
+                    fe.VerticalAlignment = VerticalAlignment.Center;
+                    Grid.SetColumn(fe, 1);
+                    cell.Children.Add(fe);
+                }
+                else
+                {
+                    cell.Children.Add(control);
+                }
+                extraCells.Add(cell);
+            }
             if (hasGain)
             {
-                extra.Children.Add(new TextBlock
-                {
-                    Text = isUhd ? "Підсилення RX" : "LNA / VGA",
-                    FontSize = 10,
-                    Foreground = Brush("Muted"),
-                    Margin = new Thickness(0, 0, 0, 3),
-                });
                 var lnaChoices = (device.LnaChoices ?? new List<double>())
                     .Select(db => new DeviceGainOption { Db = db, Label = $"{db:0.#} дБ" })
                     .ToList();
@@ -326,7 +357,7 @@ public partial class MainWindow
                         await SendDeviceConfigAsync(device.Id, lnaGain: opt.Db);
                     }
                 };
-                extra.Children.Add(lnaCombo);
+                AddExtra(lnaCombo, isUhd ? "Підсилення RX" : "LNA");
 
                 if (device.VgaSupported != false)
                 {
@@ -356,7 +387,7 @@ public partial class MainWindow
                             await SendDeviceConfigAsync(device.Id, vgaGain: opt.Db);
                         }
                     };
-                    extra.Children.Add(vgaCombo);
+                    AddExtra(vgaCombo, "VGA");
                 }
 
                 if (device.AmpSupported)
@@ -374,7 +405,7 @@ public partial class MainWindow
                         if (_buildingDevicesUi) return;
                         await SendDeviceConfigAsync(device.Id, amp: ampCheck.IsChecked == true);
                     };
-                    extra.Children.Add(ampCheck);
+                    AddExtra(ampCheck, "Підсилювач");
                 }
             }
 
@@ -385,7 +416,7 @@ public partial class MainWindow
                     var antennaChoices = (device.AntennaOptions ?? new List<string> { "TX/RX", "RX2" })
                         .Where(value => !string.IsNullOrWhiteSpace(value))
                         .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .Select(value => new DeviceTextOption { Value = value, Label = $"Антена: {value}" })
+                        .Select(value => new DeviceTextOption { Value = value, Label = value })
                         .ToList();
                     var currentAntenna = device.Antenna ?? "";
                     if (antennaChoices.Count > 0 &&
@@ -394,7 +425,7 @@ public partial class MainWindow
                         antennaChoices.Insert(0, new DeviceTextOption
                         {
                             Value = currentAntenna,
-                            Label = string.IsNullOrWhiteSpace(currentAntenna) ? "Антена: Авто" : $"Антена: {currentAntenna}",
+                            Label = string.IsNullOrWhiteSpace(currentAntenna) ? "Авто" : currentAntenna,
                         });
                     }
                     var antennaCombo = new ComboBox
@@ -418,7 +449,7 @@ public partial class MainWindow
                             await SendDeviceConfigAsync(device.Id, antenna: opt.Value);
                         }
                     };
-                    extra.Children.Add(antennaCombo);
+                    AddExtra(antennaCombo, "Антена");
                 }
                 if (device.WireFormatSupported)
                 {
@@ -428,7 +459,7 @@ public partial class MainWindow
                         .Select(value => new DeviceTextOption
                         {
                             Value = value,
-                            Label = $"USB {value} ({(value.Equals("sc16", StringComparison.OrdinalIgnoreCase) ? "16" : value.Equals("sc12", StringComparison.OrdinalIgnoreCase) ? "12" : "8")} біт)",
+                            Label = $"{value} ({(value.Equals("sc16", StringComparison.OrdinalIgnoreCase) ? "16" : value.Equals("sc12", StringComparison.OrdinalIgnoreCase) ? "12" : "8")} біт)",
                         })
                         .ToList();
                     var currentWire = device.WireFormat ?? "sc16";
@@ -451,14 +482,14 @@ public partial class MainWindow
                             await SendDeviceConfigAsync(device.Id, wireFormat: opt.Value);
                         }
                     };
-                    extra.Children.Add(wireCombo);
+                    AddExtra(wireCombo, "Формат IQ (USB)");
                 }
                 if (device.NumRecvFramesSupported)
                 {
-                    var frameChoices = new List<DeviceIntOption> { new() { Value = null, Label = "USB буфери: Авто" } };
+                    var frameChoices = new List<DeviceIntOption> { new() { Value = null, Label = "Авто" } };
                     frameChoices.AddRange((device.NumRecvFramesOptions ?? new List<int> { 16, 32, 64, 128, 256, 512, 1024 })
                         .Where(n => n > 0).Distinct().OrderBy(n => n)
-                        .Select(n => new DeviceIntOption { Value = n, Label = $"USB буфери: {n}" }));
+                        .Select(n => new DeviceIntOption { Value = n, Label = n.ToString(CultureInfo.InvariantCulture) }));
                     var framesCombo = new ComboBox
                     {
                         ItemsSource = frameChoices,
@@ -478,14 +509,14 @@ public partial class MainWindow
                             await SendDeviceConfigAsync(device.Id, numRecvFrames: opt.Value, setNumRecvFrames: true);
                         }
                     };
-                    extra.Children.Add(framesCombo);
+                    AddExtra(framesCombo, "USB-буфери, кадрів");
                 }
                 if (device.RecvFrameSizeSupported)
                 {
-                    var sizeChoices = new List<DeviceIntOption> { new() { Value = null, Label = "USB кадр: Авто" } };
+                    var sizeChoices = new List<DeviceIntOption> { new() { Value = null, Label = "Авто" } };
                     sizeChoices.AddRange((device.RecvFrameSizeOptions ?? new List<int> { 8176, 16360 })
                         .Where(n => n > 0).Distinct().OrderBy(n => n)
-                        .Select(n => new DeviceIntOption { Value = n, Label = $"USB кадр: {n} Б" }));
+                        .Select(n => new DeviceIntOption { Value = n, Label = $"{n} Б" }));
                     var sizeCombo = new ComboBox
                     {
                         ItemsSource = sizeChoices,
@@ -505,11 +536,11 @@ public partial class MainWindow
                             await SendDeviceConfigAsync(device.Id, recvFrameSize: opt.Value, setRecvFrameSize: true);
                         }
                     };
-                    extra.Children.Add(sizeCombo);
+                    AddExtra(sizeCombo, "USB-буфер, байт");
                 }
                 if (device.MasterClockRateSupported)
                 {
-                    var mclkChoices = new List<DeviceIntOption> { new() { Value = null, Label = "Master clock: Авто" } };
+                    var mclkChoices = new List<DeviceIntOption> { new() { Value = null, Label = "Авто" } };
                     var mclkValues = (device.MasterClockRateChoices ?? new List<int>())
                         .Where(hz => hz > 0).Distinct().OrderBy(hz => hz).ToList();
                     if (device.MasterClockRate is int curMclk && curMclk > 0 && !mclkValues.Contains(curMclk))
@@ -518,7 +549,7 @@ public partial class MainWindow
                     mclkChoices.AddRange(mclkValues.Select(hz => new DeviceIntOption
                     {
                         Value = hz,
-                        Label = string.Format(CultureInfo.InvariantCulture, "MCLK: {0:0.###} МГц", hz / 1e6),
+                        Label = string.Format(CultureInfo.InvariantCulture, "{0:0.###} МГц", hz / 1e6),
                     }));
                     var mclkCombo = new ComboBox
                     {
@@ -539,13 +570,13 @@ public partial class MainWindow
                             await SendDeviceConfigAsync(device.Id, masterClockRate: opt.Value, setMasterClockRate: true);
                         }
                     };
-                    extra.Children.Add(mclkCombo);
+                    AddExtra(mclkCombo, "Master clock");
                 }
                 if (device.ClockSourceSupported)
                 {
                     var refChoices = (device.ClockSourceOptions ?? new List<string> { "internal", "external" })
                         .Where(v => !string.IsNullOrWhiteSpace(v)).Distinct(StringComparer.OrdinalIgnoreCase)
-                        .Select(v => new DeviceTextOption { Value = v, Label = $"REF: {v}" }).ToList();
+                        .Select(v => new DeviceTextOption { Value = v, Label = v }).ToList();
                     var refCombo = new ComboBox
                     {
                         ItemsSource = refChoices,
@@ -566,13 +597,13 @@ public partial class MainWindow
                             await SendDeviceConfigAsync(device.Id, clockSource: opt.Value);
                         }
                     };
-                    extra.Children.Add(refCombo);
+                    AddExtra(refCombo, "Джерело такту (REF)");
                 }
                 if (device.TimeSourceSupported)
                 {
                     var ppsChoices = (device.TimeSourceOptions ?? new List<string> { "internal", "external" })
                         .Where(v => !string.IsNullOrWhiteSpace(v)).Distinct(StringComparer.OrdinalIgnoreCase)
-                        .Select(v => new DeviceTextOption { Value = v, Label = $"PPS: {v}" }).ToList();
+                        .Select(v => new DeviceTextOption { Value = v, Label = v }).ToList();
                     var ppsCombo = new ComboBox
                     {
                         ItemsSource = ppsChoices,
@@ -593,7 +624,7 @@ public partial class MainWindow
                             await SendDeviceConfigAsync(device.Id, timeSource: opt.Value);
                         }
                     };
-                    extra.Children.Add(ppsCombo);
+                    AddExtra(ppsCombo, "Джерело часу (PPS)");
                 }
                 if (device.BiasTeeSupported)
                 {
@@ -610,13 +641,13 @@ public partial class MainWindow
                         if (_buildingDevicesUi) return;
                         await SendDeviceConfigAsync(device.Id, biasTee: biasCheck.IsChecked == true);
                     };
-                    extra.Children.Add(biasCheck);
+                    AddExtra(biasCheck, "Живлення антени");
                 }
                 if (device.BasebandFilterSupported)
                 {
                     var filterChoices = new List<DeviceFilterOption>
                     {
-                        new() { Hz = null, Label = "Фільтр: Авто" },
+                        new() { Hz = null, Label = "Авто" },
                     };
                     filterChoices.AddRange((device.BasebandFilterChoices ?? new List<double>())
                         .Where(hz => hz > 0)
@@ -625,7 +656,7 @@ public partial class MainWindow
                         .Select(hz => new DeviceFilterOption
                         {
                             Hz = hz,
-                            Label = string.Format(CultureInfo.InvariantCulture, "Фільтр: {0:0.##} МГц", hz / 1e6),
+                            Label = string.Format(CultureInfo.InvariantCulture, "{0:0.##} МГц", hz / 1e6),
                         }));
                     var filterCombo = new ComboBox
                     {
@@ -648,22 +679,12 @@ public partial class MainWindow
                             await SendDeviceConfigAsync(device.Id, setBasebandFilter: true, basebandFilterHz: opt.Hz);
                         }
                     };
-                    extra.Children.Add(filterCombo);
+                    AddExtra(filterCombo, "Апаратний фільтр");
                 }
                 if (device.PpmSupported)
                 {
-                    var ppmPanel = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
-                    ppmPanel.Children.Add(new TextBlock
-                    {
-                        Text = "PPM",
-                        FontSize = 10,
-                        Foreground = Brush("Muted"),
-                        VerticalAlignment = VerticalAlignment.Center,
-                        Margin = new Thickness(0, 0, 6, 0),
-                    });
                     var ppmBox = new TextBox
                     {
-                        Width = 64,
                         Text = ((int)Math.Round(device.Ppm ?? 0)).ToString(CultureInfo.InvariantCulture),
                         IsEnabled = device.Connected,
                         ToolTip = "Корекція частоти RTL-SDR у ppm (-1000…1000).",
@@ -687,8 +708,7 @@ public partial class MainWindow
                         }
                     };
                     ppmBox.LostKeyboardFocus += (_, _) => ApplyPpm();
-                    ppmPanel.Children.Add(ppmBox);
-                    extra.Children.Add(ppmPanel);
+                    AddExtra(ppmBox, "PPM-корекція");
                 }
                 if (device.OffsetTuningSupported)
                 {
@@ -705,15 +725,15 @@ public partial class MainWindow
                         if (_buildingDevicesUi) return;
                         await SendDeviceConfigAsync(device.Id, offsetTuning: offsetCheck.IsChecked == true);
                     };
-                    extra.Children.Add(offsetCheck);
+                    AddExtra(offsetCheck, "Налаштування R820T");
                 }
                 if (device.DirectSamplingSupported)
                 {
                     var directChoices = new List<DeviceChoiceOption>
                     {
-                        new() { Value = 0, Label = "Пряме вкл.: Вимк" },
-                        new() { Value = 1, Label = "Пряме вкл.: I" },
-                        new() { Value = 2, Label = "Пряме вкл.: Q (HF)" },
+                        new() { Value = 0, Label = "Вимк" },
+                        new() { Value = 1, Label = "I" },
+                        new() { Value = 2, Label = "Q (HF)" },
                     };
                     var directCombo = new ComboBox
                     {
@@ -729,7 +749,7 @@ public partial class MainWindow
                         if (directCombo.SelectedItem is DeviceChoiceOption opt && opt.Value != (device.DirectSampling ?? 0))
                             await SendDeviceConfigAsync(device.Id, directSampling: opt.Value);
                     };
-                    extra.Children.Add(directCombo);
+                    AddExtra(directCombo, "Direct sampling");
                 }
                 if (device.DigitalAgcSupported)
                 {
@@ -746,14 +766,23 @@ public partial class MainWindow
                         if (_buildingDevicesUi) return;
                         await SendDeviceConfigAsync(device.Id, digitalAgc: agcCheck.IsChecked == true);
                     };
-                    extra.Children.Add(agcCheck);
+                    AddExtra(agcCheck, "AGC RTL2832U");
                 }
             }
-            Grid.SetColumn(extra, 3);
-            grid.Children.Add(extra);
+            var count = extraCells.Count;
+            var rows = Math.Max(1, (int)Math.Ceiling(count / 4.0));
+            var cols = Math.Max(1, (int)Math.Ceiling(count / (double)rows));
+            var extra = new UniformGrid
+            {
+                Columns = cols,
+                Margin = new Thickness(0, 10, 0, 0),
+            };
+            foreach (var cell in extraCells) extra.Children.Add(cell);
+            Grid.SetRow(extra, 1);
+            cardRoot.Children.Add(extra);
         }
 
-        card.Child = grid;
+        card.Child = cardRoot;
         _deviceActivityLabels[device.Id] = activity;
         _deviceCenterLabels[device.Id] = center;
         return card;

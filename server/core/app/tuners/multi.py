@@ -56,6 +56,16 @@ def usable_fraction(device: SdrDevice) -> float:
     return _USABLE_FRACTION.get(driver, 0.90)
 
 
+def _device_gain_max(device: object) -> float:
+    """Full RF gain range of one receiver (dB) for shared gain controls."""
+    getter = getattr(device, "gain_max_db", None)
+    try:
+        value = float(getter()) if callable(getter) else float(getter)
+    except Exception:  # noqa: BLE001
+        value = 50.0
+    return value if math.isfinite(value) and value > 0 else 50.0
+
+
 def _device_rate_bounds(device: SdrDevice) -> tuple[int, int]:
     """Allowed IQ sample-rate range for a receiver driver."""
     info = getattr(device, "info", None)
@@ -2215,6 +2225,14 @@ class MultiDevice(SdrDevice):
             slot.bandwidth_hz = value
             self._sync_call(slot, "set_bandwidth", value)
 
+    def gain_max_db(self) -> float:
+        """Shared RF gain ceiling: the smallest maximum among connected SDRs."""
+        connected = [slot for slot in self.slots if slot.connected]
+        targets = connected or list(self.slots)
+        if not targets:
+            return 50.0
+        return min(_device_gain_max(slot.device) for slot in targets)
+
     async def set_gain(self, db: float | None) -> bool:
         if db is None:
             value: float | None = None
@@ -2225,7 +2243,7 @@ class MultiDevice(SdrDevice):
                 return False
             if not math.isfinite(value):
                 return False
-            value = max(0.0, min(50.0, value))
+            value = max(0.0, min(self.gain_max_db(), value))
         ok = False
         saved_gains = dict(config.receiver_settings().get("device_gains") or {})
         saved_profiles = dict(
@@ -2478,6 +2496,7 @@ class MultiDevice(SdrDevice):
                     "slice_offset_hz": round(slot.x, 1),
                     "span_hz": round(slot.span_hz, 1),
                     "usable_hz": round(slot.usable_hz, 1),
+                    "gain_max_db": round(_device_gain_max(slot.device), 1),
                     "bandwidth_hz": slot.bandwidth_hz,
                     "psd_age_ms": int((time.monotonic() - slot.psd_time) * 1000) if slot.psd_time else None,
                     "level_db": round(slot.level_db, 1) if slot.level_db is not None else None,

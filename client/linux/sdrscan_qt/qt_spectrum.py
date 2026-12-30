@@ -95,6 +95,24 @@ class VScale(QWidget):
         finally:
             self._syncing = False
 
+    def set_range(self, lo: float, hi: float) -> None:
+        """Change the scale (e.g. RF gain ceiling when receivers change)."""
+        lo = float(lo)
+        hi = float(hi)
+        if hi <= lo:
+            hi = lo + 1.0
+        if abs(self._lo - lo) < 1e-9 and abs(self._hi - hi) < 1e-9:
+            return
+        current = self.value()
+        self._syncing = True
+        try:
+            self._lo, self._hi = lo, hi
+            clamped = max(lo, min(hi, current))
+            self.slider.setValue(self._to_slider(clamped))
+            self.value_label.setText(self._formatter(float(clamped)))
+        finally:
+            self._syncing = False
+
     def set_caption(self, text: str) -> None:
         self.caption.setText(text)
 
@@ -408,8 +426,10 @@ class SpectrumPanel(QWidget):
         gl.addWidget(self.rf_auto_btn)
         sl.addWidget(gain_row, 0, Qt.AlignmentFlag.AlignHCenter)
         self.gain_ctl = VScale(0.0, 50.0, 0.0, 1, lambda v: f"{v:.1f} дБ", top_margin=2)
+        self._gain_max = 50.0
         self.gain_ctl.set_tooltip(
-            "RF gain (підсилення донгла), дБ: 0…50. Більше — сильніший сигнал, менше — менше шуму"
+            "RF gain (підсилення приймача), дБ: 0…максимум; у мульти-SDR — до меншого максимуму серед підключених. "
+            "Більше — сильніший сигнал, менше — менше шуму"
         )
         self.gain_ctl.gain_scale = True
         self.gain_ctl.valueChanged.connect(self._on_gain_slider)
@@ -589,6 +609,7 @@ class SpectrumPanel(QWidget):
             self.avg = int(state["spectrum_avg"])
         if "spectrum_flatten" in state:
             self.flatten = bool(state.get("spectrum_flatten"))
+        self._apply_gain_range(state)
         gain = None
         device = state.get("device")
         if isinstance(device, dict) and device.get("gain_db") is not None:
@@ -643,6 +664,48 @@ class SpectrumPanel(QWidget):
         )
         self._update_scan_info(state)
         self._refresh_labels(state)
+
+    def _apply_gain_range(self, state: dict) -> None:
+        """Single receiver: its full range; multi: the smallest max gain."""
+        max_gain = None
+        raw = state.get("gain_max_db")
+        try:
+            if raw is not None:
+                max_gain = float(raw)
+        except (TypeError, ValueError):
+            max_gain = None
+        if max_gain is None or not math.isfinite(max_gain) or max_gain <= 0.0:
+            values: list[float] = []
+            devices = getattr(self.win, "state_devices", None) or state.get("devices") or []
+            for dev in devices:
+                if not isinstance(dev, dict):
+                    continue
+                if dev.get("connected") is False:
+                    continue
+                try:
+                    value = float(dev.get("gain_max_db") or 50.0)
+                except (TypeError, ValueError):
+                    value = 50.0
+                if math.isfinite(value) and value > 0.0:
+                    values.append(value)
+            max_gain = min(values) if values else 50.0
+        max_gain = max(1.0, min(100.0, float(max_gain)))
+        if abs(self._gain_max - max_gain) < 0.01:
+            return
+        self._gain_max = max_gain
+        self._syncing = True
+        try:
+            self.gain_ctl.set_range(0.0, max_gain)
+            if self.gain is not None and self.gain > max_gain:
+                self.gain = max_gain
+            self.gain_ctl.set_value(0.0 if self.gain is None else self.gain)
+        finally:
+            self._syncing = False
+        self.gain_ctl.set_tooltip(
+            f"RF gain (підсилення приймача), дБ: 0…{max_gain:g}. "
+            "У мульти-SDR — до меншого максимуму серед підключених приймачів. "
+            "Більше — сильніший сигнал, менше — менше шуму"
+        )
 
     def _signal_text(self) -> str:
         st = self.win.last_state or {}
@@ -1131,7 +1194,7 @@ class SpectrumPanel(QWidget):
     def _on_gain_slider(self, value: float) -> None:
         if self._syncing:
             return
-        self.gain = max(0.0, min(50.0, float(value)))
+        self.gain = max(0.0, min(float(self._gain_max), float(value)))
         self.gain_pending = self.gain
         self.gain_value_label.setText(f"{self.gain:.1f} дБ")
         self._gain_timer.start()

@@ -392,7 +392,7 @@ Python і Rust ядра; у картці пристрою — підсиленн
 `device_id`, `device_name`, `vfo_offset_hz`, `mode`, `bandwidth_hz`, `fft`, `avg`, `flatten`, `duration_s`,
 `size_bytes`, `created_at`.
 
-`bandwidth_by_mode` у `config.json` зберігає смуги за режимами (Гц). Повідомлення
+`bandwidth_by_mode` у `config.json` зберігає смуги за режимами (Гц). `state.gain_max_db` і `devices[].gain_max_db` — повний діапазон RF gain у дБ (для мульти-SDR — менший максимум серед підключених приймачів); `gain` обмежується цим значенням. Повідомлення
 WebSocket `bandwidth` з полем `mode` оновлює активний фільтр лише тоді, коли цей режим
 збігається з поточним `current_mode`; для інших режимів значення лише запам'ятовується.
 `iq_recordings_dir` у `config.json` задає теку IQ-записів.

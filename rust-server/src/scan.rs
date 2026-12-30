@@ -309,6 +309,7 @@ struct Inner {
     iq_recorder: Option<IqRecorder>,
     iq_record_seconds: Option<f64>,
     iq_record_started: Option<Instant>,
+    iq_uses_tap: bool,
 }
 
 pub struct Engine {
@@ -392,6 +393,7 @@ impl Engine {
             iq_recorder: None,
             iq_record_seconds: None,
             iq_record_started: None,
+            iq_uses_tap: false,
         };
         Arc::new(Self {
             device,
@@ -650,6 +652,11 @@ impl Engine {
             .bandwidth_hz
             .map(|v| v as u64)
             .unwrap_or_else(|| default_bandwidth(&inner.current_mode) as u64);
+        let mut device_json = serde_json::to_value(&info).unwrap_or_else(|_| json!({}));
+        let gain_max_db = self.device.gain_max_db();
+        if let Some(obj) = device_json.as_object_mut() {
+            obj.insert("gain_max_db".into(), json!(gain_max_db));
+        }
         let mut v = json!({
             "sdr": info.id,
             "state": inner.state,
@@ -659,7 +666,8 @@ impl Engine {
             "snr": round1(inner.snr),
             "noise_floor": round1(inner.noise_floor),
             "profile": p.name,
-            "device": info,
+            "device": device_json,
+            "gain_max_db": gain_max_db,
             "manual_record": inner.manual_record,
             "fft": inner.spectrum_bins,
             "bandwidth_hz": bw,
@@ -936,6 +944,7 @@ impl Engine {
             obj.insert("slice_offset_hz".into(), json!(0.0));
             obj.insert("span_hz".into(), json!(round1(span)));
             obj.insert("usable_hz".into(), json!(round1(span)));
+            obj.insert("gain_max_db".into(), json!(round1(self.device.gain_max_db())));
             obj.insert("psd_age_ms".into(), Value::Null);
         }
         self.decorate(json!({"devices": [item], "multi": false}), &inner.state)
@@ -964,6 +973,7 @@ impl Engine {
                     obj.entry("in_panorama".to_string()).or_insert_with(|| json!(is_connected));
                     obj.entry("desired_rate".to_string()).or_insert_with(|| json!(sample_rate));
                     obj.entry("rate_choices".to_string()).or_insert_with(|| json!([]));
+                    obj.entry("gain_max_db".to_string()).or_insert_with(|| json!(50.0));
                     let work_role = obj
                         .get("work_role")
                         .and_then(|v| v.as_str())
@@ -1630,6 +1640,7 @@ impl Engine {
         let rec = inner.iq_recorder.take();
         inner.iq_record_seconds = None;
         inner.iq_record_started = None;
+        inner.iq_uses_tap = false;
         device.set_iq_recording_selected(false, None);
         let mut rec = rec?;
         let meta = rec.stop();
@@ -1807,6 +1818,7 @@ impl Engine {
             return Ok(self.iq_recording_status().await);
         }
         inner.iq_recorder = Some(rec);
+        inner.iq_uses_tap = uses_tap;
         self.device.set_iq_recording_selected(true, Some(sel_id.as_str()));
         // Safety ceiling when a client disconnects without pressing Stop.
         let mut record_seconds = 300.0f64;
@@ -2428,7 +2440,10 @@ impl Engine {
     /// Read one block; digital modes are decoded to 16 kHz voice here.
     pub(crate) async fn read_chunk(self: &Arc<Self>) -> Result<AudioChunk, String> {
         let mut chunk = self.device.read().await?;
-        self.record_iq_chunk(&chunk).await;
+        let uses_tap = self.inner.lock().await.iq_uses_tap;
+        if !uses_tap {
+            self.record_iq_chunk(&chunk).await;
+        }
         if let Some(digital) = chunk.digital_pcm.take() {
             let current_mode = self.inner.lock().await.current_mode.clone();
             let mode = chunk
