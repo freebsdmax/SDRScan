@@ -24,7 +24,9 @@ RigExpert Fobos SDR rev 2.x/3.x/4.x with agile firmware (direct libusb).
   data folder, IQ recordings folder, auto-start on application start and
   auto-start at login.
 
-The window starts the same Python core (`server/core/app/main.py`) with the
+The window starts the bundled Rust core (`sdrscan-server-rust`) by default (or
+falls back to the Python core `server/core/app/main.py` when Rust is missing /
+selected in settings) with the
 same `config.json`; it does not replace the headless `run.sh` / systemd
 service. Only one of them should serve the same port at a time.
 

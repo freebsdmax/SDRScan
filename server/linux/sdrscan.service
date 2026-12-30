@@ -5,14 +5,18 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# adjust these three lines to your install location and user
+# adjust these lines to your install location and user
 User=pi
-WorkingDirectory=/opt/sdrscan/server/core
-Environment=PYTHONPATH=/opt/sdrscan/server/core
+WorkingDirectory=/opt/sdrscan/server
+Environment=SDRSCAN_CONFIG=/opt/sdrscan/server/config.json
+Environment=SDRSCAN_HOME=/opt/sdrscan/server
 # host/port come from /opt/sdrscan/server/config.json; uncomment to override
 # Environment=SDRSCAN_HOST=0.0.0.0
 # Environment=SDRSCAN_PORT=47391
-ExecStart=/opt/sdrscan/server/linux/.venv/bin/python -m app.main
+# Rust is the default engine; ./run.sh falls back to Python when the Rust
+# binary is absent. For explicit Python use:
+# ExecStart=/opt/sdrscan/server/linux/run-python.sh
+ExecStart=/opt/sdrscan/server/linux/run.sh
 Restart=on-failure
 RestartSec=3
 

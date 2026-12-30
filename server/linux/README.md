@@ -3,14 +3,18 @@
 The server core is shared with the Windows/Android server; on Linux it can be
 run headless (`./run.sh`, systemd) or controlled from the native Qt 6 window
 (`./run-gui.sh`, see «Server window (Qt 6)» below; the legacy GTK4 window is
-still available with `SDRSCAN_SERVER_GUI=gtk` / `--gtk`).
+still available with `SDRSCAN_SERVER_GUI=gtk` / `--gtk`). **Rust is the default
+engine** when the bundled `sdrscan-server-rust` binary is present; `./run.sh`,
+the Qt/GTK server windows and the systemd unit prefer it and fall back to the
+Python core only if the binary is missing. Use `./run-python.sh` (or
+`SDRSCAN_SERVER_ENGINE=python ./run.sh`) for explicit Python.
 
 ## Install the SDR tools and Python dependencies
 
 ```bash
 sudo apt install rtl-sdr libusb-1.0-0 libhackrf0 python3-venv python3-pip
 cd /path/to/sdrscan/server/linux
-chmod +x install.sh run.sh run-mock.sh run-rtl.sh run-sdrplay.sh run-fobos.sh run-hackrf.sh
+chmod +x install.sh run.sh run-python.sh run-rust.sh run-mock.sh run-rtl.sh run-sdrplay.sh run-fobos.sh run-hackrf.sh
 ./install.sh
 ```
 
@@ -33,7 +37,8 @@ The automatic `auto` mode discovers RTL-SDR, SDRplay, Fobos and HackRF receivers
 ## Run with real SDR hardware (automatic, default)
 
 ```bash
-./run.sh
+./run.sh              # Rust engine by default (falls back to Python only if absent)
+./run-python.sh       # explicit Python engine
 ```
 
 `run.sh` uses the default `"backend": "auto"`: it starts one local `rtl_tcp`
@@ -116,7 +121,7 @@ Widgets (X11 and Wayland, no GTK/PyGObject dependency); the GTK4 window from
 ./install-gui.sh --gtk && SDRSCAN_SERVER_GUI=gtk ./run-gui.sh
 ```
 
-The window starts the same core (`core/app/main.py`) from `server/linux/.venv`
+The window starts the Rust core (`sdrscan-server-rust`) by default, or the Python core (`core/app/main.py` from `server/linux/.venv`) when Rust is unavailable / selected in settings,
 with the same `config.json`; do not run it at the same time as the headless
 service on the same port. When the server is stopped, ProScan changes are
 saved to `data/profile.json` and loaded on the next start; when running they

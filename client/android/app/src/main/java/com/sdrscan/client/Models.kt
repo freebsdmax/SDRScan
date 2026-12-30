@@ -3,6 +3,7 @@ package com.sdrscan.client
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import kotlin.math.roundToLong
 
 data class ScanEntry(
@@ -201,17 +202,103 @@ data class SdrDeviceInfo(
     val rateChoices: List<Int> = emptyList(),
     val centerHz: Double = 0.0,
     val spanHz: Double = 0.0,
+    val gainMaxDb: Double = 50.0,
+    val lnaChoices: List<Double> = emptyList(),
+    val lnaDb: Double? = null,
+    val vgaSupported: Boolean = true,
+    val vgaDb: Double? = null,
+    val vgaMin: Double = 0.0,
+    val vgaMax: Double = 62.0,
+    val vgaStep: Double = 2.0,
+    val ampSupported: Boolean = false,
+    val amp: Boolean = false,
+    val antennaSupported: Boolean = false,
+    val antennaOptions: List<String> = emptyList(),
+    val antenna: String = "",
+    val basebandFilterSupported: Boolean = false,
+    val basebandFilterChoices: List<Double> = emptyList(),
+    val basebandFilterHz: Double? = null,
+    val biasTeeSupported: Boolean = false,
+    val biasTee: Boolean = false,
+    val ppmSupported: Boolean = false,
+    val ppm: Double = 0.0,
+    val offsetTuningSupported: Boolean = false,
+    val offsetTuning: Boolean = false,
+    val directSamplingSupported: Boolean = false,
+    val directSampling: Int = 0,
+    val digitalAgcSupported: Boolean = false,
+    val digitalAgc: Boolean = false,
+    val wireFormatSupported: Boolean = false,
+    val wireFormatOptions: List<String> = emptyList(),
+    val wireFormat: String = "sc16",
+    val numRecvFramesSupported: Boolean = false,
+    val numRecvFramesOptions: List<Int> = emptyList(),
+    val numRecvFrames: Int? = null,
+    val recvFrameSizeSupported: Boolean = false,
+    val recvFrameSizeOptions: List<Int> = emptyList(),
+    val recvFrameSize: Int? = null,
+    val masterClockRateSupported: Boolean = false,
+    val masterClockRateChoices: List<Long> = emptyList(),
+    val masterClockRate: Long? = null,
+    val clockSourceSupported: Boolean = false,
+    val clockSourceOptions: List<String> = emptyList(),
+    val clockSource: String = "internal",
+    val timeSourceSupported: Boolean = false,
+    val timeSourceOptions: List<String> = emptyList(),
+    val timeSource: String = "internal",
 ) {
     companion object {
+        private fun stringList(json: JSONObject, key: String): List<String> {
+            val array = json.optJSONArray(key) ?: return emptyList()
+            val out = mutableListOf<String>()
+            for (index in 0 until array.length()) {
+                val text = array.optString(index, "").trim()
+                if (text.isNotEmpty()) out.add(text)
+            }
+            return out
+        }
+
+        private fun doubleList(json: JSONObject, key: String): List<Double> {
+            val array = json.optJSONArray(key) ?: return emptyList()
+            val out = mutableListOf<Double>()
+            for (index in 0 until array.length()) {
+                if (!array.isNull(index)) out.add(array.optDouble(index, 0.0))
+            }
+            return out
+        }
+
+        private fun intList(json: JSONObject, key: String): List<Int> {
+            val array = json.optJSONArray(key) ?: return emptyList()
+            val out = mutableListOf<Int>()
+            for (index in 0 until array.length()) {
+                val value = array.optInt(index, 0)
+                if (value > 0) out.add(value)
+            }
+            return out
+        }
+
+        private fun longList(json: JSONObject, key: String): List<Long> {
+            val array = json.optJSONArray(key) ?: return emptyList()
+            val out = mutableListOf<Long>()
+            for (index in 0 until array.length()) {
+                val value = array.optLong(index, 0L)
+                if (value > 0L) out.add(value)
+            }
+            return out
+        }
+
+        private fun nullableDouble(json: JSONObject, key: String): Double? =
+            if (json.has(key) && !json.isNull(key)) json.optDouble(key, 0.0) else null
+
+        private fun nullableInt(json: JSONObject, key: String): Int? =
+            if (json.has(key) && !json.isNull(key)) json.optInt(key, 0) else null
+
+        private fun nullableLong(json: JSONObject, key: String): Long? =
+            if (json.has(key) && !json.isNull(key)) json.optLong(key, 0L) else null
+
         fun fromJson(json: JSONObject): SdrDeviceInfo {
             val sr = json.optInt("sample_rate", 0)
-            val rates = mutableListOf<Int>()
-            json.optJSONArray("rate_choices")?.let { array ->
-                for (index in 0 until array.length()) {
-                    val value = array.optInt(index, 0)
-                    if (value > 0) rates.add(value)
-                }
-            }
+            val rates = intList(json, "rate_choices")
             return SdrDeviceInfo(
                 id = json.optString("id", ""),
                 name = json.optString("name", ""),
@@ -227,6 +314,50 @@ data class SdrDeviceInfo(
                 rateChoices = rates,
                 centerHz = json.optDouble("center_hz", 0.0),
                 spanHz = json.optDouble("span_hz", 0.0),
+                gainMaxDb = json.optDouble("gain_max_db", 50.0),
+                lnaChoices = doubleList(json, "lna_choices"),
+                lnaDb = nullableDouble(json, "lna_db"),
+                vgaSupported = json.optBoolean("vga_supported", true),
+                vgaDb = nullableDouble(json, "vga_db"),
+                vgaMin = json.optDouble("vga_min", 0.0),
+                vgaMax = json.optDouble("vga_max", 62.0),
+                vgaStep = json.optDouble("vga_step", 2.0),
+                ampSupported = json.optBoolean("amp_supported", false),
+                amp = json.optBoolean("amp", false),
+                antennaSupported = json.optBoolean("antenna_supported", false),
+                antennaOptions = stringList(json, "antenna_options"),
+                antenna = json.optString("antenna", ""),
+                basebandFilterSupported = json.optBoolean("baseband_filter_supported", false),
+                basebandFilterChoices = doubleList(json, "baseband_filter_choices"),
+                basebandFilterHz = nullableDouble(json, "baseband_filter_hz"),
+                biasTeeSupported = json.optBoolean("bias_tee_supported", false),
+                biasTee = json.optBoolean("bias_tee", false),
+                ppmSupported = json.optBoolean("ppm_supported", false),
+                ppm = json.optDouble("ppm", 0.0),
+                offsetTuningSupported = json.optBoolean("offset_tuning_supported", false),
+                offsetTuning = json.optBoolean("offset_tuning", false),
+                directSamplingSupported = json.optBoolean("direct_sampling_supported", false),
+                directSampling = json.optInt("direct_sampling", 0),
+                digitalAgcSupported = json.optBoolean("digital_agc_supported", false),
+                digitalAgc = json.optBoolean("digital_agc", false),
+                wireFormatSupported = json.optBoolean("wire_format_supported", false),
+                wireFormatOptions = stringList(json, "wire_format_options"),
+                wireFormat = json.optString("wire_format", "sc16"),
+                numRecvFramesSupported = json.optBoolean("num_recv_frames_supported", false),
+                numRecvFramesOptions = intList(json, "num_recv_frames_options"),
+                numRecvFrames = nullableInt(json, "num_recv_frames"),
+                recvFrameSizeSupported = json.optBoolean("recv_frame_size_supported", false),
+                recvFrameSizeOptions = intList(json, "recv_frame_size_options"),
+                recvFrameSize = nullableInt(json, "recv_frame_size"),
+                masterClockRateSupported = json.optBoolean("master_clock_rate_supported", false),
+                masterClockRateChoices = longList(json, "master_clock_rate_choices"),
+                masterClockRate = nullableLong(json, "master_clock_rate"),
+                clockSourceSupported = json.optBoolean("clock_source_supported", false),
+                clockSourceOptions = stringList(json, "clock_source_options"),
+                clockSource = json.optString("clock_source", "internal"),
+                timeSourceSupported = json.optBoolean("time_source_supported", false),
+                timeSourceOptions = stringList(json, "time_source_options"),
+                timeSource = json.optString("time_source", "internal"),
             )
         }
     }
@@ -331,6 +462,7 @@ data class Status(
     val spanChoices: List<SpanChoice> = emptyList(),
     val panoramaSlices: List<PanoramaSlice> = emptyList(),
     val devices: List<SdrDeviceInfo> = emptyList(),
+    val gainMaxDb: Double = 50.0,
     val uvd: UvdState? = null,
 ) {
     companion object {
@@ -364,6 +496,13 @@ data class Status(
                     array.optJSONObject(index)?.let { devices.add(SdrDeviceInfo.fromJson(it)) }
                 }
             }
+            val connectedGainMax = devices.filter { it.connected }
+                .map { it.gainMaxDb }
+                .filter { it > 0.0 }
+                .minOrNull()
+            val gainMaxDb = if (json.has("gain_max_db") && !json.isNull("gain_max_db"))
+                json.optDouble("gain_max_db", connectedGainMax ?: 50.0)
+            else connectedGainMax ?: 50.0
             return Status(
                 state = json.optString("state", "idle"),
                 freq = json.optLong("freq", 0),
@@ -390,6 +529,7 @@ data class Status(
                 spanChoices = choices,
                 panoramaSlices = panoramaSlices,
                 devices = devices,
+                gainMaxDb = gainMaxDb.coerceIn(1.0, 100.0),
                 uvd = UvdState.fromJson(json.optJSONObject("uvd")),
             )
         }
@@ -466,6 +606,86 @@ data class LocalRecording(
             path = json.optString("path"),
         )
     }
+}
+
+data class IqRecordDevice(
+    val id: String = "",
+    val name: String = "",
+    val driver: String = "",
+    val sampleRate: Double = 0.0,
+    val centerHz: Double = 0.0,
+    val active: Boolean = false,
+) {
+    fun rangeText(): String = formatIqRange(centerHz, sampleRate)
+    fun display(): String {
+        val rate = if (sampleRate >= 1_000_000)
+            String.format(Locale.US, "%.3g MS/s", sampleRate / 1e6)
+        else if (sampleRate > 0)
+            String.format(Locale.US, "%.1f кГц", sampleRate / 1000.0)
+        else "?"
+        val parts = mutableListOf(if (name.isBlank()) id else name)
+        if (driver.isNotBlank()) parts.add(driver)
+        parts.add(rate)
+        parts.add(rangeText())
+        return parts.joinToString(" · ")
+    }
+
+    companion object {
+        fun fromJson(json: JSONObject) = IqRecordDevice(
+            id = json.optString("id", ""),
+            name = json.optString("name", ""),
+            driver = json.optString("driver", ""),
+            sampleRate = json.optDouble("sample_rate", 0.0),
+            centerHz = json.optDouble("center_hz", 0.0),
+            active = json.optBoolean("active", false),
+        )
+    }
+}
+
+data class IqRecordingInfo(
+    val id: String = "",
+    val name: String = "",
+    val sampleRate: Double = 0.0,
+    val centerFreq: Double = 0.0,
+    val durationS: Double = 0.0,
+    val sizeBytes: Long = 0L,
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val freqLowHz: Double = 0.0,
+    val freqHighHz: Double = 0.0,
+) {
+    fun display(): String {
+        val dur = String.format(Locale.US, "%.1f с", durationS)
+        val size = String.format(Locale.US, "%.1f МБ", sizeBytes / 1e6)
+        val dev = deviceName.ifBlank { deviceId }
+        val suffix = if (dev.isBlank()) "" else " · $dev"
+        return "$name · $dur · $size$suffix"
+    }
+
+    companion object {
+        fun fromJson(json: JSONObject) = IqRecordingInfo(
+            id = json.optString("id", ""),
+            name = json.optString("name", ""),
+            sampleRate = json.optDouble("sample_rate", 0.0),
+            centerFreq = json.optDouble("center_freq", 0.0),
+            durationS = json.optDouble("duration_s", 0.0),
+            sizeBytes = json.optLong("size_bytes", 0L),
+            deviceId = json.optString("device_id", ""),
+            deviceName = json.optString("device_name", ""),
+            freqLowHz = json.optDouble("freq_low_hz", 0.0),
+            freqHighHz = json.optDouble("freq_high_hz", 0.0),
+        )
+    }
+}
+
+fun formatIqRange(centerHz: Double, rate: Double): String {
+    if (centerHz > 0.0 && rate > 0.0) {
+        val low = maxOf(0.0, centerHz - rate / 2.0) / 1e6
+        val high = (centerHz + rate / 2.0) / 1e6
+        return String.format(Locale.US, "%.4f–%.4f МГц", low, high)
+    }
+    if (centerHz > 0.0) return String.format(Locale.US, "%.4f МГц", centerHz / 1e6)
+    return "0 МГц"
 }
 
 fun whenText(iso: String): String = try {

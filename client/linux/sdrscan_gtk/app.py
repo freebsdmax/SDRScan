@@ -1023,6 +1023,7 @@ class Window(Gtk.ApplicationWindow):
         self._display_save_timer = 0
         self._squelch = 8.5
         self._gain: float | None = None
+        self._gain_max = 50.0
         self._gain_timer = 0
         self._syncing_ui = False
         self._span_syncing = False
@@ -1505,6 +1506,15 @@ class Window(Gtk.ApplicationWindow):
             parts.append(f"Fs {fs / 1e6:.3g} MS/s")
         return " · ".join(parts)
 
+    def _send_device_config(self, dev_id: str, **fields) -> None:
+        if getattr(self, "_devices_syncing", False):
+            return
+        if not self.connected:
+            return
+        payload = {"type": "device_config", "id": dev_id}
+        payload.update(fields)
+        self.backend.send(payload)
+
     def _render_devices_tab(self) -> None:
         box = getattr(self, "_devices_box", None)
         if box is None:
@@ -1515,7 +1525,14 @@ class Window(Gtk.ApplicationWindow):
             (
                 item.get("id"), item.get("connected", True), item.get("work_role", "both"),
                 item.get("desired_rate"), tuple(item.get("rate_choices") or []),
-                item.get("driver"), item.get("name"),
+                item.get("driver"), item.get("name"), item.get("tuner"),
+                item.get("lna_db"), item.get("vga_db"), item.get("amp"),
+                item.get("bias_tee"), item.get("baseband_filter_hz"),
+                item.get("antenna"), item.get("wire_format"),
+                item.get("num_recv_frames"), item.get("recv_frame_size"),
+                item.get("master_clock_rate"), item.get("clock_source"), item.get("time_source"),
+                item.get("ppm"), item.get("offset_tuning"),
+                item.get("direct_sampling"), item.get("digital_agc"),
             )
             for item in devices
         ]))
@@ -1528,8 +1545,8 @@ class Window(Gtk.ApplicationWindow):
                 summary = "Пристрої не знайдені. Підключіть SDR до сервера."
             elif multi:
                 summary = (
-                    f"{connected} з {len(devices)} підключено · мульти-SDR: ролі та смуга "
-                    "налаштовуються окремо для кожного приймача."
+                    f"{connected} з {len(devices)} підключено · мульти-SDR: ролі, смуга й "
+                    "параметри приймачів налаштовуються окремо."
                 )
             else:
                 summary = (
@@ -1572,13 +1589,23 @@ class Window(Gtk.ApplicationWindow):
                 "Тільки сканер частот",
                 "UVD-декодер (740 МГц)",
             ]
+
+            def nearest_index(values: list[float], current: object) -> int:
+                try:
+                    target = float(current)
+                except (TypeError, ValueError):
+                    target = 0.0
+                return min(range(len(values)), key=lambda i: abs(values[i] - target))
+
             for device in devices:
                 dev_id = str(device.get("id") or "")
-                card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+                connected = device.get("connected", True) is not False
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
                 card.add_css_class("card")
                 card.set_margin_top(2)
                 card.set_margin_bottom(2)
 
+                top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
                 info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
                 info.set_hexpand(True)
                 name = Gtk.Label(label=str(device.get("name") or dev_id), xalign=0)
@@ -1599,7 +1626,7 @@ class Window(Gtk.ApplicationWindow):
                 center.add_css_class("muted")
                 center.set_wrap(True)
                 info.append(center)
-                card.append(info)
+                top.append(info)
 
                 role_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
                 role_box.set_size_request(240, -1)
@@ -1609,13 +1636,13 @@ class Window(Gtk.ApplicationWindow):
                 role_dd = Gtk.DropDown.new_from_strings(role_labels)
                 work_role = str(device.get("work_role") or "both").lower()
                 role_dd.set_selected(role_values.index(work_role) if work_role in role_values else 0)
-                role_dd.set_sensitive(device.get("connected", True) is not False)
+                role_dd.set_sensitive(connected)
                 role_dd.connect(
                     "notify::selected",
                     lambda dd, _pspec, did=dev_id, old=work_role: self._on_device_role_changed(dd, did, old),
                 )
                 role_box.append(role_dd)
-                card.append(role_box)
+                top.append(role_box)
 
                 rate_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
                 rate_box.set_size_request(140, -1)
@@ -1644,7 +1671,7 @@ class Window(Gtk.ApplicationWindow):
                 rate_dd.set_sensitive(
                     len(rates) > 1
                     and work_role != "uvd"
-                    and device.get("connected", True) is not False
+                    and connected
                 )
                 rate_dd.set_tooltip_text(
                     "Для UVD-декодера смуга фіксована: 2 MS/s (Fobos — 8 MS/s із децимацією до 2 MS/s)."
@@ -1658,7 +1685,418 @@ class Window(Gtk.ApplicationWindow):
                     ),
                 )
                 rate_box.append(rate_dd)
-                card.append(rate_box)
+                top.append(rate_box)
+                card.append(top)
+
+                # ---- hardware settings: caption left, control right ----------
+                lna_choices = list(device.get("lna_choices") or [])
+                has_options = any(
+                    bool(device.get(flag))
+                    for flag in (
+                        "antenna_supported",
+                        "wire_format_supported",
+                        "num_recv_frames_supported",
+                        "recv_frame_size_supported",
+                        "master_clock_rate_supported",
+                        "clock_source_supported",
+                        "time_source_supported",
+                        "bias_tee_supported",
+                        "baseband_filter_supported",
+                        "ppm_supported",
+                        "offset_tuning_supported",
+                        "direct_sampling_supported",
+                        "digital_agc_supported",
+                    )
+                )
+                if lna_choices or has_options:
+                    is_uhd = str(device.get("driver") or "").lower() in ("b200", "uhd")
+                    cells: list[Gtk.Widget] = []
+
+                    def add_setting(control: Gtk.Widget, caption: str) -> None:
+                        cell = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                        cap = Gtk.Label(label=caption, xalign=0)
+                        cap.add_css_class("muted")
+                        cap.set_size_request(125, -1)
+                        cap.set_line_wrap(True)
+                        cap.set_valign(Gtk.Align.CENTER)
+                        cell.append(cap)
+                        if isinstance(control, Gtk.CheckButton):
+                            control.set_halign(Gtk.Align.START)
+                        else:
+                            control.set_hexpand(True)
+                            control.set_halign(Gtk.Align.FILL)
+                        cell.append(control)
+                        cells.append(cell)
+
+                    def make_dropdown(
+                        items: list[tuple[str, object]],
+                        active: int,
+                        on_pick,
+                    ) -> Gtk.DropDown:
+                        labels = [label for label, _value in items] or ["—"]
+                        dd = Gtk.DropDown.new_from_strings(labels)
+                        if 0 <= active < len(labels):
+                            dd.set_selected(active)
+                        dd.set_sensitive(connected)
+                        dd.connect(
+                            "notify::selected",
+                            lambda widget, _pspec, cb=on_pick: cb(widget.get_selected()),
+                        )
+                        return dd
+
+                    if lna_choices:
+                        lna_values = [float(x) for x in lna_choices]
+                        lna_items = [(f"{value:g} дБ", value) for value in lna_values]
+                        lna_active = nearest_index(lna_values, device.get("lna_db"))
+                        lna_dd = make_dropdown(
+                            lna_items,
+                            lna_active,
+                            lambda idx, d=dev_id, vals=lna_values: self._send_device_config(
+                                d, lna_gain=vals[idx]
+                            ) if 0 <= idx < len(vals) else None,
+                        )
+                        lna_dd.set_tooltip_text(
+                            "Підсилення приймача USRP B200mini (0–76 дБ, крок 1 дБ)."
+                            if is_uhd
+                            else "LNA — підсилювач радіочастотного входу (чутливість до слабких сигналів)."
+                        )
+                        add_setting(lna_dd, "Підсилення RX" if is_uhd else "LNA")
+
+                        if device.get("vga_supported", True) is not False:
+                            try:
+                                vga_min = float(device.get("vga_min") or 0.0)
+                                vga_max = float(device.get("vga_max") if device.get("vga_max") is not None else 62.0)
+                                vga_step = float(device.get("vga_step") or 2.0)
+                            except (TypeError, ValueError):
+                                vga_min, vga_max, vga_step = 0.0, 62.0, 2.0
+                            if vga_step <= 0:
+                                vga_step = 2.0
+                            vga_values: list[float] = []
+                            value = vga_min
+                            while value <= vga_max + 1e-6:
+                                vga_values.append(round(value, 1))
+                                value += vga_step
+                            vga_items = [(f"VGA {value:g} дБ", value) for value in vga_values]
+                            vga_active = nearest_index(vga_values, device.get("vga_db")) if vga_values else 0
+                            vga_dd = make_dropdown(
+                                vga_items,
+                                vga_active,
+                                lambda idx, d=dev_id, vals=vga_values: self._send_device_config(
+                                    d, vga_gain=vals[idx]
+                                ) if 0 <= idx < len(vals) else None,
+                            )
+                            vga_dd.set_tooltip_text(
+                                "VGA — підсилення базової смуги перед АЦП (рівень без кліпінгу)."
+                            )
+                            add_setting(vga_dd, "VGA")
+
+                        if bool(device.get("amp_supported")):
+                            amp_check = Gtk.CheckButton(label="AMP +14 дБ")
+                            amp_check.set_active(bool(device.get("amp")))
+                            amp_check.set_sensitive(connected)
+                            amp_check.set_tooltip_text(
+                                "Додатковий підсилювач HackRF +14 дБ (для потужних станцій краще вимкнути)."
+                            )
+                            amp_check.connect(
+                                "toggled",
+                                lambda cb, d=dev_id: self._send_device_config(d, amp=bool(cb.get_active())),
+                            )
+                            add_setting(amp_check, "Підсилювач")
+
+                    if has_options:
+                        if bool(device.get("antenna_supported")):
+                            names = [
+                                str(item) for item in (device.get("antenna_options") or ["TX/RX", "RX2"])
+                                if str(item).strip()
+                            ]
+                            current = str(device.get("antenna") or "")
+                            items = [(name, name) for name in names]
+                            active = names.index(current) if current in names else 0
+                            dd = make_dropdown(
+                                items,
+                                active,
+                                lambda idx, d=dev_id, vals=names: self._send_device_config(
+                                    d, antenna=vals[idx]
+                                ) if 0 <= idx < len(vals) else None,
+                            )
+                            dd.set_tooltip_text(
+                                "Вхід антени USRP B200mini: TX/RX (основний) або RX2 (тільки прийом)."
+                            )
+                            add_setting(dd, "Антена")
+
+                        if bool(device.get("wire_format_supported")):
+                            wire_options = [
+                                str(item).lower()
+                                for item in (device.get("wire_format_options") or ["sc16", "sc12", "sc8"])
+                                if str(item).strip()
+                            ]
+                            wire_labels = {"sc16": "sc16 (16 біт)", "sc12": "sc12 (12 біт)", "sc8": "sc8 (8 біт)"}
+                            items = [(wire_labels.get(name, name), name) for name in wire_options]
+                            current = str(device.get("wire_format") or "sc16").lower()
+                            active = wire_options.index(current) if current in wire_options else 0
+                            dd = make_dropdown(
+                                items,
+                                active,
+                                lambda idx, d=dev_id, vals=wire_options: self._send_device_config(
+                                    d, wire_format=vals[idx]
+                                ) if 0 <= idx < len(vals) else None,
+                            )
+                            dd.set_tooltip_text(
+                                "Формат IQ на USB (otw_format): sc16 — 16 біт, sc12 — 12 біт (-25% трафіку), sc8 — 8 біт (-50% трафіку)."
+                            )
+                            add_setting(dd, "Формат IQ (USB)")
+
+                        if bool(device.get("num_recv_frames_supported")):
+                            frame_options = [
+                                int(x) for x in (device.get("num_recv_frames_options") or [16, 32, 64, 128, 256, 512, 1024])
+                                if int(x) > 0
+                            ]
+                            items: list[tuple[str, object]] = [("Авто", None)]
+                            items.extend((str(value), value) for value in frame_options)
+                            current = device.get("num_recv_frames")
+                            active = 0
+                            if current not in (None, ""):
+                                try:
+                                    target = int(current)
+                                    if target in frame_options:
+                                        active = frame_options.index(target) + 1
+                                except (TypeError, ValueError):
+                                    active = 0
+                            dd = make_dropdown(
+                                items,
+                                active,
+                                lambda idx, d=dev_id, opts=items: self._send_device_config(
+                                    d, num_recv_frames=opts[idx][1]
+                                ) if 0 <= idx < len(opts) else None,
+                            )
+                            dd.set_tooltip_text(
+                                "Кількість USB-буферів прийому (num_recv_frames). Авто: Windows 64, Linux 256. На Windows 64×12280 дозволяє 50 MS/s sc12 на Rust-ядрі."
+                            )
+                            add_setting(dd, "USB-буфери, кадрів")
+
+                        if bool(device.get("recv_frame_size_supported")):
+                            size_options = [
+                                int(x) for x in (device.get("recv_frame_size_options") or [8176, 16360])
+                                if int(x) > 0
+                            ]
+                            items = [("Авто", None)]
+                            items.extend((f"{value} Б", value) for value in size_options)
+                            current = device.get("recv_frame_size")
+                            active = 0
+                            if current not in (None, ""):
+                                try:
+                                    target = int(current)
+                                    if target in size_options:
+                                        active = size_options.index(target) + 1
+                                except (TypeError, ValueError):
+                                    active = 0
+                            dd = make_dropdown(
+                                items,
+                                active,
+                                lambda idx, d=dev_id, opts=items: self._send_device_config(
+                                    d, recv_frame_size=opts[idx][1]
+                                ) if 0 <= idx < len(opts) else None,
+                            )
+                            dd.set_tooltip_text(
+                                "Розмір одного USB-буфера прийому (recv_frame_size). Авто: Windows 12280 Б, Linux 16384 Б."
+                            )
+                            add_setting(dd, "USB-буфер, байт")
+
+                        if bool(device.get("master_clock_rate_supported")):
+                            mclk_values = sorted({
+                                int(hz) for hz in (device.get("master_clock_rate_choices") or [])
+                                if int(hz) > 0
+                            })
+                            current = device.get("master_clock_rate")
+                            if current not in (None, "", 0) and int(current) not in mclk_values:
+                                mclk_values.append(int(current))
+                                mclk_values.sort()
+                            items = [("Авто", None)]
+                            items.extend((f"{hz / 1e6:g} МГц", hz) for hz in mclk_values)
+                            active = 0
+                            if current not in (None, "", 0):
+                                try:
+                                    target = int(current)
+                                    if target in mclk_values:
+                                        active = mclk_values.index(target) + 1
+                                except (TypeError, ValueError):
+                                    active = 0
+                            dd = make_dropdown(
+                                items,
+                                active,
+                                lambda idx, d=dev_id, opts=items: self._send_device_config(
+                                    d, master_clock_rate=opts[idx][1]
+                                ) if 0 <= idx < len(opts) else None,
+                            )
+                            dd.set_tooltip_text(
+                                "master_clock_rate — внутрішня частота АЦП/ЦАП B200mini (5–56 МГц); Авто — UHD підбирає під Fs."
+                            )
+                            add_setting(dd, "Master clock")
+
+                        if bool(device.get("clock_source_supported")):
+                            options = [
+                                str(x) for x in (device.get("clock_source_options") or ["internal", "external"])
+                                if str(x).strip()
+                            ]
+                            current = str(device.get("clock_source") or "internal")
+                            items = [(name, name) for name in options]
+                            active = options.index(current) if current in options else 0
+                            dd = make_dropdown(
+                                items,
+                                active,
+                                lambda idx, d=dev_id, vals=options: self._send_device_config(
+                                    d, clock_source=vals[idx]
+                                ) if 0 <= idx < len(vals) else None,
+                            )
+                            dd.set_tooltip_text(
+                                "clock_source: internal — внутрішній кварц; external — зовнішні 10 МГц на REF IN."
+                            )
+                            add_setting(dd, "Джерело такту (REF)")
+
+                        if bool(device.get("time_source_supported")):
+                            options = [
+                                str(x) for x in (device.get("time_source_options") or ["internal", "external"])
+                                if str(x).strip()
+                            ]
+                            current = str(device.get("time_source") or "internal")
+                            items = [(name, name) for name in options]
+                            active = options.index(current) if current in options else 0
+                            dd = make_dropdown(
+                                items,
+                                active,
+                                lambda idx, d=dev_id, vals=options: self._send_device_config(
+                                    d, time_source=vals[idx]
+                                ) if 0 <= idx < len(vals) else None,
+                            )
+                            dd.set_tooltip_text("time_source: internal або external (зовнішній 1 PPS).")
+                            add_setting(dd, "Джерело часу (PPS)")
+
+                        if bool(device.get("bias_tee_supported")):
+                            check = Gtk.CheckButton(label="Bias tee 3.3 В")
+                            check.set_active(bool(device.get("bias_tee")))
+                            check.set_sensitive(connected)
+                            check.set_tooltip_text(
+                                "Живлення активної антени / LNA (3.3 В на антенному роз'ємі)."
+                            )
+                            check.connect(
+                                "toggled",
+                                lambda cb, d=dev_id: self._send_device_config(d, bias_tee=bool(cb.get_active())),
+                            )
+                            add_setting(check, "Живлення антени")
+
+                        if bool(device.get("baseband_filter_supported")):
+                            filter_values = sorted({
+                                float(hz) for hz in (device.get("baseband_filter_choices") or [])
+                                if hz is not None and float(hz) > 0
+                            })
+                            items = [("Авто", None)]
+                            items.extend((f"{hz / 1e6:g} МГц", hz) for hz in filter_values)
+                            active = 0
+                            current = device.get("baseband_filter_hz")
+                            if current not in (None, "", 0, 0.0) and filter_values:
+                                try:
+                                    target = float(current)
+                                    best = nearest_index(filter_values, target)
+                                    active = best + 1
+                                except (TypeError, ValueError):
+                                    active = 0
+                            dd = make_dropdown(
+                                items,
+                                active,
+                                lambda idx, d=dev_id, opts=items: self._send_device_config(
+                                    d, baseband_filter_hz=opts[idx][1]
+                                ) if 0 <= idx < len(opts) else None,
+                            )
+                            dd.set_tooltip_text("Апаратний фільтр НЧ baseband: Авто або фіксована смуга в МГц.")
+                            add_setting(dd, "Апаратний фільтр")
+
+                        if bool(device.get("ppm_supported")):
+                            try:
+                                old_ppm = int(round(float(device.get("ppm") or 0)))
+                            except (TypeError, ValueError):
+                                old_ppm = 0
+                            ppm_entry = Gtk.Entry()
+                            ppm_entry.set_text(str(old_ppm))
+                            ppm_entry.set_width_chars(8)
+                            ppm_entry.set_hexpand(False)
+                            ppm_entry.set_sensitive(connected)
+                            ppm_entry.set_tooltip_text("Корекція частоти RTL-SDR у ppm (-1000…1000).")
+
+                            def apply_ppm(*_args, d=dev_id, entry=ppm_entry, old=old_ppm):
+                                if self._devices_syncing:
+                                    return
+                                try:
+                                    value = int(round(float(entry.get_text().strip().replace(",", "."))))
+                                except (TypeError, ValueError):
+                                    entry.set_text(str(old))
+                                    return
+                                if not (-1000 <= value <= 1000):
+                                    entry.set_text(str(old))
+                                    return
+                                if value != old:
+                                    self._send_device_config(d, ppm=value)
+
+                            ppm_entry.connect("activate", apply_ppm)
+                            focus = Gtk.EventControllerFocus()
+                            focus.connect("leave", apply_ppm)
+                            ppm_entry.add_controller(focus)
+                            add_setting(ppm_entry, "PPM-корекція")
+
+                        if bool(device.get("offset_tuning_supported")):
+                            check = Gtk.CheckButton(label="Увімк.")
+                            check.set_active(bool(device.get("offset_tuning")))
+                            check.set_sensitive(connected)
+                            check.set_tooltip_text(
+                                "Налаштування R820T (offset tuning): уникає DC-піку в центрі смуги RTL-SDR."
+                            )
+                            check.connect(
+                                "toggled",
+                                lambda cb, d=dev_id: self._send_device_config(
+                                    d, offset_tuning=bool(cb.get_active())
+                                ),
+                            )
+                            add_setting(check, "Налаштування R820T")
+
+                        if bool(device.get("direct_sampling_supported")):
+                            items = [("Вимк", 0), ("I", 1), ("Q (HF)", 2)]
+                            try:
+                                current = int(device.get("direct_sampling") or 0)
+                            except (TypeError, ValueError):
+                                current = 0
+                            active = next((i for i, (_l, v) in enumerate(items) if v == current), 0)
+                            dd = make_dropdown(
+                                items,
+                                active,
+                                lambda idx, d=dev_id, opts=items: self._send_device_config(
+                                    d, direct_sampling=int(opts[idx][1])
+                                ) if 0 <= idx < len(opts) else None,
+                            )
+                            dd.set_tooltip_text(
+                                "Direct sampling RTL-SDR: Вимк — антенний вхід; I/Q (HF) — пряма вибірка КХ."
+                            )
+                            add_setting(dd, "Direct sampling")
+
+                        if bool(device.get("digital_agc_supported")):
+                            check = Gtk.CheckButton(label="Увімк.")
+                            check.set_active(bool(device.get("digital_agc")))
+                            check.set_sensitive(connected)
+                            check.set_tooltip_text(
+                                "Цифровий AGC демодулятора RTL2832U (для слабких сигналів можна вимкнути)."
+                            )
+                            check.connect(
+                                "toggled",
+                                lambda cb, d=dev_id: self._send_device_config(
+                                    d, digital_agc=bool(cb.get_active())
+                                ),
+                            )
+                            add_setting(check, "AGC RTL2832U")
+
+                    if cells:
+                        settings_grid = Gtk.Grid(column_spacing=18, row_spacing=8)
+                        settings_grid.set_column_homogeneous(True)
+                        for index, cell in enumerate(cells):
+                            settings_grid.attach(cell, index % 2, index // 2, 1, 1)
+                        card.append(settings_grid)
 
                 box.append(card)
                 self._devices_rows[dev_id] = {
@@ -2257,7 +2695,8 @@ class Window(Gtk.ApplicationWindow):
         self.gain_scale.set_valign(Gtk.Align.CENTER)
         self.gain_scale.set_size_request(24, 80)
         self.gain_scale.set_tooltip_text(
-            "RF gain (підсилення донгла), дБ: 0…50. Більше — сильніший сигнал, менше — менше шуму"
+            "RF gain (підсилення приймача), дБ: 0…50. У мульти-SDR — до меншого максимуму "
+            "серед підключених приймачів. Більше — сильніший сигнал, менше — менше шуму"
         )
         self.gain_scale.connect("value-changed", self._on_spec_scale_changed)
         gain_block.append(self.gain_scale)
@@ -2740,6 +3179,49 @@ class Window(Gtk.ApplicationWindow):
 
     def _connected_for_gain(self) -> bool:
         return bool(getattr(self, "connected", False))
+
+    def _apply_gain_range(self, state: dict) -> None:
+        """Single receiver: its full range; multi: the smallest max gain."""
+        max_gain = None
+        raw = state.get("gain_max_db")
+        try:
+            if raw is not None:
+                max_gain = float(raw)
+        except (TypeError, ValueError):
+            max_gain = None
+        if max_gain is None or not math.isfinite(max_gain) or max_gain <= 0.0:
+            values: list[float] = []
+            devices = state.get("devices") or getattr(self, "_state_devices", []) or []
+            for dev in devices:
+                if not isinstance(dev, dict) or dev.get("connected") is False:
+                    continue
+                try:
+                    value = float(dev.get("gain_max_db") or 50.0)
+                except (TypeError, ValueError):
+                    value = 50.0
+                if math.isfinite(value) and value > 0.0:
+                    values.append(value)
+            max_gain = min(values) if values else 50.0
+        max_gain = max(1.0, min(100.0, float(max_gain)))
+        if abs(getattr(self, "_gain_max", 50.0) - max_gain) < 0.01:
+            return
+        self._gain_max = max_gain
+        self._syncing_ui = True
+        try:
+            adjustment = self.gain_scale.get_adjustment()
+            adjustment.set_lower(0.0)
+            adjustment.set_upper(max_gain)
+            adjustment.set_step_increment(0.5)
+            adjustment.set_page_increment(1.0)
+            if self._gain is not None and self._gain > max_gain:
+                self._gain = max_gain
+            self.gain_scale.set_value(0.0 if self._gain is None else self._gain)
+        finally:
+            self._syncing_ui = False
+        self.gain_scale.set_tooltip_text(
+            f"RF gain (підсилення приймача), дБ: 0…{max_gain:g}. У мульти-SDR — до меншого "
+            "максимуму серед підключених приймачів. Більше — сильніший сигнал, менше — менше шуму"
+        )
 
     def _rf_gain_auto(self):
         self._gain = None
@@ -4328,6 +4810,138 @@ class Window(Gtk.ApplicationWindow):
 
         self._bg_iq(api.record_status, done, lambda exc: None)
 
+    def _iq_started_ok(self, info) -> None:
+        if hasattr(self, "iq_record_button"):
+            self.iq_record_button.set_sensitive(self.connected)
+        active = bool(info.get("active", True)) if isinstance(info, dict) else False
+        if not active:
+            self._status("Сервер не почав запис IQ")
+            self._set_iq_recording_ui(False)
+            return
+        self._set_iq_recording_ui(True)
+        recs = info.get("recordings") if isinstance(info, dict) else None
+        if not isinstance(recs, list):
+            recs = []
+        if not recs and isinstance(info, dict) and isinstance(info.get("recording"), dict):
+            recs = [info["recording"]]
+        names = [
+            str(r.get("device_name") or r.get("device_id") or "").strip()
+            for r in recs if isinstance(r, dict)
+        ]
+        names = [name for name in names if name]
+        if len(names) > 1:
+            suffix = f" ({len(names)} приймачі: {', '.join(names)})"
+        elif names:
+            suffix = f" ({names[0]})"
+        else:
+            suffix = " (сирий потік приймача)"
+        self._status("Запис IQ розпочато" + suffix)
+
+    def _iq_start_failed(self, exc) -> None:
+        if hasattr(self, "iq_record_button"):
+            self.iq_record_button.set_sensitive(self.connected)
+        self._status(f"IQ запис: {exc}")
+        self._sync_iq_record_status()
+
+    def _start_iq_record_with_ids(self, api: iq_api.IqApi, ids: list[str] | None) -> None:
+        self._status("Запуск запису IQ…")
+        if ids:
+            work = lambda: api.start_record(device_ids=ids)
+        else:
+            work = api.start_record
+        self._bg_iq(work, self._iq_started_ok, self._iq_start_failed)
+
+    def _after_iq_choice(self, api: iq_api.IqApi, chosen: list[str]) -> None:
+        if not chosen:
+            if hasattr(self, "iq_record_button"):
+                self.iq_record_button.set_sensitive(self.connected)
+            self._status("Запис IQ скасовано")
+            return
+        self._start_iq_record_with_ids(api, chosen)
+
+    def _choose_iq_devices_dialog(self, devices: list[dict], on_done) -> None:
+        dialog = Gtk.Window(transient_for=self, modal=True, title="Вибір приймачів для запису IQ")
+        dialog.set_default_size(560, 300)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12)
+        box.set_margin_bottom(12)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+        hint = Gtk.Label(
+            label=(
+                "Позначте один або кілька приймачів — кожен писатиме власний "
+                "сирий IQ (cu8) у файл із діапазоном частот у назві:"
+            ),
+            xalign=0,
+        )
+        hint.set_wrap(True)
+        hint.add_css_class("muted")
+        box.append(hint)
+        rows: list[tuple[Gtk.CheckButton, str]] = []
+        for index, dev in enumerate(devices):
+            did = str(dev.get("id") or "")
+            check = Gtk.CheckButton(label=iq_api.format_iq_device(dev))
+            check.set_active(index == 0)
+            check.set_tooltip_text(did)
+            rows.append((check, did))
+            box.append(check)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        all_button = Gtk.Button(label="Усі приймачі")
+        cancel = Gtk.Button(label="Скасувати")
+        ok = Gtk.Button(label="Почати запис IQ")
+        buttons.append(all_button)
+        spacer = Gtk.Box()
+        spacer.set_hexpand(True)
+        buttons.append(spacer)
+        buttons.append(cancel)
+        buttons.append(ok)
+        box.append(buttons)
+        dialog.set_child(box)
+        finished = {"done": False}
+
+        def close(result: list[str]) -> None:
+            if finished["done"]:
+                return
+            finished["done"] = True
+            try:
+                dialog.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+            on_done(result)
+
+        def check_all(*_args) -> None:
+            for check, _did in rows:
+                check.set_active(True)
+
+        def submit(*_args) -> None:
+            chosen = [did for check, did in rows if check.get_active() and did]
+            if chosen:
+                close(chosen)
+
+        all_button.connect("clicked", check_all)
+        cancel.connect("clicked", lambda *_: close([]))
+        ok.connect("clicked", submit)
+        dialog.connect("close-request", lambda *_: (close([]), True)[1])
+        dialog.present()
+
+    def _on_iq_devices(self, api: iq_api.IqApi, devices) -> None:
+        if devices is None:
+            # Older server without /api/iq/record/devices: plain start.
+            self._start_iq_record_with_ids(api, None)
+            return
+        clean = [item for item in devices if isinstance(item, dict)] if isinstance(devices, list) else []
+        if len(clean) <= 1:
+            ids = None
+            if clean:
+                dev_id = str(clean[0].get("id") or "")
+                ids = [dev_id] if dev_id else None
+            self._start_iq_record_with_ids(api, ids)
+            return
+        self._choose_iq_devices_dialog(
+            clean,
+            lambda chosen: self._after_iq_choice(api, chosen),
+        )
+
     def _toggle_iq_record(self) -> None:
         api = self._iq_api()
         if api is None:
@@ -4336,25 +4950,15 @@ class Window(Gtk.ApplicationWindow):
         if hasattr(self, "iq_record_button"):
             self.iq_record_button.set_sensitive(False)
         if not self._iq_recording_active:
-            def ok(info) -> None:
-                if hasattr(self, "iq_record_button"):
-                    self.iq_record_button.set_sensitive(self.connected)
-                active = bool(info.get("active", True)) if isinstance(info, dict) else False
-                if not active:
-                    self._status("Сервер не почав запис IQ")
-                    self._set_iq_recording_ui(False)
-                    return
-                self._set_iq_recording_ui(True)
-                self._status("Запис IQ розпочато (сирий потік приймача)")
+            self._status("Отримання списку приймачів…")
 
-            def fail(exc) -> None:
-                if hasattr(self, "iq_record_button"):
-                    self.iq_record_button.set_sensitive(self.connected)
-                self._status(f"IQ запис: {exc}")
-                self._sync_iq_record_status()
+            def fetch():
+                try:
+                    return api.record_devices()
+                except Exception:  # noqa: BLE001 - older server: fall back to plain start
+                    return None
 
-            self._status("Запуск запису IQ…")
-            self._bg_iq(api.start_record, ok, fail)
+            self._bg_iq(fetch, lambda devices: self._on_iq_devices(api, devices), self._iq_start_failed)
         else:
             def ok(result) -> None:
                 if hasattr(self, "iq_record_button"):
@@ -4982,10 +5586,13 @@ class Window(Gtk.ApplicationWindow):
                 if hasattr(self, "squelch_entry") and not self._entry_has_focus(self.squelch_entry):
                     self.squelch_entry.set_text(f"{self._squelch:.1f}")
             self._sync_wideband_from_state(state)
+            self._apply_gain_range(state)
             gain = None
             device = state.get("device")
             if isinstance(device, dict) and device.get("gain_db") is not None:
                 gain = float(device["gain_db"])
+            if gain is not None and gain > self._gain_max:
+                gain = self._gain_max
             if self._gain_timer == 0:
                 self._gain = gain
             self._syncing_ui = True

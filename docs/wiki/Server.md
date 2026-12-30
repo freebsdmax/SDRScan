@@ -266,10 +266,11 @@ ec_id: "live"); неактивні scan-приймачі не виконують
 sudo apt install librtlsdr0 rtl-sdr libusb-1.0-0 libhackrf0 python3-venv python3-pip
 tar xzf sdrscan-server-linux.tar.gz
 cd sdrscan-server-linux/linux
-chmod +x install.sh run.sh run-rtl.sh run-sdrplay.sh run-mock.sh configure.sh
+chmod +x install.sh run.sh run-python.sh run-rust.sh run-rtl.sh run-sdrplay.sh run-mock.sh configure.sh
 ./install.sh
 
 # автоматично: RTL-SDR напряму через librtlsdr + SDRplay RSP + Fobos + HackRF
+# (типово Rust-ядро sdrscan-server-rust; Python — ./run-python.sh)
 ./run.sh
 
 # legacy/віддалений rtl_tcp (один зовнішній на 127.0.0.1:1234)
@@ -299,17 +300,18 @@ rtl_tcp -a 127.0.0.1 -p 1234 &
 - Файрвол: `sudo ufw allow 47391/tcp`.
 - Налаштування: `sdrscan-server-linux/config.json` (або `./configure.sh`), дані —
   `sdrscan-server-linux/data/`.
-- Ті самі можливості сканера, смуг, IQ-записів і фільтра шуму, що й на Windows
-  (спільний Python-код `server/core/app`).
+- Ті самі можливості сканера, смуг, IQ-записів (зокрема мультизапис і діапазон частот
+  у назві файлу) і фільтра шуму, що й на Windows (Rust-ядро типово, Python-ядро — запасне).
 - **Вікно сервера Qt 6 / PySide6** (основне): `./install-gui.sh` (ставить системні
   бібліотеки Qt 6, створює локальний `.venv` з PySide6, значок і `.desktop`), далі
   `./run-gui.sh` (або `./run-gui.sh --start`). Вкладки **Сервер** (запуск/зупинка,
   стан сигналу, клієнти, адреси, журнал), **Сканування** (перегляд профілю,
   імпорт/експорт ProScan CSV/HTML, очищення профілю), **Пристрої** (виявлені SDR:
   драйвер, статус, роль, центр, смуга), **UVD-декодер** (стан і повідомлення),
-  **Налаштування** (хост/порт, демо-режим, підсилення RTL-SDR і порт legacy-фолбеку
+  **Налаштування** (хост/порт, ядро Rust/Python — Rust типово, демо-режим, підсилення RTL-SDR і порт legacy-фолбеку
   `rtl_tcp`, перекриття, зберігання, макс. запис, теки даних/IQ, автозапуск застосунку й
-  при вході в систему). Вікно запускає те саме ядро з `config.json`; не запускайте його одночасно
+  при вході в систему). Вікно запускає те саме ядро з `config.json` (Rust-бінарник, якщо він є,
+  інакше Python); не запускайте його одночасно
   зі systemd-службою на тому самому порту. Налаштування вікна:
   `~/.config/sdrscan/server-gui.json`. GTK4-вікно залишається запасним:
   `./install-gui.sh --gtk` і `SDRSCAN_SERVER_GUI=gtk ./run-gui.sh`.

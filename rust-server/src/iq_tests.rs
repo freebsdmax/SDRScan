@@ -107,7 +107,7 @@ fn recorder_writes_cu8_and_metadata() {
             device_name: None,
         };
         let mut rec = IqRecorder::new(&dir, 240_000.0, 145_500_000.0, opts).unwrap();
-        assert!(rec.rec_id.ends_with("_145.5000MHz"));
+        assert!(rec.rec_id.ends_with("_145.3800-145.6200MHz"));
         assert_eq!(rec.path.extension().unwrap(), "cu8");
         let data: Vec<u8> = (0..1101).map(|i| (i % 251) as u8).collect();
         rec.write(&data); // 1100 usable bytes (odd trailing byte dropped)

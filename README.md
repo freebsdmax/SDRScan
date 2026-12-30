@@ -320,7 +320,7 @@ Linux і Android слухають ефір, керують сервером, а�
 | Компонент | Платформа | Технології |
 |---|---|---|
 | Сервер | Windows 10/11 x64 | Python core (PyInstaller) або Rust core (`sdrscan-server-rust.exe`; вибір у налаштуваннях), GUI C#/WPF, `librtlsdr.dll` (напряму), libhackrf, native SDRplay API 3.15; legacy `rtl_tcp` — лише фолбек |
-| Сервер | Linux | Python 3.10+, FastAPI/uvicorn, numpy (офіційні збірки також містять Rust core `sdrscan-server-rust` + `linux/run-rust.sh`), `librtlsdr.so` (напряму) / SDRplay API / libhackrf, systemd; вікно сервера PySide6 / Qt 6 (GTK4 — запасне) |
+| Сервер | Linux | Rust core `sdrscan-server-rust` (типово; `run.sh`/GUI/systemd), Python 3.10+, FastAPI/uvicorn, numpy — запасне ядро (`run-python.sh`), `librtlsdr.so` (напряму) / SDRplay API / libhackrf, systemd; вікно сервера PySide6 / Qt 6 (GTK4 — запасне) |
 | Сервер | Android 8+ | Kotlin/Compose, Chaquopy, JNI `librtlsdr`, вбудований DSD-FME |
 | Клієнт | Windows 10/11 x64 | C#/WPF (.NET 8), NAudio |
 | Клієнт | Linux | Python, PySide6 / Qt 6 Widgets, QtMultimedia, NumPy (основний; повний набір функцій Windows-клієнта); GTK4 + GStreamer — запасний |

@@ -40,6 +40,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -87,6 +88,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -921,6 +923,10 @@ fun SpectrumTab(status: Status, profile: Profile) {
     var zoom by remember { mutableStateOf(1f) }
     var squelch by remember { mutableStateOf(status.squelchDb ?: profile.squelchDb) }
     var gain by remember { mutableStateOf(status.gainDb) }
+    val gainMax = status.gainMaxDb.coerceIn(1.0, 100.0).toFloat()
+    val iqActive by SdrState.iqActive.collectAsState()
+    val iqBusy by SdrState.iqBusy.collectAsState()
+    val iqDevices by SdrState.iqDevices.collectAsState()
     var dragSquelch by remember { mutableStateOf<Double?>(null) }
     var canvasHeight by remember { mutableStateOf(1) }
     val waterfall = remember { WaterfallBuffer() }
@@ -940,7 +946,10 @@ fun SpectrumTab(status: Status, profile: Profile) {
     LaunchedEffect(profile.squelchDb, status.squelchDb) {
         squelch = status.squelchDb ?: profile.squelchDb
     }
-    LaunchedEffect(status.gainDb) { gain = status.gainDb }
+    LaunchedEffect(status.gainDb, status.gainMaxDb) {
+        val value = status.gainDb
+        gain = if (value != null && value > status.gainMaxDb) status.gainMaxDb else value
+    }
     val displayLut = remember(contrast, offset) {
         IntArray(256) { i ->
             (((i / 255f - offset) * contrast).coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
@@ -1311,7 +1320,8 @@ fun SpectrumTab(status: Status, profile: Profile) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "RF gain: " + if (gainValue == null) "авто" else String.format(Locale.US, "%.1f дБ", gainValue),
+                "RF gain: " + if (gainValue == null) "авто" else String.format(Locale.US, "%.1f дБ", gainValue) +
+                    " · 0…" + String.format(Locale.US, "%.0f", gainMax) + " дБ",
                 color = Muted,
                 fontSize = 11.sp,
                 modifier = Modifier.weight(1f),
@@ -1327,17 +1337,100 @@ fun SpectrumTab(status: Status, profile: Profile) {
             ) { Text("Авто", fontSize = 11.sp) }
         }
         Slider(
-            value = (gainValue ?: 0.0).toFloat(),
-            onValueChange = { gain = it.toDouble() },
+            value = (gainValue ?: 0.0).toFloat().coerceIn(0f, gainMax),
+            onValueChange = { gain = it.coerceIn(0f, gainMax).toDouble() },
             onValueChangeFinished = {
                 SdrService.send(context, SdrService.ACTION_GAIN) {
-                    putExtra(SdrService.EXTRA_DB, gain ?: 0.0)
+                    putExtra(SdrService.EXTRA_DB, (gain ?: 0.0).coerceAtMost(status.gainMaxDb))
                 }
             },
-            valueRange = 0f..50f,
+            valueRange = 0f..gainMax,
             modifier = Modifier.fillMaxWidth(),
         )
+        Row(
+            Modifier.fillMaxWidth().padding(top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("IQ-запис (cu8)", color = Muted, fontSize = 11.sp)
+                Text(
+                    if (iqActive) "активний — кожен приймач пише свій файл"
+                    else "один або кілька приймачів; діапазон частот у назві",
+                    color = Muted,
+                    fontSize = 10.sp,
+                )
+            }
+            OutlinedButton(
+                onClick = { SdrService.send(context, SdrService.ACTION_IQ_TOGGLE) },
+                enabled = !iqBusy,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) { Text(if (iqActive) "■ Зупинити IQ" else "⏺ Записати IQ", fontSize = 11.sp) }
+        }
         Spacer(Modifier.height(8.dp))
+    }
+    val dialogDevices = iqDevices
+    if (dialogDevices != null && dialogDevices.isNotEmpty()) {
+        val checks = remember(dialogDevices) {
+            mutableStateListOf<Boolean>().apply {
+                addAll(dialogDevices.mapIndexed { index, _ -> index == 0 })
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { SdrState.iqDevices.value = null },
+            title = { Text("Вибір приймачів для IQ") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "Позначте один або кілька приймачів — кожен писатиме власний сирий IQ " +
+                            "(cu8) у файл із діапазоном частот у назві:",
+                        fontSize = 11.sp,
+                        color = Muted,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    dialogDevices.forEachIndexed { index, dev ->
+                        val checked = checks.getOrElse(index) { false }
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable { checks[index] = !checked }
+                                .padding(vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { checks[index] = it },
+                            )
+                            Column(Modifier.padding(start = 2.dp)) {
+                                Text(
+                                    dev.name.ifBlank { dev.id },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(dev.display(), fontSize = 10.sp, color = Muted)
+                            }
+                        }
+                    }
+                    TextButton(onClick = {
+                        for (index in checks.indices) checks[index] = true
+                    }) { Text("Усі приймачі") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val ids = dialogDevices.mapIndexedNotNull { index, dev ->
+                        if (checks.getOrElse(index) { false } && dev.id.isNotBlank()) dev.id else null
+                    }
+                    if (ids.isNotEmpty()) {
+                        SdrService.send(context, SdrService.ACTION_IQ_START) {
+                            putExtra(SdrService.EXTRA_IDS, ids.joinToString(","))
+                        }
+                        SdrState.iqDevices.value = null
+                    }
+                }) { Text("Почати запис IQ") }
+            },
+            dismissButton = {
+                TextButton(onClick = { SdrState.iqDevices.value = null }) { Text("Скасувати") }
+            },
+        )
     }
     if (showLiveCustomDialog) {
         LiveFilterCustomDialog(
@@ -1401,14 +1494,15 @@ fun ProfileTab(profile: Profile, status: Status) {
         }
 
         val gainFromServer = status.gainDb
+        val gainMax = status.gainMaxDb.coerceIn(1.0, 100.0).toFloat()
         var gainAuto by remember { mutableStateOf(true) }
         var gainValue by remember { mutableStateOf(0f) }
-        LaunchedEffect(gainFromServer) {
+        LaunchedEffect(gainFromServer, status.gainMaxDb) {
             if (gainFromServer == null) {
                 gainAuto = true
             } else {
                 gainAuto = false
-                gainValue = gainFromServer.toFloat()
+                gainValue = gainFromServer.toFloat().coerceIn(0f, gainMax)
             }
         }
         Row(
@@ -1418,7 +1512,8 @@ fun ProfileTab(profile: Profile, status: Status) {
             Text("RF gain", color = Muted, fontSize = 12.sp)
             Spacer(Modifier.width(8.dp))
             Text(
-                if (gainAuto) "авто" else String.format(Locale.US, "%.1f дБ", gainValue),
+                (if (gainAuto) "авто" else String.format(Locale.US, "%.1f дБ", gainValue)) +
+                    " · 0…" + String.format(Locale.US, "%.0f", gainMax) + " дБ",
                 fontSize = 12.sp,
                 color = Accent,
                 modifier = Modifier.weight(1f),
@@ -1434,17 +1529,17 @@ fun ProfileTab(profile: Profile, status: Status) {
             ) { Text("Авто", fontSize = 11.sp) }
         }
         Slider(
-            value = gainValue,
+            value = gainValue.coerceIn(0f, gainMax),
             onValueChange = {
-                gainValue = it
+                gainValue = it.coerceIn(0f, gainMax)
                 gainAuto = false
             },
             onValueChangeFinished = {
                 SdrService.send(context, SdrService.ACTION_GAIN) {
-                    putExtra(SdrService.EXTRA_DB, gainValue.toDouble())
+                    putExtra(SdrService.EXTRA_DB, gainValue.toDouble().coerceAtMost(status.gainMaxDb))
                 }
             },
-            valueRange = 0f..50f,
+            valueRange = 0f..gainMax,
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -1612,6 +1707,62 @@ fun DevicesTab(status: Status) {
     }
 }
 
+private fun sendDeviceFields(context: Context, devId: String, fields: JSONObject) {
+    SdrService.send(context, SdrService.ACTION_DEVICE_CONFIG) {
+        putExtra(SdrService.EXTRA_ID, devId)
+        putExtra(SdrService.EXTRA_PAYLOAD, fields.toString())
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LabeledDropdown(
+    label: String,
+    valueText: String,
+    options: List<Pair<String, String>>,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { if (enabled) expanded = it },
+    ) {
+        OutlinedTextField(
+            value = valueText,
+            onValueChange = {},
+            readOnly = true,
+            enabled = enabled,
+            singleLine = true,
+            label = { Text(label, fontSize = 10.sp) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            modifier = Modifier.fillMaxWidth().menuAnchor(),
+        )
+        ExposedDropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            options.forEach { (value, text) ->
+                DropdownMenuItem(
+                    text = { Text(text, fontSize = 12.sp) },
+                    onClick = {
+                        expanded = false
+                        onSelect(value)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontSize = 12.sp, color = Muted, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DeviceCard(dev: SdrDeviceInfo, multi: Boolean, context: Context) {
@@ -1649,7 +1800,9 @@ private fun DeviceCard(dev: SdrDeviceInfo, multi: Boolean, context: Context) {
             if (dev.centerHz > 0) parts.add(String.format(Locale.US, "центр %.4f МГц", dev.centerHz / 1e6))
             val span = if (dev.spanHz > 0) dev.spanHz else dev.desiredRate.toDouble()
             if (span > 0) parts.add(String.format(Locale.US, "смуга %.3f МГц", span / 1e6))
+            if (dev.centerHz > 0 && span > 0) parts.add(formatIqRange(dev.centerHz, span))
             if (dev.desiredRate > 0) parts.add(String.format(Locale.US, "Fs %.3f MS/s", dev.desiredRate / 1e6))
+            parts.add(String.format(Locale.US, "RF gain 0…%.0f дБ", dev.gainMaxDb))
             if (parts.isNotEmpty()) {
                 Text(parts.joinToString(" · "), color = Muted, fontSize = 10.sp)
             }
@@ -1722,6 +1875,284 @@ private fun DeviceCard(dev: SdrDeviceInfo, multi: Boolean, context: Context) {
                                 },
                             )
                         }
+                    }
+                }
+            }
+            Column(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (dev.lnaChoices.isNotEmpty()) {
+                    val lnaValues = dev.lnaChoices
+                    val initialLna = dev.lnaDb ?: 0.0
+                    var lna by remember(dev.id, dev.lnaDb) {
+                        mutableStateOf(lnaValues.minByOrNull { abs(it - initialLna) } ?: lnaValues.first())
+                    }
+                    val isUhd = dev.driver.lowercase() in listOf("b200", "uhd")
+                    LabeledDropdown(
+                        label = if (isUhd) "Підсилення RX" else "LNA",
+                        valueText = String.format(Locale.US, "%.1f дБ", lna),
+                        options = lnaValues.map { value ->
+                            value.toString() to String.format(Locale.US, "%.1f дБ", value)
+                        },
+                        enabled = dev.connected,
+                    ) { raw ->
+                        raw.toDoubleOrNull()?.let { value ->
+                            lna = value
+                            sendDeviceFields(context, dev.id, JSONObject().put("lna_gain", value))
+                        }
+                    }
+                    if (dev.vgaSupported) {
+                        val step = if (dev.vgaStep > 0.0) dev.vgaStep else 2.0
+                        val vgaValues = buildList {
+                            var v = dev.vgaMin
+                            var guard = 0
+                            while (v <= dev.vgaMax + 1e-6 && guard < 200) {
+                                add(kotlin.math.round(v * 10.0) / 10.0)
+                                v += step
+                                guard++
+                            }
+                        }
+                        if (vgaValues.isNotEmpty()) {
+                            val initialVga = dev.vgaDb ?: 0.0
+                            var vga by remember(dev.id, dev.vgaDb) {
+                                mutableStateOf(vgaValues.minByOrNull { abs(it - initialVga) } ?: vgaValues.first())
+                            }
+                            LabeledDropdown(
+                                label = "VGA",
+                                valueText = String.format(Locale.US, "%.0f дБ", vga),
+                                options = vgaValues.map { value ->
+                                    value.toString() to String.format(Locale.US, "VGA %.0f дБ", value)
+                                },
+                                enabled = dev.connected,
+                            ) { raw ->
+                                raw.toDoubleOrNull()?.let { value ->
+                                    vga = value
+                                    sendDeviceFields(context, dev.id, JSONObject().put("vga_gain", value))
+                                }
+                            }
+                        }
+                    }
+                    if (dev.ampSupported) {
+                        var amp by remember(dev.id, dev.amp) { mutableStateOf(dev.amp) }
+                        SwitchRow("Підсилювач AMP (+14 дБ)", amp, dev.connected) { checked ->
+                            amp = checked
+                            sendDeviceFields(context, dev.id, JSONObject().put("amp", checked))
+                        }
+                    }
+                }
+                if (dev.antennaSupported) {
+                    val names = dev.antennaOptions.ifEmpty { listOf("TX/RX", "RX2") }
+                    var antenna by remember(dev.id, dev.antenna) {
+                        mutableStateOf(dev.antenna.ifBlank { names.first() })
+                    }
+                    LabeledDropdown(
+                        label = "Антена",
+                        valueText = antenna,
+                        options = names.map { it to it },
+                        enabled = dev.connected,
+                    ) { value ->
+                        antenna = value
+                        sendDeviceFields(context, dev.id, JSONObject().put("antenna", value))
+                    }
+                }
+                if (dev.basebandFilterSupported) {
+                    var filterHz by remember(dev.id, dev.basebandFilterHz) { mutableStateOf(dev.basebandFilterHz) }
+                    val options = mutableListOf("" to "Авто")
+                    dev.basebandFilterChoices.forEach { hz ->
+                        options.add(
+                            String.format(Locale.US, "%.6f", hz) to
+                                String.format(Locale.US, "%.2f МГц", hz / 1e6)
+                        )
+                    }
+                    LabeledDropdown(
+                        label = "Апаратний фільтр",
+                        valueText = filterHz?.let { String.format(Locale.US, "%.2f МГц", it / 1e6) } ?: "Авто",
+                        options = options,
+                        enabled = dev.connected,
+                    ) { raw ->
+                        val hz = raw.toDoubleOrNull()
+                        filterHz = hz
+                        val payload = JSONObject()
+                        payload.put("baseband_filter_hz", if (hz == null) JSONObject.NULL else hz.toLong())
+                        sendDeviceFields(context, dev.id, payload)
+                    }
+                }
+                if (dev.biasTeeSupported) {
+                    var bias by remember(dev.id, dev.biasTee) { mutableStateOf(dev.biasTee) }
+                    SwitchRow("Живлення антени (bias tee 3.3 В)", bias, dev.connected) { checked ->
+                        bias = checked
+                        sendDeviceFields(context, dev.id, JSONObject().put("bias_tee", checked))
+                    }
+                }
+                if (dev.wireFormatSupported) {
+                    val wires = dev.wireFormatOptions.ifEmpty { listOf("sc16", "sc12", "sc8") }
+                        .map { it.lowercase() }
+                    var wire by remember(dev.id, dev.wireFormat) {
+                        mutableStateOf(dev.wireFormat.lowercase())
+                    }
+                    val labels = mapOf(
+                        "sc16" to "sc16 (16 біт)",
+                        "sc12" to "sc12 (12 біт)",
+                        "sc8" to "sc8 (8 біт)",
+                    )
+                    LabeledDropdown(
+                        label = "Формат IQ (USB)",
+                        valueText = labels[wire] ?: wire,
+                        options = wires.map { it to (labels[it] ?: it) },
+                        enabled = dev.connected,
+                    ) { value ->
+                        wire = value
+                        sendDeviceFields(context, dev.id, JSONObject().put("wire_format", value))
+                    }
+                }
+                if (dev.numRecvFramesSupported) {
+                    val frames = dev.numRecvFramesOptions.ifEmpty {
+                        listOf(16, 32, 64, 128, 256, 512, 1024)
+                    }
+                    var framesValue by remember(dev.id, dev.numRecvFrames) {
+                        mutableStateOf(dev.numRecvFrames)
+                    }
+                    val options = mutableListOf("" to "Авто")
+                    frames.forEach { options.add(it.toString() to it.toString()) }
+                    LabeledDropdown(
+                        label = "USB-буфери, кадрів",
+                        valueText = framesValue?.toString() ?: "Авто",
+                        options = options,
+                        enabled = dev.connected,
+                    ) { raw ->
+                        val value = raw.toIntOrNull()
+                        framesValue = value
+                        val payload = JSONObject()
+                        payload.put("num_recv_frames", if (value == null) JSONObject.NULL else value)
+                        sendDeviceFields(context, dev.id, payload)
+                    }
+                }
+                if (dev.recvFrameSizeSupported) {
+                    val sizes = dev.recvFrameSizeOptions.ifEmpty { listOf(8176, 16360) }
+                    var sizeValue by remember(dev.id, dev.recvFrameSize) {
+                        mutableStateOf(dev.recvFrameSize)
+                    }
+                    val options = mutableListOf("" to "Авто")
+                    sizes.forEach { options.add(it.toString() to "$it Б") }
+                    LabeledDropdown(
+                        label = "USB-буфер, байт",
+                        valueText = sizeValue?.let { "$it Б" } ?: "Авто",
+                        options = options,
+                        enabled = dev.connected,
+                    ) { raw ->
+                        val value = raw.toIntOrNull()
+                        sizeValue = value
+                        val payload = JSONObject()
+                        payload.put("recv_frame_size", if (value == null) JSONObject.NULL else value)
+                        sendDeviceFields(context, dev.id, payload)
+                    }
+                }
+                if (dev.masterClockRateSupported) {
+                    val clocks = dev.masterClockRateChoices.toMutableList()
+                    dev.masterClockRate?.let { if (it > 0L && it !in clocks) clocks.add(it) }
+                    clocks.sort()
+                    var mclk by remember(dev.id, dev.masterClockRate) {
+                        mutableStateOf(dev.masterClockRate)
+                    }
+                    val options = mutableListOf("" to "Авто")
+                    clocks.forEach { hz ->
+                        options.add(hz.toString() to String.format(Locale.US, "%.3g МГц", hz / 1e6))
+                    }
+                    LabeledDropdown(
+                        label = "Master clock",
+                        valueText = mclk?.let { String.format(Locale.US, "%.3g МГц", it / 1e6) } ?: "Авто",
+                        options = options,
+                        enabled = dev.connected,
+                    ) { raw ->
+                        val value = raw.toLongOrNull()
+                        mclk = value
+                        val payload = JSONObject()
+                        payload.put("master_clock_rate", if (value == null) JSONObject.NULL else value)
+                        sendDeviceFields(context, dev.id, payload)
+                    }
+                }
+                if (dev.clockSourceSupported) {
+                    val optionsList = dev.clockSourceOptions.ifEmpty { listOf("internal", "external") }
+                    var clockSource by remember(dev.id, dev.clockSource) {
+                        mutableStateOf(dev.clockSource.ifBlank { "internal" })
+                    }
+                    LabeledDropdown(
+                        label = "Джерело такту (REF)",
+                        valueText = clockSource,
+                        options = optionsList.map { it to it },
+                        enabled = dev.connected,
+                    ) { value ->
+                        clockSource = value
+                        sendDeviceFields(context, dev.id, JSONObject().put("clock_source", value))
+                    }
+                }
+                if (dev.timeSourceSupported) {
+                    val optionsList = dev.timeSourceOptions.ifEmpty { listOf("internal", "external") }
+                    var timeSource by remember(dev.id, dev.timeSource) {
+                        mutableStateOf(dev.timeSource.ifBlank { "internal" })
+                    }
+                    LabeledDropdown(
+                        label = "Джерело часу (PPS)",
+                        valueText = timeSource,
+                        options = optionsList.map { it to it },
+                        enabled = dev.connected,
+                    ) { value ->
+                        timeSource = value
+                        sendDeviceFields(context, dev.id, JSONObject().put("time_source", value))
+                    }
+                }
+                if (dev.ppmSupported) {
+                    var ppmText by remember(dev.id, dev.ppm) {
+                        mutableStateOf(String.format(Locale.US, "%.0f", dev.ppm))
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = ppmText,
+                            onValueChange = { ppmText = it },
+                            singleLine = true,
+                            enabled = dev.connected,
+                            label = { Text("PPM-корекція", fontSize = 10.sp) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        TextButton(onClick = {
+                            val value = ppmText.trim().replace(',', '.').toDoubleOrNull()?.roundToInt()
+                            if (value != null && value in -1000..1000) {
+                                sendDeviceFields(context, dev.id, JSONObject().put("ppm", value))
+                            }
+                        }) { Text("OK") }
+                    }
+                }
+                if (dev.offsetTuningSupported) {
+                    var offsetTuning by remember(dev.id, dev.offsetTuning) {
+                        mutableStateOf(dev.offsetTuning)
+                    }
+                    SwitchRow("Налаштування R820T (offset tuning)", offsetTuning, dev.connected) { checked ->
+                        offsetTuning = checked
+                        sendDeviceFields(context, dev.id, JSONObject().put("offset_tuning", checked))
+                    }
+                }
+                if (dev.directSamplingSupported) {
+                    var direct by remember(dev.id, dev.directSampling) { mutableStateOf(dev.directSampling) }
+                    val directLabels = mapOf(0 to "Вимк", 1 to "I", 2 to "Q (HF)")
+                    LabeledDropdown(
+                        label = "Direct sampling",
+                        valueText = directLabels[direct] ?: "Вимк",
+                        options = listOf("0" to "Вимк", "1" to "I", "2" to "Q (HF)"),
+                        enabled = dev.connected,
+                    ) { raw ->
+                        raw.toIntOrNull()?.let { value ->
+                            direct = value
+                            sendDeviceFields(context, dev.id, JSONObject().put("direct_sampling", value))
+                        }
+                    }
+                }
+                if (dev.digitalAgcSupported) {
+                    var agc by remember(dev.id, dev.digitalAgc) { mutableStateOf(dev.digitalAgc) }
+                    SwitchRow("AGC RTL2832U", agc, dev.connected) { checked ->
+                        agc = checked
+                        sendDeviceFields(context, dev.id, JSONObject().put("digital_agc", checked))
                     }
                 }
             }
@@ -1817,9 +2248,11 @@ fun RecordingsTab(signals: List<Recording>, local: List<LocalRecording>) {
     var deleteAfter by remember {
         mutableStateOf(prefs.getBoolean("delete_after_sync", false))
     }
+    val iqRecordings by SdrState.iqRecordings.collectAsState()
 
     LaunchedEffect(Unit) {
         SdrService.send(context, SdrService.ACTION_REFRESH)
+        SdrService.send(context, SdrService.ACTION_IQ_REFRESH)
     }
 
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
@@ -1902,7 +2335,47 @@ fun RecordingsTab(signals: List<Recording>, local: List<LocalRecording>) {
 
         LazyColumn(Modifier.weight(1f)) {
             item {
-                Text("З сервера", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
+                Text(
+                    "IQ-записи (cu8) на сервері",
+                    color = Muted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+            }
+            if (iqRecordings.isEmpty()) {
+                item {
+                    Text(
+                        "IQ-записів немає (кнопка «⏺ Записати IQ» на вкладці «Спектр»)",
+                        color = Muted,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                }
+            }
+            items(iqRecordings, key = { "iq-${it.id}" }) { rec ->
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(rec.display(), fontSize = 11.sp)
+                        if (rec.sampleRate > 0) {
+                            Text(
+                                String.format(Locale.US, "Fs %.2f МГц/с", rec.sampleRate / 1e6),
+                                color = Muted,
+                                fontSize = 10.sp,
+                            )
+                        }
+                    }
+                    TextButton(onClick = {
+                        SdrService.send(context, SdrService.ACTION_IQ_DELETE) {
+                            putExtra(SdrService.EXTRA_ID, rec.id)
+                        }
+                    }) { Text("✕") }
+                }
+            }
+            item {
+                Text("З сервера (WAV)", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp))
             }
             items(signals) { rec ->
                 RecordingRow(rec) {

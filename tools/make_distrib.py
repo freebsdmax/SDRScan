@@ -85,15 +85,15 @@ Linux\\sdrscan-server-linux.tar.gz
     tar xzf sdrscan-server-linux.tar.gz
     cd sdrscan-server-linux/linux
     ./install.sh
-    ./run.sh            # auto: RTL-SDR (rtl_tcp) + SDRplay RSP + Fobos SDR + HackRF One
+    ./run.sh            # Rust ядро типово; auto: RTL-SDR + SDRplay RSP + Fobos SDR + HackRF One
+    ./run-python.sh     # явно Python-ядро (якщо потрібне)
     ./run-rtl.sh        # явно RTL-SDR через зовнішній rtl_tcp (127.0.0.1:1234)
     ./run-sdrplay.sh    # явно SDRplay RSP через native API (SDRplay API Linux 3.15)
     ./run-fobos.sh      # явно Fobos SDR через libusb-1.0 (agile firmware)
     ./run-hackrf.sh     # явно HackRF One через libhackrf (2–20 MS/s)
     ./run-mock.sh       # без заліза (емулятор)
-  Вікно сервера GTK4 (як у Windows-сервері, 4 вкладки «Сервер», «Сканування»,
-  «Пристрої», «Налаштування», журнал, ProScan, автозапуск):
-    ./install-gui.sh    # python3-gi, GTK4, значок і .desktop
+  Вікно сервера Qt 6 (як у Windows-сервері; GTK4 — запасне), ядро Rust типово:
+    ./install-gui.sh    # Qt 6 / PySide6, значок і .desktop
     ./run-gui.sh        # або ./run-gui.sh --start
   Потрібні python3, python3-venv, libusb-1.0-0, libhackrf0 і пакет rtl-sdr (або SDRplay API
   Linux); для Fobos SDR — udev-правило linux/99-fobos-sdr.rules, для HackRF One —

@@ -12,6 +12,7 @@ DEFAULT_CONFIG: dict = {
     "host": "0.0.0.0",
     "port": 47391,
     "backend": "auto",
+    "server_engine": "rust",
     "rtl_tcp_host": "127.0.0.1",
     "rtl_tcp_port": 1234,
     "rtl_sample_rate": 240000,
@@ -96,6 +97,11 @@ def build_config(current: dict, form: dict) -> tuple[dict, list[str]]:
 
     host = str(form.get("host", config.get("host", "0.0.0.0")) or "").strip()
     config["host"] = host or "0.0.0.0"
+
+    engine = str(form.get("server_engine", config.get("server_engine", "rust")) or "rust").strip().lower()
+    if engine not in ("rust", "python"):
+        engine = "rust"
+    config["server_engine"] = engine
 
     demo = bool(form.get("demo", False))
     old_backend = str(config.get("backend") or "auto").strip().lower()

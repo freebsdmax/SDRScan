@@ -668,6 +668,24 @@ class Window(Gtk.ApplicationWindow):
         card.append(grid)
         hint(card, "0.0.0.0 — слухати всі мережеві інтерфейси; 127.0.0.1 — лише локально. Типово 47391.")
 
+        # Server engine
+        card = make_card("ЯДРО СЕРВЕРА")
+        engine_values = ["rust", "python"]
+        engine_labels = [
+            "Rust — sdrscan-server-rust (типово)",
+            "Python — sdrscan-server.exe",
+        ]
+        self.engine_values = engine_values
+        self.engine_dd = Gtk.DropDown.new_from_strings(engine_labels)
+        engine_value = str(cfg.get("server_engine") or "rust").strip().lower()
+        self.engine_dd.set_selected(1 if engine_value == "python" else 0)
+        card.append(self.engine_dd)
+        hint(
+            card,
+            "Rust — типове ядро (швидше, менше RAM); Python — запасне. Якщо Rust-бінарника "
+            "немає, вікно автоматично запустить Python-ядро.",
+        )
+
         # Signal source / demo mode
         card = make_card("ДЖЕРЕЛО СИГНАЛУ")
         self.demo_check = Gtk.CheckButton(label="Демо-режим (емулятор) — без реальних SDR")
@@ -848,9 +866,12 @@ class Window(Gtk.ApplicationWindow):
         dialog.present()
 
     def _form_values(self) -> dict:
+        index = self.engine_dd.get_selected()
+        engine = self.engine_values[index] if 0 <= index < len(self.engine_values) else "rust"
         return {
             "host": self.host_entry.get_text(),
             "port": self.port_entry.get_text(),
+            "server_engine": engine,
             "demo": bool(self.demo_check.get_active()),
             "rtl_tcp_port": self.rtl_port_entry.get_text(),
             "rtl_gain": self.rtl_gain_entry.get_text(),
@@ -938,6 +959,31 @@ class Window(Gtk.ApplicationWindow):
             return str(candidate)
         return sys.executable
 
+    def _server_rust(self) -> str | None:
+        override = os.environ.get("SDRSCAN_RUST_BIN", "").strip()
+        candidates: list[Path] = []
+        if override:
+            candidates.append(Path(override).expanduser())
+        candidates.extend([
+            SERVER_DIR / "sdrscan-server-rust",
+            LINUX_DIR / "sdrscan-server-rust",
+            SERVER_DIR.parent / "sdrscan-server-rust",
+            SERVER_DIR.parent / "rust-server" / "target" / "release" / "sdrscan-server",
+        ])
+        for candidate in candidates:
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+        return None
+
+    def _server_command(self) -> tuple[list[str], str]:
+        configured = str(self._loaded_config.get("server_engine") or "rust").strip().lower()
+        if configured != "python":
+            rust = self._server_rust()
+            if rust:
+                return [rust], "rust"
+            self._log_line("Rust-бінарник sdrscan-server-rust не знайдено — запускаю Python-ядро")
+        return [self._server_python(), "-m", "app.main"], "python"
+
     def _initial_start(self) -> bool:
         if self._auto_start_flag or bool(self._gui_settings.get("auto_start", True)):
             self._start_server()
@@ -948,7 +994,8 @@ class Window(Gtk.ApplicationWindow):
             return
         if not self._save_config(show_errors=True):
             return
-        if not (CORE_DIR / "app" / "main.py").is_file():
+        command, engine = self._server_command()
+        if engine == "python" and not (CORE_DIR / "app" / "main.py").is_file():
             self._message(
                 "SDR Scan Server",
                 f"Не знайдено ядро сервера: {CORE_DIR / 'app' / 'main.py'}",
@@ -959,6 +1006,7 @@ class Window(Gtk.ApplicationWindow):
         env = os.environ.copy()
         old_pythonpath = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = str(CORE_DIR) + (os.pathsep + old_pythonpath if old_pythonpath else "")
+        env.setdefault("SDRSCAN_HOME", str(SERVER_DIR))
         env["SDRSCAN_CONFIG"] = str(CONFIG_PATH)
         env["SDRSCAN_STATE"] = str(STATE_PATH)
         env["SDRSCAN_BACKEND"] = str(config.get("backend") or "auto")
@@ -966,10 +1014,11 @@ class Window(Gtk.ApplicationWindow):
         env["SDRSCAN_AUTO_RTL"] = "1"
         env["SDRSCAN_GUI_MANAGED"] = "1"
         env["PYTHONUNBUFFERED"] = "1"
+        cwd = CORE_DIR if engine == "python" else SERVER_DIR
         try:
             process = subprocess.Popen(
-                [self._server_python(), "-m", "app.main"],
-                cwd=str(CORE_DIR),
+                command,
+                cwd=str(cwd),
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -992,7 +1041,7 @@ class Window(Gtk.ApplicationWindow):
         self._set_running_ui(True)
         self._set_status("Сервер запускається…")
         self._log_line(f"config: {CONFIG_PATH}")
-        self._log_line(f"Запуск сервера: {self._server_python()} -m app.main")
+        self._log_line(f"Запуск сервера ({engine}): {' '.join(command)}")
         threading.Thread(target=self._read_process_output, args=(process,), daemon=True).start()
         threading.Thread(target=self._wait_process, args=(process,), daemon=True).start()
         GLib.timeout_add(600, self._first_run_status)

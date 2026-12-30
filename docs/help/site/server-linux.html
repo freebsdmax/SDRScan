@@ -88,7 +88,7 @@ systemd-юніт). Підходить для ПК, міні-ПК і Raspberry Pi
 <pre><code>sudo apt install librtlsdr0 rtl-sdr libusb-1.0-0 libhackrf0 python3-venv python3-pip
 tar xzf sdrscan-server-linux.tar.gz
 cd sdrscan-server-linux/linux
-chmod +x install.sh run.sh run-rtl.sh run-sdrplay.sh run-fobos.sh run-hackrf.sh run-mock.sh configure.sh
+chmod +x install.sh run.sh run-python.sh run-rust.sh run-rtl.sh run-sdrplay.sh run-fobos.sh run-hackrf.sh run-mock.sh configure.sh
 ./install.sh
 ./install-gui.sh    # необов’язково: Qt-вікно сервера та ярлик .desktop</code></pre>
 <p>Для Fobos/HackRF скопіюйте відповідні <code>99-*.rules</code> у
@@ -105,6 +105,9 @@ chmod +x install.sh run.sh run-rtl.sh run-sdrplay.sh run-fobos.sh run-hackrf.sh 
       що встановлено API 3.15.</li>
   <li>Запустіть у типовому режимі <code>auto</code>:
 <pre><code>./run.sh</code></pre>
+      <code>run.sh</code> типово запускає <b>Rust-ядро</b> <code>sdrscan-server-rust</code>
+      (якщо бінарника немає — автоматично Python-ядро; явно Python:
+      <code>./run-python.sh</code> або <code>SDRSCAN_SERVER_ENGINE=python ./run.sh</code>).
       Сервер сам знаходить усі RTL-SDR напряму через <code>librtlsdr</code> (без
       <code>rtl_tcp</code>), відкриває SDRplay RSP через API, Fobos SDR через libusb і
       HackRF One через libhackrf. Якщо приймачів два або більше, їхні смуги зшиваються в
@@ -131,9 +134,9 @@ chmod +x install.sh run.sh run-rtl.sh run-sdrplay.sh run-fobos.sh run-hackrf.sh 
 <p>Вікно запускає те саме ядро з <code>config.json</code>; не запускайте його одночасно зі
 службою systemd на тому самому порту. Налаштування вікна:
 <code>~/.config/sdrscan/server-gui.json</code>, автозапуск при вході:
-<code>~/.config/autostart/sdrscan-server-gui.desktop</code>. Ядро можна перемкнути на
-<b>Rust</b> (<code>sdrscan-server-rust</code>) у вкладці «Налаштування» або запуском
-<code>./run-rust.sh</code>.</p>
+<code>~/.config/autostart/sdrscan-server-gui.desktop</code>. Типове ядро — <b>Rust</b>
+(<code>sdrscan-server-rust</code>); перемкнути на Python можна у вкладці «Налаштування»
+або запуском <code>./run-python.sh</code>.</p>
 
 <h2>Автозапуск через systemd</h2>
 <pre><code>sudo cp sdrscan.service /etc/systemd/system/
@@ -143,7 +146,7 @@ sudo systemctl enable --now sdrscan
 journalctl -u sdrscan -f</code></pre>
 <p>Типовий юніт розрахований на <code>/opt/sdrscan/server</code> і користувача
 <code>pi</code>; змініть <code>User</code>, <code>WorkingDirectory</code>,
-<code>PYTHONPATH</code>, <code>ExecStart</code> під своє встановлення. У режимі
+<code>ExecStart</code> (типово <code>linux/run.sh</code>, тобто Rust-ядро) під своє встановлення. У режимі
 <code>auto</code> має бути встановлена <code>librtlsdr0</code> (типово в системі);
 <code>rtl_tcp</code> у <code>PATH</code> потрібен лише для legacy-фолбеку.
 Тихе оновлення сервера працює і з systemd (<code>Restart=on-failure</code>).</p>

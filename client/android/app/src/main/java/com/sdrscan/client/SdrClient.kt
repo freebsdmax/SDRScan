@@ -3,12 +3,15 @@ package com.sdrscan.client
 
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -221,6 +224,105 @@ class SdrClient(private val listener: Listener) {
 
     fun deleteRecording(id: String): Boolean {
         val request = Request.Builder().url("${serverUrl}/api/recordings/$id").delete().build()
+        http.newCall(request).execute().use { response ->
+            return response.isSuccessful
+        }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* live IQ recording (multi-SDR aware)                                 */
+    /* ------------------------------------------------------------------ */
+    private fun encodeQuery(value: String): String =
+        URLEncoder.encode(value, StandardCharsets.UTF_8.toString())
+
+    private fun apiUrl(path: String, params: List<Pair<String, String>> = emptyList()): String {
+        val base = serverUrl.trimEnd('/') + path
+        if (params.isEmpty()) return base
+        return base + "?" + params.joinToString("&") {
+            "${encodeQuery(it.first)}=${encodeQuery(it.second)}"
+        }
+    }
+
+    private fun executeJson(
+        method: String,
+        path: String,
+        params: List<Pair<String, String>> = emptyList(),
+    ): JSONObject {
+        val body = if (method.equals("GET", ignoreCase = true)) {
+            null
+        } else {
+            ByteArray(0).toRequestBody(null)
+        }
+        val request = Request.Builder()
+            .url(apiUrl(path, params))
+            .method(method, body)
+            .build()
+        http.newCall(request).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val detail = try {
+                    JSONObject(text).optString("detail", "")
+                } catch (_: Exception) {
+                    ""
+                }
+                throw IllegalStateException(detail.ifBlank { "HTTP ${response.code}" })
+            }
+            if (text.isBlank()) return JSONObject()
+            return JSONObject(text)
+        }
+    }
+
+    fun iqRecordStatus(): JSONObject = executeJson("GET", "/api/iq/record/status")
+
+    fun fetchIqDevices(): List<IqRecordDevice> {
+        val json = executeJson("GET", "/api/iq/record/devices")
+        val array = json.optJSONArray("devices") ?: return emptyList()
+        val out = mutableListOf<IqRecordDevice>()
+        for (index in 0 until array.length()) {
+            array.optJSONObject(index)?.let { out.add(IqRecordDevice.fromJson(it)) }
+        }
+        return out
+    }
+
+    fun fetchIqRecordings(): List<IqRecordingInfo> {
+        val request = Request.Builder()
+            .url(apiUrl("/api/iq/recordings"))
+            .get()
+            .build()
+        http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return emptyList()
+            val text = response.body?.string().orEmpty()
+            val array = try {
+                JSONArray(text)
+            } catch (_: Exception) {
+                return emptyList()
+            }
+            val out = mutableListOf<IqRecordingInfo>()
+            for (index in 0 until array.length()) {
+                array.optJSONObject(index)?.let { out.add(IqRecordingInfo.fromJson(it)) }
+            }
+            return out
+        }
+    }
+
+    fun startIqRecord(deviceIds: List<String>): JSONObject {
+        val ids = deviceIds.map { it.trim() }.filter { it.isNotEmpty() }
+        val params = mutableListOf<Pair<String, String>>()
+        if (ids.size == 1) {
+            params.add("device_id" to ids[0])
+        } else if (ids.size > 1) {
+            params.add("device_ids" to ids.joinToString(","))
+        }
+        return executeJson("POST", "/api/iq/record/start", params)
+    }
+
+    fun stopIqRecord(): JSONObject = executeJson("POST", "/api/iq/record/stop")
+
+    fun deleteIqRecording(id: String): Boolean {
+        val request = Request.Builder()
+            .url(apiUrl("/api/iq/recordings/${encodeQuery(id)}"))
+            .delete()
+            .build()
         http.newCall(request).execute().use { response ->
             return response.isSuccessful
         }

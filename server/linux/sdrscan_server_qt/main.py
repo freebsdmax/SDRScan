@@ -53,6 +53,7 @@ try:
         QApplication,
         QButtonGroup,
         QCheckBox,
+        QComboBox,
         QFileDialog,
         QFrame,
         QGridLayout,
@@ -1008,6 +1009,20 @@ class ServerWindow(QMainWindow):
             "99-fobos-sdr.rules / 99-hackrf.rules; SDRplay RSP працює через встановлену SDRplay "
             "API 3.15, RTL-SDR — через пакет rtl-sdr."
         ))
+        add_separator(cl)
+        cl.addWidget(field_label("Ядро сервера"))
+        cl.addSpacing(5)
+        self.engine_combo = QComboBox()
+        self.engine_combo.addItem("Rust — sdrscan-server-rust (типово)", "rust")
+        self.engine_combo.addItem("Python — sdrscan-server.exe", "python")
+        engine_value = str(cfg.get("server_engine") or "rust").strip().lower()
+        self.engine_combo.setCurrentIndex(1 if engine_value == "python" else 0)
+        cl.addWidget(self.engine_combo)
+        cl.addSpacing(5)
+        cl.addWidget(tiny(
+            "Rust — типове ядро (швидше, менше RAM); Python — запасне. Якщо Rust-бінарника "
+            "немає, вікно автоматично запустить Python-ядро."
+        ))
         left_col.addWidget(card)
 
         # RTL-SDR / rtl_tcp
@@ -1184,6 +1199,7 @@ class ServerWindow(QMainWindow):
         return {
             "host": self.host_entry.text(),
             "port": self.port_entry.text(),
+            "server_engine": self.engine_combo.currentData() or "rust",
             "demo": bool(self.demo_check.isChecked()),
             "rtl_tcp_port": self.rtl_port_entry.text(),
             "rtl_gain": self.rtl_gain_entry.text(),
@@ -1269,6 +1285,31 @@ class ServerWindow(QMainWindow):
             return str(candidate)
         return sys.executable
 
+    def _server_rust(self) -> str | None:
+        override = os.environ.get("SDRSCAN_RUST_BIN", "").strip()
+        candidates: list[Path] = []
+        if override:
+            candidates.append(Path(override).expanduser())
+        candidates.extend([
+            SERVER_DIR / "sdrscan-server-rust",
+            LINUX_DIR / "sdrscan-server-rust",
+            SERVER_DIR.parent / "sdrscan-server-rust",
+            SERVER_DIR.parent / "rust-server" / "target" / "release" / "sdrscan-server",
+        ])
+        for candidate in candidates:
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+        return None
+
+    def _server_command(self) -> tuple[list[str], str]:
+        configured = str(self._loaded_config.get("server_engine") or "rust").strip().lower()
+        if configured != "python":
+            rust = self._server_rust()
+            if rust:
+                return [rust], "rust"
+            self._log_line("Rust-бінарник sdrscan-server-rust не знайдено — запускаю Python-ядро")
+        return [self._server_python(), "-m", "app.main"], "python"
+
     def _initial_start(self) -> None:
         if self._auto_start_flag or bool(self._gui_settings.get("auto_start", True)):
             self._start_server()
@@ -1278,7 +1319,8 @@ class ServerWindow(QMainWindow):
             return
         if not self._save_config(show_errors=True):
             return
-        if not (CORE_DIR / "app" / "main.py").is_file():
+        command, engine = self._server_command()
+        if engine == "python" and not (CORE_DIR / "app" / "main.py").is_file():
             self._message(
                 "SDR Scan Server",
                 f"Не знайдено ядро сервера: {CORE_DIR / 'app' / 'main.py'}",
@@ -1291,6 +1333,7 @@ class ServerWindow(QMainWindow):
         env["PYTHONPATH"] = str(CORE_DIR) + (
             os.pathsep + old_pythonpath if old_pythonpath else ""
         )
+        env.setdefault("SDRSCAN_HOME", str(SERVER_DIR))
         env["SDRSCAN_CONFIG"] = str(CONFIG_PATH)
         env["SDRSCAN_STATE"] = str(STATE_PATH)
         env["SDRSCAN_BACKEND"] = str(config.get("backend") or "auto")
@@ -1303,10 +1346,11 @@ class ServerWindow(QMainWindow):
             popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
             popen_kwargs["start_new_session"] = True
+        cwd = CORE_DIR if engine == "python" else SERVER_DIR
         try:
             process = subprocess.Popen(
-                [self._server_python(), "-m", "app.main"],
-                cwd=str(CORE_DIR),
+                command,
+                cwd=str(cwd),
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
@@ -1329,7 +1373,7 @@ class ServerWindow(QMainWindow):
         self._set_running_ui(True)
         self._set_status("Сервер запускається…")
         self._log_line(f"config: {CONFIG_PATH}")
-        self._log_line(f"Запуск сервера: {self._server_python()} -m app.main")
+        self._log_line(f"Запуск сервера ({engine}): {' '.join(command)}")
         threading.Thread(
             target=self._read_process_output, args=(process,), daemon=True
         ).start()

@@ -416,6 +416,15 @@ class ServerLogicTests(unittest.TestCase):
         self.assertEqual(config["retention_hours"], 72)
         self.assertEqual(config["max_record_seconds"], 300)
         self.assertEqual(config["data_dir"], "/tmp/data")
+        self.assertEqual(config["server_engine"], "rust")
+        py_config, _ = server_logic.build_config(
+            config, {"port": "47391", "server_engine": "python"}
+        )
+        self.assertEqual(py_config["server_engine"], "python")
+        bad_engine, _ = server_logic.build_config(
+            config, {"port": "47391", "server_engine": "unknown"}
+        )
+        self.assertEqual(bad_engine["server_engine"], "rust")
 
         demo_config, errors = server_logic.build_config(
             {"backend": "sdrplay"}, {"port": "1", "demo": True}

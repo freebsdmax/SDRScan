@@ -17,4 +17,8 @@ object SdrState {
     val update = MutableStateFlow<UpdateInfo?>(null)
     val spectrum = MutableStateFlow<SpectrumMsg?>(null)
     val uvd = MutableStateFlow<UvdState?>(null)
+    val iqActive = MutableStateFlow(false)
+    val iqBusy = MutableStateFlow(false)
+    val iqDevices = MutableStateFlow<List<IqRecordDevice>?>(null)
+    val iqRecordings = MutableStateFlow<List<IqRecordingInfo>>(emptyList())
 }

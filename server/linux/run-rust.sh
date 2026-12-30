@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Runs the Rust port of the server (bundled in official release tarballs as
-# sdrscan-server-rust next to this linux/ directory).  The Python server stays
-# available through ./run.sh; both speak the same REST/WS protocol.
+# Explicit Rust server launcher (the default engine; ./run.sh also prefers the
+# bundled Rust binary when it is present). The Python server stays available
+# through ./run-python.sh or SDRSCAN_SERVER_ENGINE=python ./run.sh; both speak
+# the same REST/WS protocol.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,5 +17,8 @@ if [ ! -x "$BIN" ]; then
     exit 1
 fi
 
+export SDRSCAN_CONFIG="${SDRSCAN_CONFIG:-$SERVER/config.json}"
+export SDRSCAN_HOME="${SDRSCAN_HOME:-$SERVER}"
+echo "Settings: $SDRSCAN_CONFIG"
 echo "SDR Scan (Rust) is starting - the listen address is printed below"
 exec "$BIN" "$@"

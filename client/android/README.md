@@ -33,8 +33,15 @@ Or open the `client/android` folder in Android Studio and press Run.
    connection alive.
 4. The **Сканер** tab shows status and lets you start/stop scanning and
    toggle live audio.
-5. The **Профіль** tab edits frequencies/ranges and applies them to the server.
-6. The **Записи** tab syncs the server archive and lists local recordings.
+5. The **Спектр** tab has live controls (RF gain with the receiver's real max
+   range, and **⏺ Записати IQ** — one or several receivers can be selected in
+   multi-SDR; each writes a `cu8` file named with its frequency range).
+6. The **Профіль** tab edits frequencies/ranges and applies them to the server.
+7. The **Записи** tab syncs the server archive, lists local recordings and shows
+   server IQ recordings (`<low>-<high>MHz.cu8`) with delete/refresh.
+8. The **Пристрої** tab shows role, Fs, frequency range, RF gain max and the
+   receiver hardware settings (LNA/VGA/AMP, antenna, filter, bias tee, USB
+   format/buffers, master clock, REF/PPS, PPM, R820T, direct sampling, AGC).
 
 ## Architecture
 

@@ -34,8 +34,10 @@ status, update button and minimize/maximize/close buttons.
 - Python 3.10+
 - PySide6 (Qt 6, installed as a pip wheel into this folder's `.venv`)
 - The server core venv from `server/linux/install.sh` (`../.venv`) is separate
-  and unchanged; the window only launches `../.venv/bin/python -m app.main`
-  (or `SDRSCAN_SERVER_PYTHON` when set).
+  and unchanged. The window launches `../sdrscan-server-rust` by default; if it
+  is missing (or `server_engine` is `python`) it falls back to
+  `../.venv/bin/python -m app.main` (`SDRSCAN_SERVER_PYTHON` overrides Python;
+  `SDRSCAN_RUST_BIN` overrides the Rust binary path).
 
 ## Install and run
 
@@ -65,6 +67,9 @@ and one server on the same port should run at a time.
 - `state.json` next to it or `SDRSCAN_STATE` — live server state read every
   second.
 - `SDRSCAN_SERVER_PYTHON` — explicit Python interpreter for the server core.
+- `SDRSCAN_RUST_BIN` — explicit path to `sdrscan-server-rust` (default engine is
+  Rust; Python is used when the Rust binary is missing or `server_engine` is
+  set to `python`).
 
 ## Files
 

@@ -52,6 +52,11 @@ class SdrService : Service(), SdrClient.Listener {
         const val ACTION_BANDWIDTH = "com.sdrscan.BANDWIDTH"
         const val ACTION_OFFSET = "com.sdrscan.OFFSET"
         const val ACTION_LIVE_FILTER = "com.sdrscan.LIVE_FILTER"
+        const val ACTION_IQ_TOGGLE = "com.sdrscan.IQ_TOGGLE"
+        const val ACTION_IQ_START = "com.sdrscan.IQ_START"
+        const val ACTION_IQ_STOP = "com.sdrscan.IQ_STOP"
+        const val ACTION_IQ_REFRESH = "com.sdrscan.IQ_REFRESH"
+        const val ACTION_IQ_DELETE = "com.sdrscan.IQ_DELETE"
 
         const val EXTRA_URL = "url"
         const val EXTRA_FREQ = "freq"
@@ -65,6 +70,8 @@ class SdrService : Service(), SdrClient.Listener {
         const val EXTRA_FLATTEN = "flatten"
         const val EXTRA_HZ = "hz"
         const val EXTRA_PERCENT = "percent"
+        const val EXTRA_IDS = "ids"
+        const val EXTRA_PAYLOAD = "payload"
 
         const val DEFAULT_PORT = 47391
 
@@ -242,6 +249,17 @@ class SdrService : Service(), SdrClient.Listener {
                 val payload = JSONObject().put("type", "device_config").put("id", deviceId)
                 if (intent.hasExtra(EXTRA_MODE)) payload.put("role", intent.getStringExtra(EXTRA_MODE))
                 if (intent.hasExtra(EXTRA_HZ)) payload.put("sample_rate", intent.getIntExtra(EXTRA_HZ, 0))
+                val extraRaw = intent.getStringExtra(EXTRA_PAYLOAD)
+                if (!extraRaw.isNullOrBlank()) {
+                    try {
+                        val extra = JSONObject(extraRaw)
+                        val keys = extra.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            payload.put(key, extra.get(key))
+                        }
+                    } catch (_: Exception) { }
+                }
                 client.send(payload)
             }
             ACTION_BANDWIDTH -> client.send(
@@ -252,6 +270,32 @@ class SdrService : Service(), SdrClient.Listener {
             ACTION_OFFSET -> client.send(
                 JSONObject().put("type", "offset").put("hz", intent.getLongExtra(EXTRA_HZ, 0L))
             )
+            ACTION_IQ_TOGGLE -> toggleIqRecord()
+            ACTION_IQ_START -> {
+                val raw = intent.getStringExtra(EXTRA_IDS) ?: ""
+                val ids = raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                if (ids.isNotEmpty()) {
+                    startIqRecord(ids)
+                } else {
+                    SdrState.iqDevices.value = null
+                    SdrState.iqBusy.value = false
+                }
+            }
+            ACTION_IQ_STOP -> stopIqRecord()
+            ACTION_IQ_REFRESH -> refreshIqState()
+            ACTION_IQ_DELETE -> {
+                val id = intent.getStringExtra(EXTRA_ID)
+                if (!id.isNullOrBlank()) {
+                    scope.launch {
+                        try {
+                            client.deleteIqRecording(id)
+                        } catch (e: Exception) {
+                            SdrState.message.value = "IQ-запис: ${e.message}"
+                        }
+                        refreshIqRecordings()
+                    }
+                }
+            }
         }
         return START_STICKY
     }
@@ -267,8 +311,128 @@ class SdrService : Service(), SdrClient.Listener {
         SdrState.connected.value = false
         SdrState.manualRecord.value = false
         SdrState.uvd.value = null
+        SdrState.iqActive.value = false
+        SdrState.iqBusy.value = false
+        SdrState.iqDevices.value = null
         finishRecording(null, partial = true)
         updateNotification("offline")
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* live IQ recording (single or simultaneous multi-receiver)           */
+    /* ------------------------------------------------------------------ */
+    private fun extractIqRecordings(resp: JSONObject): List<IqRecordingInfo> {
+        val out = mutableListOf<IqRecordingInfo>()
+        resp.optJSONArray("recordings")?.let { array ->
+            for (index in 0 until array.length()) {
+                array.optJSONObject(index)?.let { out.add(IqRecordingInfo.fromJson(it)) }
+            }
+        }
+        if (out.isEmpty()) {
+            resp.optJSONObject("recording")?.let { out.add(IqRecordingInfo.fromJson(it)) }
+        }
+        return out.filter { it.id.isNotBlank() || it.name.isNotBlank() }
+    }
+
+    private fun toggleIqRecord() {
+        if (SdrState.iqActive.value) {
+            stopIqRecord()
+            return
+        }
+        if (SdrState.iqBusy.value) return
+        SdrState.iqBusy.value = true
+        scope.launch {
+            try {
+                val devices = client.fetchIqDevices()
+                if (devices.size > 1) {
+                    SdrState.iqDevices.value = devices
+                    SdrState.iqBusy.value = false
+                } else {
+                    startIqRecord(devices.map { it.id }.filter { it.isNotBlank() })
+                }
+            } catch (e: Exception) {
+                SdrState.message.value = "IQ: ${e.message}"
+                SdrState.iqBusy.value = false
+            }
+        }
+    }
+
+    private fun startIqRecord(ids: List<String>) {
+        SdrState.iqBusy.value = true
+        SdrState.iqDevices.value = null
+        scope.launch {
+            try {
+                val resp = client.startIqRecord(ids)
+                val active = resp.optBoolean("active", false)
+                SdrState.iqActive.value = active
+                if (active) {
+                    val recs = extractIqRecordings(resp)
+                    val names = recs.map {
+                        it.deviceName.ifBlank { it.deviceId }
+                    }.filter { it.isNotBlank() }
+                    SdrState.message.value = when {
+                        names.size > 1 ->
+                            "IQ-запис розпочато (${names.size} приймачі: ${names.joinToString(", ")})"
+                        names.size == 1 -> "IQ-запис розпочато (${names[0]})"
+                        else -> "IQ-запис розпочато"
+                    }
+                    refreshIqRecordings()
+                } else {
+                    SdrState.message.value = "Сервер не почав запис IQ"
+                }
+            } catch (e: Exception) {
+                SdrState.message.value = "IQ запис: ${e.message}"
+                try {
+                    SdrState.iqActive.value = client.iqRecordStatus().optBoolean("active", false)
+                } catch (_: Exception) { }
+            } finally {
+                SdrState.iqBusy.value = false
+            }
+        }
+    }
+
+    private fun stopIqRecord() {
+        if (SdrState.iqBusy.value) return
+        SdrState.iqBusy.value = true
+        scope.launch {
+            try {
+                val resp = client.stopIqRecord()
+                SdrState.iqActive.value = false
+                val recs = extractIqRecordings(resp)
+                SdrState.message.value = when {
+                    recs.size == 1 -> "IQ-запис збережено: ${recs[0].name}"
+                    recs.size > 1 -> "IQ-записів збережено: ${recs.size} — " +
+                        recs.joinToString("; ") { it.name }
+                    else -> "Запис IQ зупинено (файл порожній)"
+                }
+                refreshIqRecordings()
+            } catch (e: Exception) {
+                SdrState.message.value = "IQ запис: ${e.message}"
+            } finally {
+                SdrState.iqBusy.value = false
+            }
+        }
+    }
+
+    private fun refreshIqRecordings() {
+        scope.launch {
+            try {
+                SdrState.iqRecordings.value = client.fetchIqRecordings()
+            } catch (_: Exception) {
+                // Older server or temporary network error; keep the previous list.
+            }
+        }
+    }
+
+    private fun refreshIqState() {
+        scope.launch {
+            try {
+                SdrState.iqActive.value = client.iqRecordStatus().optBoolean("active", false)
+            } catch (_: Exception) { }
+            try {
+                SdrState.iqRecordings.value = client.fetchIqRecordings()
+            } catch (_: Exception) { }
+        }
     }
 
     /* ------------------------------------------------------------------ */
@@ -470,6 +634,9 @@ class SdrService : Service(), SdrClient.Listener {
         SdrState.connected.value = false
         SdrState.manualRecord.value = false
         SdrState.uvd.value = null
+        SdrState.iqActive.value = false
+        SdrState.iqBusy.value = false
+        SdrState.iqDevices.value = null
         finishRecording(null, partial = true)
         updateNotification("offline")
     }
@@ -593,6 +760,10 @@ class SdrService : Service(), SdrClient.Listener {
                 }
 
                 SdrState.local.value = store.all()
+                try {
+                    SdrState.iqRecordings.value = client.fetchIqRecordings()
+                    SdrState.iqActive.value = client.iqRecordStatus().optBoolean("active", false)
+                } catch (_: Exception) { }
                 if (added > 0) SdrState.message.value = "синхронізовано: $added"
             } catch (e: Exception) {
                 SdrState.message.value = "синхронізація: ${e.message}"
