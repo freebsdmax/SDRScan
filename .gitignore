@@ -55,6 +55,11 @@ android-usb/build/
 android-usb/libusb/
 android-usb/*.deb
 
+# --- local-only presentation materials (not published) ----------------------
+docs/architecture/
+tools/build_*_deck.py
+tools/build_*_brief.py
+
 # --- IDE / OS --------------------------------------------------------------
 .vs/
 .idea/

@@ -64,7 +64,7 @@ except ImportError:
     IgnoredFreqsDialog = RecordFilterDialog = TaskManagerWindow = None
 
 APP_ID = "org.sdrscan.Client"
-APP_VERSION = "0.2.6d"
+APP_VERSION = "0.2.6e"
 UPDATE_REPO = "freebsdmax/SDRScan"
 UPDATE_ASSET = "sdrscan-client-linux.tar.gz"
 
