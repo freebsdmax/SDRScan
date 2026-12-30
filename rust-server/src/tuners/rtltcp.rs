@@ -1593,8 +1593,11 @@ const B200_WIRE_FORMATS: [&str; 3] = ["sc16", "sc12", "sc8"];
 const B200_NUM_RECV_FRAMES_OPTIONS: [u32; 7] = [16, 32, 64, 128, 256, 512, 1024];
 const B200_RECV_FRAME_SIZE_OPTIONS: [u32; 3] = [8176, 16360, 16384];
 const B200_DEFAULT_WIRE_FORMAT: &str = "sc12";
-const B200_DEFAULT_NUM_RECV_FRAMES: u32 = 256;
-const B200_DEFAULT_RECV_FRAME_SIZE: u32 = 16384;
+// UHD's default B200 USB ring (16 x 8176 B) is the only combination verified
+// stable on Windows so far.  Large rings (e.g. 256 x 16360) make UHD return
+// single 4k-sample packets with constant overflows, which collapses audio.
+const B200_DEFAULT_NUM_RECV_FRAMES: u32 = 16;
+const B200_DEFAULT_RECV_FRAME_SIZE: u32 = 8176;
 const B200_CLOCK_SOURCES: [&str; 2] = ["internal", "external"];
 const B200_TIME_SOURCES: [&str; 2] = ["internal", "external"];
 const B200_MASTER_CLOCK_MIN: u32 = 5_000_000;
@@ -2990,11 +2993,11 @@ mod b200_option_tests {
             .await);
         assert!(dev.hardware_options().unwrap()["baseband_filter_hz"].is_null());
 
-        // High-rate-safe USB defaults: sc12 + 256 frames x 16384 bytes.
+        // Stable USB defaults: sc12 + 16 frames x 8176 bytes.
         let hw = dev.hardware_options().unwrap();
         assert_eq!(hw["wire_format"], "sc12");
-        assert_eq!(hw["num_recv_frames"], 256);
-        assert_eq!(hw["recv_frame_size"], 16384);
+        assert_eq!(hw["num_recv_frames"], 16);
+        assert_eq!(hw["recv_frame_size"], 8176);
         assert!(dev
             .set_hardware_option("wire_format", &json!("sc8"))
             .await);
@@ -3021,8 +3024,8 @@ mod b200_option_tests {
             .set_hardware_option("recv_frame_size", &Value::Null)
             .await);
         let hw = dev.hardware_options().unwrap();
-        assert_eq!(hw["num_recv_frames"], 256);
-        assert_eq!(hw["recv_frame_size"], 16384);
+        assert_eq!(hw["num_recv_frames"], 16);
+        assert_eq!(hw["recv_frame_size"], 8176);
         assert!(!dev
             .set_hardware_option("wire_format", &json!("sc99"))
             .await);

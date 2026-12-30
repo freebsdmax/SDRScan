@@ -455,7 +455,7 @@ public partial class MainWindow
                 }
                 if (device.NumRecvFramesSupported)
                 {
-                    var frameChoices = new List<DeviceIntOption> { new() { Value = null, Label = "USB буфери: Авто (256)" } };
+                    var frameChoices = new List<DeviceIntOption> { new() { Value = null, Label = "USB буфери: Авто (16)" } };
                     frameChoices.AddRange((device.NumRecvFramesOptions ?? new List<int> { 16, 32, 64, 128, 256, 512, 1024 })
                         .Where(n => n > 0).Distinct().OrderBy(n => n)
                         .Select(n => new DeviceIntOption { Value = n, Label = $"USB буфери: {n}" }));
@@ -464,7 +464,7 @@ public partial class MainWindow
                         ItemsSource = frameChoices,
                         IsEnabled = device.Connected,
                         Margin = new Thickness(0, 3, 0, 0),
-                        ToolTip = "Кількість USB-буферів прийому (num_recv_frames). Авто = 256 (біля 4 МБ); 512/1024 — більший запас для 40–56 MS/s (на Linux може знадобитися збільшити usbfs_memory_mb).",
+                        ToolTip = "Кількість USB-буферів прийому (num_recv_frames). Авто = 16 (стабільно разом із кадром 8176 Б). Великі значення (256/512/1024) можуть перевантажити UHD-потік на Windows.",
                     };
                     framesCombo.SelectedItem = device.NumRecvFrames.HasValue
                         ? frameChoices.FirstOrDefault(opt => opt.Value == device.NumRecvFrames.Value) ?? frameChoices[0]
@@ -482,7 +482,7 @@ public partial class MainWindow
                 }
                 if (device.RecvFrameSizeSupported)
                 {
-                    var sizeChoices = new List<DeviceIntOption> { new() { Value = null, Label = "USB кадр: Авто (16384)" } };
+                    var sizeChoices = new List<DeviceIntOption> { new() { Value = null, Label = "USB кадр: Авто (8176)" } };
                     sizeChoices.AddRange((device.RecvFrameSizeOptions ?? new List<int> { 8176, 16360 })
                         .Where(n => n > 0).Distinct().OrderBy(n => n)
                         .Select(n => new DeviceIntOption { Value = n, Label = $"USB кадр: {n} Б" }));
@@ -491,7 +491,7 @@ public partial class MainWindow
                         ItemsSource = sizeChoices,
                         IsEnabled = device.Connected,
                         Margin = new Thickness(0, 3, 0, 0),
-                        ToolTip = "Розмір одного USB-буфера прийому (recv_frame_size). 16384 UHD округлює до 16360 Б.",
+                        ToolTip = "Розмір одного USB-буфера прийому (recv_frame_size). Авто = 8176 Б (стабільно); 16360 — максимум UHD (16384 округлюється до 16360).",
                     };
                     sizeCombo.SelectedItem = device.RecvFrameSize.HasValue
                         ? sizeChoices.FirstOrDefault(opt => opt.Value == device.RecvFrameSize.Value) ?? sizeChoices[0]

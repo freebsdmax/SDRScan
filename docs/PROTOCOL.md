@@ -354,7 +354,7 @@ Backend сервера (`config.json` → `backend`): `auto` (типово: ус
 `b200_wire_format` = `sc16`/`sc12`/`sc8` (або `otw_format=` у `b200_args`);
 Python і Rust ядра; у картці пристрою — підсилення RX 0–76 дБ, антена `TX/RX`/`RX2`,
 апаратний фільтр `baseband_filter_hz` 0.2–56 МГц або авто, USB-формат IQ (`wire_format`,
-типово `sc12`), USB-буфери `num_recv_frames`/`recv_frame_size` (типово 256 / 16384, UHD приймає до 16360 Б; доступні 512/1024),
+типово `sc12`), USB-буфери `num_recv_frames`/`recv_frame_size` (типово 16 / 8176; UHD приймає `recv_frame_size` до 16360 Б, 16384 зводиться до 16360),
 `master_clock_rate` 5–56 МГц або авто, `clock_source`/`time_source` (`internal`/`external`);
 у `device_config` відповідні поля). У `auto`:
 `rtl_gain` (`auto` або число дБ), `rtl_sample_rate`, `multi_overlap_percent` (0–50, типово
