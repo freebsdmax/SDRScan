@@ -919,6 +919,9 @@ async fn handle_ws(st: &AppState, engine: &Arc<Engine>, cfg: &Arc<config::Config
                 "wire_format",
                 "num_recv_frames",
                 "recv_frame_size",
+                "master_clock_rate",
+                "clock_source",
+                "time_source",
             ] {
                 let Some(value) = obj.get(option_key) else { continue };
                 let dev_id = if id_text.trim().is_empty() {

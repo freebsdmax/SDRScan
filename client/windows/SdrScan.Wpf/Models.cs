@@ -146,6 +146,17 @@ public sealed class SdrDevice
     public bool RecvFrameSizeSupported { get; set; }
     public int? RecvFrameSize { get; set; }
     public List<int>? RecvFrameSizeOptions { get; set; }
+    public bool MasterClockRateSupported { get; set; }
+    public int? MasterClockRate { get; set; }
+    public int? MasterClockRateMin { get; set; }
+    public int? MasterClockRateMax { get; set; }
+    public List<int>? MasterClockRateChoices { get; set; }
+    public bool ClockSourceSupported { get; set; }
+    public string? ClockSource { get; set; }
+    public List<string>? ClockSourceOptions { get; set; }
+    public bool TimeSourceSupported { get; set; }
+    public string? TimeSource { get; set; }
+    public List<string>? TimeSourceOptions { get; set; }
 }
 
 public sealed class PanoramaSlice

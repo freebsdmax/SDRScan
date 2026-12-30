@@ -80,6 +80,7 @@ public partial class MainWindow
             $"{d.Id}:{d.Connected}:{d.WorkRole}:{d.DesiredRate}:{string.Join(',', d.RateChoices ?? new List<int>())}:{d.Driver}:{d.Name}:" +
             $"lna={d.LnaDb}:vga={d.VgaDb}:amp={d.Amp}:antenna={d.Antenna}:" +
             $"wire={d.WireFormat}:frames={d.NumRecvFrames}:frame_size={d.RecvFrameSize}:" +
+            $"mclk={d.MasterClockRate}:clk={d.ClockSource}:time={d.TimeSource}:" +
             $"bias={d.BiasTee}:filter={d.BasebandFilterHz}:ppm={d.Ppm}:" +
             $"off={d.OffsetTuning}:ds={d.DirectSampling}:agc={d.DigitalAgc}"))
             + $"|multi={multi}";
@@ -153,7 +154,8 @@ public partial class MainWindow
         var hasGain = device.LnaChoices != null && device.LnaChoices.Count > 0;
         var hasOptions = device.AntennaSupported
             || device.WireFormatSupported || device.NumRecvFramesSupported
-            || device.RecvFrameSizeSupported
+            || device.RecvFrameSizeSupported || device.MasterClockRateSupported
+            || device.ClockSourceSupported || device.TimeSourceSupported
             || device.BiasTeeSupported || device.BasebandFilterSupported
             || device.PpmSupported || device.OffsetTuningSupported
             || device.DirectSamplingSupported || device.DigitalAgcSupported;
@@ -453,8 +455,8 @@ public partial class MainWindow
                 }
                 if (device.NumRecvFramesSupported)
                 {
-                    var frameChoices = new List<DeviceIntOption> { new() { Value = null, Label = "USB буфери: Авто" } };
-                    frameChoices.AddRange((device.NumRecvFramesOptions ?? new List<int> { 16, 32, 64, 128, 256 })
+                    var frameChoices = new List<DeviceIntOption> { new() { Value = null, Label = "USB буфери: Авто (256)" } };
+                    frameChoices.AddRange((device.NumRecvFramesOptions ?? new List<int> { 16, 32, 64, 128, 256, 512, 1024 })
                         .Where(n => n > 0).Distinct().OrderBy(n => n)
                         .Select(n => new DeviceIntOption { Value = n, Label = $"USB буфери: {n}" }));
                     var framesCombo = new ComboBox
@@ -462,7 +464,7 @@ public partial class MainWindow
                         ItemsSource = frameChoices,
                         IsEnabled = device.Connected,
                         Margin = new Thickness(0, 3, 0, 0),
-                        ToolTip = "Кількість USB-буферів прийому (num_recv_frames); більше — стійкіше на високих смугах.",
+                        ToolTip = "Кількість USB-буферів прийому (num_recv_frames). Авто = 256 (біля 4 МБ); 512/1024 — більший запас для 40–56 MS/s (на Linux може знадобитися збільшити usbfs_memory_mb).",
                     };
                     framesCombo.SelectedItem = device.NumRecvFrames.HasValue
                         ? frameChoices.FirstOrDefault(opt => opt.Value == device.NumRecvFrames.Value) ?? frameChoices[0]
@@ -480,7 +482,7 @@ public partial class MainWindow
                 }
                 if (device.RecvFrameSizeSupported)
                 {
-                    var sizeChoices = new List<DeviceIntOption> { new() { Value = null, Label = "USB кадр: Авто" } };
+                    var sizeChoices = new List<DeviceIntOption> { new() { Value = null, Label = "USB кадр: Авто (16384)" } };
                     sizeChoices.AddRange((device.RecvFrameSizeOptions ?? new List<int> { 8176, 16360 })
                         .Where(n => n > 0).Distinct().OrderBy(n => n)
                         .Select(n => new DeviceIntOption { Value = n, Label = $"USB кадр: {n} Б" }));
@@ -489,7 +491,7 @@ public partial class MainWindow
                         ItemsSource = sizeChoices,
                         IsEnabled = device.Connected,
                         Margin = new Thickness(0, 3, 0, 0),
-                        ToolTip = "Розмір одного USB-буфера прийому (recv_frame_size), байти.",
+                        ToolTip = "Розмір одного USB-буфера прийому (recv_frame_size). 16384 UHD округлює до 16360 Б.",
                     };
                     sizeCombo.SelectedItem = device.RecvFrameSize.HasValue
                         ? sizeChoices.FirstOrDefault(opt => opt.Value == device.RecvFrameSize.Value) ?? sizeChoices[0]
@@ -504,6 +506,94 @@ public partial class MainWindow
                         }
                     };
                     extra.Children.Add(sizeCombo);
+                }
+                if (device.MasterClockRateSupported)
+                {
+                    var mclkChoices = new List<DeviceIntOption> { new() { Value = null, Label = "Master clock: Авто" } };
+                    var mclkValues = (device.MasterClockRateChoices ?? new List<int>())
+                        .Where(hz => hz > 0).Distinct().OrderBy(hz => hz).ToList();
+                    if (device.MasterClockRate is int curMclk && curMclk > 0 && !mclkValues.Contains(curMclk))
+                        mclkValues.Add(curMclk);
+                    mclkValues.Sort();
+                    mclkChoices.AddRange(mclkValues.Select(hz => new DeviceIntOption
+                    {
+                        Value = hz,
+                        Label = string.Format(CultureInfo.InvariantCulture, "MCLK: {0:0.###} МГц", hz / 1e6),
+                    }));
+                    var mclkCombo = new ComboBox
+                    {
+                        ItemsSource = mclkChoices,
+                        IsEnabled = device.Connected,
+                        Margin = new Thickness(0, 3, 0, 0),
+                        ToolTip = "master_clock_rate — внутрішня частота АЦП/ЦАП B200mini (5–56 МГц); Auto — UHD підбирає під Fs.",
+                    };
+                    mclkCombo.SelectedItem = device.MasterClockRate.HasValue
+                        ? mclkChoices.FirstOrDefault(opt => opt.Value == device.MasterClockRate.Value) ?? mclkChoices[0]
+                        : mclkChoices[0];
+                    mclkCombo.SelectionChanged += async (_, _) =>
+                    {
+                        if (_buildingDevicesUi ||
+                            (!mclkCombo.IsKeyboardFocusWithin && !mclkCombo.IsDropDownOpen)) return;
+                        if (mclkCombo.SelectedItem is DeviceIntOption opt && opt.Value != device.MasterClockRate)
+                        {
+                            await SendDeviceConfigAsync(device.Id, masterClockRate: opt.Value, setMasterClockRate: true);
+                        }
+                    };
+                    extra.Children.Add(mclkCombo);
+                }
+                if (device.ClockSourceSupported)
+                {
+                    var refChoices = (device.ClockSourceOptions ?? new List<string> { "internal", "external" })
+                        .Where(v => !string.IsNullOrWhiteSpace(v)).Distinct(StringComparer.OrdinalIgnoreCase)
+                        .Select(v => new DeviceTextOption { Value = v, Label = $"REF: {v}" }).ToList();
+                    var refCombo = new ComboBox
+                    {
+                        ItemsSource = refChoices,
+                        IsEnabled = device.Connected,
+                        Margin = new Thickness(0, 3, 0, 0),
+                        ToolTip = "clock_source: internal — внутрішній кварц; external — зовнішні 10 МГц на REF IN.",
+                    };
+                    refCombo.SelectedItem = refChoices.FirstOrDefault(opt =>
+                        string.Equals(opt.Value, device.ClockSource ?? "internal", StringComparison.OrdinalIgnoreCase))
+                        ?? refChoices.FirstOrDefault();
+                    refCombo.SelectionChanged += async (_, _) =>
+                    {
+                        if (_buildingDevicesUi ||
+                            (!refCombo.IsKeyboardFocusWithin && !refCombo.IsDropDownOpen)) return;
+                        if (refCombo.SelectedItem is DeviceTextOption opt &&
+                            !string.Equals(opt.Value, device.ClockSource ?? "internal", StringComparison.OrdinalIgnoreCase))
+                        {
+                            await SendDeviceConfigAsync(device.Id, clockSource: opt.Value);
+                        }
+                    };
+                    extra.Children.Add(refCombo);
+                }
+                if (device.TimeSourceSupported)
+                {
+                    var ppsChoices = (device.TimeSourceOptions ?? new List<string> { "internal", "external" })
+                        .Where(v => !string.IsNullOrWhiteSpace(v)).Distinct(StringComparer.OrdinalIgnoreCase)
+                        .Select(v => new DeviceTextOption { Value = v, Label = $"PPS: {v}" }).ToList();
+                    var ppsCombo = new ComboBox
+                    {
+                        ItemsSource = ppsChoices,
+                        IsEnabled = device.Connected,
+                        Margin = new Thickness(0, 3, 0, 0),
+                        ToolTip = "time_source: internal або external (зовнішній 1 PPS).",
+                    };
+                    ppsCombo.SelectedItem = ppsChoices.FirstOrDefault(opt =>
+                        string.Equals(opt.Value, device.TimeSource ?? "internal", StringComparison.OrdinalIgnoreCase))
+                        ?? ppsChoices.FirstOrDefault();
+                    ppsCombo.SelectionChanged += async (_, _) =>
+                    {
+                        if (_buildingDevicesUi ||
+                            (!ppsCombo.IsKeyboardFocusWithin && !ppsCombo.IsDropDownOpen)) return;
+                        if (ppsCombo.SelectedItem is DeviceTextOption opt &&
+                            !string.Equals(opt.Value, device.TimeSource ?? "internal", StringComparison.OrdinalIgnoreCase))
+                        {
+                            await SendDeviceConfigAsync(device.Id, timeSource: opt.Value);
+                        }
+                    };
+                    extra.Children.Add(ppsCombo);
                 }
                 if (device.BiasTeeSupported)
                 {
@@ -721,7 +811,11 @@ public partial class MainWindow
         int? numRecvFrames = null,
         bool setNumRecvFrames = false,
         int? recvFrameSize = null,
-        bool setRecvFrameSize = false)
+        bool setRecvFrameSize = false,
+        int? masterClockRate = null,
+        bool setMasterClockRate = false,
+        string? clockSource = null,
+        string? timeSource = null)
     {
         try
         {
@@ -741,6 +835,9 @@ public partial class MainWindow
             if (wireFormat != null) payload["wire_format"] = wireFormat;
             if (setNumRecvFrames) payload["num_recv_frames"] = numRecvFrames.HasValue ? (object)numRecvFrames.Value : null;
             if (setRecvFrameSize) payload["recv_frame_size"] = recvFrameSize.HasValue ? (object)recvFrameSize.Value : null;
+            if (setMasterClockRate) payload["master_clock_rate"] = masterClockRate.HasValue ? (object)masterClockRate.Value : null;
+            if (clockSource != null) payload["clock_source"] = clockSource;
+            if (timeSource != null) payload["time_source"] = timeSource;
             await SendSafe(payload);
             if (lnaGain.HasValue || vgaGain.HasValue || amp.HasValue)
             {
@@ -752,6 +849,7 @@ public partial class MainWindow
                 return;
             }
             if (antenna != null || wireFormat != null || setNumRecvFrames || setRecvFrameSize ||
+                setMasterClockRate || clockSource != null || timeSource != null ||
                 biasTee.HasValue || setBasebandFilter || ppm.HasValue || offsetTuning.HasValue || directSampling.HasValue || digitalAgc.HasValue)
             {
                 var parts = new List<string>();
@@ -759,6 +857,9 @@ public partial class MainWindow
                 if (wireFormat != null) parts.Add($"USB {wireFormat}");
                 if (setNumRecvFrames) parts.Add(numRecvFrames.HasValue ? $"буфери {numRecvFrames.Value}" : "буфери Авто");
                 if (setRecvFrameSize) parts.Add(recvFrameSize.HasValue ? $"кадр {recvFrameSize.Value} Б" : "кадр Авто");
+                if (setMasterClockRate) parts.Add(masterClockRate.HasValue ? $"MCLK {masterClockRate.Value / 1e6:0.###} МГц" : "MCLK Авто");
+                if (clockSource != null) parts.Add($"REF {clockSource}");
+                if (timeSource != null) parts.Add($"PPS {timeSource}");
                 if (biasTee.HasValue) parts.Add(biasTee.Value ? "Bias tee увімк." : "Bias tee вимк.");
                 if (setBasebandFilter) parts.Add(basebandFilterHz.HasValue ? $"фільтр {basebandFilterHz.Value / 1e6:0.##} МГц" : "фільтр Авто");
                 if (ppm.HasValue) parts.Add($"PPM {ppm.Value}");

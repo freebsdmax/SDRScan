@@ -701,6 +701,31 @@ impl Config {
                         entry.insert("wire_format".into(), json!(wire));
                     }
                 }
+                for (name, allowed) in [
+                    ("clock_source", ["internal", "external"]),
+                    ("time_source", ["internal", "external"]),
+                ] {
+                    if let Some(v) = obj.get(name) {
+                        let text = val_str(v).trim().to_ascii_lowercase();
+                        if allowed.contains(&text.as_str()) {
+                            entry.insert(name.into(), json!(text));
+                        }
+                    }
+                }
+                if let Some(v) = obj.get("master_clock_rate") {
+                    if v.is_null()
+                        || v.as_str()
+                            .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "" | "auto" | "0"))
+                            .unwrap_or(false)
+                        || v.as_f64().map(|n| n == 0.0).unwrap_or(false)
+                    {
+                        entry.insert("master_clock_rate".into(), Value::Null);
+                    } else if let Some(num) = parse_f64(v, f64::NAN).is_finite().then(|| parse_f64(v, 0.0).round() as i64) {
+                        if (5_000_000..=56_000_000).contains(&num) {
+                            entry.insert("master_clock_rate".into(), json!(num));
+                        }
+                    }
+                }
                 for (name, lo, hi) in [
                     ("num_recv_frames", 1i64, 4096i64),
                     ("recv_frame_size", 512i64, 32768i64),

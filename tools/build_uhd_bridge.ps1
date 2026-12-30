@@ -27,14 +27,21 @@ $cmakeArgs = @("-S", $source, "-B", $BuildDir, "-DCMAKE_BUILD_TYPE=Release")
 if ($UhdDir) {
     $cmakeArgs += "-DUHD_ROOT=$UhdDir"
     $cmakeArgs += "-DCMAKE_PREFIX_PATH=$UhdDir"
+    # Clear cached locations from an older configure (e.g. a removed SDK).
+    $cmakeArgs += "-USDRSCAN_UHD_INCLUDE_DIR"
+    $cmakeArgs += "-USDRSCAN_UHD_LIBRARY"
 } elseif ($env:UHD_DIR) {
     $cmakeArgs += "-DUHD_ROOT=$($env:UHD_DIR)"
     $cmakeArgs += "-DCMAKE_PREFIX_PATH=$($env:UHD_DIR)"
+    $cmakeArgs += "-USDRSCAN_UHD_INCLUDE_DIR"
+    $cmakeArgs += "-USDRSCAN_UHD_LIBRARY"
 }
 if ($BoostDir) {
     $cmakeArgs += "-DBOOST_ROOT=$BoostDir"
+    $cmakeArgs += "-USDRSCAN_BOOST_INCLUDE_DIR"
 } elseif ($env:BOOST_ROOT) {
     $cmakeArgs += "-DBOOST_ROOT=$($env:BOOST_ROOT)"
+    $cmakeArgs += "-USDRSCAN_BOOST_INCLUDE_DIR"
 }
 & $cmake @cmakeArgs
 if ($LASTEXITCODE -ne 0) { throw "UHD bridge configure failed" }

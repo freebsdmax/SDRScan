@@ -2263,6 +2263,7 @@ class MultiDevice(SdrDevice):
             "baseband_filter_hz", "bias_tee", "ppm",
             "offset_tuning", "direct_sampling", "digital_agc",
             "antenna", "wire_format", "num_recv_frames", "recv_frame_size",
+            "master_clock_rate", "clock_source", "time_source",
         )
         for slot in slots:
             setter = getattr(slot.device, "set_hardware_option", None)

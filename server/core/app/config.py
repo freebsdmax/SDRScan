@@ -639,6 +639,28 @@ def receiver_settings() -> dict:
                                 entry[name] = num
                         except (TypeError, ValueError):
                             pass
+            if "master_clock_rate" in value:
+                raw_mcr = value["master_clock_rate"]
+                if raw_mcr is None or (
+                    isinstance(raw_mcr, str)
+                    and raw_mcr.strip().lower() in ("", "auto", "0")
+                ):
+                    entry["master_clock_rate"] = None
+                else:
+                    try:
+                        mcr = int(round(float(raw_mcr)))
+                        if 5_000_000 <= mcr <= 56_000_000:
+                            entry["master_clock_rate"] = mcr
+                    except (TypeError, ValueError):
+                        pass
+            for name, allowed in (
+                ("clock_source", ("internal", "external")),
+                ("time_source", ("internal", "external")),
+            ):
+                if name in value:
+                    text = str(value.get(name) or "").strip().lower()
+                    if text in allowed:
+                        entry[name] = text
             if entry:
                 options[key.strip()] = entry
     return {

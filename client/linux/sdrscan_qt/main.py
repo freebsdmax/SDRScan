@@ -1706,6 +1706,7 @@ class MainWindow(QMainWindow):
             f"bias={d.get('bias_tee')}:filter={d.get('baseband_filter_hz')}:"
             f"antenna={d.get('antenna')}:wire={d.get('wire_format')}:"
             f"frames={d.get('num_recv_frames')}:frame_size={d.get('recv_frame_size')}:"
+            f"mclk={d.get('master_clock_rate')}:clk={d.get('clock_source')}:time={d.get('time_source')}:"
             f"ppm={d.get('ppm')}:off={d.get('offset_tuning')}:"
             f"ds={d.get('direct_sampling')}:agc={d.get('digital_agc')}"
             for d in devices
@@ -1875,6 +1876,9 @@ class MainWindow(QMainWindow):
                 "wire_format_supported",
                 "num_recv_frames_supported",
                 "recv_frame_size_supported",
+                "master_clock_rate_supported",
+                "clock_source_supported",
+                "time_source_supported",
                 "bias_tee_supported",
                 "baseband_filter_supported",
                 "ppm_supported",
@@ -2011,9 +2015,9 @@ class MainWindow(QMainWindow):
 
                 if bool(dev.get("num_recv_frames_supported")):
                     frames_combo = QComboBox()
-                    frames_combo.addItem("USB буфери: Авто", None)
+                    frames_combo.addItem("USB буфери: Авто (256)", None)
                     frame_options = [
-                        int(x) for x in (dev.get("num_recv_frames_options") or [16, 32, 64, 128, 256])
+                        int(x) for x in (dev.get("num_recv_frames_options") or [16, 32, 64, 128, 256, 512, 1024])
                         if int(x) > 0
                     ]
                     for frames in frame_options:
@@ -2028,7 +2032,7 @@ class MainWindow(QMainWindow):
                             pass
                     frames_combo.setEnabled(connected)
                     frames_combo.setToolTip(
-                        "Кількість USB-буферів прийому (num_recv_frames); більше — стійкіше на високих смугах."
+                        "Кількість USB-буферів прийому (num_recv_frames). Авто = 256 (~4 МБ); 512/1024 — більший запас для 40–56 MS/s (на Linux може знадобитися збільшити usbfs_memory_mb)."
                     )
                     frames_combo.activated.connect(
                         lambda _idx, d=did, cb=frames_combo, old=dev.get("num_recv_frames"):
@@ -2038,7 +2042,7 @@ class MainWindow(QMainWindow):
 
                 if bool(dev.get("recv_frame_size_supported")):
                     size_combo = QComboBox()
-                    size_combo.addItem("USB кадр: Авто", None)
+                    size_combo.addItem("USB кадр: Авто (16384)", None)
                     size_options = [
                         int(x) for x in (dev.get("recv_frame_size_options") or [8176, 16360])
                         if int(x) > 0
@@ -2055,13 +2059,79 @@ class MainWindow(QMainWindow):
                             pass
                     size_combo.setEnabled(connected)
                     size_combo.setToolTip(
-                        "Розмір одного USB-буфера прийому (recv_frame_size), байти."
+                        "Розмір одного USB-буфера прийому (recv_frame_size). 16384 UHD округлює до 16360 Б."
                     )
                     size_combo.activated.connect(
                         lambda _idx, d=did, cb=size_combo, old=dev.get("recv_frame_size"):
                             self._on_device_recv_frame_size_changed(d, cb, old)
                     )
                     gl.addWidget(size_combo)
+
+                if bool(dev.get("master_clock_rate_supported")):
+                    mclk_combo = QComboBox()
+                    mclk_combo.addItem("Master clock: Авто", None)
+                    mclk_values = sorted({
+                        int(hz) for hz in (dev.get("master_clock_rate_choices") or [])
+                        if int(hz) > 0
+                    })
+                    current_mclk = dev.get("master_clock_rate")
+                    if current_mclk not in (None, "", 0) and int(current_mclk) not in mclk_values:
+                        mclk_values.append(int(current_mclk))
+                        mclk_values.sort()
+                    for hz in mclk_values:
+                        mclk_combo.addItem(f"MCLK: {hz / 1e6:g} МГц", hz)
+                    if current_mclk not in (None, "", 0):
+                        idx = mclk_values.index(int(current_mclk)) + 1 if int(current_mclk) in mclk_values else 0
+                        mclk_combo.setCurrentIndex(idx)
+                    mclk_combo.setEnabled(connected)
+                    mclk_combo.setToolTip(
+                        "master_clock_rate — внутрішня частота АЦП/ЦАП B200mini (5–56 МГц); Авто — UHD підбирає під Fs."
+                    )
+                    mclk_combo.activated.connect(
+                        lambda _idx, d=did, cb=mclk_combo, old=dev.get("master_clock_rate"):
+                            self._on_device_master_clock_changed(d, cb, old)
+                    )
+                    gl.addWidget(mclk_combo)
+
+                if bool(dev.get("clock_source_supported")):
+                    ref_combo = QComboBox()
+                    ref_options = [
+                        str(x) for x in (dev.get("clock_source_options") or ["internal", "external"])
+                        if str(x).strip()
+                    ]
+                    for name in ref_options:
+                        ref_combo.addItem(f"REF: {name}", name)
+                    current_ref = str(dev.get("clock_source") or "internal")
+                    ref_idx = ref_options.index(current_ref) if current_ref in ref_options else 0
+                    ref_combo.setCurrentIndex(ref_idx)
+                    ref_combo.setEnabled(connected)
+                    ref_combo.setToolTip(
+                        "clock_source: internal — внутрішній кварц; external — зовнішні 10 МГц на REF IN."
+                    )
+                    ref_combo.activated.connect(
+                        lambda _idx, d=did, cb=ref_combo, old=current_ref:
+                            self._on_device_clock_source_changed(d, cb, old)
+                    )
+                    gl.addWidget(ref_combo)
+
+                if bool(dev.get("time_source_supported")):
+                    pps_combo = QComboBox()
+                    pps_options = [
+                        str(x) for x in (dev.get("time_source_options") or ["internal", "external"])
+                        if str(x).strip()
+                    ]
+                    for name in pps_options:
+                        pps_combo.addItem(f"PPS: {name}", name)
+                    current_pps = str(dev.get("time_source") or "internal")
+                    pps_idx = pps_options.index(current_pps) if current_pps in pps_options else 0
+                    pps_combo.setCurrentIndex(pps_idx)
+                    pps_combo.setEnabled(connected)
+                    pps_combo.setToolTip("time_source: internal або external (зовнішній 1 PPS).")
+                    pps_combo.activated.connect(
+                        lambda _idx, d=did, cb=pps_combo, old=current_pps:
+                            self._on_device_time_source_changed(d, cb, old)
+                    )
+                    gl.addWidget(pps_combo)
 
                 if bool(dev.get("bias_tee_supported")):
                     bias_check = QCheckBox("Bias tee 3.3 В")
@@ -2218,6 +2288,29 @@ class MainWindow(QMainWindow):
             return
         self._send_device_config(dev_id, **{key: bool(checked)})
 
+    def _on_device_master_clock_changed(self, dev_id: str, combo: QComboBox, old: object) -> None:
+        if self._devices_building:
+            return
+        value = combo.currentData()
+        old_value = None if old in (None, "", 0, "0") else int(old)
+        new_value = None if value in (None, "", 0, "0") else int(value)
+        if new_value != old_value:
+            self._send_device_config(dev_id, set_master_clock_rate=True, master_clock_rate=new_value)
+
+    def _on_device_clock_source_changed(self, dev_id: str, combo: QComboBox, old: str) -> None:
+        if self._devices_building:
+            return
+        value = str(combo.currentData() or "").strip().lower()
+        if value and value != str(old or "internal").strip().lower():
+            self._send_device_config(dev_id, clock_source=value)
+
+    def _on_device_time_source_changed(self, dev_id: str, combo: QComboBox, old: str) -> None:
+        if self._devices_building:
+            return
+        value = str(combo.currentData() or "").strip().lower()
+        if value and value != str(old or "internal").strip().lower():
+            self._send_device_config(dev_id, time_source=value)
+
     def _on_device_wire_format_changed(self, dev_id: str, combo: QComboBox, old: str) -> None:
         if self._devices_building:
             return
@@ -2318,6 +2411,10 @@ class MainWindow(QMainWindow):
         num_recv_frames: int | None = None,
         set_recv_frame_size: bool = False,
         recv_frame_size: int | None = None,
+        set_master_clock_rate: bool = False,
+        master_clock_rate: int | None = None,
+        clock_source: str | None = None,
+        time_source: str | None = None,
     ) -> None:
         if not self.connected:
             return
@@ -2354,6 +2451,12 @@ class MainWindow(QMainWindow):
             payload["num_recv_frames"] = None if num_recv_frames is None else int(num_recv_frames)
         if set_recv_frame_size:
             payload["recv_frame_size"] = None if recv_frame_size is None else int(recv_frame_size)
+        if set_master_clock_rate:
+            payload["master_clock_rate"] = None if master_clock_rate is None else int(master_clock_rate)
+        if clock_source is not None:
+            payload["clock_source"] = str(clock_source)
+        if time_source is not None:
+            payload["time_source"] = str(time_source)
         self.send(payload)
         if lna_gain is not None or vga_gain is not None or amp is not None:
             parts = []
@@ -2367,6 +2470,7 @@ class MainWindow(QMainWindow):
         elif (
             antenna is not None or wire_format is not None
             or set_num_recv_frames or set_recv_frame_size
+            or set_master_clock_rate or clock_source is not None or time_source is not None
             or bias_tee is not None or set_baseband_filter or ppm is not None
             or offset_tuning is not None or direct_sampling is not None
             or digital_agc is not None
@@ -2380,6 +2484,12 @@ class MainWindow(QMainWindow):
                 parts.append("буфери Авто" if num_recv_frames is None else f"буфери {num_recv_frames}")
             if set_recv_frame_size:
                 parts.append("кадр Авто" if recv_frame_size is None else f"кадр {recv_frame_size} Б")
+            if set_master_clock_rate:
+                parts.append("MCLK Авто" if master_clock_rate is None else f"MCLK {master_clock_rate / 1e6:g} МГц")
+            if clock_source is not None:
+                parts.append(f"REF {clock_source}")
+            if time_source is not None:
+                parts.append(f"PPS {time_source}")
             if bias_tee is not None:
                 parts.append("Bias tee увімк." if bias_tee else "Bias tee вимк.")
             if set_baseband_filter:

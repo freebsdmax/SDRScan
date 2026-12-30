@@ -1590,14 +1590,28 @@ const B200_FILTER_CHOICES: [u32; 14] = [
     40_000_000, 50_000_000, 56_000_000,
 ];
 const B200_WIRE_FORMATS: [&str; 3] = ["sc16", "sc12", "sc8"];
-const B200_NUM_RECV_FRAMES_OPTIONS: [u32; 5] = [16, 32, 64, 128, 256];
-const B200_RECV_FRAME_SIZE_OPTIONS: [u32; 2] = [8176, 16360];
+const B200_NUM_RECV_FRAMES_OPTIONS: [u32; 7] = [16, 32, 64, 128, 256, 512, 1024];
+const B200_RECV_FRAME_SIZE_OPTIONS: [u32; 3] = [8176, 16360, 16384];
+const B200_DEFAULT_WIRE_FORMAT: &str = "sc12";
+const B200_DEFAULT_NUM_RECV_FRAMES: u32 = 256;
+const B200_DEFAULT_RECV_FRAME_SIZE: u32 = 16384;
+const B200_CLOCK_SOURCES: [&str; 2] = ["internal", "external"];
+const B200_TIME_SOURCES: [&str; 2] = ["internal", "external"];
+const B200_MASTER_CLOCK_MIN: u32 = 5_000_000;
+const B200_MASTER_CLOCK_MAX: u32 = 56_000_000;
+const B200_MASTER_CLOCK_CHOICES: [u32; 8] = [
+    5_000_000, 10_000_000, 16_000_000, 20_000_000,
+    32_000_000, 40_000_000, 50_000_000, 56_000_000,
+];
 
-/// Split managed UHD args (USB wire format / receive buffers) from extra args.
-fn parse_b200_args(args: &str) -> (String, Option<u32>, Option<u32>, String) {
-    let mut wire = "sc16".to_string();
-    let mut frames: Option<u32> = None;
-    let mut frame_size: Option<u32> = None;
+/// Split managed UHD args (USB wire format / buffers / clock) from extra args.
+fn parse_b200_args(args: &str) -> (String, Option<u32>, Option<u32>, Option<u32>, String, String, String) {
+    let mut wire = B200_DEFAULT_WIRE_FORMAT.to_string();
+    let mut frames: Option<u32> = Some(B200_DEFAULT_NUM_RECV_FRAMES);
+    let mut frame_size: Option<u32> = Some(B200_DEFAULT_RECV_FRAME_SIZE);
+    let mut master_clock: Option<u32> = None;
+    let mut clock_source = "internal".to_string();
+    let mut time_source = "internal".to_string();
     let mut extra: Vec<String> = Vec::new();
     for raw in args.replace(';', ",").split(',') {
         let token = raw.trim();
@@ -1631,10 +1645,32 @@ fn parse_b200_args(args: &str) -> (String, Option<u32>, Option<u32>, String) {
                     }
                 }
             }
+            "master_clock_rate" => {
+                if let Ok(v) = value.parse::<f64>() {
+                    if v.is_finite() {
+                        let n = v.round() as i64;
+                        if (B200_MASTER_CLOCK_MIN as i64..=B200_MASTER_CLOCK_MAX as i64).contains(&n) {
+                            master_clock = Some(n as u32);
+                        }
+                    }
+                }
+            }
+            "clock_source" => {
+                let low = value.to_ascii_lowercase();
+                if B200_CLOCK_SOURCES.contains(&low.as_str()) {
+                    clock_source = low;
+                }
+            }
+            "time_source" => {
+                let low = value.to_ascii_lowercase();
+                if B200_TIME_SOURCES.contains(&low.as_str()) {
+                    time_source = low;
+                }
+            }
             _ => extra.push(token.to_string()),
         }
     }
-    (wire, frames, frame_size, extra.join(","))
+    (wire, frames, frame_size, master_clock, clock_source, time_source, extra.join(","))
 }
 
 pub struct B200DeviceInfo {
@@ -1844,6 +1880,9 @@ pub struct B200Device {
     wire_format: Mutex<String>,
     num_recv_frames: Mutex<Option<u32>>,
     recv_frame_size: Mutex<Option<u32>>,
+    master_clock_rate: Mutex<Option<u32>>,
+    clock_source: Mutex<String>,
+    time_source: Mutex<String>,
     uhd_args: String,
     gain_db: Mutex<f64>,
     dsp: Arc<Mutex<Dsp>>,
@@ -1887,8 +1926,15 @@ impl B200Device {
             max_sample_rate: max_rate as u64,
             gain_db: Some((gain_db * 10.0).round() / 10.0),
         };
-        let (wire_format, num_recv_frames, recv_frame_size, extra_args) =
-            parse_b200_args(args.trim());
+        let (
+            wire_format,
+            num_recv_frames,
+            recv_frame_size,
+            master_clock_rate,
+            clock_source,
+            time_source,
+            extra_args,
+        ) = parse_b200_args(args.trim());
         Self {
             info: Mutex::new(info),
             serial: Mutex::new(serial.trim().to_string()),
@@ -1897,6 +1943,9 @@ impl B200Device {
             wire_format: Mutex::new(wire_format),
             num_recv_frames: Mutex::new(num_recv_frames),
             recv_frame_size: Mutex::new(recv_frame_size),
+            master_clock_rate: Mutex::new(master_clock_rate),
+            clock_source: Mutex::new(clock_source),
+            time_source: Mutex::new(time_source),
             uhd_args: extra_args,
             gain_db: Mutex::new(gain_db),
             dsp: Arc::new(Mutex::new(Dsp::new(rate))),
@@ -1985,6 +2034,29 @@ impl B200Device {
             .unwrap_or_else(|e| e.into_inner())
         {
             parts.push(format!("recv_frame_size={size}"));
+        }
+        if let Some(mcr) = *self
+            .master_clock_rate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            parts.push(format!("master_clock_rate={mcr}"));
+        }
+        let clock = self
+            .clock_source
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if !clock.is_empty() && clock != "internal" {
+            parts.push(format!("clock_source={clock}"));
+        }
+        let time = self
+            .time_source
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if !time.is_empty() && time != "internal" {
+            parts.push(format!("time_source={time}"));
         }
         parts.join(",")
     }
@@ -2095,9 +2167,24 @@ impl SdrDevice for B200Device {
                     let mut lines = BufReader::new(stderr).lines();
                     while let Ok(Some(line)) = lines.next_line().await {
                         let line = line.trim();
-                        if !line.is_empty() {
-                            eprintln!("[uhd] {line}");
+                        if line.is_empty() {
+                            continue;
                         }
+                        // UHD prints one 'O' per overflow; collapse long bursts.
+                        let stripped = line.trim_start();
+                        if stripped.starts_with('O') && stripped.len() > 64 {
+                            let marks = stripped.chars().take_while(|&c| c == 'O').count();
+                            if marks >= 32 {
+                                let tail = stripped[marks..].trim();
+                                if tail.is_empty() {
+                                    eprintln!("[uhd] overflow burst: O x{marks}");
+                                } else {
+                                    eprintln!("[uhd] overflow burst: O x{marks} {tail}");
+                                }
+                                continue;
+                            }
+                        }
+                        eprintln!("[uhd] {line}");
                     }
                 });
             }
@@ -2511,6 +2598,17 @@ impl SdrDevice for B200Device {
             "recv_frame_size": *self.recv_frame_size.lock().unwrap_or_else(|e| e.into_inner()),
             "recv_frame_size_supported": true,
             "recv_frame_size_options": B200_RECV_FRAME_SIZE_OPTIONS,
+            "master_clock_rate": *self.master_clock_rate.lock().unwrap_or_else(|e| e.into_inner()),
+            "master_clock_rate_supported": true,
+            "master_clock_rate_min": B200_MASTER_CLOCK_MIN,
+            "master_clock_rate_max": B200_MASTER_CLOCK_MAX,
+            "master_clock_rate_choices": B200_MASTER_CLOCK_CHOICES,
+            "clock_source": *self.clock_source.lock().unwrap_or_else(|e| e.into_inner()),
+            "clock_source_supported": true,
+            "clock_source_options": B200_CLOCK_SOURCES,
+            "time_source": *self.time_source.lock().unwrap_or_else(|e| e.into_inner()),
+            "time_source_supported": true,
+            "time_source_options": B200_TIME_SOURCES,
             "serial": *self.serial.lock().unwrap_or_else(|e| e.into_inner()),
             "max_sample_rate": b200_max_rate() as u64,
         }))
@@ -2626,7 +2724,13 @@ impl SdrDevice for B200Device {
                     .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "" | "auto" | "0"))
                     .unwrap_or(false);
             let parsed: Option<u32> = if is_auto {
-                None
+                // Auto means the B200 safe defaults (256 x 16 KiB), not
+                // UHD's tiny 16 x 8176 defaults which overflow above 20 MS/s.
+                Some(if name == "num_recv_frames" {
+                    B200_DEFAULT_NUM_RECV_FRAMES
+                } else {
+                    B200_DEFAULT_RECV_FRAME_SIZE
+                })
             } else if name == "num_recv_frames" {
                 match parse_option_i64(value, 1, 4096) {
                     Some(v) => Some(v as u32),
@@ -2664,6 +2768,74 @@ impl SdrDevice for B200Device {
                     *self.recv_frame_size.lock().unwrap_or_else(|e| e.into_inner()) = previous;
                     return false;
                 }
+            }
+            return true;
+        }
+        if name == "master_clock_rate" {
+            let is_auto = value.is_null()
+                || value
+                    .as_str()
+                    .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "" | "auto" | "0"))
+                    .unwrap_or(false)
+                || value.as_f64().map(|v| v == 0.0).unwrap_or(false);
+            let parsed: Option<u32> = if is_auto {
+                None
+            } else {
+                match parse_option_i64(
+                    value,
+                    B200_MASTER_CLOCK_MIN as i64,
+                    B200_MASTER_CLOCK_MAX as i64,
+                ) {
+                    Some(v) => Some(v as u32),
+                    None => return false,
+                }
+            };
+            let previous = *self
+                .master_clock_rate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if parsed == previous {
+                return true;
+            }
+            *self
+                .master_clock_rate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = parsed;
+            if !self.restart_with_options().await {
+                *self
+                    .master_clock_rate
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = previous;
+                return false;
+            }
+            return true;
+        }
+        if matches!(name.as_str(), "clock_source" | "time_source") {
+            let Some(text) = value.as_str() else {
+                return false;
+            };
+            let source = text.trim().to_ascii_lowercase();
+            let allowed = if name == "clock_source" {
+                &B200_CLOCK_SOURCES[..]
+            } else {
+                &B200_TIME_SOURCES[..]
+            };
+            if !allowed.contains(&source.as_str()) {
+                return false;
+            }
+            let field = if name == "clock_source" {
+                &self.clock_source
+            } else {
+                &self.time_source
+            };
+            let previous = field.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if source == previous {
+                return true;
+            }
+            *field.lock().unwrap_or_else(|e| e.into_inner()) = source;
+            if !self.restart_with_options().await {
+                *field.lock().unwrap_or_else(|e| e.into_inner()) = previous;
+                return false;
             }
             return true;
         }
@@ -2817,5 +2989,45 @@ mod b200_option_tests {
             .set_hardware_option("baseband_filter_hz", &Value::Null)
             .await);
         assert!(dev.hardware_options().unwrap()["baseband_filter_hz"].is_null());
+
+        // High-rate-safe USB defaults: sc12 + 256 frames x 16384 bytes.
+        let hw = dev.hardware_options().unwrap();
+        assert_eq!(hw["wire_format"], "sc12");
+        assert_eq!(hw["num_recv_frames"], 256);
+        assert_eq!(hw["recv_frame_size"], 16384);
+        assert!(dev
+            .set_hardware_option("wire_format", &json!("sc8"))
+            .await);
+        assert!(dev
+            .set_hardware_option("num_recv_frames", &json!(512))
+            .await);
+        assert!(dev
+            .set_hardware_option("recv_frame_size", &json!(16360))
+            .await);
+        let hw = dev.hardware_options().unwrap();
+        assert_eq!(hw["wire_format"], "sc8");
+        assert_eq!(hw["num_recv_frames"], 512);
+        assert_eq!(hw["recv_frame_size"], 16360);
+        assert!(dev
+            .hardware_options()
+            .unwrap()["num_recv_frames_options"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(1024)));
+        assert!(dev
+            .set_hardware_option("num_recv_frames", &Value::Null)
+            .await);
+        assert!(dev
+            .set_hardware_option("recv_frame_size", &Value::Null)
+            .await);
+        let hw = dev.hardware_options().unwrap();
+        assert_eq!(hw["num_recv_frames"], 256);
+        assert_eq!(hw["recv_frame_size"], 16384);
+        assert!(!dev
+            .set_hardware_option("wire_format", &json!("sc99"))
+            .await);
+        assert!(!dev
+            .set_hardware_option("num_recv_frames", &json!(0))
+            .await);
     }
 }

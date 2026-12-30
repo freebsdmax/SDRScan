@@ -599,6 +599,13 @@ class DevicePreferenceTests(unittest.TestCase):
                 dev_id="b200-test", sample_rate=8_000_000, gain=40.0,
                 serial="32794A5", antenna="RX2",
             )
+            # High-rate-safe USB defaults: sc12 + 256 frames x 16384 bytes.
+            self.assertEqual(b.hardware_options()["wire_format"], "sc12")
+            self.assertEqual(b.hardware_options()["num_recv_frames"], 256)
+            self.assertEqual(b.hardware_options()["recv_frame_size"], 16384)
+            self.assertIn("otw_format=sc12", b._effective_uhd_args())
+            self.assertIn("num_recv_frames=256", b._effective_uhd_args())
+            self.assertIn("recv_frame_size=16384", b._effective_uhd_args())
             device = multi.MultiDevice([b])
             slot = device.slots[0]
             slot.connected = True
@@ -676,10 +683,19 @@ class DevicePreferenceTests(unittest.TestCase):
             self.assertFalse(asyncio.run(device.set_device_option(
                 "b200-test", "num_recv_frames", 0
             )))
+            self.assertIn(512, desc2["num_recv_frames_options"])
+            self.assertIn(1024, desc2["num_recv_frames_options"])
             self.assertTrue(asyncio.run(device.set_device_option(
                 "b200-test", "num_recv_frames", None
             )))
-            self.assertIsNone(device.describe_devices()[0]["num_recv_frames"])
+            # Auto resets to the safe B200 defaults, never to UHD's 16x8176.
+            self.assertEqual(device.describe_devices()[0]["num_recv_frames"], 256)
+            self.assertTrue(asyncio.run(device.set_device_option(
+                "b200-test", "recv_frame_size", None
+            )))
+            self.assertEqual(device.describe_devices()[0]["recv_frame_size"], 16384)
+            self.assertIn("num_recv_frames=256", b._effective_uhd_args())
+            self.assertIn("recv_frame_size=16384", b._effective_uhd_args())
 
 
 if __name__ == "__main__":

@@ -1573,6 +1573,9 @@ impl Core {
             "wire_format",
             "num_recv_frames",
             "recv_frame_size",
+            "master_clock_rate",
+            "clock_source",
+            "time_source",
         ];
         let mut ok = false;
         let mut saved = config::global().receiver_settings().device_options;

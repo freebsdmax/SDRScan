@@ -74,6 +74,8 @@ struct Options {
     double gain = 40.0;
     double bandwidth = 0.0;
     std::string otw_format = "sc16";
+    std::string clock_source;
+    std::string time_source;
 };
 
 void close_socket(socket_t s) {
@@ -125,6 +127,8 @@ void configure_images_dir() {
 Options parse_options(int argc, char** argv) {
     Options opt;
     bool otw_explicit = false;
+    bool clock_explicit = false;
+    bool time_explicit = false;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         auto next = [&](const char* name) -> std::string {
@@ -143,10 +147,19 @@ Options parse_options(int argc, char** argv) {
             opt.otw_format = next(arg.c_str());
             otw_explicit = true;
         }
+        else if (arg == "--clock-source") {
+            opt.clock_source = next("--clock-source");
+            clock_explicit = true;
+        }
+        else if (arg == "--time-source") {
+            opt.time_source = next("--time-source");
+            time_explicit = true;
+        }
         else if (arg == "--help" || arg == "-h") {
             std::cout << "sdrscan-uhd-bridge [--list] [--serial S] [--args ARGS] "
                          "[--rate HZ] [--freq HZ] [--gain DB] [--antenna NAME] "
-                         "[--bandwidth HZ] [--otw-format sc16|sc12|sc8]\n";
+                         "[--bandwidth HZ] [--otw-format sc16|sc12|sc8] "
+                         "[--clock-source internal|external] [--time-source internal|external]\n";
             std::exit(0);
         } else {
             throw std::runtime_error("unknown option: " + arg);
@@ -169,6 +182,22 @@ Options parse_options(int argc, char** argv) {
             for (auto& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             if (low.rfind("otw_format=", 0) == 0) {
                 if (!otw_explicit) opt.otw_format = token.substr(11);
+            } else if (low.rfind("clock_source=", 0) == 0) {
+                if (!clock_explicit) opt.clock_source = token.substr(13);
+            } else if (low.rfind("time_source=", 0) == 0) {
+                if (!time_explicit) opt.time_source = token.substr(12);
+            } else if (low.rfind("recv_frame_size=", 0) == 0) {
+                // UHD's B200 transport clamps recv_frame_size to 16360 and logs
+                // a warning for larger values.  Normalize it here so the
+                // common 16384 setting is accepted quietly.
+                std::string value = token.substr(16);
+                try {
+                    int size = std::stoi(value);
+                    if (size > 16360) token = "recv_frame_size=16360";
+                } catch (const std::exception&) {
+                }
+                if (!kept.empty()) kept += ',';
+                kept += token;
             } else if (!token.empty()) {
                 if (!kept.empty()) kept += ',';
                 kept += token;
@@ -184,6 +213,8 @@ Options parse_options(int argc, char** argv) {
         throw std::runtime_error("unsupported otw_format: " + opt.otw_format +
                                  " (expected sc16, sc12 or sc8)");
     }
+    for (auto& c : opt.clock_source) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (auto& c : opt.time_source) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return opt;
 }
 
@@ -318,6 +349,9 @@ int run_bridge(const Options& opt) {
     uhd::device_addr_t addr(make_device_args(opt));
     auto usrp = uhd::usrp::multi_usrp::make(addr);
 
+    if (!opt.clock_source.empty()) usrp->set_clock_source(opt.clock_source);
+    if (!opt.time_source.empty()) usrp->set_time_source(opt.time_source);
+
     usrp->set_rx_rate(opt.rate);
     double actual_rate = usrp->get_rx_rate();
 
@@ -411,6 +445,8 @@ int run_bridge(const Options& opt) {
         " bandwidth=" + format_double(bandwidth_hz, 3) +
         " antenna=" + actual_antenna +
         " otw=" + opt.otw_format +
+        " clock=" + (opt.clock_source.empty() ? std::string("internal") : opt.clock_source) +
+        " time=" + (opt.time_source.empty() ? std::string("internal") : opt.time_source) +
         " serial=" + serial +
         " product=" + safe_product;
     if (!send_line(ctrl, hello)) {
@@ -545,7 +581,7 @@ int run_bridge(const Options& opt) {
                    md.error_code != uhd::rx_metadata_t::ERROR_CODE_TIMEOUT) {
             flags |= 2;
         }
-        if (n > 0 || (flags & 2)) {
+        if (n > 0 || flags != 0) {
             unsigned char header[16] = {'U', 'H', 'D', 'B'};
             write_u32_le(header + 4, static_cast<uint32_t>(n));
             write_u32_le(header + 8, flags);

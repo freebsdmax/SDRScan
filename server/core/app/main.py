@@ -779,6 +779,7 @@ async def _handle_ws(msg: dict) -> None:
             "ppm", "bias_tee", "offset_tuning", "direct_sampling",
             "digital_agc", "baseband_filter_hz", "antenna",
             "wire_format", "num_recv_frames", "recv_frame_size",
+            "master_clock_rate", "clock_source", "time_source",
         ):
             if option_key not in msg:
                 continue

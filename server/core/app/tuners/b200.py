@@ -71,7 +71,9 @@ _CHUNK_SECONDS = 0.016
 _ADC_SCALE = 32768.0
 _SPECTRUM_EVERY = 1
 _SPECTRUM_MIN_INTERVAL = 0.056
-_RX_QUEUE_LIMIT = 16 * 1024 * 1024
+# The bridge sends ordered frames from its own thread; keep several hundred
+# milliseconds at 40-56 MS/s so a short DSP/GC stall does not drop audio.
+_RX_QUEUE_LIMIT = 64 * 1024 * 1024
 _FRAME_HEADER = struct.Struct("<4sIII")
 _FRAME_MAGIC = b"UHDB"
 _FRAME_FLAG_OVERFLOW = 1
@@ -79,15 +81,29 @@ _FRAME_FLAG_FATAL = 2
 
 _bridge_missing_logged = False
 B200_WIRE_FORMATS = ("sc16", "sc12", "sc8")
-B200_NUM_RECV_FRAMES_OPTIONS = [16, 32, 64, 128, 256]
-B200_RECV_FRAME_SIZE_OPTIONS = [8176, 16360]
+B200_NUM_RECV_FRAMES_OPTIONS = [16, 32, 64, 128, 256, 512, 1024]
+B200_RECV_FRAME_SIZE_OPTIONS = [8176, 16360, 16384]
+B200_DEFAULT_WIRE_FORMAT = "sc12"
+B200_DEFAULT_NUM_RECV_FRAMES = 256
+B200_DEFAULT_RECV_FRAME_SIZE = 16384
+B200_CLOCK_SOURCES = ("internal", "external")
+B200_TIME_SOURCES = ("internal", "external")
+B200_MASTER_CLOCK_MIN = 5_000_000
+B200_MASTER_CLOCK_MAX = 56_000_000
+B200_MASTER_CLOCK_CHOICES = [5_000_000, 10_000_000, 16_000_000, 20_000_000,
+                             32_000_000, 40_000_000, 50_000_000, 56_000_000]
 
 
-def _parse_b200_args(args: str) -> tuple[str, int | None, int | None, str]:
-    """Split managed UHD args (OTW format / USB buffers) from extra args."""
-    wire = "sc16"
-    frames: int | None = None
-    frame_size: int | None = None
+def _parse_b200_args(
+    args: str,
+) -> tuple[str, int | None, int | None, int | None, str, str, str]:
+    """Split managed UHD args (OTW format / USB buffers / clock) from extra args."""
+    wire = B200_DEFAULT_WIRE_FORMAT
+    frames: int | None = B200_DEFAULT_NUM_RECV_FRAMES
+    frame_size: int | None = B200_DEFAULT_RECV_FRAME_SIZE
+    master_clock: int | None = None
+    clock_source = "internal"
+    time_source = "internal"
     extra: list[str] = []
     for raw in str(args or "").replace(";", ",").split(","):
         token = raw.strip()
@@ -112,9 +128,20 @@ def _parse_b200_args(args: str) -> tuple[str, int | None, int | None, str]:
                     frame_size = parsed
             except ValueError:
                 pass
+        elif key_low == "master_clock_rate":
+            try:
+                parsed = int(round(float(value)))
+                if B200_MASTER_CLOCK_MIN <= parsed <= B200_MASTER_CLOCK_MAX:
+                    master_clock = parsed
+            except ValueError:
+                pass
+        elif key_low == "clock_source" and value.lower() in B200_CLOCK_SOURCES:
+            clock_source = value.lower()
+        elif key_low == "time_source" and value.lower() in B200_TIME_SOURCES:
+            time_source = value.lower()
         else:
             extra.append(token)
-    return wire, frames, frame_size, ",".join(extra)
+    return wire, frames, frame_size, master_clock, clock_source, time_source, ",".join(extra)
 
 
 def find_uhd_bridge() -> Path | None:
@@ -307,6 +334,9 @@ class B200Device(RtltcpDevice):
             self._wire_format,
             self._num_recv_frames,
             self._recv_frame_size,
+            self._master_clock_rate,
+            self._clock_source,
+            self._time_source,
             self._uhd_args,
         ) = _parse_b200_args(str(args or "").strip())
         self._bridge_cmd = list(bridge_cmd) if bridge_cmd else None
@@ -324,6 +354,8 @@ class B200Device(RtltcpDevice):
         self._rx_lock = threading.Lock()
         self._rx_frames: deque[tuple[bytes, int]] = deque()
         self._rx_bytes = 0
+        self._rx_dropped = 0
+        self._last_drop_log = 0.0
         self._stream_fail: str | None = None
         self._stream_event: asyncio.Event | None = None
         self._stream_loop: asyncio.AbstractEventLoop | None = None
@@ -449,6 +481,12 @@ class B200Device(RtltcpDevice):
             tokens.append(f"num_recv_frames={int(self._num_recv_frames)}")
         if self._recv_frame_size is not None:
             tokens.append(f"recv_frame_size={int(self._recv_frame_size)}")
+        if self._master_clock_rate is not None:
+            tokens.append(f"master_clock_rate={int(self._master_clock_rate)}")
+        if self._clock_source and self._clock_source != "internal":
+            tokens.append(f"clock_source={self._clock_source}")
+        if self._time_source and self._time_source != "internal":
+            tokens.append(f"time_source={self._time_source}")
         return ",".join(tokens)
 
     def hardware_options(self) -> dict:
@@ -468,6 +506,17 @@ class B200Device(RtltcpDevice):
             "recv_frame_size": self._recv_frame_size,
             "recv_frame_size_supported": True,
             "recv_frame_size_options": list(B200_RECV_FRAME_SIZE_OPTIONS),
+            "master_clock_rate": self._master_clock_rate,
+            "master_clock_rate_supported": True,
+            "master_clock_rate_min": B200_MASTER_CLOCK_MIN,
+            "master_clock_rate_max": B200_MASTER_CLOCK_MAX,
+            "master_clock_rate_choices": list(B200_MASTER_CLOCK_CHOICES),
+            "clock_source": self._clock_source,
+            "clock_source_supported": True,
+            "clock_source_options": list(B200_CLOCK_SOURCES),
+            "time_source": self._time_source,
+            "time_source_supported": True,
+            "time_source_options": list(B200_TIME_SOURCES),
             "serial": self._serial,
             "max_sample_rate": B200_MAX_RATE,
         }
@@ -554,7 +603,9 @@ class B200Device(RtltcpDevice):
             return True
         if key == "num_recv_frames":
             if value is None or (isinstance(value, str) and value.strip().lower() in ("", "auto", "0")):
-                parsed_frames = None
+                # "Auto" means the B200 safe default (256 x 16 KiB), not UHD's
+                # tiny 16 x 8176 defaults which overflow above ~20 MS/s.
+                parsed_frames = B200_DEFAULT_NUM_RECV_FRAMES
             else:
                 try:
                     parsed_frames = int(round(float(value)))
@@ -574,7 +625,7 @@ class B200Device(RtltcpDevice):
             return True
         if key == "recv_frame_size":
             if value is None or (isinstance(value, str) and value.strip().lower() in ("", "auto", "0")):
-                parsed_size = None
+                parsed_size = B200_DEFAULT_RECV_FRAME_SIZE
             else:
                 try:
                     parsed_size = int(round(float(value)))
@@ -588,6 +639,59 @@ class B200Device(RtltcpDevice):
             self._recv_frame_size = parsed_size
             if not await self._reopen_with_options():
                 self._recv_frame_size = previous
+                if self._opened:
+                    await self._reopen_with_options()
+                return False
+            return True
+        if key == "master_clock_rate":
+            is_auto = (
+                value is None
+                or (isinstance(value, str) and value.strip().lower() in ("", "auto", "0"))
+                or (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and value == 0
+                )
+            )
+            if is_auto:
+                parsed_clock: int | None = None
+            else:
+                try:
+                    raw_clock = float(str(value).strip().replace(",", ".")) if isinstance(value, str) else float(value)
+                except (TypeError, ValueError):
+                    return False
+                if not math.isfinite(raw_clock):
+                    return False
+                parsed_clock = int(round(raw_clock))
+                if not (B200_MASTER_CLOCK_MIN <= parsed_clock <= B200_MASTER_CLOCK_MAX):
+                    return False
+            if parsed_clock == self._master_clock_rate:
+                return True
+            previous_clock = self._master_clock_rate
+            self._master_clock_rate = parsed_clock
+            if not await self._reopen_with_options():
+                self._master_clock_rate = previous_clock
+                if self._opened:
+                    await self._reopen_with_options()
+                return False
+            return True
+        if key in ("clock_source", "time_source"):
+            text = str(value or "").strip().lower()
+            allowed = B200_CLOCK_SOURCES if key == "clock_source" else B200_TIME_SOURCES
+            if text not in allowed:
+                return False
+            previous_source = self._clock_source if key == "clock_source" else self._time_source
+            if text == previous_source:
+                return True
+            if key == "clock_source":
+                self._clock_source = text
+            else:
+                self._time_source = text
+            if not await self._reopen_with_options():
+                if key == "clock_source":
+                    self._clock_source = previous_source
+                else:
+                    self._time_source = previous_source
                 if self._opened:
                     await self._reopen_with_options()
                 return False
@@ -638,6 +742,16 @@ class B200Device(RtltcpDevice):
                 line = raw.decode("utf-8", "replace").strip()
                 if not line:
                     continue
+                # UHD prints one 'O' per overflow on a single line.  Collapse
+                # long bursts so they do not flood the server log.
+                stripped = line.lstrip()
+                if stripped.startswith("O") and len(stripped) > 64:
+                    marks = len(stripped) - len(stripped.lstrip("O"))
+                    if marks >= 32:
+                        tail = stripped[marks:].strip()
+                        line = f"[UHD] overflow burst: O x{marks}" + (
+                            f" {tail}" if tail else ""
+                        )
                 self._stderr_lines.append(line)
                 low = line.lower()
                 if any(word in low for word in ("error", "fail", "exception", "no device")):
@@ -663,12 +777,24 @@ class B200Device(RtltcpDevice):
                         self._overflow_count += 1
                 if not payload:
                     continue
+                dropped_now = 0
                 with self._rx_lock:
                     self._rx_frames.append((payload, flags))
                     self._rx_bytes += len(payload)
                     while self._rx_bytes > _RX_QUEUE_LIMIT and self._rx_frames:
                         dropped, _ = self._rx_frames.popleft()
                         self._rx_bytes -= len(dropped)
+                        self._rx_dropped += 1
+                        dropped_now += 1
+                    dropped_total = self._rx_dropped
+                if dropped_now:
+                    now = time.monotonic()
+                    if now - self._last_drop_log >= 2.0:
+                        self._last_drop_log = now
+                        log.warning(
+                            "B200 host backlog drop (%d frame(s) total); lowering Fs or spectrum FPS helps",
+                            dropped_total,
+                        )
                 self._notify_stream()
         except Exception as exc:  # noqa: BLE001
             if not self._closing:
@@ -761,6 +887,8 @@ class B200Device(RtltcpDevice):
             raise RuntimeError(f"cannot start UHD bridge: {exc}") from exc
         self._proc = proc
         self._stderr_lines.clear()
+        self._rx_dropped = 0
+        self._last_drop_log = 0.0
         self._stderr_thread = threading.Thread(
             target=self._drain_stderr, args=(proc.stderr,), daemon=True
         )
@@ -784,7 +912,7 @@ class B200Device(RtltcpDevice):
             with contextlib.suppress(OSError):
                 data.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             with contextlib.suppress(OSError):
-                data.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
+                data.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16 * 1024 * 1024)
             hello = self._recv_line(ctrl, 10.0)
             if not hello.startswith("OK"):
                 raise RuntimeError(f"UHD bridge rejected the device: {hello}")
