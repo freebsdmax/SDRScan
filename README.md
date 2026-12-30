@@ -142,8 +142,9 @@ Linux і Android слухають ефір, керують сервером, а�
   USB-буфери (`num_recv_frames` / `recv_frame_size`: Windows — 16 / 8176 типово,
   Linux/macOS — 256 / 16384 типово; UHD приймає `recv_frame_size` до 16360 Б і зводить 16384 до 16360),
   `master_clock_rate` (5–56 МГц, Авто), `clock_source` і `time_source` (`internal`/`external`).
-  На Windows WinUSB без RAW_IO тримає лише 16×8176; великі буфери там ламають UHD-потік.
-  На Linux асинхронний USB працює з 256×16384 і високими Fs (40–56 MS/s).
+  На Windows WinUSB без RAW_IO стабільно працює лише 16×8176; великі буфери там ламають UHD-потік.
+  На Linux/macOS типово виставлено 256×16384, але стабільність на високих Fs (40–56 MS/s)
+  у нашій програмі ще не перевірялася — вона залежить від UHD, USB та CPU.
   Windows-інсталятор сервера тепер містить UHD 4.11
   runtime (`uhd.dll`, `libusb-1.0.dll`, MSVC runtime), FPGA-образ B200mini
   (`usrp_b200mini_fpga.bin`, `usrp_b200_fw.hex`), підписаний USB-драйвер

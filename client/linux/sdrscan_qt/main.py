@@ -2032,7 +2032,7 @@ class MainWindow(QMainWindow):
                             pass
                     frames_combo.setEnabled(connected)
                     frames_combo.setToolTip(
-                        "Кількість USB-буферів прийому (num_recv_frames). Авто: Windows 16, Linux 256. На Windows великі значення (256/512/1024) ламають UHD-потік; на Linux вони потрібні для 40–56 MS/s."
+                        "Кількість USB-буферів прийому (num_recv_frames). Авто: Windows 16, Linux 256. На Windows великі значення (256/512/1024) ламають UHD-потік; на Linux більші значення доступні, але їх стабільність на 40–56 MS/s ще треба перевірити."
                     )
                     frames_combo.activated.connect(
                         lambda _idx, d=did, cb=frames_combo, old=dev.get("num_recv_frames"):

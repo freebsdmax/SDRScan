@@ -91,7 +91,8 @@ if os.name == "nt":
     B200_DEFAULT_NUM_RECV_FRAMES = 16
     B200_DEFAULT_RECV_FRAME_SIZE = 8176
 else:
-    # Linux/macOS use asynchronous USB transfers and handle large rings well.
+    # Linux/macOS default to larger rings; high-rate stability on our stack
+    # has not been verified on real hardware yet.
     B200_DEFAULT_NUM_RECV_FRAMES = 256
     B200_DEFAULT_RECV_FRAME_SIZE = 16384
 B200_CLOCK_SOURCES = ("internal", "external")

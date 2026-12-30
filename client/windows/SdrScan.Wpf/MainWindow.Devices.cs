@@ -464,7 +464,7 @@ public partial class MainWindow
                         ItemsSource = frameChoices,
                         IsEnabled = device.Connected,
                         Margin = new Thickness(0, 3, 0, 0),
-                        ToolTip = "Кількість USB-буферів прийому (num_recv_frames). Авто: Windows 16, Linux 256. На Windows великі значення (256/512/1024) ламають UHD-потік; на Linux вони потрібні для 40–56 MS/s.",
+                        ToolTip = "Кількість USB-буферів прийому (num_recv_frames). Авто: Windows 16, Linux 256. На Windows великі значення (256/512/1024) ламають UHD-потік; на Linux більші значення доступні, але їх стабільність на 40–56 MS/s ще треба перевірити.",
                     };
                     framesCombo.SelectedItem = device.NumRecvFrames.HasValue
                         ? frameChoices.FirstOrDefault(opt => opt.Value == device.NumRecvFrames.Value) ?? frameChoices[0]

@@ -1595,7 +1595,8 @@ const B200_RECV_FRAME_SIZE_OPTIONS: [u32; 3] = [8176, 16360, 16384];
 const B200_DEFAULT_WIRE_FORMAT: &str = "sc12";
 // WinUSB without RAW_IO only sustains ~8500 transfers/s; UHD's default ring
 // (16 x 8176 B) is the only combination verified stable on Windows.  Linux
-// and macOS queue USB transfers asynchronously and handle large rings well.
+// and macOS default to larger rings; high-rate stability on our stack has
+// not been verified on real hardware yet.
 #[cfg(windows)]
 const B200_DEFAULT_NUM_RECV_FRAMES: u32 = 16;
 #[cfg(not(windows))]
