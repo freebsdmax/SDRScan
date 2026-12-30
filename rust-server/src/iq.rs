@@ -578,6 +578,20 @@ pub fn recordings_dir(base_dir: &Path, directory: Option<&Path>) -> PathBuf {
     path
 }
 
+/// Filename-friendly frequency range captured by a raw IQ recording.
+fn freq_range_label(center_freq: f64, sample_rate: f64) -> String {
+    if center_freq <= 0.0 || !center_freq.is_finite() {
+        return "0MHz".to_string();
+    }
+    if sample_rate > 0.0 && sample_rate.is_finite() {
+        let low = (center_freq - sample_rate / 2.0).max(0.0) / 1e6;
+        let high = (center_freq + sample_rate / 2.0) / 1e6;
+        format!("{low:.4}-{high:.4}MHz")
+    } else {
+        format!("{:.4}MHz", center_freq / 1e6)
+    }
+}
+
 /// Optional settings for [`IqRecorder::new`] (mirrors the Python keyword args).
 #[derive(Clone, Debug)]
 pub struct IqRecorderOptions<'a> {
@@ -658,12 +672,8 @@ impl IqRecorder {
         let started_at = Utc::now();
         let local = started_at.with_timezone(&Local);
         let stamp = local.format("%Y-%m-%d_%H-%M-%S").to_string();
-        let freq = if center_freq > 0.0 {
-            format!("{:.4}MHz", center_freq / 1e6)
-        } else {
-            "0MHz".to_string()
-        };
-        let stem = format!("{stamp}_{freq}");
+        let band = freq_range_label(center_freq, sample_rate);
+        let stem = format!("{stamp}_{band}");
         let mut rec_id = stem.clone();
         let mut candidate = dir.join(format!("{stem}.cu8"));
         if candidate.exists() {
@@ -723,6 +733,16 @@ impl IqRecorder {
 
     pub fn status(&self) -> Value {
         let name = self.file_name();
+        let low_hz = if self.center_freq > 0.0 {
+            (self.center_freq - self.sample_rate / 2.0).max(0.0)
+        } else {
+            0.0
+        };
+        let high_hz = if self.center_freq > 0.0 {
+            self.center_freq + self.sample_rate / 2.0
+        } else {
+            0.0
+        };
         json!({
             "id": self.rec_id,
             "name": name,
@@ -730,6 +750,8 @@ impl IqRecorder {
             "format": "cu8",
             "sample_rate": self.sample_rate,
             "center_freq": self.center_freq,
+            "freq_low_hz": low_hz,
+            "freq_high_hz": high_hz,
             "device_id": self.device_id,
             "device_name": self.device_name,
             "mode": self.mode,

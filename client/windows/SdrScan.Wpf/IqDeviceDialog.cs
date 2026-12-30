@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
@@ -7,22 +8,23 @@ using System.Windows.Media;
 
 namespace SdrScan.Wpf;
 
-/// <summary>Modal dark dialog: choose which receiver to record raw IQ from.</summary>
+/// <summary>Modal dark dialog: choose one or several receivers for raw IQ recording.</summary>
 internal sealed class IqDeviceDialog : Window
 {
-    private readonly ListBox _list;
+    private readonly List<(IqRecordDevice Device, CheckBox Box)> _items = new();
     private readonly List<IqRecordDevice> _devices;
 
-    public IqRecordDevice? SelectedDevice { get; private set; }
+    public IReadOnlyList<IqRecordDevice> SelectedDevices { get; private set; } = Array.Empty<IqRecordDevice>();
+    public IqRecordDevice? SelectedDevice => SelectedDevices.Count > 0 ? SelectedDevices[0] : null;
 
     public IqDeviceDialog(IReadOnlyList<IqRecordDevice> devices)
     {
         _devices = new List<IqRecordDevice>(devices);
-        Title = "Вибір приймача для запису IQ";
-        Width = 560;
+        Title = "Вибір приймачів для запису IQ";
+        Width = 620;
         SizeToContent = SizeToContent.Height;
-        MinHeight = 260;
-        MaxHeight = 560;
+        MinHeight = 280;
+        MaxHeight = 600;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
@@ -58,7 +60,7 @@ internal sealed class IqDeviceDialog : Window
         };
         var titleText = new TextBlock
         {
-            Text = "Вибір приймача для запису IQ",
+            Text = "Вибір приймачів для запису IQ",
             FontSize = 12,
             FontWeight = FontWeights.SemiBold,
             Foreground = text,
@@ -71,7 +73,7 @@ internal sealed class IqDeviceDialog : Window
 
         var hint = new TextBlock
         {
-            Text = "У спектрі підключено кілька приймачів. Виберіть, з якого писати сирий IQ (cu8):",
+            Text = "Позначте один або кілька приймачів — кожен писатиме власний сирий IQ (cu8) у файл із діапазоном частот у назві:",
             Foreground = muted,
             FontSize = 11.5,
             TextWrapping = TextWrapping.Wrap,
@@ -80,43 +82,69 @@ internal sealed class IqDeviceDialog : Window
         Grid.SetRow(hint, 1);
         root.Children.Add(hint);
 
-        _list = new ListBox
+        var listPanel = new StackPanel
         {
             Background = card2,
-            Foreground = text,
-            BorderBrush = line,
-            BorderThickness = new Thickness(1),
             Margin = new Thickness(16, 0, 16, 12),
-            MinHeight = 120,
-            MaxHeight = 300,
-            Padding = new Thickness(4),
-            FontSize = 12.5,
         };
         for (var i = 0; i < _devices.Count; i++)
         {
             var d = _devices[i];
             var label = FormatDevice(d);
-            _list.Items.Add(new ListBoxItem
+            var box = new CheckBox
             {
                 Content = label,
-                Tag = d,
                 Foreground = text,
+                FontSize = 12.5,
+                Padding = new Thickness(9, 8, 9, 8),
+                Margin = new Thickness(0, 0, 0, i == _devices.Count - 1 ? 0 : 1),
                 Background = Brushes.Transparent,
-                Padding = new Thickness(8, 7, 8, 7),
                 ToolTip = label,
-            });
+                IsChecked = i == 0,
+            };
+            _items.Add((d, box));
+            listPanel.Children.Add(box);
         }
-        _list.SelectedIndex = 0;
-        _list.MouseDoubleClick += (_, _) => Accept();
-        Grid.SetRow(_list, 2);
-        root.Children.Add(_list);
-
-        var buttons = new StackPanel
+        var scroll = new ScrollViewer
         {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right,
+            Content = listPanel,
+            BorderBrush = line,
+            BorderThickness = new Thickness(1),
+            Background = card2,
+            MinHeight = 120,
+            MaxHeight = 310,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Margin = new Thickness(16, 0, 16, 12),
+        };
+        Grid.SetRow(scroll, 2);
+        root.Children.Add(scroll);
+
+        var buttons = new Grid
+        {
             Margin = new Thickness(16, 0, 16, 14),
         };
+        buttons.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        buttons.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        buttons.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var allBtn = new Button
+        {
+            Content = "Усі приймачі",
+            MinWidth = 120,
+            Height = 30,
+            Background = card2,
+            Foreground = text,
+            BorderBrush = line,
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        allBtn.Click += (_, _) =>
+        {
+            foreach (var item in _items) item.Box.IsChecked = true;
+        };
+        Grid.SetColumn(allBtn, 0);
+        buttons.Children.Add(allBtn);
+
+        var right = new StackPanel { Orientation = Orientation.Horizontal };
         var cancel = new Button
         {
             Content = "Скасувати",
@@ -127,7 +155,11 @@ internal sealed class IqDeviceDialog : Window
             Foreground = text,
             BorderBrush = line,
         };
-        cancel.Click += (_, _) => { SelectedDevice = null; DialogResult = false; };
+        cancel.Click += (_, _) =>
+        {
+            SelectedDevices = Array.Empty<IqRecordDevice>();
+            DialogResult = false;
+        };
         var ok = new Button
         {
             Content = "Почати запис IQ",
@@ -139,8 +171,11 @@ internal sealed class IqDeviceDialog : Window
             FontWeight = FontWeights.SemiBold,
         };
         ok.Click += (_, _) => Accept();
-        buttons.Children.Add(cancel);
-        buttons.Children.Add(ok);
+        right.Children.Add(cancel);
+        right.Children.Add(ok);
+        Grid.SetColumn(right, 2);
+        buttons.Children.Add(right);
+
         Grid.SetRow(buttons, 3);
         root.Children.Add(buttons);
 
@@ -149,7 +184,7 @@ internal sealed class IqDeviceDialog : Window
         {
             if (e.Key == Key.Escape)
             {
-                SelectedDevice = null;
+                SelectedDevices = Array.Empty<IqRecordDevice>();
                 DialogResult = false;
                 e.Handled = true;
             }
@@ -163,11 +198,25 @@ internal sealed class IqDeviceDialog : Window
 
     private void Accept()
     {
-        if (_list.SelectedItem is ListBoxItem { Tag: IqRecordDevice d })
+        var selected = new List<IqRecordDevice>();
+        foreach (var item in _items)
         {
-            SelectedDevice = d;
-            DialogResult = true;
+            if (item.Box.IsChecked == true) selected.Add(item.Device);
         }
+        if (selected.Count == 0) return;
+        SelectedDevices = selected;
+        DialogResult = true;
+    }
+
+    internal static string FormatRange(double centerHz, double rate)
+    {
+        if (centerHz > 0 && rate > 0)
+        {
+            var low = Math.Max(0.0, centerHz - rate / 2.0) / 1e6;
+            var high = (centerHz + rate / 2.0) / 1e6;
+            return $"{low:0.0000}–{high:0.0000} МГц";
+        }
+        return centerHz > 0 ? $"{centerHz / 1e6:0.0000} МГц" : "центр ?";
     }
 
     internal static string FormatDevice(IqRecordDevice d)
@@ -175,11 +224,11 @@ internal sealed class IqDeviceDialog : Window
         var rate = d.SampleRate >= 1_000_000
             ? $"{d.SampleRate / 1_000_000:0.###} MS/s"
             : d.SampleRate > 0 ? $"{d.SampleRate / 1000.0:0.#} кГц" : "?";
-        var center = d.CenterHz > 0 ? $"{d.CenterHz / 1_000_000:0.0000} МГц" : "центр ?";
+        var range = FormatRange(d.CenterHz, d.SampleRate);
         var parts = new List<string> { string.IsNullOrWhiteSpace(d.Name) ? d.Id : d.Name };
         if (!string.IsNullOrWhiteSpace(d.Driver)) parts.Add(d.Driver);
         parts.Add(rate);
-        parts.Add(center);
+        parts.Add(range);
         return string.Join(" · ", parts);
     }
 }

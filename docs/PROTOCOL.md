@@ -368,14 +368,14 @@ Python і Rust ядра; у картці пристрою — підсиленн
 
 ## IQ API (0.2.4)
 
-Живий запис IQ (cu8) доступний для RTL-SDR (`rtlsdr` / legacy `rtltcp`), SDRplay (`sdrplay`), Fobos (`fobos`), HackRF One (`hackrf`) і USRP B200mini (`b200`). Якщо підключено кілька приймачів (мульти-SDR), вибір приймача передається параметром `device_id`; список доступних приймачів повертає `GET /api/iq/record/devices`. Без `device_id` запис стартує лише тоді, коли приймач один; інакше повертається HTTP 400 із проханням вибрати приймач. У файл пише сирий IQ саме вибраного приймача (його центр і частота дискретизації), а не зшита панорама.
+Живий запис IQ (cu8) доступний для RTL-SDR (`rtlsdr` / legacy `rtltcp`), SDRplay (`sdrplay`), Fobos (`fobos`), HackRF One (`hackrf`) і USRP B200mini (`b200`). У мульти-SDR можна писати один приймач (`device_id=<id>`) або кілька одночасно (`device_ids=<id1,id2,...>` чи `device_id=all`); список доступних приймачів повертає `GET /api/iq/record/devices`. Без вибору запис стартує лише тоді, коли приймач один; інакше повертається HTTP 400 із проханням вибрати приймач. Кожен приймач пише власний файл сирого IQ (його центр і частота дискретизації), а не зшиту панораму. **Назва файлу містить діапазон частот запису** — `YYYY-MM-DD_HH-MM-SS_<low>-<high>MHz.cu8` (наприклад, `..._92.6622-132.6622MHz.cu8`), у метаданих також є `freq_low_hz`/`freq_high_hz`.
 
 | Метод | Шлях | Опис |
 |---|---|---|
 | GET | `/api/iq/record/devices` | приймачі, доступні для запису IQ: `{"devices":[{"id","name","driver","sample_rate","center_hz","active"}]}` |
-| GET | `/api/iq/record/status` | `active`, `recording`, `remaining_s` (за наявності), `error` |
-| POST | `/api/iq/record/start?seconds=<с>&device_id=<id>` | почати запис сирого IQ (cu8) з вибраного приймача; `device_id` обов'язковий, якщо доступних приймачів кілька |
-| POST | `/api/iq/record/stop` | зупинити й зберегти IQ-запис |
+| GET | `/api/iq/record/status` | `active`, `recording` (перший запис), `recordings` (усі активні), `remaining_s` (за наявності), `error` |
+| POST | `/api/iq/record/start?seconds=<с>&device_id=<id>` | почати запис сирого IQ (cu8) з одного приймача; також `device_ids=<id1,id2>` або `device_id=all` для одночасного мультизапису кількох приймачів |
+| POST | `/api/iq/record/stop` | зупинити й зберегти всі IQ-записи; відповідь: `recording` (перший), `recordings` (усі збережені) |
 | GET | `/api/iq/recordings` | список збережених IQ-записів (метадані) |
 | GET/POST | `/api/iq/recordings_dir` | отримати/змінити теку IQ (`path`; порожньо — типова) |
 | DELETE | `/api/iq/recordings/{id}` | видалити IQ-запис |
@@ -388,8 +388,8 @@ Python і Rust ядра; у картці пристрою — підсиленн
 | GET | `/api/iq/{id}/audio` | демодульоване аудіо IQ-файлу |
 | GET | `/api/iq/{id}/scan` | пошук сигналів у IQ-файлі (`fft`, `threshold_db`) |
 
-Назви полів IQ-метаданих: `id`, `name`, `path`, `format`, `sample_rate`, `center_hz`,
-`device_id`, `device_name`, `vfo_offset_hz`, `mode`, `bandwidth_hz`, `fft`, `avg`, `flatten`, `duration_s`,
+Назви полів IQ-метаданих: `id`, `name`, `path`, `file`, `format`, `sample_rate`, `center_freq`, `freq_low_hz`,
+`freq_high_hz`, `device_id`, `device_name`, `vfo_offset_hz`, `mode`, `bandwidth_hz`, `fft`, `avg`, `flatten`, `duration_s`,
 `size_bytes`, `created_at`.
 
 `bandwidth_by_mode` у `config.json` зберігає смуги за режимами (Гц). `state.gain_max_db` і `devices[].gain_max_db` — повний діапазон RF gain у дБ (для мульти-SDR — менший максимум серед підключених приймачів); `gain` обмежується цим значенням. Повідомлення

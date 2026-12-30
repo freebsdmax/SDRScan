@@ -269,13 +269,13 @@ fn select_engine(cfg: &Value) -> &'static str {
     let configured = cfg
         .get("server_engine")
         .and_then(|v| v.as_str())
-        .unwrap_or("python")
+        .unwrap_or("rust")
         .trim()
         .to_ascii_lowercase();
-    if configured == "rust" {
-        "rust"
-    } else {
+    if configured == "python" {
         "python"
+    } else {
+        "rust"
     }
 }
 

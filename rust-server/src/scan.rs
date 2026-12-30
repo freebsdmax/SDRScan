@@ -306,7 +306,7 @@ struct Inner {
     worker: bool,
     pano_loop_active: bool,
     last_pano_emit: Option<Instant>,
-    iq_recorder: Option<IqRecorder>,
+    iq_recorders: Vec<IqRecorder>,
     iq_record_seconds: Option<f64>,
     iq_record_started: Option<Instant>,
     iq_uses_tap: bool,
@@ -390,7 +390,7 @@ impl Engine {
             worker: false,
             pano_loop_active: false,
             last_pano_emit: None,
-            iq_recorder: None,
+            iq_recorders: Vec::new(),
             iq_record_seconds: None,
             iq_record_started: None,
             iq_uses_tap: false,
@@ -1580,40 +1580,33 @@ impl Engine {
 
     // -- live IQ recording --------------------------------------------------
     async fn record_iq_chunk(&self, chunk: &AudioChunk) {
-        let saved = {
-            let mut inner = self.inner.lock().await;
-            {
-                let Some(rec) = inner.iq_recorder.as_mut() else {
-                    return;
-                };
-                if let Some(raw) = chunk.iq_cu8.as_deref() {
-                    if !raw.is_empty() {
-                        rec.write(raw);
-                    }
+        let mut inner = self.inner.lock().await;
+        if inner.iq_recorders.is_empty() {
+            return;
+        }
+        if let Some(raw) = chunk.iq_cu8.as_deref() {
+            if !raw.is_empty() {
+                if let Some(rec) = inner.iq_recorders.first_mut() {
+                    rec.write(raw);
                 }
             }
-            let elapsed = match (inner.iq_record_seconds, inner.iq_record_started) {
-                (Some(secs), Some(started)) => started.elapsed().as_secs_f64() >= secs,
-                _ => false,
-            };
-            if elapsed {
-                Self::stop_iq_recording_locked(&self.device, &self.iq_pump, &mut inner)
-            } else {
-                None
-            }
+        }
+        let elapsed = match (inner.iq_record_seconds, inner.iq_record_started) {
+            (Some(secs), Some(started)) => started.elapsed().as_secs_f64() >= secs,
+            _ => false,
         };
-        if let Some(meta) = saved {
-            let name = meta.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let dur = meta.get("duration_s").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            eprintln!("[iq] IQ recording saved: {} ({:.2} s)", name, dur);
+        if elapsed {
+            let _ = Self::stop_iq_recordings_locked(&self.device, &self.iq_pump, &mut inner);
         }
     }
 
     fn iq_recording_status_inner(inner: &Inner) -> Value {
-        let Some(rec) = inner.iq_recorder.as_ref() else {
-            return json!({"active": false, "recording": null});
-        };
-        let mut status = json!({"active": true, "recording": rec.status()});
+        if inner.iq_recorders.is_empty() {
+            return json!({"active": false, "recording": null, "recordings": []});
+        }
+        let recs: Vec<Value> = inner.iq_recorders.iter().map(|r| r.status()).collect();
+        let first = recs[0].clone();
+        let mut status = json!({"active": true, "recording": first, "recordings": recs});
         if let Some(secs) = inner.iq_record_seconds {
             if secs != 0.0 {
                 let elapsed = inner
@@ -1623,39 +1616,41 @@ impl Engine {
                 status["remaining_s"] = json!((secs - elapsed).max(0.0));
             }
         }
-        if let Some(err) = rec.error() {
+        if let Some(err) = inner.iq_recorders.iter().find_map(|r| r.error()) {
             status["error"] = json!(err);
         }
         status
     }
 
-    fn stop_iq_recording_locked(
+    fn stop_iq_recordings_locked(
         device: &Arc<dyn SdrDevice>,
         pump: &StdMutex<Option<tokio::task::JoinHandle<()>>>,
         inner: &mut Inner,
-    ) -> Option<Value> {
+    ) -> Vec<Value> {
         if let Some(handle) = pump.lock().unwrap_or_else(|e| e.into_inner()).take() {
             handle.abort();
         }
-        let rec = inner.iq_recorder.take();
         inner.iq_record_seconds = None;
         inner.iq_record_started = None;
         inner.iq_uses_tap = false;
         device.set_iq_recording_selected(false, None);
-        let mut rec = rec?;
-        let meta = rec.stop();
-        if let Some(m) = &meta {
-            let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let dur = m.get("duration_s").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let size = m.get("size_bytes").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            eprintln!(
-                "[iq] IQ recording saved: {} ({:.2} s, {:.1} MB)",
-                name,
-                dur,
-                size / 1e6
-            );
+        let recs: Vec<IqRecorder> = inner.iq_recorders.drain(..).collect();
+        let mut metas = Vec::new();
+        for mut rec in recs {
+            if let Some(m) = rec.stop() {
+                let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let dur = m.get("duration_s").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let size = m.get("size_bytes").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                eprintln!(
+                    "[iq] IQ recording saved: {} ({:.2} s, {:.1} MB)",
+                    name,
+                    dur,
+                    size / 1e6
+                );
+                metas.push(m);
+            }
         }
-        meta
+        metas
     }
 
     pub async fn iq_recording_status(&self) -> Value {
@@ -1663,9 +1658,13 @@ impl Engine {
         Self::iq_recording_status_inner(&inner)
     }
 
-    pub async fn stop_iq_recording(&self) -> Option<Value> {
+    pub async fn stop_iq_recordings(&self) -> Vec<Value> {
         let mut inner = self.inner.lock().await;
-        Self::stop_iq_recording_locked(&self.device, &self.iq_pump, &mut inner)
+        Self::stop_iq_recordings_locked(&self.device, &self.iq_pump, &mut inner)
+    }
+
+    pub async fn stop_iq_recording(&self) -> Option<Value> {
+        self.stop_iq_recordings().await.into_iter().next()
     }
 
     pub fn iq_record_devices(&self) -> Vec<Value> {
@@ -1673,7 +1672,7 @@ impl Engine {
     }
 
     pub async fn start_iq_recording(self: &Arc<Self>, seconds: Option<f64>) -> Result<Value, IqError> {
-        self.start_iq_recording_for(seconds, None).await
+        self.start_iq_recordings_for(seconds, None).await
     }
 
     pub async fn start_iq_recording_for(
@@ -1681,86 +1680,70 @@ impl Engine {
         seconds: Option<f64>,
         device_id: Option<&str>,
     ) -> Result<Value, IqError> {
-        if self.inner.lock().await.iq_recorder.is_some() {
+        let ids = device_id.map(|s| vec![s.to_string()]);
+        self.start_iq_recordings_for(seconds, ids).await
+    }
+
+    pub async fn start_iq_recordings_for(
+        self: &Arc<Self>,
+        seconds: Option<f64>,
+        device_ids: Option<Vec<String>>,
+    ) -> Result<Value, IqError> {
+        if !self.inner.lock().await.iq_recorders.is_empty() {
             return Ok(self.iq_recording_status().await);
         }
         let devices = self.device.iq_record_devices();
-        let selected: Option<Value> = if let Some(id) = device_id {
-            let found = devices
-                .iter()
-                .find(|d| d.get("id").and_then(|v| v.as_str()) == Some(id))
-                .cloned();
-            if found.is_none() {
-                return Err(iq::IqError::invalid(
-                    "Вибраний приймач не знайдено або він не підтримує запис IQ",
-                ));
+        let requested: Vec<String> = device_ids
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let select_all = requested
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case("all") || id == "*");
+        let selected: Vec<Value> = if select_all {
+            devices.clone()
+        } else if !requested.is_empty() {
+            let mut out = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for id in &requested {
+                if !seen.insert(id.clone()) {
+                    continue;
+                }
+                let found = devices
+                    .iter()
+                    .find(|d| d.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
+                    .cloned();
+                let Some(found) = found else {
+                    return Err(iq::IqError::invalid(
+                        "Вибраний приймач не знайдено або він не підтримує запис IQ",
+                    ));
+                };
+                out.push(found);
             }
-            found
+            out
         } else if devices.len() == 1 {
-            Some(devices[0].clone())
+            vec![devices[0].clone()]
         } else if devices.len() > 1 {
             return Err(iq::IqError::invalid(
                 "Підключено кілька приймачів — виберіть приймач для запису IQ",
             ));
         } else {
-            None
+            Vec::new()
         };
-        let Some(sel) = selected else {
+        if selected.is_empty() {
             return Err(iq::IqError::invalid(
                 "Немає підключеного приймача, який підтримує запис IQ (не mock)",
             ));
-        };
+        }
         let info = self.device.info();
-        let sel_id = sel
-            .get("id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let sel_name = sel
-            .get("name")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| sel_id.clone());
-        let sel_rate = sel
-            .get("sample_rate")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
-        let sel_center = sel
-            .get("center_hz")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
         let uses_tap = self.device.iq_tap_available();
         let is_multi = self.device.is_multi();
         let dev_rate = self.device.sample_rate() as f64;
-        let sample_rate = if sel_rate > 0.0 {
-            sel_rate
-        } else if dev_rate > 0.0 {
-            dev_rate
-        } else {
-            info.sample_rate as f64
-        };
-        if sample_rate <= 0.0 {
-            return Err(iq::IqError::invalid(
-                "некоректна частота дискретизації для запису IQ",
-            ));
-        }
         let cfg = config::global();
-        let (center, mode, bandwidth, offset_hz, fft, avg, flatten) = {
+        let (lo_freq, current_freq, mode, bandwidth, inner_offset, fft, avg, flatten) = {
             let inner = self.inner.lock().await;
-            let center = if sel_center > 0.0 {
-                sel_center
-            } else if !(uses_tap && is_multi) {
-                if inner.lo_freq > 0 {
-                    inner.lo_freq as f64
-                } else if inner.current_freq > 0 {
-                    inner.current_freq as f64
-                } else {
-                    0.0
-                }
-            } else {
-                0.0
-            };
             let mode = if inner.current_mode.is_empty() {
                 "nfm".to_string()
             } else {
@@ -1770,56 +1753,138 @@ impl Engine {
                 .bandwidth_hz
                 .map(|v| v as f64)
                 .unwrap_or_else(|| default_bandwidth(&mode) as f64);
-            let offset = if uses_tap && center > 0.0 && inner.current_freq > 0 {
-                let off = inner.current_freq as f64 - center;
-                if off.abs() < sample_rate * 0.5 {
-                    off
-                } else {
-                    0.0
-                }
-            } else if inner.offset_hz != 0 {
-                inner.offset_hz as f64
-            } else {
-                0.0
-            };
             let fft = if inner.spectrum_bins == 0 {
                 1024
             } else {
                 inner.spectrum_bins
             } as i64;
-            let avg = inner.spectrum_avg as i64;
-            let flatten = inner.spectrum_flatten;
-            (center, mode, bandwidth, offset, fft, avg, flatten)
+            (
+                inner.lo_freq,
+                inner.current_freq,
+                mode,
+                bandwidth,
+                inner.offset_hz,
+                fft,
+                inner.spectrum_avg as i64,
+                inner.spectrum_flatten,
+            )
         };
         let iq_dir = cfg.iq_recordings_dir();
-        let opts = IqRecorderOptions {
-            mode: &mode,
-            offset_hz,
-            bandwidth_hz: bandwidth,
-            fft,
-            avg,
-            flatten,
-            directory: Some(iq_dir.as_path()),
-            device_id: Some(sel_id.as_str()),
-            device_name: Some(sel_name.as_str()),
-        };
-        let rec = IqRecorder::new(&cfg.data_dir, sample_rate, center, opts)?;
-        let path_name = rec
-            .path
-            .file_name()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
+        let mut recs: Vec<IqRecorder> = Vec::new();
+        for sel in &selected {
+            let sel_id = sel
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let sel_name = sel
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| sel_id.clone());
+            let sel_rate = sel
+                .get("sample_rate")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let sel_center = sel
+                .get("center_hz")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let sample_rate = if sel_rate > 0.0 {
+                sel_rate
+            } else if dev_rate > 0.0 {
+                dev_rate
+            } else {
+                info.sample_rate as f64
+            };
+            if sample_rate <= 0.0 {
+                for r in &recs {
+                    let _ = std::fs::remove_file(&r.path);
+                }
+                return Err(iq::IqError::invalid(
+                    "некоректна частота дискретизації для запису IQ",
+                ));
+            }
+            let center = if sel_center > 0.0 {
+                sel_center
+            } else if !(uses_tap && is_multi) {
+                if lo_freq > 0 {
+                    lo_freq as f64
+                } else if current_freq > 0 {
+                    current_freq as f64
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            let offset_hz = if uses_tap && center > 0.0 && current_freq > 0 {
+                let off = current_freq as f64 - center;
+                if off.abs() < sample_rate * 0.5 {
+                    off
+                } else {
+                    0.0
+                }
+            } else if inner_offset != 0 {
+                inner_offset as f64
+            } else {
+                0.0
+            };
+            let opts = IqRecorderOptions {
+                mode: &mode,
+                offset_hz,
+                bandwidth_hz: bandwidth,
+                fft,
+                avg,
+                flatten,
+                directory: Some(iq_dir.as_path()),
+                device_id: Some(sel_id.as_str()),
+                device_name: Some(sel_name.as_str()),
+            };
+            match IqRecorder::new(&cfg.data_dir, sample_rate, center, opts) {
+                Ok(rec) => recs.push(rec),
+                Err(e) => {
+                    for r in &recs {
+                        let _ = std::fs::remove_file(&r.path);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        let started_log: Vec<(String, String, f64, f64)> = recs
+            .iter()
+            .map(|r| {
+                (
+                    r.path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                    r.device_name.clone(),
+                    r.sample_rate,
+                    r.center_freq,
+                )
+            })
+            .collect();
+        let selected_ids: Vec<String> = recs.iter().map(|r| r.device_id.clone()).collect();
         let mut inner = self.inner.lock().await;
-        if inner.iq_recorder.is_some() {
-            let orphan_path = rec.path.clone();
-            drop(rec);
-            let _ = std::fs::remove_file(&orphan_path);
+        if !inner.iq_recorders.is_empty() {
+            for r in &recs {
+                let _ = std::fs::remove_file(&r.path);
+            }
+            drop(recs);
             drop(inner);
             return Ok(self.iq_recording_status().await);
         }
-        inner.iq_recorder = Some(rec);
+        inner.iq_recorders = recs;
         inner.iq_uses_tap = uses_tap;
-        self.device.set_iq_recording_selected(true, Some(sel_id.as_str()));
+        if selected_ids.len() > 1 {
+            self.device
+                .set_iq_recording_selected_many(true, &selected_ids);
+        } else {
+            self.device
+                .set_iq_recording_selected(true, selected_ids.first().map(|s| s.as_str()));
+        }
         // Safety ceiling when a client disconnects without pressing Stop.
         let mut record_seconds = 300.0f64;
         if let Some(value) = seconds {
@@ -1836,46 +1901,54 @@ impl Engine {
             let dev = self.device.clone();
             let handle = tokio::spawn(async move {
                 loop {
-                    let Some(raw) = dev.iq_tap_chunk().await else {
+                    let Some((dev_id, raw)) = dev.iq_tap_tagged_chunk().await else {
                         break;
                     };
-                    let saved = {
+                    {
                         let mut inner = engine.inner.lock().await;
-                        if let Some(rec) = inner.iq_recorder.as_mut() {
-                            rec.write(&raw);
-                        }
-                        let elapsed = match (inner.iq_record_seconds, inner.iq_record_started) {
-                            (Some(secs), Some(started)) => {
-                                started.elapsed().as_secs_f64() >= secs
-                            }
-                            _ => false,
-                        };
-                        if elapsed {
-                            Self::stop_iq_recording_locked(&dev, &engine.iq_pump, &mut inner)
+                        if inner.iq_recorders.is_empty() {
+                            // stopped from another task
                         } else {
-                            None
+                            if let Some(rec) = inner
+                                .iq_recorders
+                                .iter_mut()
+                                .find(|r| r.device_id == dev_id)
+                            {
+                                rec.write(&raw);
+                            } else if inner.iq_recorders.len() == 1 {
+                                inner.iq_recorders[0].write(&raw);
+                            }
+                            let elapsed = match (inner.iq_record_seconds, inner.iq_record_started) {
+                                (Some(secs), Some(started)) => {
+                                    started.elapsed().as_secs_f64() >= secs
+                                }
+                                _ => false,
+                            };
+                            if elapsed {
+                                let _ = Self::stop_iq_recordings_locked(
+                                    &dev,
+                                    &engine.iq_pump,
+                                    &mut inner,
+                                );
+                            }
                         }
-                    };
-                    if let Some(meta) = saved {
-                        let name = meta.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                        let dur = meta.get("duration_s").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                        eprintln!("[iq] IQ recording saved: {} ({:.2} s)", name, dur);
-                        break;
                     }
-                    if engine.inner.lock().await.iq_recorder.is_none() {
+                    if engine.inner.lock().await.iq_recorders.is_empty() {
                         break;
                     }
                 }
             });
             *self.iq_pump.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
         }
-        eprintln!(
-            "[iq] IQ recording started: {} ({}, {:.3} MS/s, center {:.4} MHz)",
-            path_name,
-            sel_name,
-            sample_rate / 1e6,
-            center / 1e6
-        );
+        for (path_name, sel_name, sample_rate, center) in started_log {
+            eprintln!(
+                "[iq] IQ recording started: {} ({}, {:.3} MS/s, center {:.4} MHz)",
+                path_name,
+                sel_name,
+                sample_rate / 1e6,
+                center / 1e6
+            );
+        }
         Ok(status)
     }
 
@@ -3314,7 +3387,7 @@ impl Engine {
             if !self.build_plan().await.is_empty() || !self.build_band_search_tiles().await.is_empty() {
                 break;
             }
-            let recording = self.inner.lock().await.iq_recorder.is_some();
+            let recording = !self.inner.lock().await.iq_recorders.is_empty();
             if recording {
                 // Keep draining chunks into the IQ recorder instead of skipping.
                 match tokio::time::timeout(Duration::from_millis(200), self.read_chunk()).await {
@@ -3611,7 +3684,7 @@ mod tests {
         assert!(calls.lock().unwrap().is_empty());
         assert_eq!(
             engine.iq_recording_status().await,
-            json!({"active": false, "recording": null})
+            json!({"active": false, "recording": null, "recordings": []})
         );
         assert!(engine.stop_iq_recording().await.is_none());
         assert_eq!(engine.stop_iq_recording().await, None);
@@ -3647,7 +3720,7 @@ mod tests {
         assert!(!enabled.load(Ordering::SeqCst));
         assert_eq!(
             engine.iq_recording_status().await,
-            json!({"active": false, "recording": null})
+            json!({"active": false, "recording": null, "recordings": []})
         );
         let dir = cfg.iq_recordings_dir();
         assert!(!dir.join(&rec_file).exists());
@@ -3716,7 +3789,7 @@ mod tests {
         assert!(!enabled.load(Ordering::SeqCst));
         assert_eq!(
             engine.iq_recording_status().await,
-            json!({"active": false, "recording": null})
+            json!({"active": false, "recording": null, "recordings": []})
         );
         let sidecar = dir.join(format!("{rec_id}.json"));
         assert!(sidecar.is_file());
@@ -3738,7 +3811,7 @@ mod tests {
         let _ = engine.read_chunk().await.unwrap();
         assert_eq!(
             engine.iq_recording_status().await,
-            json!({"active": false, "recording": null})
+            json!({"active": false, "recording": null, "recordings": []})
         );
         assert_eq!(*calls.lock().unwrap(), vec![true, false, false, true, false]);
         let p2 = dir.join(&file2);
@@ -3756,7 +3829,7 @@ mod tests {
         engine.stop().await;
         assert_eq!(
             engine.iq_recording_status().await,
-            json!({"active": false, "recording": null})
+            json!({"active": false, "recording": null, "recordings": []})
         );
         assert_eq!(
             *calls.lock().unwrap(),

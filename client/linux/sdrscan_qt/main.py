@@ -747,7 +747,7 @@ class MainWindow(QMainWindow):
         form.addRow("Режим (backend)", backend)
         engine = QComboBox()
         engine.addItems(["python", "rust"])
-        engine.setCurrentText("rust" if str(cfg.get("server_engine") or "python").lower() == "rust" else "python")
+        engine.setCurrentText("python" if str(cfg.get("server_engine") or "rust").lower() == "python" else "rust")
         form.addRow("Ядро сервера", engine)
         add_line("rtl_tcp_port", "Базовий порт RTL-TCP", "1234")
         add_line("rtl_gain", "Підсилення RTL-SDR (auto/дБ)", "auto")
@@ -1446,25 +1446,51 @@ class MainWindow(QMainWindow):
 
             threading.Thread(target=worker, daemon=True).start()
 
-    def _choose_iq_device(self, devices: list[dict]) -> str | None:
-        labels = [iq_api.format_iq_device(d) for d in devices]
-        label, ok = QInputDialog.getItem(
-            self,
-            "Вибір приймача",
-            "Приймач для запису IQ:",
-            labels,
-            0,
-            False,
+    def _choose_iq_devices(self, devices: list[dict]) -> list[str]:
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Вибір приймачів для запису IQ")
+        dlg.setModal(True)
+        outer = QVBoxLayout(dlg)
+        hint = QLabel(
+            "Позначте один або кілька приймачів — кожен писатиме власний "
+            "сирий IQ (cu8) у файл із діапазоном частот у назві:"
         )
-        if not ok or not label:
-            return None
-        try:
-            index = labels.index(label)
-        except ValueError:
-            return None
-        return str(devices[index].get("id") or "") or None
+        hint.setWordWrap(True)
+        outer.addWidget(hint)
+        boxes: list[QCheckBox] = []
+        for idx, d in enumerate(devices):
+            cb = QCheckBox(iq_api.format_iq_device(d))
+            cb.setChecked(idx == 0)
+            cb.setToolTip(str(d.get("id") or ""))
+            boxes.append(cb)
+            outer.addWidget(cb)
+        row = QHBoxLayout()
+        all_btn = QPushButton("Усі приймачі")
 
-    def _start_iq_record_async(self, device_id: str | None = None) -> None:
+        def _check_all() -> None:
+            for cb in boxes:
+                cb.setChecked(True)
+
+        all_btn.clicked.connect(_check_all)
+        row.addWidget(all_btn)
+        row.addStretch(1)
+        cancel = QPushButton("Скасувати")
+        cancel.clicked.connect(dlg.reject)
+        row.addWidget(cancel)
+        ok = QPushButton("Почати запис IQ")
+        ok.setDefault(True)
+        ok.clicked.connect(dlg.accept)
+        row.addWidget(ok)
+        outer.addLayout(row)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return []
+        return [
+            str(d.get("id") or "")
+            for cb, d in zip(boxes, devices)
+            if cb.isChecked() and str(d.get("id") or "")
+        ]
+
+    def _start_iq_record_async(self, device_ids: list[str] | None = None) -> None:
         api = self._iq_api()
         if api is None:
             self._iq_busy = False
@@ -1475,7 +1501,7 @@ class MainWindow(QMainWindow):
 
         def worker() -> None:
             try:
-                info = api.start_record(device_id=device_id)
+                info = api.start_record(device_ids=device_ids)
             except Exception as exc:  # noqa: BLE001
                 self.iq_signal.emit("start_error", str(exc))
                 return
@@ -1487,15 +1513,17 @@ class MainWindow(QMainWindow):
         self._iq_busy = False
         if kind == "devices":
             devices = data if isinstance(data, list) else []
-            device_id = None
+            selected: list[str] = []
             if len(devices) > 1:
-                device_id = self._choose_iq_device(devices)
-                if device_id is None:
+                selected = self._choose_iq_devices(devices)
+                if not selected:
                     self.set_status("Запис IQ скасовано")
                     return
             elif len(devices) == 1:
-                device_id = str(devices[0].get("id") or "") or None
-            self._start_iq_record_async(device_id)
+                dev_id = str(devices[0].get("id") or "")
+                if dev_id:
+                    selected = [dev_id]
+            self._start_iq_record_async(selected)
             return
         if kind == "status":
             if isinstance(data, dict):
@@ -1511,9 +1539,21 @@ class MainWindow(QMainWindow):
                 self._iq_recording_active = True
                 self._iq_record_started = time.monotonic()
                 self.spec_panel.set_iq_state(True)
-                rec = data.get("recording") if isinstance(data.get("recording"), dict) else {}
-                dev_name = str(rec.get("device_name") or "").strip()
-                suffix = f" ({dev_name})" if dev_name else ""
+                recs = data.get("recordings") if isinstance(data.get("recordings"), list) else []
+                if not recs:
+                    rec = data.get("recording") if isinstance(data.get("recording"), dict) else None
+                    recs = [rec] if rec else []
+                names = [
+                    str(r.get("device_name") or r.get("device_id") or "").strip()
+                    for r in recs if isinstance(r, dict)
+                ]
+                names = [n for n in names if n]
+                if len(names) > 1:
+                    suffix = f" ({len(names)} приймачі: {', '.join(names)})"
+                elif names:
+                    suffix = f" ({names[0]})"
+                else:
+                    suffix = ""
                 self.set_status("Запис IQ розпочато" + suffix)
             else:
                 self._iq_recording_active = False
@@ -1522,13 +1562,24 @@ class MainWindow(QMainWindow):
         elif kind == "stopped":
             self._iq_recording_active = False
             self.spec_panel.set_iq_state(False)
-            rec = data.get("recording") if isinstance(data, dict) else None
-            if isinstance(rec, dict) and rec.get("id"):
-                self.set_status("IQ-запис збережено: " + str(rec.get("name") or rec["id"]))
+            recs = data.get("recordings") if isinstance(data, dict) else None
+            if not isinstance(recs, list):
+                recs = []
+            if not recs and isinstance(data, dict) and isinstance(data.get("recording"), dict):
+                recs = [data["recording"]]
+            recs = [r for r in recs if isinstance(r, dict) and r.get("id")]
+            if recs:
+                if len(recs) == 1:
+                    self.set_status("IQ-запис збережено: " + str(recs[0].get("name") or recs[0]["id"]))
+                else:
+                    self.set_status(
+                        f"IQ-записів збережено: {len(recs)} — "
+                        + "; ".join(str(r.get("name") or r["id"]) for r in recs)
+                    )
                 try:
                     if hasattr(self.analysis_panel, "iq_refresh_recordings"):
-                        self.analysis_panel.iq_refresh_recordings(select_id=str(rec["id"]))
-                        self.analysis_panel._open_iq_recording(str(rec["id"]))
+                        self.analysis_panel.iq_refresh_recordings(select_id=str(recs[0]["id"]))
+                        self.analysis_panel._open_iq_recording(str(recs[0]["id"]))
                 except Exception:
                     pass
             else:

@@ -655,9 +655,9 @@ pub(crate) struct Core {
     #[allow(dead_code)]
     uvd_publisher: Mutex<Option<Arc<dyn Fn(Value) + Send + Sync>>>,
     iq_cu8_recording: AtomicBool,
-    iq_record_slot: Mutex<Option<String>>,
-    iq_tap_tx: Mutex<Option<tokio::sync::mpsc::Sender<Vec<u8>>>>,
-    iq_tap_rx: Mutex<Option<Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<u8>>>>>>,
+    iq_record_slots: Mutex<HashSet<String>>,
+    iq_tap_tx: Mutex<Option<tokio::sync::mpsc::Sender<(String, Vec<u8>)>>>,
+    iq_tap_rx: Mutex<Option<Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<(String, Vec<u8>)>>>>>,
     spectrum_bins: AtomicUsize,
     spectrum_avg: AtomicU32,
     spectrum_flatten: AtomicBool,
@@ -774,7 +774,7 @@ impl Core {
             uvd_last_total: Mutex::new(0),
             uvd_publisher: Mutex::new(None),
             iq_cu8_recording: AtomicBool::new(false),
-            iq_record_slot: Mutex::new(None),
+            iq_record_slots: Mutex::new(HashSet::new()),
             iq_tap_tx: Mutex::new(None),
             iq_tap_rx: Mutex::new(None),
             spectrum_bins: AtomicUsize::new(saved.fft.max(16)),
@@ -1267,23 +1267,26 @@ impl Core {
         if !self.iq_cu8_recording.load(Ordering::SeqCst) {
             return false;
         }
-        let selected = self.iq_record_slot.lock().unwrap_or_else(|e| e.into_inner());
-        selected
-            .as_deref()
-            .map(|id| id == slot.device.info().id)
-            .unwrap_or(false)
+        let selected = self
+            .iq_record_slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        selected.is_empty() || selected.contains(&slot.device.info().id)
     }
 
-    fn set_iq_recording_selected(&self, enabled: bool, device_id: Option<&str>) {
+    fn apply_iq_selection(&self, enabled: bool, ids: Vec<String>) {
         self.iq_cu8_recording.store(enabled, Ordering::SeqCst);
-        let selected = if enabled {
-            device_id.map(|s| s.to_string())
+        let selected: HashSet<String> = if enabled {
+            ids.into_iter().filter(|s| !s.trim().is_empty()).collect()
         } else {
-            None
+            HashSet::new()
         };
-        *self.iq_record_slot.lock().unwrap_or_else(|e| e.into_inner()) = selected.clone();
+        *self
+            .iq_record_slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = selected.clone();
         if enabled {
-            let (tx, rx) = tokio::sync::mpsc::channel(16);
+            let (tx, rx) = tokio::sync::mpsc::channel(64);
             *self.iq_tap_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
             *self.iq_tap_rx.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(Arc::new(tokio::sync::Mutex::new(rx)));
@@ -1293,16 +1296,26 @@ impl Core {
         }
         for slot in self.slot_snapshot() {
             let id = slot.device.info().id;
-            let matches = selected
-                .as_deref()
-                .map(|s| s == id.as_str())
-                .unwrap_or(selected.is_none());
+            let matches = selected.is_empty() || selected.contains(&id);
             let want = slot.role() == "uvd" || (enabled && matches);
             slot.device.set_iq_recording_enabled(want);
         }
     }
 
-    fn tap_iq(&self, raw: &[u8]) {
+    fn set_iq_recording_selected(&self, enabled: bool, device_id: Option<&str>) {
+        let ids = if enabled {
+            device_id.map(|s| vec![s.to_string()]).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        self.apply_iq_selection(enabled, ids);
+    }
+
+    fn set_iq_recording_selected_many(&self, enabled: bool, device_ids: &[String]) {
+        self.apply_iq_selection(enabled, device_ids.to_vec());
+    }
+
+    fn tap_iq(&self, device_id: &str, raw: &[u8]) {
         if raw.is_empty() {
             return;
         }
@@ -1312,11 +1325,11 @@ impl Core {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(tx) = tx {
-            let _ = tx.try_send(raw.to_vec());
+            let _ = tx.try_send((device_id.to_string(), raw.to_vec()));
         }
     }
 
-    async fn iq_tap_chunk(&self) -> Option<Vec<u8>> {
+    async fn iq_tap_tagged_chunk(&self) -> Option<(String, Vec<u8>)> {
         let rx = self
             .iq_tap_rx
             .lock()
@@ -1324,6 +1337,10 @@ impl Core {
             .clone()?;
         let mut guard = rx.lock().await;
         guard.recv().await
+    }
+
+    async fn iq_tap_chunk(&self) -> Option<Vec<u8>> {
+        self.iq_tap_tagged_chunk().await.map(|(_, raw)| raw)
     }
 
     fn sample_rate_limit(&self) -> u32 {
@@ -3570,7 +3587,7 @@ async fn pump_once(core: &Arc<Core>, slot: &Arc<Slot>) -> Result<(), String> {
     if iq_tap {
         if let Some(raw) = chunk.iq_cu8.as_ref() {
             if !raw.is_empty() {
-                core.tap_iq(raw);
+                core.tap_iq(&slot.device.info().id, raw);
             }
         }
     }
@@ -3855,8 +3872,14 @@ impl SdrDevice for MultiDevice {
     async fn iq_tap_chunk(&self) -> Option<Vec<u8>> {
         self.core.iq_tap_chunk().await
     }
+    async fn iq_tap_tagged_chunk(&self) -> Option<(String, Vec<u8>)> {
+        self.core.iq_tap_tagged_chunk().await
+    }
     fn set_iq_recording_selected(&self, enabled: bool, device_id: Option<&str>) {
         self.core.set_iq_recording_selected(enabled, device_id);
+    }
+    fn set_iq_recording_selected_many(&self, enabled: bool, device_ids: &[String]) {
+        self.core.set_iq_recording_selected_many(enabled, device_ids);
     }
     fn sample_rate_limit(&self) -> u32 {
         self.core.sample_rate_limit()

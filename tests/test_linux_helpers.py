@@ -280,7 +280,7 @@ class IqApiTests(unittest.TestCase):
             "center_freq": 2_400_000.0, "sample_rate": 2_400_000.0,
             "duration_s": 65.4, "size_bytes": 12_345_678.0,
         })
-        self.assertIn("2.4000 МГц", label)
+        self.assertIn("1.2000–3.6000 МГц", label)
         self.assertIn("2.40 МГц/с", label)
         self.assertIn("1:05.4", label)
         sig = iq_api.format_iq_scan_signal(

@@ -530,8 +530,8 @@
                                         </Grid>
 
                                         <CheckBox x:Name="RustEngineCheck" Margin="0,12,0,0"
-                                                  Content="Ядро сервера: Rust (експериментальне, sdrscan-server-rust.exe)"/>
-                                        <TextBlock Text="Типово запускається Python-ядро (sdrscan-server.exe). Увімкніть цю галочку, щоб працювати на Rust-порті сервера; обидва ядра встановлені разом."
+                                                  Content="Ядро сервера: Rust (типово, sdrscan-server-rust.exe)"/>
+                                        <TextBlock Text="Типово запускається Rust-ядро (sdrscan-server-rust.exe). Зніміть галочку, щоб працювати на Python-ядрі (sdrscan-server.exe); обидва ядра встановлені разом."
                                                    Foreground="{StaticResource Muted}" FontSize="10"
                                                    Margin="0,5,0,0" TextWrapping="Wrap"/>
 

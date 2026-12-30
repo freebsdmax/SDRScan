@@ -144,7 +144,7 @@ public sealed class ServerSettingsDialog : Window
         _backend.SelectedItem = _backend.Items.Contains(backendName) ? backendName : "auto";
         _engine.Items.Add("python");
         _engine.Items.Add("rust");
-        _engine.SelectedItem = Str("server_engine", "python").Equals("rust", StringComparison.OrdinalIgnoreCase)
+        _engine.SelectedItem = !Str("server_engine", "rust").Equals("python", StringComparison.OrdinalIgnoreCase)
             ? "rust" : "python";
 
         var root = new Grid { Background = Bg };
@@ -228,7 +228,7 @@ public sealed class ServerSettingsDialog : Window
         AddRow("Адреса сервера (host)", _host, "0.0.0.0 — слухати всі інтерфейси");
         AddRow("Порт сервера", _port, "типово 47391");
         AddRow("Режим приймачів (backend)", _backend, "auto — розпізнати SDR; b200 — лише USRP B200mini (UHD); mock — емулятор");
-        AddRow("Ядро сервера", _engine, "python — sdrscan-server.exe; rust — sdrscan-server-rust.exe");
+        AddRow("Ядро сервера", _engine, "rust (типово) — sdrscan-server-rust.exe; python — sdrscan-server.exe");
         AddRow("Базовий порт RTL-TCP", _rtlPort, "типово 1234");
         AddRow("Підсилення RTL-SDR, дБ (auto або число)", _rtlGain, "типово auto");
         AddRow("Перекриття панорами мульти-SDR, %", _overlap, "0…50, типово 25");
@@ -363,7 +363,7 @@ public sealed class ServerSettingsDialog : Window
             ["host"] = _host.Text.Trim(),
             ["port"] = port,
             ["backend"] = _backend.SelectedItem as string ?? "auto",
-            ["server_engine"] = _engine.SelectedItem as string ?? "python",
+            ["server_engine"] = _engine.SelectedItem as string ?? "rust",
             ["rtl_tcp_port"] = rtlPort,
             ["rtl_gain"] = JsonValue.Create(gainValue),
             ["multi_overlap_percent"] = overlap,

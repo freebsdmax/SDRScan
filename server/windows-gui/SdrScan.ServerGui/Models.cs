@@ -10,9 +10,9 @@ public sealed class ServerConfig
     public string Host { get; set; } = "0.0.0.0";
     public int Port { get; set; } = 47391;
     public string Backend { get; set; } = "auto";
-    // Server core binary: "python" (sdrscan-server.exe, default) or "rust"
-    // (sdrscan-server-rust.exe). Both are installed next to the GUI.
-    public string ServerEngine { get; set; } = "python";
+    // Server core binary: "rust" (sdrscan-server-rust.exe, default) or
+    // "python" (sdrscan-server.exe). Both are installed next to the GUI.
+    public string ServerEngine { get; set; } = "rust";
     public string RtlTcpHost { get; set; } = "127.0.0.1";
     public int RtlTcpPort { get; set; } = 1234;
     public int RtlSampleRate { get; set; } = 240000;

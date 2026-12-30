@@ -62,12 +62,12 @@ REST/WebSocket-протоколом, `config.json`, `profile.json` і `state.jso
 бекенди (`mock`, прямий `librtlsdr`, legacy `rtl_tcp`, Fobos через libusb, HackRF, SDRplay 3.x),
 wideband-сканер (`wideband_tile_percent`, `band_search`, піковий режим) і ті самі поля стану
 (`scan_tile`, `active_channels`). Швидший за Python-ядро (DSP на AVX2 + кеш FFT-планів,
-менше RAM), але Python-ядро лишається типовим і спільним для Android (Chaquopy).
+менше RAM); Rust-ядро типове для Windows/Linux-сервера, а Python-ядро лишається спільним для Android (Chaquopy).
 
 Збірка: `cargo build --release --locked --manifest-path rust-server/Cargo.toml`.
-Windows-інсталятор кладе поруч обидва ядра — `sdrscan-server.exe` (Python, типово) і
-`sdrscan-server-rust.exe` (Rust); у вікні сервера на вкладці «Налаштування» є галочка
-**«Ядро сервера: Rust»** (`server_engine: "rust"` у `config.json`), а окремий ярлик
+Windows-інсталятор кладе поруч обидва ядра — `sdrscan-server-rust.exe` (Rust, типово) і
+`sdrscan-server.exe` (Python); у вікні сервера на вкладці «Налаштування» є галочка
+**«Ядро сервера: Rust»** (`server_engine: "rust"` у `config.json`, типово), а окремий ярлик
 «SDR Scan Server (Rust, console)» запускає Rust-ядро напряму. Офіційні Linux-пакети
 (збірка CI) додають `sdrscan-server-rust` і `linux/run-rust.sh`; локальна збірка
 `tools/make_linux_packages.py` включає Rust-бінарник, якщо покласти його в

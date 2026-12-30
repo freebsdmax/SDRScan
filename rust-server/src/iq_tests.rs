@@ -262,6 +262,19 @@ fn recorder_discards_tiny_or_failed_recordings() {
     let meta = rec3.stop().unwrap();
     assert_eq!(meta["size_bytes"], json!(32));
     assert_eq!(meta["samples"], json!(16));
+    // filename + metadata carry the captured frequency range, not just center
+    let mut rec4 =
+        IqRecorder::new(&dir, 40_000_000.0, 100_000_000.0, IqRecorderOptions::default()).unwrap();
+    assert!(rec4
+        .path
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .contains("80.0000-120.0000MHz"));
+    rec4.write(&[0u8; 32]);
+    let meta4 = rec4.stop().unwrap();
+    assert_eq!(meta4["freq_low_hz"], json!(80_000_000.0));
+    assert_eq!(meta4["freq_high_hz"], json!(120_000_000.0));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

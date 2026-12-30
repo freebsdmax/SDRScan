@@ -70,7 +70,7 @@
 | `host` | `"0.0.0.0"` | Адреса прослуховування |
 | `port` | `47391` | Порт сервера |
 | `backend` | `"auto"` | `auto` (RTL-SDR напряму через `librtlsdr`, SDRplay RSP через API, Fobos, HackRF; широка панорама для 2+) / `mock` (демо-режим) / явні `rtlsdr`, `rtltcp` (legacy/віддалений `rtl_tcp`), `sdrplay`, `fobos`, `hackrf` — лише вручну в `config.json` |
-| `server_engine` | `"python"` | Ядро, яке запускає вікно сервера Windows: `python` (`sdrscan-server.exe`) або `rust` (`sdrscan-server-rust.exe`); перемикається галочкою «Ядро сервера: Rust» у налаштуваннях GUI |
+| `server_engine` | `"rust"` | Ядро, яке запускає вікно сервера Windows: `rust` (`sdrscan-server-rust.exe`, типово) або `python` (`sdrscan-server.exe`); перемикається галочкою «Ядро сервера: Rust» у налаштуваннях GUI |
 | `auto_rtl_tcp` | `true` | Лише legacy-фолбек: у режимі `auto` запускати локальний `rtl_tcp`, якщо `librtlsdr` недоступна (у звичайному `auto` з `librtlsdr` не використовується) |
 | `multi_overlap_percent` | `25.0` | Перекриття двох внутрішніх ділянок для парної кількості приймачів, 0–50 %. Менше — ширша панорама (0 % → 4.32 МГц для 2×RTL 2.4), але VFO в центрі ближче до краю смуги |
 | `rtl_tcp_exe` | `""` | Шлях до `rtl_tcp.exe` / `rtl_tcp` для legacy-фолбеку; порожньо — пошук поруч із сервером, у `vendor/windows-rtlsdr` або в `PATH` |

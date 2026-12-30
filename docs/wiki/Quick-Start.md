@@ -36,7 +36,7 @@
 
 | Платформа | Файл у дистрибутиві | Запуск |
 |---|---|---|
-| Windows | `Сервер\Windows\SDRScan-Server-Setup.exe` | Пуск → **SDR Scan Server** → вкладка «Сервер» → **▶ Запустити**. Автоматичне виявлення SDR працює завжди; переконайтеся, що на вкладці «Налаштування» знято галочку «Демо-режим (емулятор)». Ядро — Python або Rust (галочка «Ядро сервера: Rust»). |
+| Windows | `Сервер\Windows\SDRScan-Server-Setup.exe` | Пуск → **SDR Scan Server** → вкладка «Сервер» → **▶ Запустити**. Автоматичне виявлення SDR працює завжди; переконайтеся, що на вкладці «Налаштування» знято галочку «Демо-режим (емулятор)». Ядро — Rust (типово, галочка «Ядро сервера: Rust» увімкнена) або Python. |
 | Linux | `Сервер\Linux\sdrscan-server-linux.tar.gz` | `tar xzf … && cd sdrscan-server-linux/linux && ./install.sh && ./run.sh` (режим `auto`); вікно сервера Qt 6: `./install-gui.sh && ./run-gui.sh` (GTK-версія — `./install-gui.sh --gtk`, `SDRSCAN_SERVER_GUI=gtk ./run-gui.sh`) |
 | Android | `Сервер\Android\SdrScan-Server.apk` (arm64-v8a/x86_64, з SDRplay RSP) або `Сервер\Android\SdrScan-Server-no-sdrplay.apk` (armeabi-v7a, без SDRplay RSP) | Вкладка «Пристрої» → режим **B** (для RTL-SDR) → **▶ Запустити USB** → вкладка «Сервер» → **Запустити**; SDRplay RSP (у відповідному APK), Fobos SDR і HackRF One стартують автоматично |
 

@@ -36,6 +36,16 @@ def _format_time(seconds: float) -> str:
     return f"{minutes}:{seconds - minutes * 60:04.1f}"
 
 
+def _format_freq_range(center: float, rate: float) -> str:
+    if center > 0 and rate > 0:
+        low = max(0.0, center - rate / 2.0) / 1e6
+        high = (center + rate / 2.0) / 1e6
+        return f"{low:.4f}–{high:.4f} МГц"
+    if center > 0:
+        return f"{center / 1e6:.4f} МГц"
+    return "0 МГц"
+
+
 def format_iq_recording(rec: dict) -> str:
     """Single-line label for an IQ recording (matches the Windows client)."""
     when = str(rec.get("name") or "")
@@ -53,7 +63,7 @@ def format_iq_recording(rec: dict) -> str:
         size = float(rec.get("size_bytes") or 0.0)
     except (TypeError, ValueError):
         center = rate = duration = size = 0.0
-    freq = f"{center / 1e6:.4f} МГц" if center > 0 else "0 МГц"
+    freq = _format_freq_range(center, rate)
     if rate >= 1_000_000:
         rate_text = f"{rate / 1e6:.2f} МГц/с"
     else:
@@ -91,7 +101,7 @@ def format_iq_device(dev: dict) -> str:
         rate_text = f"{rate / 1000.0:.1f} кГц"
     else:
         rate_text = "?"
-    center_text = f"{center / 1e6:.4f} МГц" if center > 0 else "центр ?"
+    center_text = _format_freq_range(center, rate) if center > 0 else "центр ?"
     parts = [name]
     if driver:
         parts.append(driver)
@@ -177,12 +187,20 @@ class IqApi:
         return [item for item in (items or []) if isinstance(item, dict)]
 
     def start_record(
-        self, seconds: float | None = None, device_id: str | None = None
+        self,
+        seconds: float | None = None,
+        device_id: str | None = None,
+        device_ids: list[str] | None = None,
     ) -> dict:
         params: dict = {}
         if seconds is not None:
             params["seconds"] = seconds
-        if device_id:
+        ids = [str(item).strip() for item in (device_ids or []) if str(item).strip()]
+        if len(ids) == 1:
+            params["device_id"] = ids[0]
+        elif len(ids) > 1:
+            params["device_ids"] = ",".join(ids)
+        elif device_id:
             params["device_id"] = device_id
         data = self._post("/api/iq/record/start", params=params or None)
         return data if isinstance(data, dict) else {}

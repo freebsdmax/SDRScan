@@ -241,12 +241,20 @@ pub trait SdrDevice: Send + Sync {
     fn set_iq_recording_selected(&self, enabled: bool, _device_id: Option<&str>) {
         self.set_iq_recording_enabled(enabled);
     }
+    /// Enable raw IQ for several selected receivers (default: first id).
+    fn set_iq_recording_selected_many(&self, enabled: bool, device_ids: &[String]) {
+        self.set_iq_recording_selected(enabled, device_ids.first().map(|s| s.as_str()));
+    }
     /// True when raw IQ chunks arrive through `iq_tap_chunk` (MultiDevice).
     fn iq_tap_available(&self) -> bool {
         false
     }
     async fn iq_tap_chunk(&self) -> Option<Vec<u8>> {
         None
+    }
+    /// Receiver-tagged raw IQ tap (MultiDevice): `(device_id, cu8 bytes)`.
+    async fn iq_tap_tagged_chunk(&self) -> Option<(String, Vec<u8>)> {
+        self.iq_tap_chunk().await.map(|raw| (String::new(), raw))
     }
     fn last_error(&self) -> String {
         String::new()

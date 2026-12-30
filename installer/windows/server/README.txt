@@ -2,7 +2,7 @@ SDR Scan Server
 ===============
 
 Запуск: Пуск → SDR Scan Server (або sdrscan-server.exe).
-Ядро сервера: Python (sdrscan-server.exe, типово) або Rust (sdrscan-server-rust.exe;
+Ядро сервера: Rust (sdrscan-server-rust.exe, типово) або Python (sdrscan-server.exe;
 галочка «Ядро сервера: Rust» у вікні сервера або ярлик «SDR Scan Server (Rust, console)»).
 
 Налаштування: %LOCALAPPDATA%\SdrScan\config.json

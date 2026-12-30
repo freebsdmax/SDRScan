@@ -431,8 +431,8 @@ class MultiDevice(SdrDevice):
         self._uvd_last_emit = 0.0
         self._uvd_last_total = 0
         self._iq_cu8_recording = False
-        self._iq_record_slot_id: str | None = None
-        self._iq_tap_queue: asyncio.Queue = asyncio.Queue(maxsize=16)
+        self._iq_record_slot_ids: set[str] = set()
+        self._iq_tap_queue: asyncio.Queue = asyncio.Queue(maxsize=64)
         self.spectrum_fps = "auto"
         self.channel_filter_window = config.normalize_filter_window(
             saved.get("filter_window", "blackman-harris-4")
@@ -656,24 +656,35 @@ class MultiDevice(SdrDevice):
     def set_uvd_publisher(self, callback: Any) -> None:
         self._uvd_publish = callback
 
+    def _iq_slot_selected(self, slot: _Slot) -> bool:
+        if not self._iq_cu8_recording:
+            return False
+        if not self._iq_record_slot_ids:
+            return True
+        return str(slot.device.info.id) in self._iq_record_slot_ids
+
     def _sync_iq_recording_slots(self) -> None:
         for slot in self.slots:
-            want = slot.role == "uvd"
-            if self._iq_cu8_recording and (
-                self._iq_record_slot_id is None
-                or str(slot.device.info.id) == self._iq_record_slot_id
-            ):
-                want = True
+            want = slot.role == "uvd" or self._iq_slot_selected(slot)
             self._set_uvd_iq(slot, want)
 
     def set_iq_recording_enabled(
-        self, enabled: bool, device_id: str | None = None
+        self,
+        enabled: bool,
+        device_id: str | None = None,
+        device_ids: list[str] | set[str] | tuple[str, ...] | None = None,
     ) -> None:
-        """Enable raw cu8 IQ on one selected receiver (or all when legacy/no id)."""
+        """Enable raw cu8 IQ on selected receiver(s); empty id = all."""
         self._iq_cu8_recording = bool(enabled)
-        self._iq_record_slot_id = str(device_id) if enabled and device_id else None
+        ids: set[str] = set()
         if enabled:
-            self._iq_tap_queue = asyncio.Queue(maxsize=16)
+            if device_ids:
+                ids = {str(item) for item in device_ids if str(item).strip()}
+            elif device_id:
+                ids = {str(device_id)}
+        self._iq_record_slot_ids = ids
+        if enabled:
+            self._iq_tap_queue = asyncio.Queue(maxsize=64)
         else:
             while not self._iq_tap_queue.empty():
                 with contextlib.suppress(asyncio.QueueEmpty):
@@ -713,13 +724,25 @@ class MultiDevice(SdrDevice):
     def iq_tap_available(self) -> bool:
         return True
 
-    async def iq_read_chunk(self, timeout: float = 0.5) -> bytes | None:
+    async def iq_read_tagged_chunk(
+        self, timeout: float = 0.5
+    ) -> tuple[str, bytes] | None:
         queue = self._iq_tap_queue
         try:
-            data = await asyncio.wait_for(queue.get(), timeout=timeout)
+            item = await asyncio.wait_for(queue.get(), timeout=timeout)
         except asyncio.TimeoutError:
             return None
-        return data if isinstance(data, (bytes, bytearray)) else None
+        if isinstance(item, (tuple, list)) and len(item) == 2:
+            dev_id, data = item
+            if isinstance(data, (bytes, bytearray)):
+                return str(dev_id or ""), bytes(data)
+        if isinstance(item, (bytes, bytearray)):
+            return "", bytes(item)
+        return None
+
+    async def iq_read_chunk(self, timeout: float = 0.5) -> bytes | None:
+        tagged = await self.iq_read_tagged_chunk(timeout=timeout)
+        return tagged[1] if tagged is not None else None
 
     def uvd_snapshot(self) -> dict:
         slot = next((s for s in self.slots if s.role == "uvd"), None)
@@ -1326,10 +1349,7 @@ class MultiDevice(SdrDevice):
                     await self._publish_uvd()
                     continue
                 mode = self._slot_compute_mode(slot)
-                iq_tap = bool(
-                    self._iq_cu8_recording
-                    and self._iq_record_slot_id == str(slot.device.info.id)
-                )
+                iq_tap = self._iq_slot_selected(slot)
                 if iq_tap and mode == "skip":
                     mode = "spectrum"
                 scan_like = self._scanning and (
@@ -1377,7 +1397,10 @@ class MultiDevice(SdrDevice):
                     # A retune happened while this block was in flight.
                     continue
                 if iq_tap and chunk.iq_cu8:
-                    self._enqueue(self._iq_tap_queue, bytes(chunk.iq_cu8))
+                    self._enqueue(
+                        self._iq_tap_queue,
+                        (str(slot.device.info.id), bytes(chunk.iq_cu8)),
+                    )
                 psd = _extract_psd(chunk)
                 if psd is not None:
                     now_psd = time.monotonic()

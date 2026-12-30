@@ -30,7 +30,8 @@ class _FakeMulti:
         )
         self.sample_rate = 92_000_000
         self.enabled: list[tuple[bool, str | None]] = []
-        self.queue: asyncio.Queue[bytes] = asyncio.Queue()
+        self.enabled_batches: list[list[str] | None] = []
+        self.queue: asyncio.Queue = asyncio.Queue()
 
     def iq_record_devices(self) -> list[dict]:
         return [dict(d) for d in self.devices]
@@ -38,13 +39,26 @@ class _FakeMulti:
     def iq_tap_available(self) -> bool:
         return True
 
+    async def iq_read_tagged_chunk(self, timeout: float = 0.5):
+        item = await asyncio.wait_for(self.queue.get(), timeout=timeout)
+        if isinstance(item, tuple):
+            return item
+        return "", item
+
     def iq_read_chunk(self, timeout: float = 0.5):
         async def _take() -> bytes:
-            return await asyncio.wait_for(self.queue.get(), timeout=timeout)
+            item = await asyncio.wait_for(self.queue.get(), timeout=timeout)
+            return item[1] if isinstance(item, tuple) else item
         return _take()
 
-    def set_iq_recording_enabled(self, enabled: bool, device_id: str | None = None) -> None:
+    def set_iq_recording_enabled(
+        self,
+        enabled: bool,
+        device_id: str | None = None,
+        device_ids: list[str] | None = None,
+    ) -> None:
         self.enabled.append((bool(enabled), device_id))
+        self.enabled_batches.append(list(device_ids) if device_ids else None)
 
 
 class MultiIqTests(unittest.IsolatedAsyncioTestCase):
@@ -94,6 +108,9 @@ class MultiIqTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(info["recording"]["device_name"], "Fobos SDR")
         self.assertEqual(info["recording"]["sample_rate"], 50_000_000.0)
         self.assertEqual(info["recording"]["center_freq"], 243_655_300.0)
+        self.assertIn("218.6553-268.6553MHz", info["recording"]["name"])
+        self.assertAlmostEqual(info["recording"]["freq_low_hz"], 218_655_300.0)
+        self.assertAlmostEqual(info["recording"]["freq_high_hz"], 268_655_300.0)
         self.assertEqual(first.enabled[0], (True, selected))
 
         await first.queue.put(b"\x80\x80" * 1000)
@@ -104,6 +121,7 @@ class MultiIqTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(meta["samples"], 1500)
         self.assertEqual(meta["size_bytes"], 3000)
         self.assertEqual(meta["device_id"], selected)
+        self.assertEqual(len(engine.iq_recording_status()["recordings"]), 0)
 
         self.assertTrue(first.enabled[-1][0] is False)
 
@@ -111,6 +129,49 @@ class MultiIqTests(unittest.IsolatedAsyncioTestCase):
         second = engine.start_iq_recording(1.0, device_id=selected)
         self.assertEqual(second["recording"]["device_id"], selected)
         engine.stop_iq_recording()
+
+    async def test_records_several_receivers_simultaneously(self) -> None:
+        devices = [
+            {"id": "b200-1", "name": "USRP B200mini", "driver": "b200",
+             "sample_rate": 40_000_000.0, "center_hz": 100_000_000.0},
+            {"id": "fobos-2", "name": "Fobos SDR", "driver": "fobos",
+             "sample_rate": 50_000_000.0, "center_hz": 200_000_000.0},
+        ]
+        engine, dev = await self._engine(devices)
+        info = engine.start_iq_recording(
+            2.0, device_ids=["b200-1", "fobos-2"]
+        )
+        self.assertTrue(info["active"])
+        recs = info["recordings"]
+        self.assertEqual(len(recs), 2)
+        by_id = {r["device_id"]: r for r in recs}
+        self.assertEqual(by_id["b200-1"]["center_freq"], 100_000_000.0)
+        self.assertEqual(by_id["fobos-2"]["center_freq"], 200_000_000.0)
+        self.assertIn("80.0000-120.0000MHz", by_id["b200-1"]["name"])
+        self.assertIn("175.0000-225.0000MHz", by_id["fobos-2"]["name"])
+        self.assertEqual(dev.enabled_batches[0], ["b200-1", "fobos-2"])
+
+        await dev.queue.put(("b200-1", b"\x80\x80" * 100))
+        await dev.queue.put(("fobos-2", b"\x81\x7f" * 50))
+        await asyncio.sleep(0.15)
+        status = engine.iq_recording_status()
+        sizes = {r["device_id"]: r["size_bytes"] for r in status["recordings"]}
+        self.assertEqual(sizes, {"b200-1": 200, "fobos-2": 100})
+
+        metas = engine.stop_iq_recordings()
+        self.assertEqual(len(metas), 2)
+        meta_by_id = {m["device_id"]: m for m in metas}
+        self.assertEqual(meta_by_id["b200-1"]["samples"], 100)
+        self.assertEqual(meta_by_id["fobos-2"]["samples"], 50)
+        self.assertEqual(meta_by_id["b200-1"]["size_bytes"], 200)
+        self.assertEqual(meta_by_id["fobos-2"]["size_bytes"], 100)
+        self.assertTrue(dev.enabled[-1][0] is False)
+        self.assertEqual(engine.iq_recording_status()["recordings"], [])
+
+        # "all" selects every connected receiver.
+        all_info = engine.start_iq_recording(1.0, device_id="all")
+        self.assertEqual(len(all_info["recordings"]), 2)
+        engine.stop_iq_recordings()
 
     async def test_single_receiver_is_selected_automatically(self) -> None:
         devices = [
@@ -120,6 +181,7 @@ class MultiIqTests(unittest.IsolatedAsyncioTestCase):
         engine, dev = await self._engine(devices)
         info = engine.start_iq_recording(1.0)
         self.assertEqual(info["recording"]["device_id"], "b200-1")
+        self.assertIn("90.0000-110.0000MHz", info["recording"]["name"])
         self.assertEqual(dev.enabled[0], (True, "b200-1"))
         engine.stop_iq_recording()
 
@@ -156,6 +218,13 @@ class MultiIqTests(unittest.IsolatedAsyncioTestCase):
         multi.set_iq_recording_enabled(False, None)
         self.assertEqual(a.calls, [False, False])
         self.assertEqual(b.calls, [True, False])
+
+        multi.set_iq_recording_enabled(True, device_ids=["rtl-a", "rtl-b"])
+        self.assertTrue(a.calls[-1])
+        self.assertTrue(b.calls[-1])
+        multi.set_iq_recording_enabled(False, None)
+        self.assertFalse(a.calls[-1])
+        self.assertFalse(b.calls[-1])
 
 
 if __name__ == "__main__":

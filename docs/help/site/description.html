@@ -16,7 +16,7 @@
       <span class="brand-icon" aria-hidden="true">S</span>
       <span class="brand-text">
         <span class="brand-title">SDR<span>Scan</span></span>
-        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.6c</span></span>
+        <span class="brand-sub">Довідка користувача <span class="brand-ver">v0.2.6f</span></span>
       </span>
     </a>
     <div class="nav-search">
@@ -33,7 +33,7 @@
       <div class="nav-empty" id="nav-empty">Нічого не знайдено</div>
     </nav>
     <div class="side-foot">
-      SDR Scan 0.2.6c · GPL-3.0-or-later<br>
+      SDR Scan 0.2.6f · GPL-3.0-or-later<br>
       Офлайн-довідка: PDF і CHM у дистрибутиві.
       <div class="side-foot-links">
         <a href="https://github.com/freebsdmax/SDRScan">GitHub</a>
@@ -174,7 +174,19 @@ Windows-версії; Linux Qt має ті самі вікна, вкладки, 
       <code>libsdrplay_api.so</code>), RSP1/RSP1A/RSP1B/RSP2/RSPduo (single tuner)/RSPdx/RSPdxR2.</li>
   <li><b>RigExpert Fobos SDR:</b> libusb, agile-прошивка; на USB 2.x — Fs до 20 MS/s.</li>
   <li><b>HackRF One:</b> libhackrf, 1–6000 МГц, 2–20 MS/s.</li>
-  <li><b>Mock SDR:</b> синтетичний приймач для демонстрації, тестів і роботи без донгла.</li>
+  <li><b>Ettus/NI USRP B200mini:</b> UHD 4.11 (через <code>sdrscan-uhd-bridge</code>),
+      70 МГц–6 ГГц, 1–56 MS/s, sc16 IQ; обидва ядра — Python і Rust.
+      У картці пристрою налаштовуються підсилення RX 0–76 дБ, антена
+      (<code>TX/RX</code>/<code>RX2</code>) та апаратний фільтр 0.2–56 МГц або авто.
+      Windows-інсталятор містить UHD runtime, FPGA-образ, USB-драйвер для всіх
+      користувачів і утиліти <code>uhd_find_devices</code>/<code>uhd_usrp_probe</code>.</li>
+  <li><b>Mock SDR (емулятор):</b> одночасно програє WAV-файли з вибраної теки як станції
+      (AM/NFM/WFM/USB/LSB) на випадкових частотах у поточній смузі до 50 МГц; звучить лише
+      станція на вибраній VFO-частоті; після завершення WAV станція змінює частоту й бере
+      наступний файл; природний шум по всій смузі, SNR відповідає піку над локальним шумом.
+      Сканер отримує IQ емулятора і панораму на всій вибраній смузі (до 50 МГц), тому
+      знаходить і записує станції з фільтром запису. Налаштовується через вікно «Емулятор SDR…» серверного GUI,
+      «Налаштування сервера» клієнтів або <code>/api/mock/config</code>.</li>
 </ul>
 
 <h2>Склад дистрибутива</h2>
@@ -204,7 +216,7 @@ SDRScan/
       в локальній мережі.</li>
 </ul>
 
-<h2>Обмеження версії 0.2.6c</h2>
+<h2>Обмеження версії 0.2.6f</h2>
 <ul>
   <li>Немає автентифікації й шифрування: сервер призначений для довіреної локальної мережі
       (для доступу через інтернет використовуйте VPN).</li>
@@ -219,13 +231,13 @@ SDRScan/
 </ul>
 
 <h2>Оновлення та вихідний код</h2>
-<p><b>Запущена версія 0.2.6c</b> Вихідний код, GitHub Actions (автоматична збірка
+<p><b>Запущена версія 0.2.6f</b> Вихідний код, GitHub Actions (автоматична збірка
 інсталяторів, APK і документації) та релізи розташовані у публічному репозиторії
 <a href="https://github.com/freebsdmax/SDRScan">github.com/freebsdmax/SDRScan</a>.
 Перевірка оновлень читає список релізів
 <code>https://api.github.com/repos/freebsdmax/SDRScan/releases?per_page=30</code> і порівнює
 теги з версією застосунку (канали «Стабільний реліз» і «Бета (пререліз)»). Нові версії
-публікуються тегами виду <code>v0.2.6c</code>; після тегу CI сам збирає інсталятори,
+публікуються тегами виду <code>v0.2.6f</code>; після тегу CI сам збирає інсталятори,
 Linux-архіви, APK, PDF/CHM та архів дистрибутива. Серверні ендпоінти тихого оновлення —
 <code>/api/update/check</code>, <code>/api/update/start</code>,
 <code>/api/update/status</code>. Якщо останній реліз каналу збігається зі встановленою
@@ -243,7 +255,7 @@ Linux-архіви, APK, PDF/CHM та архів дистрибутива. Се�
       автоматично при підключенні RSP.</li>
 </ul>
 
-<h2>Кілька SDR (0.2.6c)</h2>
+<h2>Кілька SDR (0.2.6f)</h2>
 <ul>
   <li>Сервер автоматично знаходить усі RTL-SDR, SDRplay RSP, Fobos SDR і HackRF One
       (режим <code>auto</code>). Кожному приймачу на вкладці «Пристрої» можна призначити
@@ -259,7 +271,7 @@ Linux-архіви, APK, PDF/CHM та архів дистрибутива. Се�
       </article>
       <nav class="pager" aria-label="Навігація між сторінками"><a class="pager-prev" href="proscan.html"><span class="pager-label">← Попередня</span><span class="pager-title">Списки частот ProScan</span></a><a class="pager-next" href="reference.html"><span class="pager-label">Наступна →</span><span class="pager-title">Довідник</span></a></nav>
       <footer class="site-footer">
-        <span>SDR Scan 0.2.6c · Довідка користувача · GPL-3.0-or-later</span>
+        <span>SDR Scan 0.2.6f · Довідка користувача · GPL-3.0-or-later</span>
         <span><a href="https://github.com/freebsdmax/SDRScan">GitHub</a> · <a href="https://github.com/freebsdmax/SDRScan/wiki">Вікі</a> · <a href="https://github.com/freebsdmax/SDRScan/releases/latest">Завантаження</a></span>
       </footer>
     </main>

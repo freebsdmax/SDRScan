@@ -4360,10 +4360,22 @@ class Window(Gtk.ApplicationWindow):
                 if hasattr(self, "iq_record_button"):
                     self.iq_record_button.set_sensitive(self.connected)
                 self._set_iq_recording_ui(False)
-                rec = result.get("recording") if isinstance(result, dict) else None
-                if isinstance(rec, dict) and rec.get("id"):
-                    rec_id = str(rec["id"])
-                    self._status("IQ-запис збережено: " + str(rec.get("name") or rec_id))
+                recs = result.get("recordings") if isinstance(result, dict) else None
+                if not isinstance(recs, list):
+                    recs = []
+                if not recs and isinstance(result, dict) and isinstance(result.get("recording"), dict):
+                    recs = [result["recording"]]
+                recs = [r for r in recs if isinstance(r, dict) and r.get("id")]
+                if recs:
+                    first = recs[0]
+                    rec_id = str(first["id"])
+                    if len(recs) == 1:
+                        self._status("IQ-запис збережено: " + str(first.get("name") or rec_id))
+                    else:
+                        self._status(
+                            f"IQ-записів збережено: {len(recs)} — "
+                            + "; ".join(str(r.get("name") or r["id"]) for r in recs)
+                        )
                     if hasattr(self, "analysis_tab"):
                         self.analysis_tab.iq_refresh_recordings(select_id=rec_id)
                         self.analysis_tab._open_iq_recording(rec_id)

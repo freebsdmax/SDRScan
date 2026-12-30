@@ -66,12 +66,14 @@ public sealed class IqRecordStatusResponse
 {
     public bool Active { get; set; }
     public IqRecordingInfo? Recording { get; set; }
+    public List<IqRecordingInfo> Recordings { get; set; } = new();
 }
 
 public sealed class IqRecordStopResponse
 {
     public bool Stopped { get; set; }
     public IqRecordingInfo? Recording { get; set; }
+    public List<IqRecordingInfo> Recordings { get; set; } = new();
 }
 
 public sealed class IqSessionInfo
@@ -237,9 +239,7 @@ public partial class MainWindow
         if (DateTimeOffset.TryParse(rec.CreatedAt, CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal, out var dt))
             when = dt.ToLocalTime().ToString("dd.MM HH:mm");
-        var freq = rec.CenterFreq > 0
-            ? (rec.CenterFreq / 1e6).ToString("0.0000", CultureInfo.InvariantCulture) + " МГц"
-            : "0 МГц";
+        var freq = IqDeviceDialog.FormatRange(rec.CenterFreq, rec.SampleRate);
         var rate = rec.SampleRate >= 1e6
             ? (rec.SampleRate / 1e6).ToString("0.##", CultureInfo.InvariantCulture) + " МС/с"
             : (rec.SampleRate / 1000.0).ToString("0.#", CultureInfo.InvariantCulture) + " кС/с";
@@ -568,11 +568,11 @@ public partial class MainWindow
         var rate = d.SampleRate >= 1_000_000
             ? $"{d.SampleRate / 1_000_000:0.###} MS/s"
             : d.SampleRate > 0 ? $"{d.SampleRate / 1000.0:0.#} кГц" : "?";
-        var center = d.CenterHz > 0 ? $"{d.CenterHz / 1_000_000:0.0000} МГц" : "центр ?";
+        var range = IqDeviceDialog.FormatRange(d.CenterHz, d.SampleRate);
         var parts = new List<string> { string.IsNullOrWhiteSpace(d.Name) ? d.Id : d.Name };
         if (!string.IsNullOrWhiteSpace(d.Driver)) parts.Add(d.Driver);
         parts.Add(rate);
-        parts.Add(center);
+        parts.Add(range);
         return string.Join(" · ", parts);
     }
 
@@ -589,8 +589,7 @@ public partial class MainWindow
         {
             if (!_iqRecordingActive)
             {
-                string? deviceId = null;
-                string? deviceLabel = null;
+                var selectedDevices = new List<IqRecordDevice>();
                 var devices = await FetchIqRecordDevicesAsync();
                 if (devices is { Count: > 1 })
                 {
@@ -600,17 +599,25 @@ public partial class MainWindow
                         SetStatus("Запис IQ скасовано");
                         return;
                     }
-                    deviceId = dlg.SelectedDevice?.Id;
-                    deviceLabel = dlg.SelectedDevice == null ? null : FormatIqDevice(dlg.SelectedDevice);
+                    selectedDevices.AddRange(dlg.SelectedDevices);
                 }
                 else if (devices is { Count: 1 })
                 {
-                    deviceId = devices[0].Id;
-                    deviceLabel = FormatIqDevice(devices[0]);
+                    selectedDevices.Add(devices[0]);
                 }
+                var deviceLabel = selectedDevices.Count switch
+                {
+                    0 => null,
+                    1 => FormatIqDevice(selectedDevices[0]),
+                    _ => $"{selectedDevices.Count} приймачі: " +
+                         string.Join(", ", selectedDevices.Select(d => string.IsNullOrWhiteSpace(d.Name) ? d.Id : d.Name)),
+                };
                 var startUrl = $"{baseUrl}/api/iq/record/start";
-                if (!string.IsNullOrWhiteSpace(deviceId))
-                    startUrl += "?device_id=" + Uri.EscapeDataString(deviceId);
+                if (selectedDevices.Count == 1)
+                    startUrl += "?device_id=" + Uri.EscapeDataString(selectedDevices[0].Id);
+                else if (selectedDevices.Count > 1)
+                    startUrl += "?device_ids=" + Uri.EscapeDataString(
+                        string.Join(",", selectedDevices.Select(d => d.Id)));
                 using var response = await IqHttp.PostAsync(
                     startUrl,
                     new ByteArrayContent(Array.Empty<byte>()));
@@ -636,11 +643,17 @@ public partial class MainWindow
                 var stop = JsonSerializer.Deserialize<IqRecordStopResponse>(body, Json.Options);
                 _iqRecordingActive = false;
                 if (IqRecordBtn != null) IqRecordBtn.Content = "⏺  IQ";
-                if (stop?.Recording is { } rec)
+                var saved = stop?.Recordings is { Count: > 0 } many
+                    ? many
+                    : stop?.Recording is { } one ? new List<IqRecordingInfo> { one } : new List<IqRecordingInfo>();
+                if (saved.Count > 0)
                 {
-                    SetStatus("IQ-запис збережено: " + rec.Name);
-                    await RefreshIqRecordingsAsync(rec.Id);
-                    await OpenIqRecordingAsync(rec.Id);
+                    var first = saved[0];
+                    SetStatus(saved.Count == 1
+                        ? "IQ-запис збережено: " + first.Name
+                        : $"IQ-записів збережено: {saved.Count} · " + string.Join("; ", saved.Select(r => r.Name)));
+                    await RefreshIqRecordingsAsync(first.Id);
+                    await OpenIqRecordingAsync(first.Id);
                 }
                 else
                 {

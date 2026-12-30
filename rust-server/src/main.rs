@@ -416,13 +416,28 @@ async fn iq_record_start(
             }
         }
     };
-    let device_id = q
-        .get("device_id")
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let mut selected: Vec<String> = Vec::new();
+    if let Some(raw) = q.get("device_ids") {
+        selected.extend(
+            raw.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+        );
+    }
+    if let Some(raw) = q.get("device_id") {
+        let id = raw.trim();
+        if !id.is_empty() {
+            selected.push(id.to_string());
+        }
+    }
+    let device_ids = if selected.is_empty() {
+        None
+    } else {
+        Some(selected)
+    };
     match st
         .engine
-        .start_iq_recording_for(seconds, device_id.as_deref())
+        .start_iq_recordings_for(seconds, device_ids)
         .await
     {
         Ok(info) => Json(info).into_response(),
@@ -435,8 +450,10 @@ async fn iq_record_devices(State(st): State<AppState>) -> Json<Value> {
 }
 
 async fn iq_record_stop(State(st): State<AppState>) -> Json<Value> {
-    let meta = st.engine.stop_iq_recording().await;
-    Json(json!({"stopped": meta.is_some(), "recording": meta}))
+    let metas = st.engine.stop_iq_recordings().await;
+    let first = metas.first().cloned();
+    let stopped = !metas.is_empty();
+    Json(json!({"stopped": stopped, "recording": first, "recordings": metas}))
 }
 
 async fn iq_record_status(State(st): State<AppState>) -> Json<Value> {
