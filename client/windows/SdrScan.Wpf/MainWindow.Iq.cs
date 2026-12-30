@@ -37,6 +37,23 @@ public sealed class IqRecordingInfo
     public double DurationS { get; set; }
     public long SizeBytes { get; set; }
     public string CreatedAt { get; set; } = "";
+    public string DeviceId { get; set; } = "";
+    public string DeviceName { get; set; } = "";
+}
+
+public sealed class IqRecordDevice
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Driver { get; set; } = "";
+    public double SampleRate { get; set; }
+    public double CenterHz { get; set; }
+    public bool Active { get; set; }
+}
+
+public sealed class IqRecordDevicesResponse
+{
+    public List<IqRecordDevice> Devices { get; set; } = new();
 }
 
 public sealed class IqRecordingRow
@@ -529,6 +546,36 @@ public partial class MainWindow
         }
     }
 
+    private async Task<List<IqRecordDevice>?> FetchIqRecordDevicesAsync()
+    {
+        if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl)) return null;
+        try
+        {
+            var baseUrl = _client.BaseUrl.TrimEnd('/');
+            var json = await IqHttp.GetStringAsync($"{baseUrl}/api/iq/record/devices");
+            var resp = JsonSerializer.Deserialize<IqRecordDevicesResponse>(json, Json.Options);
+            return resp?.Devices ?? new List<IqRecordDevice>();
+        }
+        catch
+        {
+            // Older server without /api/iq/record/devices: use plain start.
+            return null;
+        }
+    }
+
+    private static string FormatIqDevice(IqRecordDevice d)
+    {
+        var rate = d.SampleRate >= 1_000_000
+            ? $"{d.SampleRate / 1_000_000:0.###} MS/s"
+            : d.SampleRate > 0 ? $"{d.SampleRate / 1000.0:0.#} кГц" : "?";
+        var center = d.CenterHz > 0 ? $"{d.CenterHz / 1_000_000:0.0000} МГц" : "центр ?";
+        var parts = new List<string> { string.IsNullOrWhiteSpace(d.Name) ? d.Id : d.Name };
+        if (!string.IsNullOrWhiteSpace(d.Driver)) parts.Add(d.Driver);
+        parts.Add(rate);
+        parts.Add(center);
+        return string.Join(" · ", parts);
+    }
+
     private async void IqRecord_Click(object sender, RoutedEventArgs e)
     {
         if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl))
@@ -542,8 +589,30 @@ public partial class MainWindow
         {
             if (!_iqRecordingActive)
             {
+                string? deviceId = null;
+                string? deviceLabel = null;
+                var devices = await FetchIqRecordDevicesAsync();
+                if (devices is { Count: > 1 })
+                {
+                    var dlg = new IqDeviceDialog(devices) { Owner = this };
+                    if (dlg.ShowDialog() != true)
+                    {
+                        SetStatus("Запис IQ скасовано");
+                        return;
+                    }
+                    deviceId = dlg.SelectedDevice?.Id;
+                    deviceLabel = dlg.SelectedDevice == null ? null : FormatIqDevice(dlg.SelectedDevice);
+                }
+                else if (devices is { Count: 1 })
+                {
+                    deviceId = devices[0].Id;
+                    deviceLabel = FormatIqDevice(devices[0]);
+                }
+                var startUrl = $"{baseUrl}/api/iq/record/start";
+                if (!string.IsNullOrWhiteSpace(deviceId))
+                    startUrl += "?device_id=" + Uri.EscapeDataString(deviceId);
                 using var response = await IqHttp.PostAsync(
-                    $"{baseUrl}/api/iq/record/start",
+                    startUrl,
                     new ByteArrayContent(Array.Empty<byte>()));
                 var body = await response.Content.ReadAsStringAsync();
                 if (!response.IsSuccessStatusCode)
@@ -554,7 +623,7 @@ public partial class MainWindow
                 if (!active) throw new InvalidOperationException("сервер не почав запис IQ");
                 _iqRecordingActive = true;
                 if (IqRecordBtn != null) IqRecordBtn.Content = "■  IQ";
-                SetStatus("Запис IQ розпочато (сирий потік донгла)…");
+                SetStatus("Запис IQ розпочато" + (string.IsNullOrWhiteSpace(deviceLabel) ? " (сирий потік приймача)…" : $" ({deviceLabel})…"));
             }
             else
             {

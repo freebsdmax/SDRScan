@@ -588,6 +588,8 @@ pub struct IqRecorderOptions<'a> {
     pub avg: i64,
     pub flatten: bool,
     pub directory: Option<&'a Path>,
+    pub device_id: Option<&'a str>,
+    pub device_name: Option<&'a str>,
 }
 
 impl Default for IqRecorderOptions<'_> {
@@ -600,6 +602,8 @@ impl Default for IqRecorderOptions<'_> {
             avg: DEFAULT_WATERFALL_AVG,
             flatten: true,
             directory: None,
+            device_id: None,
+            device_name: None,
         }
     }
 }
@@ -610,6 +614,8 @@ pub struct IqRecorder {
     pub dir: PathBuf,
     pub sample_rate: f64,
     pub center_freq: f64,
+    pub device_id: String,
+    pub device_name: String,
     pub mode: String,
     pub offset_hz: f64,
     pub bandwidth_hz: f64,
@@ -672,6 +678,8 @@ impl IqRecorder {
             dir,
             sample_rate,
             center_freq,
+            device_id: opts.device_id.unwrap_or("").to_string(),
+            device_name: opts.device_name.unwrap_or("").to_string(),
             mode,
             offset_hz,
             bandwidth_hz,
@@ -722,6 +730,8 @@ impl IqRecorder {
             "format": "cu8",
             "sample_rate": self.sample_rate,
             "center_freq": self.center_freq,
+            "device_id": self.device_id,
+            "device_name": self.device_name,
             "mode": self.mode,
             "offset_hz": self.offset_hz,
             "bandwidth_hz": self.bandwidth_hz,

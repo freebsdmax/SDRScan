@@ -37,7 +37,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
-const VERSION: &str = "0.2.6e";
+const VERSION: &str = "0.2.6f";
 
 #[derive(Clone)]
 struct AppState {
@@ -416,10 +416,22 @@ async fn iq_record_start(
             }
         }
     };
-    match st.engine.start_iq_recording(seconds).await {
+    let device_id = q
+        .get("device_id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    match st
+        .engine
+        .start_iq_recording_for(seconds, device_id.as_deref())
+        .await
+    {
         Ok(info) => Json(info).into_response(),
         Err(e) => iq_error_response(e),
     }
+}
+
+async fn iq_record_devices(State(st): State<AppState>) -> Json<Value> {
+    Json(json!({"devices": st.engine.iq_record_devices()}))
 }
 
 async fn iq_record_stop(State(st): State<AppState>) -> Json<Value> {
@@ -1199,6 +1211,7 @@ async fn main() {
         .route("/api/recordings/{id}", get(get_recording).delete(delete_recording))
         .route("/api/recordings/{id}/audio", get(recording_audio))
         .route("/api/iq/record/start", post(iq_record_start))
+        .route("/api/iq/record/devices", get(iq_record_devices))
         .route("/api/iq/record/stop", post(iq_record_stop))
         .route("/api/iq/record/status", get(iq_record_status))
         .route("/api/iq/recordings", get(iq_recordings))

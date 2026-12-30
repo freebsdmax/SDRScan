@@ -265,7 +265,9 @@ class IqRecorder:
     def __init__(self, base_dir: Path, sample_rate: float, center_freq: float,
                  mode: str = "nfm", *, offset_hz: float = 0.0,
                  bandwidth_hz: float = 0.0, fft: int = 1024, avg: int = 8,
-                 flatten: bool = True, directory: str | Path | None = None) -> None:
+                 flatten: bool = True, directory: str | Path | None = None,
+                 device_id: str | None = None,
+                 device_name: str | None = None) -> None:
         if sample_rate <= 0:
             raise ValueError("некоректна частота дискретизації для запису IQ")
         self.base_dir = Path(base_dir)
@@ -273,6 +275,8 @@ class IqRecorder:
         self.sample_rate = float(sample_rate)
         self.center_freq = float(center_freq or 0.0)
         self.mode = str(mode or "")
+        self.device_id = str(device_id or "")
+        self.device_name = str(device_name or "")
         self.offset_hz = float(offset_hz or 0.0)
         self.bandwidth_hz = float(bandwidth_hz or 0.0)
         self.fft = int(fft or 1024)
@@ -308,6 +312,8 @@ class IqRecorder:
             "format": "cu8",
             "sample_rate": self.sample_rate,
             "center_freq": self.center_freq,
+            "device_id": self.device_id,
+            "device_name": self.device_name,
             "mode": self.mode,
             "offset_hz": self.offset_hz,
             "bandwidth_hz": self.bandwidth_hz,

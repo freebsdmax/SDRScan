@@ -21,7 +21,7 @@ ws://<host>:<port>/ws
 {
   "type": "hello",
   "server": "sdrscan",
-  "version": "0.2.6e",
+  "version": "0.2.6f",
   "device": {
     "id": "multi", "name": "2 SDR: RTL-SDR (librtlsdr) + SDRplay RSP 0000000001",
     "driver": "multi", "min_freq": 24000000, "max_freq": 1766000000,
@@ -158,7 +158,7 @@ ws://<host>:<port>/ws
 ### `GET /api/health`
 
 ```json
-{"ok": true, "version": "0.2.6e", "uptime_s": 120, "backend": "multi",
+{"ok": true, "version": "0.2.6f", "uptime_s": 120, "backend": "multi",
  "device": {...}, "devices": [...], "clients": 2, "recordings": 42, "engine": "scanning"}
 ```
 
@@ -225,7 +225,7 @@ Android-дзеркалі; на Android повертає `can_update: false`, б�
 | Метод | Шлях | Призначення |
 |---|---|---|
 | GET | `/api/update/check` | перевірити GitHub Releases для каналів `stable` і `beta` |
-| POST | `/api/update/start` | запустити фонове оновлення: `{"channel": "stable"\|"beta", "version": "0.2.6e"}` |
+| POST | `/api/update/start` | запустити фонове оновлення: `{"channel": "stable"\|"beta", "version": "0.2.6f"}` |
 | GET | `/api/update/status` | стан/прогрес поточного або останнього оновлення |
 
 `GET /api/update/check`:
@@ -233,11 +233,11 @@ Android-дзеркалі; на Android повертає `can_update: false`, б�
 {"current": "0.2.6c", "platform": "linux", "asset": "sdrscan-server-linux.tar.gz",
  "can_update": true, "mode": "tarball", "reason": "",
  "channels": {
-   "stable": {"channel": "stable", "available": true, "reinstall": false, "version": "0.2.6e",
+   "stable": {"channel": "stable", "available": true, "reinstall": false, "version": "0.2.6f",
               "prerelease": false, "page": "https://github.com/...", "notes": "...",
               "asset_name": "sdrscan-server-linux.tar.gz", "download": "https://...",
               "checksum_url": "https://.../SHA256-distrib.txt", "reason": ""},
-   "beta": {"channel": "beta", "available": false, "reinstall": true, "version": "0.2.6e", "prerelease": true,
+   "beta": {"channel": "beta", "available": false, "reinstall": true, "version": "0.2.6f", "prerelease": true,
             "reason": "up_to_date", ...}
  }}
 ```
@@ -368,13 +368,13 @@ Python і Rust ядра; у картці пристрою — підсиленн
 
 ## IQ API (0.2.4)
 
-Живий запис IQ доступний для одиночного RTL-SDR (`rtlsdr` — прямий librtlsdr, або `rtltcp` — legacy), SDRplay (`sdrplay`), Fobos (`fobos`)
-або HackRF One (`hackrf`); у мульти-SDR режимі (`multi`) повертає HTTP 400:
+Живий запис IQ (cu8) доступний для RTL-SDR (`rtlsdr` / legacy `rtltcp`), SDRplay (`sdrplay`), Fobos (`fobos`), HackRF One (`hackrf`) і USRP B200mini (`b200`). Якщо підключено кілька приймачів (мульти-SDR), вибір приймача передається параметром `device_id`; список доступних приймачів повертає `GET /api/iq/record/devices`. Без `device_id` запис стартує лише тоді, коли приймач один; інакше повертається HTTP 400 із проханням вибрати приймач. У файл пише сирий IQ саме вибраного приймача (його центр і частота дискретизації), а не зшита панорама.
 
 | Метод | Шлях | Опис |
 |---|---|---|
+| GET | `/api/iq/record/devices` | приймачі, доступні для запису IQ: `{"devices":[{"id","name","driver","sample_rate","center_hz","active"}]}` |
 | GET | `/api/iq/record/status` | `active`, `recording`, `remaining_s` (за наявності), `error` |
-| POST | `/api/iq/record/start?seconds=<с>` | почати запис сирого IQ (cu8) |
+| POST | `/api/iq/record/start?seconds=<с>&device_id=<id>` | почати запис сирого IQ (cu8) з вибраного приймача; `device_id` обов'язковий, якщо доступних приймачів кілька |
 | POST | `/api/iq/record/stop` | зупинити й зберегти IQ-запис |
 | GET | `/api/iq/recordings` | список збережених IQ-записів (метадані) |
 | GET/POST | `/api/iq/recordings_dir` | отримати/змінити теку IQ (`path`; порожньо — типова) |
@@ -389,7 +389,7 @@ Python і Rust ядра; у картці пристрою — підсиленн
 | GET | `/api/iq/{id}/scan` | пошук сигналів у IQ-файлі (`fft`, `threshold_db`) |
 
 Назви полів IQ-метаданих: `id`, `name`, `path`, `format`, `sample_rate`, `center_hz`,
-`vfo_offset_hz`, `mode`, `bandwidth_hz`, `fft`, `avg`, `flatten`, `duration_s`,
+`device_id`, `device_name`, `vfo_offset_hz`, `mode`, `bandwidth_hz`, `fft`, `avg`, `flatten`, `duration_s`,
 `size_bytes`, `created_at`.
 
 `bandwidth_by_mode` у `config.json` зберігає смуги за режимами (Гц). Повідомлення

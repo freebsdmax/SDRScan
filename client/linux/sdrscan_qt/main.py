@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QPushButton, QScrollArea, QSizeGrip, QSizePolicy, QStackedWidget,
     QVBoxLayout, QWidget, QButtonGroup, QTableWidget, QTableWidgetItem,
     QCheckBox, QPlainTextEdit, QDialog, QDialogButtonBox, QFormLayout,
+    QInputDialog,
 )
 
 _APP_DIR = Path(__file__).resolve().parent
@@ -1422,15 +1423,14 @@ class MainWindow(QMainWindow):
             return
         self._iq_busy = True
         if not self._iq_recording_active:
-            self.set_status("Запуск запису IQ…")
+            self.set_status("Отримання списку приймачів…")
 
             def worker() -> None:
                 try:
-                    info = api.start_record()
-                except Exception as exc:  # noqa: BLE001
-                    self.iq_signal.emit("start_error", str(exc))
-                    return
-                self.iq_signal.emit("started", info)
+                    devices = api.record_devices()
+                except Exception:  # noqa: BLE001 - older server: fall back to plain start
+                    devices = None
+                self.iq_signal.emit("devices", devices)
 
             threading.Thread(target=worker, daemon=True).start()
         else:
@@ -1446,8 +1446,57 @@ class MainWindow(QMainWindow):
 
             threading.Thread(target=worker, daemon=True).start()
 
+    def _choose_iq_device(self, devices: list[dict]) -> str | None:
+        labels = [iq_api.format_iq_device(d) for d in devices]
+        label, ok = QInputDialog.getItem(
+            self,
+            "Вибір приймача",
+            "Приймач для запису IQ:",
+            labels,
+            0,
+            False,
+        )
+        if not ok or not label:
+            return None
+        try:
+            index = labels.index(label)
+        except ValueError:
+            return None
+        return str(devices[index].get("id") or "") or None
+
+    def _start_iq_record_async(self, device_id: str | None = None) -> None:
+        api = self._iq_api()
+        if api is None:
+            self._iq_busy = False
+            self.set_status("немає з'єднання")
+            return
+        self._iq_busy = True
+        self.set_status("Запуск запису IQ…")
+
+        def worker() -> None:
+            try:
+                info = api.start_record(device_id=device_id)
+            except Exception as exc:  # noqa: BLE001
+                self.iq_signal.emit("start_error", str(exc))
+                return
+            self.iq_signal.emit("started", info)
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def _on_iq_signal(self, kind: str, data) -> None:
         self._iq_busy = False
+        if kind == "devices":
+            devices = data if isinstance(data, list) else []
+            device_id = None
+            if len(devices) > 1:
+                device_id = self._choose_iq_device(devices)
+                if device_id is None:
+                    self.set_status("Запис IQ скасовано")
+                    return
+            elif len(devices) == 1:
+                device_id = str(devices[0].get("id") or "") or None
+            self._start_iq_record_async(device_id)
+            return
         if kind == "status":
             if isinstance(data, dict):
                 active = bool(data.get("active"))
@@ -1462,7 +1511,10 @@ class MainWindow(QMainWindow):
                 self._iq_recording_active = True
                 self._iq_record_started = time.monotonic()
                 self.spec_panel.set_iq_state(True)
-                self.set_status("Запис IQ розпочато (сирий потік приймача)")
+                rec = data.get("recording") if isinstance(data.get("recording"), dict) else {}
+                dev_name = str(rec.get("device_name") or "").strip()
+                suffix = f" ({dev_name})" if dev_name else ""
+                self.set_status("Запис IQ розпочато" + suffix)
             else:
                 self._iq_recording_active = False
                 self.spec_panel.set_iq_state(False)

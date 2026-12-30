@@ -319,6 +319,7 @@ pub struct Engine {
     inner: Mutex<Inner>,
     started: AtomicBool,
     task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
+    iq_pump: StdMutex<Option<tokio::task::JoinHandle<()>>>,
     /// Synchronous mirror of `Inner.current_freq` for the decoder's RIGCTL
     /// `f` query (the decoder callback cannot await the async engine lock).
     freq_cache: AtomicU64,
@@ -400,6 +401,7 @@ impl Engine {
             inner: Mutex::new(inner),
             started: AtomicBool::new(false),
             task: StdMutex::new(None),
+            iq_pump: StdMutex::new(None),
             freq_cache: AtomicU64::new(0),
             activity: StdMutex::new(Activity::default()),
         })
@@ -1585,7 +1587,7 @@ impl Engine {
                 _ => false,
             };
             if elapsed {
-                Self::stop_iq_recording_locked(&self.device, &mut inner)
+                Self::stop_iq_recording_locked(&self.device, &self.iq_pump, &mut inner)
             } else {
                 None
             }
@@ -1617,11 +1619,18 @@ impl Engine {
         status
     }
 
-    fn stop_iq_recording_locked(device: &Arc<dyn SdrDevice>, inner: &mut Inner) -> Option<Value> {
+    fn stop_iq_recording_locked(
+        device: &Arc<dyn SdrDevice>,
+        pump: &StdMutex<Option<tokio::task::JoinHandle<()>>>,
+        inner: &mut Inner,
+    ) -> Option<Value> {
+        if let Some(handle) = pump.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            handle.abort();
+        }
         let rec = inner.iq_recorder.take();
         inner.iq_record_seconds = None;
         inner.iq_record_started = None;
-        device.set_iq_recording_enabled(false);
+        device.set_iq_recording_selected(false, None);
         let mut rec = rec?;
         let meta = rec.stop();
         if let Some(m) = &meta {
@@ -1645,39 +1654,99 @@ impl Engine {
 
     pub async fn stop_iq_recording(&self) -> Option<Value> {
         let mut inner = self.inner.lock().await;
-        Self::stop_iq_recording_locked(&self.device, &mut inner)
+        Self::stop_iq_recording_locked(&self.device, &self.iq_pump, &mut inner)
     }
 
-    pub async fn start_iq_recording(&self, seconds: Option<f64>) -> Result<Value, IqError> {
-        let info = self.device.info();
-        let mut capable = matches!(
-            info.driver.as_str(),
-            "rtltcp" | "rtlsdr" | "sdrplay" | "fobos" | "hackrf"
-        );
-        if self.device.is_multi() {
-            capable = self.device.iq_capable();
-        }
-        if !capable {
-            return Err(iq::IqError::invalid(
-                "Запис IQ доступний лише з одним підключеним RTL-SDR, SDRplay або HackRF/Fobos SDR (не mock і не кілька SDR)",
-            ));
-        }
+    pub fn iq_record_devices(&self) -> Vec<Value> {
+        self.device.iq_record_devices()
+    }
+
+    pub async fn start_iq_recording(self: &Arc<Self>, seconds: Option<f64>) -> Result<Value, IqError> {
+        self.start_iq_recording_for(seconds, None).await
+    }
+
+    pub async fn start_iq_recording_for(
+        self: &Arc<Self>,
+        seconds: Option<f64>,
+        device_id: Option<&str>,
+    ) -> Result<Value, IqError> {
         if self.inner.lock().await.iq_recorder.is_some() {
             return Ok(self.iq_recording_status().await);
         }
-        let dev_rate = self.device.sample_rate();
-        let sample_rate = if dev_rate > 0 {
-            dev_rate as f64
+        let devices = self.device.iq_record_devices();
+        let selected: Option<Value> = if let Some(id) = device_id {
+            let found = devices
+                .iter()
+                .find(|d| d.get("id").and_then(|v| v.as_str()) == Some(id))
+                .cloned();
+            if found.is_none() {
+                return Err(iq::IqError::invalid(
+                    "Вибраний приймач не знайдено або він не підтримує запис IQ",
+                ));
+            }
+            found
+        } else if devices.len() == 1 {
+            Some(devices[0].clone())
+        } else if devices.len() > 1 {
+            return Err(iq::IqError::invalid(
+                "Підключено кілька приймачів — виберіть приймач для запису IQ",
+            ));
+        } else {
+            None
+        };
+        let Some(sel) = selected else {
+            return Err(iq::IqError::invalid(
+                "Немає підключеного приймача, який підтримує запис IQ (не mock)",
+            ));
+        };
+        let info = self.device.info();
+        let sel_id = sel
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let sel_name = sel
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| sel_id.clone());
+        let sel_rate = sel
+            .get("sample_rate")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let sel_center = sel
+            .get("center_hz")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let uses_tap = self.device.iq_tap_available();
+        let is_multi = self.device.is_multi();
+        let dev_rate = self.device.sample_rate() as f64;
+        let sample_rate = if sel_rate > 0.0 {
+            sel_rate
+        } else if dev_rate > 0.0 {
+            dev_rate
         } else {
             info.sample_rate as f64
         };
+        if sample_rate <= 0.0 {
+            return Err(iq::IqError::invalid(
+                "некоректна частота дискретизації для запису IQ",
+            ));
+        }
         let cfg = config::global();
         let (center, mode, bandwidth, offset_hz, fft, avg, flatten) = {
             let inner = self.inner.lock().await;
-            let center = if inner.lo_freq > 0 {
-                inner.lo_freq as f64
-            } else if inner.current_freq > 0 {
-                inner.current_freq as f64
+            let center = if sel_center > 0.0 {
+                sel_center
+            } else if !(uses_tap && is_multi) {
+                if inner.lo_freq > 0 {
+                    inner.lo_freq as f64
+                } else if inner.current_freq > 0 {
+                    inner.current_freq as f64
+                } else {
+                    0.0
+                }
             } else {
                 0.0
             };
@@ -1690,7 +1759,18 @@ impl Engine {
                 .bandwidth_hz
                 .map(|v| v as f64)
                 .unwrap_or_else(|| default_bandwidth(&mode) as f64);
-            let offset = inner.offset_hz as f64;
+            let offset = if uses_tap && center > 0.0 && inner.current_freq > 0 {
+                let off = inner.current_freq as f64 - center;
+                if off.abs() < sample_rate * 0.5 {
+                    off
+                } else {
+                    0.0
+                }
+            } else if inner.offset_hz != 0 {
+                inner.offset_hz as f64
+            } else {
+                0.0
+            };
             let fft = if inner.spectrum_bins == 0 {
                 1024
             } else {
@@ -1709,6 +1789,8 @@ impl Engine {
             avg,
             flatten,
             directory: Some(iq_dir.as_path()),
+            device_id: Some(sel_id.as_str()),
+            device_name: Some(sel_name.as_str()),
         };
         let rec = IqRecorder::new(&cfg.data_dir, sample_rate, center, opts)?;
         let path_name = rec
@@ -1725,7 +1807,7 @@ impl Engine {
             return Ok(self.iq_recording_status().await);
         }
         inner.iq_recorder = Some(rec);
-        self.device.set_iq_recording_enabled(true);
+        self.device.set_iq_recording_selected(true, Some(sel_id.as_str()));
         // Safety ceiling when a client disconnects without pressing Stop.
         let mut record_seconds = 300.0f64;
         if let Some(value) = seconds {
@@ -1735,13 +1817,54 @@ impl Engine {
         }
         inner.iq_record_seconds = Some(record_seconds);
         inner.iq_record_started = Some(Instant::now());
+        let status = Self::iq_recording_status_inner(&inner);
+        drop(inner);
+        if uses_tap {
+            let engine = self.clone();
+            let dev = self.device.clone();
+            let handle = tokio::spawn(async move {
+                loop {
+                    let Some(raw) = dev.iq_tap_chunk().await else {
+                        break;
+                    };
+                    let saved = {
+                        let mut inner = engine.inner.lock().await;
+                        if let Some(rec) = inner.iq_recorder.as_mut() {
+                            rec.write(&raw);
+                        }
+                        let elapsed = match (inner.iq_record_seconds, inner.iq_record_started) {
+                            (Some(secs), Some(started)) => {
+                                started.elapsed().as_secs_f64() >= secs
+                            }
+                            _ => false,
+                        };
+                        if elapsed {
+                            Self::stop_iq_recording_locked(&dev, &engine.iq_pump, &mut inner)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(meta) = saved {
+                        let name = meta.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        let dur = meta.get("duration_s").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        eprintln!("[iq] IQ recording saved: {} ({:.2} s)", name, dur);
+                        break;
+                    }
+                    if engine.inner.lock().await.iq_recorder.is_none() {
+                        break;
+                    }
+                }
+            });
+            *self.iq_pump.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
+        }
         eprintln!(
-            "[iq] IQ recording started: {} ({:.3} MS/s, center {:.4} MHz)",
+            "[iq] IQ recording started: {} ({}, {:.3} MS/s, center {:.4} MHz)",
             path_name,
+            sel_name,
             sample_rate / 1e6,
             center / 1e6
         );
-        Ok(Self::iq_recording_status_inner(&inner))
+        Ok(status)
     }
 
     // -- plan ---------------------------------------------------------------
@@ -3462,7 +3585,7 @@ mod tests {
     #[tokio::test]
     async fn iq_recording_rejects_non_capable_devices() {
         let _cfg = ensure_iq_test_config();
-        let expected = "Запис IQ доступний лише з одним підключеним RTL-SDR, SDRplay або HackRF/Fobos SDR (не mock і не кілька SDR)";
+        let expected = "Немає підключеного приймача, який підтримує запис IQ (не mock)";
         // single mock receiver
         let (dev, enabled, calls, _chunks) = fake_iq_device("mock", false, false);
         let (engine, _storage, tmp) = make_iq_engine(dev, "mock");

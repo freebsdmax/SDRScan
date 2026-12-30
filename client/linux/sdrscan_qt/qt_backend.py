@@ -21,7 +21,7 @@ from pathlib import Path
 import websockets
 
 APP_ID = "org.sdrscan.Client.Qt"
-APP_VERSION = "0.2.6e"
+APP_VERSION = "0.2.6f"
 UPDATE_REPO = "freebsdmax/SDRScan"
 UPDATE_ASSET = "sdrscan-client-linux-qt.tar.gz"
 UPDATE_WINDOWS_ASSET = "SDRScan-Client-Setup.exe"

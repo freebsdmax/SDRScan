@@ -76,6 +76,30 @@ def format_iq_scan_signal(sig: dict, center_freq: float) -> str:
     return f"{freq_text}  +{db:.1f} дБ  ~{bw_khz:.1f} кГц"
 
 
+def format_iq_device(dev: dict) -> str:
+    """Human label for a receiver offered by /api/iq/record/devices."""
+    name = str(dev.get("name") or dev.get("id") or "SDR")
+    driver = str(dev.get("driver") or "")
+    try:
+        rate = float(dev.get("sample_rate") or 0.0)
+        center = float(dev.get("center_hz") or 0.0)
+    except (TypeError, ValueError):
+        rate = center = 0.0
+    if rate >= 1_000_000:
+        rate_text = f"{rate / 1e6:.3g} MS/s"
+    elif rate > 0:
+        rate_text = f"{rate / 1000.0:.1f} кГц"
+    else:
+        rate_text = "?"
+    center_text = f"{center / 1e6:.4f} МГц" if center > 0 else "центр ?"
+    parts = [name]
+    if driver:
+        parts.append(driver)
+    parts.append(rate_text)
+    parts.append(center_text)
+    return " · ".join(parts)
+
+
 class IqApi:
     def __init__(self, base_url: str) -> None:
         self.base_url = normalize_base_url(base_url)
@@ -144,9 +168,23 @@ class IqApi:
         data = self._json("GET", "/api/iq/record/status")
         return data if isinstance(data, dict) else {}
 
-    def start_record(self, seconds: float | None = None) -> dict:
-        params = {"seconds": seconds} if seconds is not None else None
-        data = self._post("/api/iq/record/start", params=params)
+    def record_devices(self) -> list[dict]:
+        data = self._json("GET", "/api/iq/record/devices")
+        if isinstance(data, dict):
+            items = data.get("devices")
+        else:
+            items = data
+        return [item for item in (items or []) if isinstance(item, dict)]
+
+    def start_record(
+        self, seconds: float | None = None, device_id: str | None = None
+    ) -> dict:
+        params: dict = {}
+        if seconds is not None:
+            params["seconds"] = seconds
+        if device_id:
+            params["device_id"] = device_id
+        data = self._post("/api/iq/record/start", params=params or None)
         return data if isinstance(data, dict) else {}
 
     def stop_record(self) -> dict:

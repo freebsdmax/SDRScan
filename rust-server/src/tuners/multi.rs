@@ -655,6 +655,9 @@ pub(crate) struct Core {
     #[allow(dead_code)]
     uvd_publisher: Mutex<Option<Arc<dyn Fn(Value) + Send + Sync>>>,
     iq_cu8_recording: AtomicBool,
+    iq_record_slot: Mutex<Option<String>>,
+    iq_tap_tx: Mutex<Option<tokio::sync::mpsc::Sender<Vec<u8>>>>,
+    iq_tap_rx: Mutex<Option<Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<u8>>>>>>,
     spectrum_bins: AtomicUsize,
     spectrum_avg: AtomicU32,
     spectrum_flatten: AtomicBool,
@@ -771,6 +774,9 @@ impl Core {
             uvd_last_total: Mutex::new(0),
             uvd_publisher: Mutex::new(None),
             iq_cu8_recording: AtomicBool::new(false),
+            iq_record_slot: Mutex::new(None),
+            iq_tap_tx: Mutex::new(None),
+            iq_tap_rx: Mutex::new(None),
             spectrum_bins: AtomicUsize::new(saved.fft.max(16)),
             spectrum_avg: AtomicU32::new(saved.avg.clamp(1, 12) as u32),
             spectrum_flatten: AtomicBool::new(saved.flatten),
@@ -1202,14 +1208,108 @@ impl Core {
     }
 
     fn iq_capable(&self) -> bool {
-        let pano = self.pano_slots(true);
-        if pano.len() != 1 {
+        !self.iq_record_devices().is_empty()
+    }
+
+    fn iq_record_devices(&self) -> Vec<Value> {
+        let drivers = ["rtltcp", "rtlsdr", "sdrplay", "fobos", "hackrf", "b200"];
+        let mut out = Vec::new();
+        let active = self.active_slot();
+        for slot in self.pano_slots(true) {
+            let info = slot.device.info();
+            let driver = info.driver.to_lowercase();
+            if !drivers.contains(&driver.as_str()) {
+                continue;
+            }
+            let (rate, center) = {
+                let st = slot.st.lock().unwrap_or_else(|e| e.into_inner());
+                let dev_rate = slot.device.sample_rate();
+                let rate = if dev_rate > 0 {
+                    dev_rate
+                } else if st.desired_rate > 0 {
+                    st.desired_rate
+                } else {
+                    info.sample_rate as u32
+                };
+                (rate, st.target_center as f64)
+            };
+            let is_active = active
+                .as_ref()
+                .map(|a| Arc::ptr_eq(a, &slot))
+                .unwrap_or(false);
+            out.push(json!({
+                "id": info.id,
+                "name": slot.name(),
+                "driver": driver,
+                "sample_rate": rate as f64,
+                "center_hz": center,
+                "active": is_active,
+            }));
+        }
+        out
+    }
+
+    fn iq_tap_matches(&self, slot: &Arc<Slot>) -> bool {
+        if !self.iq_cu8_recording.load(Ordering::SeqCst) {
             return false;
         }
-        matches!(
-            pano[0].device.info().driver.to_lowercase().as_str(),
-            "rtltcp" | "rtlsdr" | "sdrplay" | "fobos" | "hackrf" | "b200"
-        )
+        let selected = self.iq_record_slot.lock().unwrap_or_else(|e| e.into_inner());
+        selected
+            .as_deref()
+            .map(|id| id == slot.device.info().id)
+            .unwrap_or(false)
+    }
+
+    fn set_iq_recording_selected(&self, enabled: bool, device_id: Option<&str>) {
+        self.iq_cu8_recording.store(enabled, Ordering::SeqCst);
+        let selected = if enabled {
+            device_id.map(|s| s.to_string())
+        } else {
+            None
+        };
+        *self.iq_record_slot.lock().unwrap_or_else(|e| e.into_inner()) = selected.clone();
+        if enabled {
+            let (tx, rx) = tokio::sync::mpsc::channel(16);
+            *self.iq_tap_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+            *self.iq_tap_rx.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(Arc::new(tokio::sync::Mutex::new(rx)));
+        } else {
+            *self.iq_tap_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *self.iq_tap_rx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        for slot in self.slot_snapshot() {
+            let id = slot.device.info().id;
+            let matches = selected
+                .as_deref()
+                .map(|s| s == id.as_str())
+                .unwrap_or(selected.is_none());
+            let want = slot.role() == "uvd" || (enabled && matches);
+            slot.device.set_iq_recording_enabled(want);
+        }
+    }
+
+    fn tap_iq(&self, raw: &[u8]) {
+        if raw.is_empty() {
+            return;
+        }
+        let tx = self
+            .iq_tap_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(tx) = tx {
+            let _ = tx.try_send(raw.to_vec());
+        }
+    }
+
+    async fn iq_tap_chunk(&self) -> Option<Vec<u8>> {
+        let rx = self
+            .iq_tap_rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
+        let mut guard = rx.lock().await;
+        guard.recv().await
     }
 
     fn sample_rate_limit(&self) -> u32 {
@@ -3417,14 +3517,18 @@ async fn pump_once(core: &Arc<Core>, slot: &Arc<Slot>) -> Result<(), String> {
         return Ok(());
     }
 
-    let mode = core.slot_compute_mode(slot);
+    let iq_tap = core.iq_tap_matches(slot);
+    let mut mode = core.slot_compute_mode(slot);
+    if iq_tap && mode == "skip" {
+        mode = "spectrum";
+    }
     let is_scan_like = core.scanning()
         && (core
             .scan_active_slot()
             .map(|s| Arc::ptr_eq(&s, slot))
             .unwrap_or(false)
             || core.extra_scan_contains(slot.key()));
-    if mode == "skip" || ((mode == "full" || mode == "spectrum") && is_scan_like && slot.queue_len() >= 2) {
+    if mode == "skip" || (!iq_tap && (mode == "full" || mode == "spectrum") && is_scan_like && slot.queue_len() >= 2) {
         {
             let _guard = slot.io.lock().await;
             slot.device.skip().await?;
@@ -3446,6 +3550,13 @@ async fn pump_once(core: &Arc<Core>, slot: &Arc<Slot>) -> Result<(), String> {
     }
     if gen != core.tune_gen.load(Ordering::SeqCst) {
         return Ok(());
+    }
+    if iq_tap {
+        if let Some(raw) = chunk.iq_cu8.as_ref() {
+            if !raw.is_empty() {
+                core.tap_iq(raw);
+            }
+        }
     }
     if let Some(psd) = extract_psd(&chunk) {
         let psd_span = if chunk.psd_span_hz > 0.0 {
@@ -3716,6 +3827,18 @@ impl SdrDevice for MultiDevice {
     fn iq_capable(&self) -> bool {
         self.core.iq_capable()
     }
+    fn iq_record_devices(&self) -> Vec<Value> {
+        self.core.iq_record_devices()
+    }
+    fn iq_tap_available(&self) -> bool {
+        true
+    }
+    async fn iq_tap_chunk(&self) -> Option<Vec<u8>> {
+        self.core.iq_tap_chunk().await
+    }
+    fn set_iq_recording_selected(&self, enabled: bool, device_id: Option<&str>) {
+        self.core.set_iq_recording_selected(enabled, device_id);
+    }
     fn sample_rate_limit(&self) -> u32 {
         self.core.sample_rate_limit()
     }
@@ -3743,11 +3866,7 @@ impl SdrDevice for MultiDevice {
         Some(self.core.set_device_config(id, role, sample_rate).await)
     }
     fn set_iq_recording_enabled(&self, enabled: bool) {
-        self.core.iq_cu8_recording.store(enabled, Ordering::SeqCst);
-        for slot in self.core.slot_snapshot() {
-            slot.device
-                .set_iq_recording_enabled(enabled || slot.role() == "uvd");
-        }
+        self.core.set_iq_recording_selected(enabled, None);
     }
     fn set_spectrum_bins(&self, bins: usize) {
         self.core.set_spectrum_bins(bins);

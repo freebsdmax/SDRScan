@@ -2,7 +2,7 @@
 //! Abstract SDR device interface (port of tuners/base.py).
 use crate::models::SdrInfo;
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -219,6 +219,31 @@ pub trait SdrDevice: Send + Sync {
         false
     }
     fn set_iq_recording_enabled(&self, _enabled: bool) {}
+    /// Live IQ device list (multi-SDR overrides with connected panorama slots).
+    fn iq_record_devices(&self) -> Vec<Value> {
+        if !self.iq_capable() {
+            return Vec::new();
+        }
+        let info = self.info();
+        vec![json!({
+            "id": info.id,
+            "name": if info.name.is_empty() { info.id.clone() } else { info.name.clone() },
+            "driver": info.driver,
+            "sample_rate": self.sample_rate() as f64,
+            "center_hz": 0.0,
+        })]
+    }
+    /// Enable raw IQ for one selected receiver (default: single device).
+    fn set_iq_recording_selected(&self, enabled: bool, _device_id: Option<&str>) {
+        self.set_iq_recording_enabled(enabled);
+    }
+    /// True when raw IQ chunks arrive through `iq_tap_chunk` (MultiDevice).
+    fn iq_tap_available(&self) -> bool {
+        false
+    }
+    async fn iq_tap_chunk(&self) -> Option<Vec<u8>> {
+        None
+    }
     fn last_error(&self) -> String {
         String::new()
     }

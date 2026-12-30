@@ -1,6 +1,6 @@
 ﻿#define MyAppName "SDR Scan Client"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.6e"
+  #define MyAppVersion "0.2.6f"
 #endif
 #define MyAppExe "SdrScan.exe"
 #define MyAppId "C41B7E92-5A6D-4F18-8B27-9D0E4A6C2F53"

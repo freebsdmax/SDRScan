@@ -198,6 +198,9 @@ class ScanEngine:
         self._iq_recorder: iq_engine.IqRecorder | None = None
         self._iq_record_seconds: float | None = None
         self._iq_record_started_mono = 0.0
+        self._iq_pump_task: asyncio.Task | None = None
+        self._iq_uses_tap = False
+        self._iq_device_id: str | None = None
         self._last_pano_emit = 0.0
         self._pano_loop_active = False
         # Live scanner activity exposed in the status snapshot: the tuning
@@ -318,7 +321,8 @@ class ScanEngine:
     async def _read(self) -> AudioChunk:
         """Read one block; digital modes are decoded to 16 kHz voice here."""
         chunk = await self.device.read()
-        self._record_iq_chunk(chunk)
+        if not self._iq_uses_tap:
+            self._record_iq_chunk(chunk)
         if chunk.digital_pcm is None:
             return chunk
         mode = chunk.digital_mode or self.current_mode
@@ -1047,11 +1051,57 @@ class ScanEngine:
         await self._emit_state()
 
     # -- live IQ recording ----------------------------------------------
-    def _record_iq_chunk(self, chunk: AudioChunk) -> None:
+    def iq_record_devices(self) -> list[dict]:
+        """Receivers currently available for a live raw-IQ recording."""
+        getter = getattr(self.device, "iq_record_devices", None)
+        if callable(getter):
+            try:
+                items = getter()
+                return [dict(item) for item in (items or []) if isinstance(item, dict)]
+            except Exception:  # noqa: BLE001
+                return []
+        info = self.device.info
+        driver = str(getattr(info, "driver", "") or "").lower()
+        if driver in ("rtltcp", "rtlsdr", "sdrplay", "fobos", "hackrf", "b200"):
+            rate = float(
+                getattr(self.device, "sample_rate", 0)
+                or getattr(info, "sample_rate", 0)
+                or 0
+            )
+            center = float(self.lo_freq or self.current_freq or 0)
+            return [{
+                "id": str(info.id),
+                "name": str(getattr(info, "name", "") or info.id),
+                "driver": driver,
+                "sample_rate": rate,
+                "center_hz": center,
+            }]
+        if getattr(self.device, "is_multi", False):
+            checker = getattr(self.device, "iq_capable", None)
+            if callable(checker):
+                try:
+                    if checker():
+                        rate = float(
+                            getattr(self.device, "sample_rate", 0)
+                            or getattr(info, "sample_rate", 0)
+                            or 0
+                        )
+                        center = float(self.lo_freq or self.current_freq or 0)
+                        return [{
+                            "id": str(info.id),
+                            "name": str(getattr(info, "name", "") or info.id),
+                            "driver": "multi",
+                            "sample_rate": rate,
+                            "center_hz": center,
+                        }]
+                except Exception:  # noqa: BLE001
+                    pass
+        return []
+
+    def _write_iq_raw(self, raw: bytes) -> None:
         rec = self._iq_recorder
         if rec is None:
             return
-        raw = chunk.iq_cu8
         if raw:
             rec.write(raw)
         if self._iq_record_seconds is not None and (
@@ -1061,6 +1111,33 @@ class ScanEngine:
             if meta:
                 log.info("IQ recording saved: %s (%.2f s)", meta.get("name"),
                          float(meta.get("duration_s") or 0.0))
+
+    def _record_iq_chunk(self, chunk: AudioChunk) -> None:
+        if self._iq_uses_tap:
+            return
+        raw = chunk.iq_cu8
+        if raw:
+            self._write_iq_raw(raw)
+        else:
+            rec = self._iq_recorder
+            if rec is not None and self._iq_record_seconds is not None and (
+                time.monotonic() - self._iq_record_started_mono >= self._iq_record_seconds
+            ):
+                self.stop_iq_recording()
+
+    async def _iq_pump_loop(self) -> None:
+        while self._iq_recorder is not None and self._iq_uses_tap:
+            try:
+                raw = await self.device.iq_read_chunk(timeout=0.5)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                log.warning("IQ tap stopped: %s", exc)
+                break
+            if self._iq_recorder is None or not self._iq_uses_tap:
+                break
+            if raw:
+                self._write_iq_raw(raw)
 
     def iq_recording_status(self) -> dict:
         rec = self._iq_recorder
@@ -1074,39 +1151,89 @@ class ScanEngine:
             status["error"] = rec.error
         return status
 
-    def start_iq_recording(self, seconds: float | None = None) -> dict:
-        driver = str(getattr(self.device.info, "driver", "") or "")
-        capable = driver in ("rtltcp", "rtlsdr", "sdrplay", "fobos", "hackrf")
-        if getattr(self.device, "is_multi", False):
-            checker = getattr(self.device, "iq_capable", None)
-            capable = bool(checker()) if callable(checker) else False
-            if capable:
-                driver = "rtltcp/sdrplay/fobos/hackrf"
-        if not capable:
-            raise ValueError(
-                "Запис IQ доступний лише з одним підключеним RTL-SDR, SDRplay або HackRF/Fobos SDR (не mock і не кілька SDR)"
-            )
+    def start_iq_recording(
+        self, seconds: float | None = None, device_id: str | None = None
+    ) -> dict:
         if self._iq_recorder is not None:
             return self.iq_recording_status()
-        sample_rate = float(
-            getattr(self.device, "sample_rate", 0) or self.device.info.sample_rate or 0
-        )
-        center = float(self.lo_freq or self.current_freq or 0)
+        devices = self.iq_record_devices()
+        selected: dict | None = None
+        if device_id:
+            key = str(device_id)
+            selected = next(
+                (d for d in devices if str(d.get("id", "")) == key), None
+            )
+            if selected is None:
+                raise ValueError(
+                    "Вибраний приймач не знайдено або він не підтримує запис IQ"
+                )
+        elif len(devices) == 1:
+            selected = devices[0]
+        elif len(devices) > 1:
+            raise ValueError(
+                "Підключено кілька приймачів — виберіть приймач для запису IQ"
+            )
+        if selected is None:
+            raise ValueError(
+                "Немає підключеного приймача, який підтримує запис IQ (не mock)"
+            )
+        uses_tap = False
+        tap_check = getattr(self.device, "iq_tap_available", None)
+        if callable(tap_check):
+            try:
+                uses_tap = bool(tap_check())
+            except Exception:  # noqa: BLE001
+                uses_tap = False
+        selected_id = str(selected.get("id") or "")
+        selected_name = str(selected.get("name") or selected_id)
+        sample_rate = float(selected.get("sample_rate") or 0.0)
+        center = float(selected.get("center_hz") or 0.0)
+        if sample_rate <= 0:
+            sample_rate = float(
+                getattr(self.device, "sample_rate", 0)
+                or self.device.info.sample_rate
+                or 0
+            )
+        if center <= 0 and not (uses_tap and getattr(self.device, "is_multi", False)):
+            center = float(self.lo_freq or self.current_freq or 0)
+        if sample_rate <= 0:
+            raise ValueError("некоректна частота дискретизації для запису IQ")
         mode = self.current_mode or "nfm"
         bandwidth = float(
             self.bandwidth_hz or int(DEFAULT_BANDWIDTHS.get(mode, 12_500))
         )
+        offset_hz = float(self._offset_hz or 0.0)
+        if uses_tap and center > 0 and self.current_freq:
+            off = float(self.current_freq - center)
+            if abs(off) < sample_rate * 0.5:
+                offset_hz = off
         rec = iq_engine.IqRecorder(
             config.DATA_DIR, sample_rate, center, mode,
-            offset_hz=float(self._offset_hz or 0.0),
+            offset_hz=offset_hz,
             bandwidth_hz=bandwidth,
             fft=int(self.spectrum_bins or 1024),
             avg=int(self.spectrum_avg or 8),
             flatten=bool(self.spectrum_flatten),
             directory=config.IQ_RECORDINGS_DIR,
+            device_id=selected_id,
+            device_name=selected_name,
         )
         self._iq_recorder = rec
-        self._set_iq_recording_enabled(True)
+        self._iq_uses_tap = uses_tap
+        self._iq_device_id = selected_id
+        if uses_tap:
+            setter = getattr(self.device, "set_iq_recording_enabled", None)
+            if callable(setter):
+                try:
+                    setter(True, selected_id)
+                except TypeError:
+                    setter(True)
+            try:
+                self._iq_pump_task = asyncio.create_task(self._iq_pump_loop())
+            except RuntimeError:
+                self._iq_pump_task = None
+        else:
+            self._set_iq_recording_enabled(True)
         # Safety ceiling when a client disconnects without pressing Stop.
         self._iq_record_seconds = 300.0
         if seconds is not None:
@@ -1118,8 +1245,9 @@ class ScanEngine:
                 pass
         self._iq_record_started_mono = time.monotonic()
         log.info(
-            "IQ recording started: %s (%.3f MS/s, center %.4f MHz)",
+            "IQ recording started: %s (%s, %.3f MS/s, center %.4f MHz)",
             rec.path.name,
+            selected_name,
             sample_rate / 1e6,
             center / 1e6,
         )
@@ -1144,9 +1272,29 @@ class ScanEngine:
                     setter(bool(enabled))
 
     def stop_iq_recording(self) -> dict | None:
+        task, self._iq_pump_task = self._iq_pump_task, None
+        if task is not None:
+            current = None
+            with contextlib.suppress(RuntimeError):
+                current = asyncio.current_task()
+            if task is not current:
+                task.cancel()
+        uses_tap = self._iq_uses_tap
+        self._iq_uses_tap = False
+        self._iq_device_id = None
         rec, self._iq_recorder = self._iq_recorder, None
         self._iq_record_seconds = None
-        self._set_iq_recording_enabled(False)
+        if uses_tap:
+            setter = getattr(self.device, "set_iq_recording_enabled", None)
+            if callable(setter):
+                try:
+                    setter(False, None)
+                except TypeError:
+                    setter(False)
+                except Exception:
+                    self._set_iq_recording_enabled(False)
+        else:
+            self._set_iq_recording_enabled(False)
         if rec is None:
             return None
         meta = rec.stop()

@@ -103,6 +103,8 @@ fn recorder_writes_cu8_and_metadata() {
             avg: 8,
             flatten: false,
             directory: None,
+            device_id: None,
+            device_name: None,
         };
         let mut rec = IqRecorder::new(&dir, 240_000.0, 145_500_000.0, opts).unwrap();
         assert!(rec.rec_id.ends_with("_145.5000MHz"));
