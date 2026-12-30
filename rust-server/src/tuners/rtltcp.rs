@@ -640,7 +640,7 @@ impl Dsp {
             return AudioChunk { pcm: Vec::new(), rssi: -100.0, ts: now_ts(), ..Default::default() };
         }
         let iq = parse_cu8_iq(raw);
-        self.demod_iq_owned(&iq, true, false)
+        self.demod_iq_owned(&iq, true, true)
     }
 
     /// Demodulate one shared/baseband IQ block (port of `_demod_iq`).
@@ -976,7 +976,7 @@ impl Dsp {
     }
     pub(crate) fn mock_demod_iq(&mut self, iq: &[Complex32]) -> AudioChunk {
         self.emit_psd_db = true;
-        let mut chunk = self.demod_iq(iq, true, false);
+        let mut chunk = self.demod_iq(iq, true, true);
         if chunk.spectrum.is_some() {
             chunk.spectrum_bins = self.bins;
         }
