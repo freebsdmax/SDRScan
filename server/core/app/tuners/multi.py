@@ -961,7 +961,7 @@ class MultiDevice(SdrDevice):
                 try:
                     if not slot.connected:
                         await self._apply_preopen_rate(slot, self._preopen_rate(slot))
-                        await asyncio.wait_for(slot.device.open(), timeout=5.0)
+                        await asyncio.wait_for(slot.device.open(), timeout=35.0)
                     slot.connected = True
                     slot.error = ""
                     slot.device.info.connected = True
@@ -1186,7 +1186,7 @@ class MultiDevice(SdrDevice):
                 if not slot.connected:
                     async with slot.io_lock:
                         await self._apply_preopen_rate(slot)
-                        await asyncio.wait_for(slot.device.open(), timeout=5.0)
+                        await asyncio.wait_for(slot.device.open(), timeout=35.0)
                         slot.device.info.connected = True
                         if slot.desired_rate:
                             setter = getattr(slot.device, "set_sample_rate", None)

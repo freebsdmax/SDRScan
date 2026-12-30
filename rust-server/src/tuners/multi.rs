@@ -1241,7 +1241,7 @@ impl Core {
         let already = slot.connected();
         if !already {
             self.apply_preopen_rate(slot, None).await;
-            let res = tokio::time::timeout(Duration::from_secs(5), slot.device.open()).await;
+            let res = tokio::time::timeout(Duration::from_secs(35), slot.device.open()).await;
             match res {
                 Ok(Ok(())) => {}
                 Ok(Err(msg)) => {
@@ -1710,7 +1710,7 @@ impl Core {
         if slot.role() == "uvd" {
             self.set_uvd_iq(slot, true);
         }
-        let res = tokio::time::timeout(Duration::from_secs(5), slot.device.open()).await;
+        let res = tokio::time::timeout(Duration::from_secs(35), slot.device.open()).await;
         match res {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(e),

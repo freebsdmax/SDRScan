@@ -1774,6 +1774,9 @@ pub fn find_uhd_bridge() -> Option<PathBuf> {
 
 fn b200_command(program: &Path) -> Command {
     let mut cmd = Command::new(program);
+    // If an outer open timeout cancels the future, do not leave the bridge
+    // process holding the B200 USB device while the next retry starts.
+    cmd.kill_on_drop(true);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

@@ -1003,7 +1003,9 @@ class B200Device(RtltcpDevice):
         self._filter_cache.clear()
         try:
             await asyncio.to_thread(self._open_sync)
-        except Exception:
+        except BaseException:
+            # Includes asyncio.CancelledError from an outer wait_for timeout:
+            # kill the bridge so the next retry does not race it for the B200.
             await asyncio.to_thread(self._close_sync)
             self.info.connected = False
             self._stream_event = None
