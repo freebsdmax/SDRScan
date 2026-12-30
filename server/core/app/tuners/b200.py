@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ctypes
 import logging
 import math
 import os
@@ -30,7 +31,7 @@ import numpy as np
 from .. import config
 from ..models import SdrInfo
 from .base import run_dsp_thread
-from .rtltcp import RtltcpDevice
+from .rtltcp import RtltcpDevice, _fast_dsp
 
 log = logging.getLogger(__name__)
 
@@ -82,17 +83,21 @@ _FRAME_FLAG_FATAL = 2
 _bridge_missing_logged = False
 B200_WIRE_FORMATS = ("sc16", "sc12", "sc8")
 B200_NUM_RECV_FRAMES_OPTIONS = [16, 32, 64, 128, 256, 512, 1024]
-B200_RECV_FRAME_SIZE_OPTIONS = [8176, 16360, 16384]
 B200_DEFAULT_WIRE_FORMAT = "sc12"
 if os.name == "nt":
-    # WinUSB without RAW_IO only sustains ~8500 transfers/s; UHD's default
-    # ring (16 x 8176 B) is the only combination verified stable on Windows.
-    # Larger rings make UHD return one packet + overflow and collapse audio.
-    B200_DEFAULT_NUM_RECV_FRAMES = 16
-    B200_DEFAULT_RECV_FRAME_SIZE = 8176
+    # The bridge enables WinUSB RAW_IO and rounds receive transfers to a
+    # 1024-byte packet boundary.  12280 -> 12288 B is the largest raw transfer
+    # that works reliably on B200mini here (16360 -> 16384 gives one 4k packet
+    # plus overflow).  64 queued frames sustain 50 MS/s sc12.
+    B200_WINDOWS_MAX_RECV_FRAME_SIZE = 12280
+    B200_RECV_FRAME_SIZE_OPTIONS = [8176, 12280]
+    B200_DEFAULT_NUM_RECV_FRAMES = 64
+    B200_DEFAULT_RECV_FRAME_SIZE = 12280
 else:
     # Linux/macOS default to larger rings; high-rate stability on our stack
     # has not been verified on real hardware yet.
+    B200_WINDOWS_MAX_RECV_FRAME_SIZE = 32768
+    B200_RECV_FRAME_SIZE_OPTIONS = [8176, 16360, 16384]
     B200_DEFAULT_NUM_RECV_FRAMES = 256
     B200_DEFAULT_RECV_FRAME_SIZE = 16384
 B200_CLOCK_SOURCES = ("internal", "external")
@@ -134,7 +139,7 @@ def _parse_b200_args(
             try:
                 parsed = int(round(float(value)))
                 if 512 <= parsed <= 32768:
-                    frame_size = parsed
+                    frame_size = min(parsed, B200_WINDOWS_MAX_RECV_FRAME_SIZE)
             except ValueError:
                 pass
         elif key_low == "master_clock_rate":
@@ -385,6 +390,8 @@ class B200Device(RtltcpDevice):
         self._last_spectrum_emit_ts = 0.0
         self.want_iq_cu8 = False
         self._wideband_iq = False
+        self._raw_buf = bytearray()
+        self._raw_flags = 0
         self._apply_rate_metadata(rate)
 
     # -- geometry / rate helpers ----------------------------------------
@@ -414,6 +421,9 @@ class B200Device(RtltcpDevice):
         self._set_rate_sizes(rate)
 
     def _reset_iq_state(self) -> None:
+        if hasattr(self, "_raw_buf"):
+            self._raw_buf.clear()
+        self._raw_flags = 0
         self._iq_tail = np.zeros(0, dtype=np.complex64)
         self._decim_tail = np.zeros(0, dtype=np.complex64)
         self._base_tail = np.zeros(0, dtype=np.float32)
@@ -642,6 +652,8 @@ class B200Device(RtltcpDevice):
                     return False
                 if not 512 <= parsed_size <= 32768:
                     return False
+                if parsed_size > B200_WINDOWS_MAX_RECV_FRAME_SIZE:
+                    return False
             if parsed_size == self._recv_frame_size:
                 return True
             previous = self._recv_frame_size
@@ -765,6 +777,8 @@ class B200Device(RtltcpDevice):
                 low = line.lower()
                 if any(word in low for word in ("error", "fail", "exception", "no device", "overflow")):
                     log.warning("UHD: %s", line)
+                elif "raw_io" in low:
+                    log.info("UHD: %s", line)
                 else:
                     log.debug("UHD: %s", line)
         except Exception:  # noqa: BLE001
@@ -1149,7 +1163,33 @@ class B200Device(RtltcpDevice):
     async def read(self):
         if not self._opened:
             raise RuntimeError("B200 device is not open")
-        raw, flags = await self._take_frame()
+        # The bridge sends short (~2 ms) chunks so UHD's RAW_IO receive ring
+        # never waits on a large localhost send.  Reassemble one 16 ms DSP
+        # frame here without a Python per-sample loop.
+        target = max(1, int(self._chunk_bytes))
+        raw = None
+        flags = 0
+        if not self._raw_buf and not self._raw_flags:
+            payload, chunk_flags = await self._take_frame()
+            if len(payload) == target:
+                raw = payload
+                flags = chunk_flags
+            else:
+                self._raw_buf.extend(payload)
+                self._raw_flags |= chunk_flags
+        if raw is None:
+            while len(self._raw_buf) < target:
+                payload, chunk_flags = await self._take_frame()
+                self._raw_buf.extend(payload)
+                self._raw_flags |= chunk_flags
+            flags = self._raw_flags
+            self._raw_flags = 0
+            if len(self._raw_buf) == target:
+                raw = self._raw_buf
+                self._raw_buf = bytearray()
+            else:
+                raw = bytes(self._raw_buf[:target])
+                del self._raw_buf[:target]
         self._log_overflow(flags)
 
         def _process():
@@ -1157,22 +1197,39 @@ class B200Device(RtltcpDevice):
             count = (arr.size // 2) * 2
             if count <= 0:
                 return None
-            samples = count // 2
-            f = arr[:count].astype(np.float32) * np.float32(1.0 / _ADC_SCALE)
-            iq = (f[0::2] + 1j * f[1::2]).astype(np.complex64)
-            # B200/AD9364 is zero-IF: remove residual LO leakage before DSP.
-            iq -= np.complex64(iq.mean())
-            raw_iq = iq if self._wideband_iq else None
+            # Interleaved int16 -> float32 complex64.  The native kernel also
+            # removes the zero-IF LO DC offset (fused); NumPy is the fallback.
+            lib = _fast_dsp()
+            cu8 = None
+            if self.want_iq_cu8:
+                f = np.multiply(arr[:count], np.float32(1.0 / _ADC_SCALE), dtype=np.float32)
+                cu8 = np.clip(f * 127.5 + 127.5, 0.0, 255.0).astype(np.uint8).tobytes()
+                iq = f.view(np.complex64)
+                if lib is not None and hasattr(lib, "sdr_dc_block_cf32"):
+                    lib.sdr_dc_block_cf32(
+                        iq.ctypes.data_as(ctypes.c_void_p), count // 2)
+                else:
+                    iq -= iq.mean()
+            else:
+                iq = np.empty(count // 2, dtype=np.complex64)
+                if lib is not None and hasattr(lib, "sdr_i16_to_cf32_dc"):
+                    lib.sdr_i16_to_cf32_dc(
+                        arr.ctypes.data_as(ctypes.c_void_p),
+                        count,
+                        ctypes.c_float(1.0 / _ADC_SCALE),
+                        iq.ctypes.data_as(ctypes.c_void_p),
+                    )
+                else:
+                    f = np.multiply(arr[:count], np.float32(1.0 / _ADC_SCALE), dtype=np.float32)
+                    iq = f.view(np.complex64)
+                    iq -= iq.mean()
+            raw_iq = iq.copy() if self._wideband_iq else None
             chunk = self._demod_iq(iq)
             if raw_iq is not None:
                 chunk.raw_iq = raw_iq
                 chunk.raw_iq_scale = 1.0
-            iu = np.clip(f[0::2] * 127.5 + 127.5, 0.0, 255.0).astype(np.uint8)
-            qu = np.clip(f[1::2] * 127.5 + 127.5, 0.0, 255.0).astype(np.uint8)
-            cu8 = np.empty(samples * 2, dtype=np.uint8)
-            cu8[0::2] = iu
-            cu8[1::2] = qu
-            chunk.iq_cu8 = cu8.tobytes()
+            if cu8 is not None:
+                chunk.iq_cu8 = cu8
             return chunk
 
         chunk = await run_dsp_thread(_process)
@@ -1184,6 +1241,8 @@ class B200Device(RtltcpDevice):
         with self._rx_lock:
             self._rx_frames.clear()
             self._rx_bytes = 0
+        self._raw_buf.clear()
+        self._raw_flags = 0
         await asyncio.sleep(0.02)
 
     async def drain(self, quiet: float = 0.02, budget: float = 0.08) -> int:
@@ -1196,4 +1255,6 @@ class B200Device(RtltcpDevice):
                     discarded += len(frame)
                 self._rx_frames.clear()
                 self._rx_bytes = 0
+            self._raw_buf.clear()
+            self._raw_flags = 0
         return discarded

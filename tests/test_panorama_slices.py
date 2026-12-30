@@ -579,10 +579,12 @@ class DevicePreferenceTests(unittest.TestCase):
             self.assertFalse(asyncio.run(device.set_device_option("rtlsdr-opt", "direct_sampling", 9)))
 
     def test_b200_gain_antenna_and_filter_saved_restored_and_exposed(self) -> None:
+        import os as _os
         from app.tuners import b200 as b200_mod
         from app.tuners.b200 import B200Device
         default_frames = b200_mod.B200_DEFAULT_NUM_RECV_FRAMES
         default_size = b200_mod.B200_DEFAULT_RECV_FRAME_SIZE
+        test_size = 12280 if _os.name == "nt" else 16360
 
         saved = self._saved()
         saved["device_gain_profiles"] = {}
@@ -668,16 +670,16 @@ class DevicePreferenceTests(unittest.TestCase):
                 "b200-test", "num_recv_frames", 256
             )))
             self.assertTrue(asyncio.run(device.set_device_option(
-                "b200-test", "recv_frame_size", 16360
+                "b200-test", "recv_frame_size", test_size
             )))
             desc2 = device.describe_devices()[0]
             self.assertEqual(desc2["wire_format"], "sc8")
             self.assertEqual(desc2["wire_format_options"], ["sc16", "sc12", "sc8"])
             self.assertEqual(desc2["num_recv_frames"], 256)
-            self.assertEqual(desc2["recv_frame_size"], 16360)
+            self.assertEqual(desc2["recv_frame_size"], test_size)
             self.assertEqual(saved["device_options"]["b200-test"]["wire_format"], "sc8")
             self.assertEqual(saved["device_options"]["b200-test"]["num_recv_frames"], 256)
-            self.assertEqual(saved["device_options"]["b200-test"]["recv_frame_size"], 16360)
+            self.assertEqual(saved["device_options"]["b200-test"]["recv_frame_size"], test_size)
             self.assertIn("otw_format=sc8", b._effective_uhd_args())
             self.assertIn("num_recv_frames=256", b._effective_uhd_args())
             self.assertFalse(asyncio.run(device.set_device_option(
@@ -686,6 +688,10 @@ class DevicePreferenceTests(unittest.TestCase):
             self.assertFalse(asyncio.run(device.set_device_option(
                 "b200-test", "num_recv_frames", 0
             )))
+            if _os.name == "nt":
+                self.assertFalse(asyncio.run(device.set_device_option(
+                    "b200-test", "recv_frame_size", 16360
+                )))
             self.assertIn(512, desc2["num_recv_frames_options"])
             self.assertIn(1024, desc2["num_recv_frames_options"])
             self.assertTrue(asyncio.run(device.set_device_option(

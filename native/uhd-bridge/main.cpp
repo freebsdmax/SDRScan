@@ -54,15 +54,233 @@ static constexpr socket_t kInvalidSocket = -1;
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace fs = std::filesystem;
 
 namespace {
+
+#ifdef _WIN32
+// WinUSB without RAW_IO sends one bulk-IN read at a time, capping B200 rates
+// at ~20-25 MS/s (Ettus issue #960 / PR #961).  UHD 4.11 does not enable
+// RAW_IO itself, so hook UHD's libusb_submit_transfer calls: enable RAW_IO on
+// receive endpoints and round each receive buffer up to a 1024-byte packet
+// boundary (using a shadow buffer; UHD keeps its original buffer size).
+namespace winusb_raw_io {
+struct Transfer {
+    void* dev_handle;
+    uint8_t flags;
+    unsigned char endpoint;
+    unsigned char type;
+    unsigned int timeout;
+    int status;
+    int length;
+    int actual_length;
+    void(__stdcall* callback)(Transfer*);
+    void* user_data;
+    unsigned char* buffer;
+    int num_iso_packets;
+};
+
+using SubmitFn = int(__stdcall*)(Transfer*);
+using SupportsFn = int(__stdcall*)(void*, unsigned char);
+using SetRawFn = int(__stdcall*)(void*, unsigned char, int);
+using MaxRawFn = int(__stdcall*)(void*, unsigned char);
+
+struct State {
+    unsigned char* shadow = nullptr;
+    size_t shadow_cap = 0;
+    unsigned char* orig_buffer = nullptr;
+    int orig_len = 0;
+    void(__stdcall* orig_cb)(Transfer*) = nullptr;
+    bool active = false;
+};
+
+SubmitFn g_submit = nullptr;
+SupportsFn g_supports = nullptr;
+SetRawFn g_set_raw = nullptr;
+MaxRawFn g_max_raw = nullptr;
+std::mutex g_lock;
+std::unordered_map<Transfer*, State> g_states;
+std::unordered_set<void*> g_raw_handles;
+
+void enable_raw(Transfer* t, size_t rounded) {
+    if (!t || !t->dev_handle || !g_supports || !g_set_raw) return;
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        if (g_raw_handles.count(t->dev_handle)) return;
+    }
+    if (g_supports(t->dev_handle, t->endpoint) != 1) return;
+    int max_raw = 0;
+    if (g_max_raw) max_raw = g_max_raw(t->dev_handle, t->endpoint);
+    if (g_set_raw(t->dev_handle, t->endpoint, 1) != 0) return;
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        g_raw_handles.insert(t->dev_handle);
+    }
+    std::cerr << "[uhd-bridge] WinUSB RAW_IO enabled on endpoint 0x" << std::hex
+              << static_cast<int>(t->endpoint) << std::dec << " (xfer " << rounded
+              << " B, max " << max_raw << " B)\n";
+}
+
+void __stdcall raw_callback(Transfer* t) {
+    void(__stdcall* orig_cb)(Transfer*) = nullptr;
+    if (t) {
+        std::lock_guard<std::mutex> lk(g_lock);
+        auto it = g_states.find(t);
+        if (it != g_states.end() && it->second.active) {
+            State& st = it->second;
+            // Keep t->buffer pointing at the page-aligned shadow buffer: UHD
+            // reads the received bytes directly from it, and the original
+            // UHD pool buffer (frame_size, not rounded) is too small.
+            t->length = st.orig_len;
+            t->callback = st.orig_cb;
+            orig_cb = st.orig_cb;
+            st.active = false;
+        }
+    }
+    if (orig_cb) orig_cb(t);
+}
+
+int __stdcall submit_hook(Transfer* t) {
+    SubmitFn orig_submit = g_submit;
+    if (!orig_submit) return -1;
+    if (!t) return orig_submit(t);
+    bool modified = false;
+    bool raw_enabled = false;
+    if (t->dev_handle && (t->endpoint & 0x80) && t->buffer && t->length > 0
+        && t->type == 2) {
+        const size_t len = static_cast<size_t>(t->length);
+        const size_t rounded = (len + 1023u) & ~static_cast<size_t>(1023u);
+        if (rounded > len) {
+            enable_raw(t, rounded);
+            {
+                std::lock_guard<std::mutex> lk(g_lock);
+                raw_enabled = g_raw_handles.count(t->dev_handle) > 0;
+            }
+            if (raw_enabled) {
+                State* st = nullptr;
+                bool have_shadow = false;
+                {
+                    std::lock_guard<std::mutex> lk(g_lock);
+                    st = &g_states[t];
+                    if (st->shadow_cap < rounded) {
+                        void* mem = VirtualAlloc(nullptr, rounded,
+                            MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+                        if (mem) {
+                            if (st->shadow) VirtualFree(st->shadow, 0, MEM_RELEASE);
+                            st->shadow = static_cast<unsigned char*>(mem);
+                            st->shadow_cap = rounded;
+                        }
+                    }
+                    if (st->shadow && t->buffer != st->shadow) {
+                        st->orig_buffer = t->buffer;
+                    }
+                    if (t->callback != &raw_callback) st->orig_cb = t->callback;
+                    st->orig_len = t->length;
+                    st->active = st->shadow != nullptr;
+                    have_shadow = st->active;
+                }
+                if (have_shadow) {
+                    t->buffer = st->shadow;
+                    t->length = static_cast<int>(rounded);
+                    t->callback = &raw_callback;
+                    modified = true;
+                }
+            }
+        }
+    }
+    int rc = orig_submit(t);
+    if (rc != 0 && modified) {
+        {
+            std::lock_guard<std::mutex> lk(g_lock);
+            auto it = g_states.find(t);
+            if (it != g_states.end() && it->second.active) {
+                State& st = it->second;
+                t->buffer = st.orig_buffer;
+                t->length = st.orig_len;
+                t->callback = st.orig_cb;
+                st.active = false;
+            }
+        }
+        if (raw_enabled && t->dev_handle) {
+            // RAW_IO unavailable/rejected: fall back to normal WinUSB mode.
+            {
+                std::lock_guard<std::mutex> lk(g_lock);
+                g_raw_handles.erase(t->dev_handle);
+            }
+            if (g_set_raw) g_set_raw(t->dev_handle, t->endpoint, 0);
+        }
+        return orig_submit(t);
+    }
+    return rc;
+}
+
+void install() {
+    if (g_submit) return;
+    HMODULE uhd = GetModuleHandleW(L"uhd.dll");
+    HMODULE lib = GetModuleHandleW(L"libusb-1.0.dll");
+    if (!uhd || !lib) return;
+    g_supports =
+        reinterpret_cast<SupportsFn>(reinterpret_cast<void*>(
+            GetProcAddress(lib, "libusb_endpoint_supports_raw_io")));
+    g_set_raw = reinterpret_cast<SetRawFn>(reinterpret_cast<void*>(
+        GetProcAddress(lib, "libusb_endpoint_set_raw_io")));
+    g_max_raw = reinterpret_cast<MaxRawFn>(reinterpret_cast<void*>(
+        GetProcAddress(lib, "libusb_get_max_raw_io_transfer_size")));
+    if (!g_supports || !g_set_raw) return;
+
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(uhd);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(
+        reinterpret_cast<unsigned char*>(uhd) + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+    const auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir.VirtualAddress || !dir.Size) return;
+    auto* imp = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(
+        reinterpret_cast<unsigned char*>(uhd) + dir.VirtualAddress);
+    for (; imp->Name; ++imp) {
+        const char* dll =
+            reinterpret_cast<const char*>(reinterpret_cast<unsigned char*>(uhd) + imp->Name);
+        if (!dll || _stricmp(dll, "libusb-1.0.dll") != 0) continue;
+        const DWORD int_rva = imp->OriginalFirstThunk ? imp->OriginalFirstThunk : imp->FirstThunk;
+        auto* thunk = reinterpret_cast<IMAGE_THUNK_DATA*>(
+            reinterpret_cast<unsigned char*>(uhd) + int_rva);
+        auto* iat = reinterpret_cast<IMAGE_THUNK_DATA*>(
+            reinterpret_cast<unsigned char*>(uhd) + imp->FirstThunk);
+        for (; thunk->u1.AddressOfData; ++thunk, ++iat) {
+            if (IMAGE_SNAP_BY_ORDINAL(thunk->u1.Ordinal)) continue;
+            auto* by_name = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(
+                reinterpret_cast<unsigned char*>(uhd) + thunk->u1.AddressOfData);
+            if (std::strcmp(reinterpret_cast<const char*>(by_name->Name),
+                    "libusb_submit_transfer")
+                != 0) {
+                continue;
+            }
+            g_submit = reinterpret_cast<SubmitFn>(
+                reinterpret_cast<void*>(iat->u1.Function));
+            DWORD old_protect = 0;
+            if (VirtualProtect(&iat->u1.Function, sizeof(void*),
+                    PAGE_READWRITE, &old_protect)) {
+                iat->u1.Function =
+                    reinterpret_cast<ULONG_PTR>(reinterpret_cast<void*>(&submit_hook));
+                DWORD unused = 0;
+                VirtualProtect(&iat->u1.Function, sizeof(void*),
+                    old_protect, &unused);
+            }
+            return;
+        }
+    }
+}
+} // namespace winusb_raw_io
+#endif
 
 struct Options {
     bool list = false;
@@ -346,6 +564,9 @@ double parse_double(const std::string& text) {
 }
 
 int run_bridge(const Options& opt) {
+#ifdef _WIN32
+    winusb_raw_io::install();
+#endif
     uhd::device_addr_t addr(make_device_args(opt));
     auto usrp = uhd::usrp::multi_usrp::make(addr);
 

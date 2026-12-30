@@ -2032,7 +2032,7 @@ class MainWindow(QMainWindow):
                             pass
                     frames_combo.setEnabled(connected)
                     frames_combo.setToolTip(
-                        "Кількість USB-буферів прийому (num_recv_frames). Авто: Windows 16, Linux 256. На Windows великі значення (256/512/1024) ламають UHD-потік; на Linux більші значення доступні, але їх стабільність на 40–56 MS/s ще треба перевірити."
+                        "Кількість USB-буферів прийому (num_recv_frames). Авто: Windows 64, Linux 256. На Windows міст включає WinUSB RAW_IO; 64×12280 дозволяє 50 MS/s sc12 на Rust-ядрі (поодинокі пропуски ще можливі; Python-ядро на 50 MS/s не встигає). На Linux стабільність на високих Fs ще треба перевірити."
                     )
                     frames_combo.activated.connect(
                         lambda _idx, d=did, cb=frames_combo, old=dev.get("num_recv_frames"):
@@ -2059,7 +2059,7 @@ class MainWindow(QMainWindow):
                             pass
                     size_combo.setEnabled(connected)
                     size_combo.setToolTip(
-                        "Розмір одного USB-буфера прийому (recv_frame_size). Авто: Windows 8176 Б, Linux 16384 Б (UHD зводить до 16360 Б). На Windows 16360/16384 ламають UHD-потік."
+                        "Розмір одного USB-буфера прийому (recv_frame_size). Авто: Windows 12280 Б (RAW_IO округлює до 12288 Б), Linux 16384 Б (UHD зводить до 16360 Б). На Windows понад 12280 Б ламає потік UHD."
                     )
                     size_combo.activated.connect(
                         lambda _idx, d=did, cb=size_combo, old=dev.get("recv_frame_size"):

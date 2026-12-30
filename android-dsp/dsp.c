@@ -26,6 +26,54 @@ SDR_API void sdr_cu8_to_cf32(const unsigned char *raw, int n_samples, float *out
     }
 }
 
+// Interleaved int16 IQ -> interleaved float32 IQ (complex64 layout).
+SDR_API void sdr_i16_to_cf32(
+    const short *raw, int n_words, float scale, float *out
+) {
+    for (int i = 0; i < n_words; ++i) {
+        out[i] = (float) raw[i] * scale;
+    }
+}
+
+// In-place removal of the complex mean (zero-IF LO leakage) from IQ.
+SDR_API void sdr_dc_block_cf32(float *buf, int n_samples) {
+    if (n_samples <= 0) return;
+    double sum_i = 0.0, sum_q = 0.0;
+    for (int i = 0; i < n_samples; ++i) {
+        sum_i += buf[2 * i];
+        sum_q += buf[2 * i + 1];
+    }
+    const float mean_i = (float) (sum_i / (double) n_samples);
+    const float mean_q = (float) (sum_q / (double) n_samples);
+    for (int i = 0; i < n_samples; ++i) {
+        buf[2 * i] -= mean_i;
+        buf[2 * i + 1] -= mean_q;
+    }
+}
+
+// Fused B200 int16 IQ -> float32 IQ with DC removal (one native call).
+SDR_API void sdr_i16_to_cf32_dc(
+    const short *raw, int n_words, float scale, float *out
+) {
+    const int n_samples = n_words / 2;
+    if (n_samples <= 0) return;
+    double sum_i = 0.0, sum_q = 0.0;
+    for (int i = 0; i < n_samples; ++i) {
+        const float re = (float) raw[2 * i] * scale;
+        const float im = (float) raw[2 * i + 1] * scale;
+        out[2 * i] = re;
+        out[2 * i + 1] = im;
+        sum_i += re;
+        sum_q += im;
+    }
+    const float mean_i = (float) (sum_i / (double) n_samples);
+    const float mean_q = (float) (sum_q / (double) n_samples);
+    for (int i = 0; i < n_samples; ++i) {
+        out[2 * i] -= mean_i;
+        out[2 * i + 1] -= mean_q;
+    }
+}
+
 // Complex FIR with real taps.  taps_rev is the reversed tap table so both
 // buffers can be read forward (the loop auto-vectorizes on NEON ABIs).
 #ifdef SDR_HAVE_AVX2

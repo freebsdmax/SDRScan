@@ -1591,18 +1591,26 @@ const B200_FILTER_CHOICES: [u32; 14] = [
 ];
 const B200_WIRE_FORMATS: [&str; 3] = ["sc16", "sc12", "sc8"];
 const B200_NUM_RECV_FRAMES_OPTIONS: [u32; 7] = [16, 32, 64, 128, 256, 512, 1024];
-const B200_RECV_FRAME_SIZE_OPTIONS: [u32; 3] = [8176, 16360, 16384];
 const B200_DEFAULT_WIRE_FORMAT: &str = "sc12";
-// WinUSB without RAW_IO only sustains ~8500 transfers/s; UHD's default ring
-// (16 x 8176 B) is the only combination verified stable on Windows.  Linux
-// and macOS default to larger rings; high-rate stability on our stack has
-// not been verified on real hardware yet.
+// The Windows bridge enables WinUSB RAW_IO and rounds receive transfers to
+// a 1024-byte boundary.  12280 -> 12288 B is the largest raw transfer that
+// works reliably on B200mini here; 64 queued frames sustain 50 MS/s sc12.
 #[cfg(windows)]
-const B200_DEFAULT_NUM_RECV_FRAMES: u32 = 16;
+const B200_RECV_FRAME_SIZE_OPTIONS: [u32; 2] = [8176, 12280];
+#[cfg(not(windows))]
+const B200_RECV_FRAME_SIZE_OPTIONS: [u32; 3] = [8176, 16360, 16384];
+#[cfg(windows)]
+const B200_MAX_RECV_FRAME_SIZE: u32 = 12280;
+#[cfg(not(windows))]
+const B200_MAX_RECV_FRAME_SIZE: u32 = 32768;
+// Linux and macOS default to larger rings; high-rate stability on our stack
+// has not been verified on real hardware yet.
+#[cfg(windows)]
+const B200_DEFAULT_NUM_RECV_FRAMES: u32 = 64;
 #[cfg(not(windows))]
 const B200_DEFAULT_NUM_RECV_FRAMES: u32 = 256;
 #[cfg(windows)]
-const B200_DEFAULT_RECV_FRAME_SIZE: u32 = 8176;
+const B200_DEFAULT_RECV_FRAME_SIZE: u32 = 12280;
 #[cfg(not(windows))]
 const B200_DEFAULT_RECV_FRAME_SIZE: u32 = 16384;
 const B200_CLOCK_SOURCES: [&str; 2] = ["internal", "external"];
@@ -1651,7 +1659,7 @@ fn parse_b200_args(args: &str) -> (String, Option<u32>, Option<u32>, Option<u32>
                 if let Ok(v) = value.parse::<f64>() {
                     let n = v.round() as i64;
                     if (512..=32768).contains(&n) {
-                        frame_size = Some(n as u32);
+                        frame_size = Some((n as u32).min(B200_MAX_RECV_FRAME_SIZE));
                     }
                 }
             }
@@ -2734,8 +2742,6 @@ impl SdrDevice for B200Device {
                     .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "" | "auto" | "0"))
                     .unwrap_or(false);
             let parsed: Option<u32> = if is_auto {
-                // Auto means the B200 safe defaults (256 x 16 KiB), not
-                // UHD's tiny 16 x 8176 defaults which overflow above 20 MS/s.
                 Some(if name == "num_recv_frames" {
                     B200_DEFAULT_NUM_RECV_FRAMES
                 } else {
@@ -2748,8 +2754,8 @@ impl SdrDevice for B200Device {
                 }
             } else {
                 match parse_option_i64(value, 512, 32768) {
-                    Some(v) => Some(v as u32),
-                    None => return false,
+                    Some(v) if (v as u32) <= B200_MAX_RECV_FRAME_SIZE => Some(v as u32),
+                    _ => return false,
                 }
             };
             if name == "num_recv_frames" {
@@ -3011,13 +3017,14 @@ mod b200_option_tests {
         assert!(dev
             .set_hardware_option("num_recv_frames", &json!(512))
             .await);
+        let test_frame_size = if cfg!(windows) { 12280 } else { 16360 };
         assert!(dev
-            .set_hardware_option("recv_frame_size", &json!(16360))
+            .set_hardware_option("recv_frame_size", &json!(test_frame_size))
             .await);
         let hw = dev.hardware_options().unwrap();
         assert_eq!(hw["wire_format"], "sc8");
         assert_eq!(hw["num_recv_frames"], 512);
-        assert_eq!(hw["recv_frame_size"], 16360);
+        assert_eq!(hw["recv_frame_size"], test_frame_size);
         assert!(dev
             .hardware_options()
             .unwrap()["num_recv_frames_options"]

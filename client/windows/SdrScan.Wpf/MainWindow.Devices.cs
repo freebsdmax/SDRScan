@@ -464,7 +464,7 @@ public partial class MainWindow
                         ItemsSource = frameChoices,
                         IsEnabled = device.Connected,
                         Margin = new Thickness(0, 3, 0, 0),
-                        ToolTip = "Кількість USB-буферів прийому (num_recv_frames). Авто: Windows 16, Linux 256. На Windows великі значення (256/512/1024) ламають UHD-потік; на Linux більші значення доступні, але їх стабільність на 40–56 MS/s ще треба перевірити.",
+                        ToolTip = "Кількість USB-буферів прийому (num_recv_frames). Авто: Windows 64, Linux 256. На Windows міст включає WinUSB RAW_IO; 64×12280 дозволяє 50 MS/s sc12 на Rust-ядрі (поодинокі пропуски ще можливі; Python-ядро на 50 MS/s не встигає). На Linux стабільність на високих Fs ще треба перевірити.",
                     };
                     framesCombo.SelectedItem = device.NumRecvFrames.HasValue
                         ? frameChoices.FirstOrDefault(opt => opt.Value == device.NumRecvFrames.Value) ?? frameChoices[0]
@@ -491,7 +491,7 @@ public partial class MainWindow
                         ItemsSource = sizeChoices,
                         IsEnabled = device.Connected,
                         Margin = new Thickness(0, 3, 0, 0),
-                        ToolTip = "Розмір одного USB-буфера прийому (recv_frame_size). Авто: Windows 8176 Б, Linux 16384 Б (UHD зводить до 16360 Б). На Windows 16360/16384 ламають UHD-потік.",
+                        ToolTip = "Розмір одного USB-буфера прийому (recv_frame_size). Авто: Windows 12280 Б (RAW_IO округлює до 12288 Б), Linux 16384 Б (UHD зводить до 16360 Б). На Windows понад 12280 Б ламає потік UHD.",
                     };
                     sizeCombo.SelectedItem = device.RecvFrameSize.HasValue
                         ? sizeChoices.FirstOrDefault(opt => opt.Value == device.RecvFrameSize.Value) ?? sizeChoices[0]
