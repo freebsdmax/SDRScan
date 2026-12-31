@@ -434,6 +434,45 @@ def list_recordings(base_dir: Path, directory: str | Path | None = None) -> list
     return items
 
 
+def prepare_recording_import(base_dir: Path, directory: str | Path | None,
+                             name: str, rec_id: str = "") -> dict:
+    """Allocate a safe unique id/filename in the server IQ-recordings folder."""
+    folder = recordings_dir(base_dir, directory)
+    folder.mkdir(parents=True, exist_ok=True)
+    leaf = str(name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", leaf) or "recording.cu8"
+    if safe in (".", ".."):
+        safe = "recording.cu8"
+    safe = safe[:180]
+    stem, ext = os.path.splitext(safe)
+    if not stem:
+        stem, ext, safe = "recording", ".cu8", "recording.cu8"
+    seed = re.sub(r"[^A-Za-z0-9._-]", "_", str(rec_id or "").strip())
+    if not seed.strip("._-"):
+        seed = re.sub(r"[^A-Za-z0-9._-]", "_", stem)
+    if not seed.strip("._-"):
+        seed = secrets.token_hex(8)
+    seed = seed[:110]
+    rid = seed
+    n = 2
+    while (folder / f"{rid}.json").exists():
+        rid = f"{seed}-{n}"
+        n += 1
+    final_name = safe
+    m = 2
+    while (folder / final_name).exists():
+        final_name = f"{stem}_{m}{ext}"
+        m += 1
+    return {
+        "id": rid,
+        "file": final_name,
+        "folder": folder,
+        "final_path": folder / final_name,
+        "tmp_path": folder / f".{final_name}.part",
+        "meta_path": folder / f"{rid}.json",
+    }
+
+
 def recording_file_path(base_dir: Path, rec_id: str,
                          directory: str | Path | None = None) -> Path:
     """Resolve the raw IQ file path of a saved recording (for explicit download)."""

@@ -510,6 +510,135 @@ async fn iq_recording_open(
     }
 }
 
+async fn iq_recording_upload(
+    State(st): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+    req: axum::extract::Request,
+) -> Response {
+    let name = q.get("name").cloned().unwrap_or_else(|| "recording.cu8".to_string());
+    let requested_id = q.get("id").cloned().unwrap_or_default();
+    let sample_rate = match iq_query_f64(&q, "sample_rate", 2_400_000.0) {
+        Ok(v) if v >= 8000.0 => v,
+        Ok(_) => return iq_query_422("sample_rate"),
+        Err(r) => return r,
+    };
+    let center_freq = match iq_query_f64(&q, "center_freq", 0.0) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let offset_hz = match iq_query_f64(&q, "offset_hz", 0.0) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let bandwidth_hz = match iq_query_f64(&q, "bandwidth_hz", 0.0) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let fft = match iq_query_i64(&q, "fft", 1024) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let avg = match iq_query_i64(&q, "avg", 8) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let flatten = match iq_query_bool(&q, "flatten", false) {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let mode = q
+        .get("mode")
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "nfm".to_string());
+    let created_at = q
+        .get("created_at")
+        .cloned()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+    let device_id = q.get("device_id").cloned().unwrap_or_default();
+    let device_name = q.get("device_name").cloned().unwrap_or_default();
+    let dir = st.cfg.iq_recordings_dir();
+    let target = match iq::prepare_recording_import(
+        &st.cfg.data_dir,
+        Some(dir.as_path()),
+        &name,
+        &requested_id,
+    ) {
+        Ok(t) => t,
+        Err(e) => return iq_error_response(e),
+    };
+    let result: Result<Value, (StatusCode, String)> = async {
+        let mut file = tokio::fs::File::create(&target.tmp_path)
+            .await
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+        let mut stream = req.into_body().into_data_stream();
+        let mut total: u64 = 0;
+        while let Some(item) = stream.next().await {
+            let bytes = item.map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+            if bytes.is_empty() {
+                continue;
+            }
+            total += bytes.len() as u64;
+            if total > iq::MAX_UPLOAD_BYTES {
+                return Err((StatusCode::PAYLOAD_TOO_LARGE, "IQ file is too large".to_string()));
+            }
+            file.write_all(&bytes)
+                .await
+                .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+        }
+        file.flush()
+            .await
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+        drop(file);
+        if total < 32 {
+            return Err((StatusCode::BAD_REQUEST, "empty IQ file".to_string()));
+        }
+        tokio::fs::rename(&target.tmp_path, &target.final_path)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let samples = total / 2;
+        let duration_s = samples as f64 / sample_rate;
+        let meta = json!({
+            "id": target.id,
+            "name": target.file_name,
+            "file": target.file_name,
+            "format": "cu8",
+            "sample_rate": sample_rate,
+            "center_freq": center_freq,
+            "freq_low_hz": center_freq - sample_rate / 2.0,
+            "freq_high_hz": center_freq + sample_rate / 2.0,
+            "mode": mode,
+            "offset_hz": offset_hz,
+            "bandwidth_hz": bandwidth_hz,
+            "fft": fft,
+            "avg": avg,
+            "flatten": flatten,
+            "flatten_ver": 2,
+            "samples": samples,
+            "size_bytes": total,
+            "duration_s": duration_s,
+            "created_at": created_at,
+            "device_id": device_id,
+            "device_name": device_name,
+        });
+        let text = serde_json::to_string_pretty(&meta)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        tokio::fs::write(&target.meta_path, format!("{text}\n"))
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        Ok(meta)
+    }
+    .await;
+    match result {
+        Ok(meta) => Json(meta).into_response(),
+        Err((code, msg)) => {
+            let _ = tokio::fs::remove_file(&target.tmp_path).await;
+            (code, Json(json!({"detail": msg}))).into_response()
+        }
+    }
+}
+
 async fn iq_recording_file(
     State(st): State<AppState>,
     AxPath(rec_id): AxPath<String>,
@@ -1303,6 +1432,7 @@ async fn main() {
         .route("/api/iq/record/status", get(iq_record_status))
         .route("/api/iq/recordings", get(iq_recordings))
         .route("/api/iq/recordings_dir", get(iq_recordings_dir_get).post(iq_recordings_dir_set))
+        .route("/api/iq/recordings/upload", post(iq_recording_upload))
         .route("/api/iq/recordings/{id}", delete(iq_recording_delete))
         .route("/api/iq/recordings/{id}/file", get(iq_recording_file))
         .route("/api/iq/recordings/{id}/open", post(iq_recording_open))

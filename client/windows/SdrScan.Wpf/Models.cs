@@ -423,6 +423,7 @@ public sealed class Settings
     public string Host { get; set; } = "127.0.0.1";
     public int Port { get; set; } = DefaultPort;
     public string? RecordingsDir { get; set; }
+    public string? IqDir { get; set; }
     public string? ServerUrl { get; set; }
     public double SpectrumHeight { get; set; } = 175;
     public double DisplayZoom { get; set; } = 1.0;

@@ -947,6 +947,112 @@ fn is_strictly_inside(folder: &Path, path: &Path) -> bool {
     path_res.ancestors().skip(1).any(|p| p == folder_res)
 }
 
+pub struct RecordingImportTarget {
+    pub id: String,
+    pub file_name: String,
+    pub final_path: PathBuf,
+    pub tmp_path: PathBuf,
+    pub meta_path: PathBuf,
+}
+
+/// Choose a safe unique id/filename inside the server IQ-recordings folder for
+/// a client-side recording that is being uploaded (explicit sync client->server).
+pub fn prepare_recording_import(
+    base_dir: &Path,
+    directory: Option<&Path>,
+    requested_name: &str,
+    requested_id: &str,
+) -> Result<RecordingImportTarget, IqError> {
+    let folder = recordings_dir(base_dir, directory);
+    std::fs::create_dir_all(&folder)
+        .map_err(|e| IqError::invalid(format!("cannot create IQ recordings dir: {e}")))?;
+    let leaf = requested_name
+        .trim()
+        .replace('\\', "/")
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let mut file_name: String = leaf
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if file_name.is_empty() || file_name == "." || file_name == ".." {
+        file_name = "recording.cu8".to_string();
+    }
+    if file_name.len() > 180 {
+        file_name.truncate(180);
+    }
+    let (stem, ext) = match file_name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && !e.is_empty() => (s.to_string(), format!(".{e}")),
+        _ => (file_name.clone(), String::new()),
+    };
+    let mut id_seed: String = requested_id
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if id_seed.is_empty() {
+        id_seed = stem
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+    }
+    if id_seed.trim_matches(['.', '_', '-']).is_empty() {
+        id_seed = random_hex(8);
+    }
+    if id_seed.len() > 110 {
+        id_seed.truncate(110);
+    }
+    let mut id = id_seed.clone();
+    let mut n = 2;
+    while folder.join(format!("{id}.json")).exists() {
+        id = format!("{id_seed}-{n}");
+        n += 1;
+        if n > 10_000 {
+            return Err(IqError::invalid("cannot allocate IQ recording id"));
+        }
+    }
+    let mut final_name = file_name.clone();
+    let mut m = 2;
+    while folder.join(&final_name).exists() {
+        final_name = format!("{stem}_{m}{ext}");
+        m += 1;
+        if m > 10_000 {
+            return Err(IqError::invalid("cannot allocate IQ recording filename"));
+        }
+    }
+    let final_path = folder.join(&final_name);
+    let tmp_path = folder.join(format!(".{final_name}.part"));
+    let meta_path = folder.join(format!("{id}.json"));
+    Ok(RecordingImportTarget {
+        id,
+        file_name: final_name,
+        final_path,
+        tmp_path,
+        meta_path,
+    })
+}
+
 /// Resolve the raw IQ file path of a saved recording (for explicit download).
 pub fn recording_file_path(
     base_dir: &Path,

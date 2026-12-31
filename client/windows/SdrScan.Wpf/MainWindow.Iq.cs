@@ -59,7 +59,19 @@ public sealed class IqRecordDevicesResponse
 public sealed class IqRecordingRow
 {
     public IqRecordingInfo Rec { get; init; } = new();
-    public override string ToString() => MainWindow.IqFormatRecording(Rec);
+    public bool OnServer { get; init; }
+    public bool OnClient { get; init; }
+    public string LocalPath { get; init; } = "";
+    public string LocationLabel => OnServer && OnClient
+        ? "сервер + клієнт"
+        : OnServer ? "сервер" : "клієнт";
+    public string LocationDetails => OnServer
+        ? (OnClient
+            ? $"Сервер + клієнт:\n  сервер: {Rec.File}\n  клієнт: {LocalPath}"
+            : $"Сервер: {Rec.File}")
+        : $"Клієнт: {LocalPath}";
+    public string Display => $"[{LocationLabel}] {MainWindow.IqFormatRecording(Rec)}";
+    public override string ToString() => Display;
 }
 
 public sealed class IqRecordStatusResponse
@@ -146,6 +158,7 @@ public partial class MainWindow
     private const int IQAUDIO_SR = 16000;
 
     private static readonly HttpClient IqHttp = new() { Timeout = TimeSpan.FromMinutes(10) };
+    private static readonly HttpClient IqSyncHttp = new() { Timeout = TimeSpan.FromHours(6) };
 
     private IqSessionInfo? _iqInfo;
     private double _iqVfoOffsetHz;
@@ -188,7 +201,8 @@ public partial class MainWindow
     /* ------------------------------------------------------------------ */
     /* local offline IQ file                                               */
     /* ------------------------------------------------------------------ */
-    private async Task IqOpenLocalAsync(string path, string fmt, double rateHz, double centerHz)
+    private async Task IqOpenLocalAsync(string path, string fmt, double rateHz, double centerHz,
+        IqRecordingInfo? meta = null)
     {
         if (IqOpenBtn != null) IqOpenBtn.IsEnabled = false;
         if (IqScanBtn != null) IqScanBtn.IsEnabled = false;
@@ -204,7 +218,13 @@ public partial class MainWindow
                 Name = local.Name,
                 Format = local.Format,
                 SampleRate = local.SampleRate,
-                CenterFreq = local.CenterFreq,
+                CenterFreq = meta != null && meta.CenterFreq > 0 ? meta.CenterFreq : local.CenterFreq,
+                Mode = meta?.Mode ?? "",
+                OffsetHz = meta?.OffsetHz ?? 0,
+                BandwidthHz = meta?.BandwidthHz ?? 0,
+                Fft = meta?.Fft ?? 0,
+                Avg = meta?.Avg ?? 0,
+                Flatten = meta?.Flatten,
                 Samples = local.TotalSamples,
                 DurationS = local.DurationS,
                 SizeBytes = local.SizeBytes,
@@ -251,18 +271,13 @@ public partial class MainWindow
     private void OnIqConnectionChanged(bool online)
     {
         if (IqRecordBtn != null) IqRecordBtn.IsEnabled = online;
-        if (ManageIqBtn != null) ManageIqBtn.IsEnabled = online;
-        if (IqDirBtn != null) IqDirBtn.IsEnabled = online;
+        if (ManageIqBtn != null) ManageIqBtn.IsEnabled = true;
+        if (IqDirBtn != null) IqDirBtn.IsEnabled = true;
         if (!online)
         {
             _iqRecordingActive = false;
             if (IqRecordBtn != null) IqRecordBtn.Content = "⏺  IQ";
-            if (IqCombo != null && !_iqComboBusy)
-            {
-                _iqComboBusy = true;
-                try { IqCombo.ItemsSource = null; }
-                finally { _iqComboBusy = false; }
-            }
+            _ = RefreshIqRecordingsAsync();
             return;
         }
         _ = SyncIqRecordStatusAsync();
@@ -344,43 +359,68 @@ public partial class MainWindow
     /* ------------------------------------------------------------------ */
     private async void ManageIq_Click(object sender, RoutedEventArgs e)
     {
-        if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl))
+        var online = _client.Connected && !string.IsNullOrWhiteSpace(_client.BaseUrl);
+        var list = online ? await FetchIqRecordingsAsync(reportErrors: false) : null;
+        var rows = BuildIqRows(list);
+        var serverDir = "";
+        if (online)
         {
-            SetStatus("Спочатку підключіться до сервера");
-            return;
+            try
+            {
+                using var doc = JsonDocument.Parse(
+                    await IqHttp.GetStringAsync($"{_client.BaseUrl!.TrimEnd('/')}/api/iq/recordings_dir"));
+                if (doc.RootElement.TryGetProperty("path", out var pathEl))
+                    serverDir = pathEl.GetString() ?? "";
+            }
+            catch { /* ignore */ }
         }
-        var list = await FetchIqRecordingsAsync(reportErrors: true);
-        if (list == null) return;
-        var dialog = new IqManageDialog(list) { Owner = this };
+        var dialog = new IqManageDialog(rows, serverDir, ClientIqDirectory()) { Owner = this };
         dialog.Resources[typeof(Button)] = FindResource(typeof(Button));
         if (dialog.ShowDialog() != true) return;
         var ids = dialog.Action == IqManageAction.DeleteAll
-            ? list.Select(r => r.Id).ToList()
+            ? rows.Select(r => r.Rec.Id).ToList()
             : dialog.SelectedIds.ToList();
         if (ids.Count == 0) return;
         if (dialog.Action == IqManageAction.SyncSelected)
         {
-            await SyncIqRecordingsAsync(list, ids);
+            await SyncIqRowsAsync(rows, ids);
             return;
         }
+        var byId = rows.GroupBy(r => r.Rec.Id).ToDictionary(g => g.Key, g => g.First());
         if (_iqSourceRecordingId != null && ids.Contains(_iqSourceRecordingId))
             IqCloseActive();
-        var baseUrl = _client.BaseUrl.TrimEnd('/');
+        var baseUrl = _client.BaseUrl?.TrimEnd('/') ?? "";
         var removed = 0;
         var failed = 0;
+        var clientDir = ClientIqDirectory();
         foreach (var id in ids)
         {
-            try
+            if (!byId.TryGetValue(id, out var row)) continue;
+            var ok = true;
+            if (row.OnServer)
             {
-                using var resp = await IqHttp.DeleteAsync(
-                    $"{baseUrl}/api/iq/recordings/{Uri.EscapeDataString(id)}");
-                if (resp.IsSuccessStatusCode) removed++;
-                else failed++;
+                try
+                {
+                    using var resp = await IqHttp.DeleteAsync(
+                        $"{baseUrl}/api/iq/recordings/{Uri.EscapeDataString(id)}");
+                    if (resp.IsSuccessStatusCode) removed++;
+                    else ok = false;
+                }
+                catch { ok = false; }
             }
-            catch
+            if (row.OnClient)
             {
-                failed++;
+                try
+                {
+                    if (File.Exists(row.LocalPath)) File.Delete(row.LocalPath);
+                    var sidecar = IqSidecarPath(clientDir, row.Rec,
+                        Path.GetFileName(row.LocalPath));
+                    if (File.Exists(sidecar)) File.Delete(sidecar);
+                    if (!row.OnServer) removed++;
+                }
+                catch { ok = false; }
             }
+            if (!ok) failed++;
         }
         await RefreshIqRecordingsAsync();
         SetStatus(failed > 0
@@ -388,11 +428,18 @@ public partial class MainWindow
             : $"Видалено IQ-записів: {removed}");
     }
 
-    private static string LocalIqDirectory()
+    private static string DefaultClientIqDirectory()
     {
         var appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var dir = Path.Combine(appData, "SdrScan", "iq");
-        Directory.CreateDirectory(dir);
+        return Path.Combine(appData, "SdrScan", "iq");
+    }
+
+    private string ClientIqDirectory()
+    {
+        var dir = string.IsNullOrWhiteSpace(_iqClientDir)
+            ? DefaultClientIqDirectory()
+            : _iqClientDir.Trim();
+        try { Directory.CreateDirectory(dir); } catch { /* ignore */ }
         return dir;
     }
 
@@ -404,130 +451,315 @@ public partial class MainWindow
         return string.IsNullOrWhiteSpace(file) ? "recording.cu8" : file;
     }
 
-    private async Task SyncIqRecordingsAsync(
-        IReadOnlyList<IqRecordingInfo> all, IReadOnlyList<string> ids)
+    private static string IqSidecarPath(string dir, IqRecordingInfo rec, string fileName)
     {
-        if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl))
+        var id = SafeIqFileName(
+            string.IsNullOrWhiteSpace(rec.Id) ? Path.GetFileNameWithoutExtension(fileName) : rec.Id,
+            "recording");
+        return Path.Combine(dir, id + ".json");
+    }
+
+    private static void WriteLocalIqSidecar(string dir, IqRecordingInfo rec, string fileName)
+    {
+        var sidecar = new IqRecordingInfo
         {
-            SetStatus("Спочатку підключіться до сервера");
-            return;
-        }
-        var baseUrl = _client.BaseUrl.TrimEnd('/');
-        var byId = all.GroupBy(r => r.Id).ToDictionary(g => g.Key, g => g.First());
-        var dir = LocalIqDirectory();
-        var saved = 0;
-        var skipped = 0;
-        var failed = 0;
-        string? lastError = null;
-        try
+            Id = rec.Id,
+            Name = fileName,
+            File = fileName,
+            Format = string.IsNullOrWhiteSpace(rec.Format) ? "cu8" : rec.Format,
+            SampleRate = rec.SampleRate,
+            CenterFreq = rec.CenterFreq,
+            Mode = rec.Mode,
+            OffsetHz = rec.OffsetHz,
+            BandwidthHz = rec.BandwidthHz,
+            Fft = rec.Fft,
+            Avg = rec.Avg,
+            Flatten = rec.Flatten,
+            Samples = rec.Samples,
+            DurationS = rec.DurationS,
+            SizeBytes = rec.SizeBytes,
+            CreatedAt = rec.CreatedAt,
+            DeviceId = rec.DeviceId,
+            DeviceName = rec.DeviceName,
+        };
+        var json = JsonSerializer.Serialize(sidecar, Json.Options);
+        File.WriteAllText(IqSidecarPath(dir, sidecar, fileName), json);
+    }
+
+    private static List<IqRecordingInfo> ReadLocalIqRecordings(string dir)
+    {
+        var result = new List<IqRecordingInfo>();
+        if (!Directory.Exists(dir)) return result;
+        IEnumerable<string> files;
+        try { files = Directory.EnumerateFiles(dir, "*.json"); }
+        catch { return result; }
+        foreach (var metaFile in files)
         {
-            for (var i = 0; i < ids.Count; i++)
+            try
             {
-                var id = ids[i];
-                if (!byId.TryGetValue(id, out var rec)) continue;
-                var fileName = SafeIqFileName(rec.Name, rec.Id);
-                var dest = Path.Combine(dir, fileName);
-                try
+                var rec = JsonSerializer.Deserialize<IqRecordingInfo>(
+                    File.ReadAllText(metaFile), Json.Options);
+                if (rec == null) continue;
+                var fileName = SafeIqFileName(
+                    string.IsNullOrWhiteSpace(rec.File) ? rec.Name : rec.File, rec.Id);
+                var path = Path.Combine(dir, fileName);
+                if (!File.Exists(path))
                 {
-                    if (rec.SizeBytes > 0 && File.Exists(dest) &&
-                        new FileInfo(dest).Length == rec.SizeBytes)
-                    {
-                        skipped++;
-                        continue;
-                    }
-                    SetStatus($"Синхронізація IQ {i + 1}/{ids.Count}: {fileName}");
-                    var tmp = dest + ".part";
-                    using (var resp = await IqHttp.GetAsync(
-                               $"{baseUrl}/api/iq/recordings/{Uri.EscapeDataString(id)}/file",
-                               HttpCompletionOption.ResponseHeadersRead))
-                    {
-                        if (!resp.IsSuccessStatusCode)
-                        {
-                            var body = await resp.Content.ReadAsStringAsync();
-                            throw new InvalidOperationException(
-                                ParseHttpError(body, (int)resp.StatusCode));
-                        }
-                        await using (var fs = new FileStream(
-                                         tmp, FileMode.Create, FileAccess.Write, FileShare.None,
-                                         256 * 1024, useAsync: true))
-                        using (var net = await resp.Content.ReadAsStreamAsync())
-                        {
-                            await net.CopyToAsync(fs, 256 * 1024);
-                            await fs.FlushAsync();
-                        }
-                    }
-                    File.Move(tmp, dest, overwrite: true);
-                    saved++;
+                    var alt = SafeIqFileName(rec.Name, rec.Id);
+                    var altPath = Path.Combine(dir, alt);
+                    if (!File.Exists(altPath)) continue;
+                    path = altPath;
+                    fileName = alt;
                 }
-                catch (Exception ex)
+                var info = new FileInfo(path);
+                if (info.Length < 32) continue;
+                rec.Id = string.IsNullOrWhiteSpace(rec.Id)
+                    ? Path.GetFileNameWithoutExtension(metaFile)
+                    : rec.Id;
+                rec.File = fileName;
+                rec.Name = fileName;
+                rec.Format = "cu8";
+                rec.SizeBytes = info.Length;
+                rec.Samples = info.Length / 2;
+                if (!(rec.DurationS > 0) && rec.SampleRate > 0)
+                    rec.DurationS = rec.Samples / rec.SampleRate;
+                result.Add(rec);
+            }
+            catch { /* skip broken sidecar */ }
+        }
+        result.Sort((a, b) => string.CompareOrdinal(b.CreatedAt ?? "", a.CreatedAt ?? ""));
+        return result;
+    }
+
+    private List<IqRecordingRow> BuildIqRows(IReadOnlyList<IqRecordingInfo>? serverList)
+    {
+        var dir = ClientIqDirectory();
+        var local = ReadLocalIqRecordings(dir);
+        var localById = new Dictionary<string, IqRecordingInfo>(StringComparer.OrdinalIgnoreCase);
+        var localByName = new Dictionary<string, IqRecordingInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var loc in local)
+        {
+            if (!string.IsNullOrWhiteSpace(loc.Id)) localById[loc.Id] = loc;
+            if (!string.IsNullOrWhiteSpace(loc.File)) localByName[loc.File] = loc;
+        }
+        var usedLocal = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var rows = new List<IqRecordingRow>();
+        if (serverList != null)
+        {
+            foreach (var rec in serverList)
+            {
+                IqRecordingInfo? loc = null;
+                if (!string.IsNullOrWhiteSpace(rec.Id) &&
+                    localById.TryGetValue(rec.Id, out var byId)) loc = byId;
+                else if (!string.IsNullOrWhiteSpace(rec.File) &&
+                         localByName.TryGetValue(rec.File, out var byName)) loc = byName;
+                var localPath = loc == null ? "" : Path.Combine(dir, loc.File);
+                var onClient = loc != null && File.Exists(localPath);
+                if (loc != null) usedLocal.Add(loc.Id);
+                rows.Add(new IqRecordingRow
                 {
-                    failed++;
-                    lastError = ex.Message;
-                    var tmp = dest + ".part";
-                    try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* ignore */ }
-                }
+                    Rec = rec,
+                    OnServer = true,
+                    OnClient = onClient,
+                    LocalPath = onClient ? localPath : "",
+                });
             }
         }
-        finally
+        foreach (var loc in local)
         {
-            SetStatus(failed > 0
-                ? $"IQ синхронізовано: {saved}, пропущено: {skipped}, помилок: {failed}" +
-                  (lastError != null ? $" ({lastError})" : "") + $" → {dir}"
-                : $"IQ синхронізовано: {saved}, пропущено: {skipped} → {dir}");
+            if (usedLocal.Contains(loc.Id)) continue;
+            var path = Path.Combine(dir, loc.File);
+            if (!File.Exists(path)) continue;
+            rows.Add(new IqRecordingRow
+            {
+                Rec = loc,
+                OnServer = false,
+                OnClient = true,
+                LocalPath = path,
+            });
+        }
+        return rows;
+    }
+
+    private async Task DownloadServerIqToClientAsync(IqRecordingInfo rec, string dir)
+    {
+        if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl))
+            throw new InvalidOperationException("немає з'єднання із сервером");
+        var baseUrl = _client.BaseUrl.TrimEnd('/');
+        var fileName = SafeIqFileName(
+            string.IsNullOrWhiteSpace(rec.Name) ? rec.File : rec.Name, rec.Id);
+        var dest = Path.Combine(dir, fileName);
+        var tmp = dest + ".part";
+        try
+        {
+            using var resp = await IqSyncHttp.GetAsync(
+                $"{baseUrl}/api/iq/recordings/{Uri.EscapeDataString(rec.Id)}/file",
+                HttpCompletionOption.ResponseHeadersRead);
+            if (!resp.IsSuccessStatusCode)
+            {
+                var body = await resp.Content.ReadAsStringAsync();
+                throw new InvalidOperationException(ParseHttpError(body, (int)resp.StatusCode));
+            }
+            await using (var fs = new FileStream(
+                             tmp, FileMode.Create, FileAccess.Write, FileShare.None,
+                             256 * 1024, useAsync: true))
+            using (var net = await resp.Content.ReadAsStreamAsync())
+            {
+                await net.CopyToAsync(fs, 256 * 1024);
+                await fs.FlushAsync();
+            }
+            File.Move(tmp, dest, overwrite: true);
+            WriteLocalIqSidecar(dir, rec, fileName);
+        }
+        catch
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* ignore */ }
+            throw;
         }
     }
 
-    private async void IqDir_Click(object sender, RoutedEventArgs e)
+    private async Task<IqRecordingInfo> UploadClientIqToServerAsync(IqRecordingRow row, string dir)
     {
         if (!_client.Connected || string.IsNullOrWhiteSpace(_client.BaseUrl))
-        {
-            SetStatus("Спочатку підключіться до сервера");
-            return;
-        }
+            throw new InvalidOperationException("немає з'єднання із сервером");
+        if (!File.Exists(row.LocalPath))
+            throw new InvalidOperationException("локальний IQ-файл відсутній");
         var baseUrl = _client.BaseUrl.TrimEnd('/');
-        var current = "";
+        var rec = row.Rec;
+        var fileName = Path.GetFileName(row.LocalPath);
+        var q = new List<string>
+        {
+            "name=" + Uri.EscapeDataString(fileName),
+            "id=" + Uri.EscapeDataString(rec.Id ?? ""),
+            "sample_rate=" + rec.SampleRate.ToString("0.###", CultureInfo.InvariantCulture),
+            "center_freq=" + rec.CenterFreq.ToString("0.###", CultureInfo.InvariantCulture),
+            "mode=" + Uri.EscapeDataString(string.IsNullOrWhiteSpace(rec.Mode) ? "nfm" : rec.Mode),
+            "offset_hz=" + rec.OffsetHz.ToString("0.###", CultureInfo.InvariantCulture),
+            "bandwidth_hz=" + rec.BandwidthHz.ToString("0.###", CultureInfo.InvariantCulture),
+            "fft=" + rec.Fft.ToString(CultureInfo.InvariantCulture),
+            "avg=" + rec.Avg.ToString(CultureInfo.InvariantCulture),
+            "flatten=" + (rec.Flatten ? "true" : "false"),
+            "created_at=" + Uri.EscapeDataString(rec.CreatedAt ?? ""),
+            "device_id=" + Uri.EscapeDataString(rec.DeviceId ?? ""),
+            "device_name=" + Uri.EscapeDataString(rec.DeviceName ?? ""),
+        };
+        var url = $"{baseUrl}/api/iq/recordings/upload?{string.Join("&", q)}";
+        using var fs = File.OpenRead(row.LocalPath);
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
+        using (var content = new StreamContent(fs))
+        {
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+            content.Headers.ContentLength = fs.Length;
+            request.Content = content;
+            using var resp = await IqSyncHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+            var body = await resp.Content.ReadAsStringAsync();
+            if (!resp.IsSuccessStatusCode)
+                throw new InvalidOperationException(ParseHttpError(body, (int)resp.StatusCode));
+            var saved = JsonSerializer.Deserialize<IqRecordingInfo>(body, Json.Options);
+            if (saved == null || string.IsNullOrWhiteSpace(saved.Id))
+                throw new InvalidOperationException("сервер не повернув метадані IQ-запису");
+            var oldSidecar = IqSidecarPath(dir, rec, fileName);
+            try
+            {
+                if (!string.Equals(oldSidecar, IqSidecarPath(dir, saved, fileName),
+                        StringComparison.OrdinalIgnoreCase))
+                    File.Delete(oldSidecar);
+            }
+            catch { /* ignore */ }
+            WriteLocalIqSidecar(dir, saved, fileName);
+            return saved;
+        }
+    }
+
+    private async Task SyncIqRowsAsync(
+        IReadOnlyList<IqRecordingRow> rows, IReadOnlyList<string> ids)
+    {
+        var byId = rows.GroupBy(r => r.Rec.Id).ToDictionary(g => g.Key, g => g.First());
+        var dir = ClientIqDirectory();
+        var online = _client.Connected && !string.IsNullOrWhiteSpace(_client.BaseUrl);
+        var downloaded = 0;
+        var uploaded = 0;
+        var skipped = 0;
+        var failed = 0;
+        string? lastError = null;
+        for (var i = 0; i < ids.Count; i++)
+        {
+            var id = ids[i];
+            if (!byId.TryGetValue(id, out var row)) continue;
+            try
+            {
+                if (row.OnServer && row.OnClient)
+                {
+                    var localFile = File.Exists(row.LocalPath) ? new FileInfo(row.LocalPath) : null;
+                    if (localFile != null && row.Rec.SizeBytes > 0 &&
+                        localFile.Length == row.Rec.SizeBytes)
+                    {
+                        WriteLocalIqSidecar(dir, row.Rec, Path.GetFileName(row.LocalPath));
+                        skipped++;
+                    }
+                    else
+                    {
+                        SetStatus($"Синхронізація з сервера {i + 1}/{ids.Count}: {row.Rec.Name}");
+                        await DownloadServerIqToClientAsync(row.Rec, dir);
+                        downloaded++;
+                    }
+                }
+                else if (row.OnServer)
+                {
+                    SetStatus($"Синхронізація з сервера {i + 1}/{ids.Count}: {row.Rec.Name}");
+                    await DownloadServerIqToClientAsync(row.Rec, dir);
+                    downloaded++;
+                }
+                else if (row.OnClient)
+                {
+                    if (!online)
+                        throw new InvalidOperationException("немає з'єднання із сервером");
+                    SetStatus($"Синхронізація на сервер {i + 1}/{ids.Count}: {row.Rec.Name}");
+                    await UploadClientIqToServerAsync(row, dir);
+                    uploaded++;
+                }
+            }
+            catch (Exception ex)
+            {
+                failed++;
+                lastError = ex.Message;
+            }
+        }
+        await RefreshIqRecordingsAsync();
+        SetStatus(
+            $"IQ синхронізовано: з сервера {downloaded}, на сервер {uploaded}, пропущено {skipped}" +
+            (failed > 0 ? $", помилок {failed}" + (lastError != null ? $" ({lastError})" : "") : "") +
+            $" → {dir}");
+    }
+
+    private void IqDir_Click(object sender, RoutedEventArgs e)
+    {
+        var current = ClientIqDirectory();
+        var dialog = new OpenFolderDialog { Title = "Локальна тека IQ-записів клієнта" };
         try
         {
-            using var doc = JsonDocument.Parse(
-                await IqHttp.GetStringAsync($"{baseUrl}/api/iq/recordings_dir"));
-            if (doc.RootElement.TryGetProperty("path", out var pathElement))
-                current = pathElement.GetString() ?? "";
-        }
-        catch (Exception ex)
-        {
-            SetStatus("Тека IQ: " + ex.Message);
-            return;
-        }
-        var dialog = new OpenFolderDialog { Title = "Тека для IQ-записів спектру" };
-        // The server may return a Win32 verbatim path (\\?\C:\...).  Passing
-        // that to IFileDialog.InitialDirectory makes ShellUtil throw
-        // "Value does not fall within the expected range" and kills the app.
-        var initial = StripVerbatimPrefix(current);
-        if (initial.Length > 0 && Directory.Exists(initial)) dialog.InitialDirectory = initial;
-        try
-        {
+            var initial = StripVerbatimPrefix(current);
+            if (initial.Length > 0 && Directory.Exists(initial))
+                dialog.InitialDirectory = initial;
             if (dialog.ShowDialog(this) != true) return;
         }
         catch (Exception ex)
         {
-            SetStatus("Тека IQ: " + ex.Message);
+            SetStatus("Тека IQ клієнта: " + ex.Message);
             return;
         }
-        var path = dialog.FolderName;
+        var path = StripVerbatimPrefix(dialog.FolderName);
         try
         {
-            using var resp = await IqHttp.PostAsync(
-                $"{baseUrl}/api/iq/recordings_dir?path={Uri.EscapeDataString(path)}",
-                new ByteArrayContent(Array.Empty<byte>()));
-            var body = await resp.Content.ReadAsStringAsync();
-            if (!resp.IsSuccessStatusCode)
-                throw new InvalidOperationException(ParseHttpError(body, (int)resp.StatusCode));
-            await RefreshIqRecordingsAsync();
-            SetStatus("Теку IQ-записів змінено: " + path);
+            Directory.CreateDirectory(path);
+            _iqClientDir = path;
+            SaveSettings();
+            _ = RefreshIqRecordingsAsync();
+            SetStatus("Локальна тека IQ клієнта: " + path);
         }
         catch (Exception ex)
         {
-            SetStatus("Тека IQ: " + ex.Message);
+            SetStatus("Тека IQ клієнта: " + ex.Message);
         }
     }
 
@@ -578,8 +810,7 @@ public partial class MainWindow
     {
         if (IqCombo == null) return;
         var list = await FetchIqRecordingsAsync(reportErrors: false);
-        if (list == null) return;
-        var rows = list.Select(r => new IqRecordingRow { Rec = r }).ToList();
+        var rows = BuildIqRows(list);
         var keepId = selectId ?? (IqCombo.SelectedItem as IqRecordingRow)?.Rec.Id;
         _iqComboBusy = true;
         try
@@ -610,7 +841,25 @@ public partial class MainWindow
     {
         if (_iqComboBusy) return;
         if (IqCombo.SelectedItem is not IqRecordingRow row) return;
-        await OpenIqRecordingAsync(row.Rec.Id);
+        await OpenIqRowAsync(row);
+    }
+
+    private async Task OpenIqRowAsync(IqRecordingRow row)
+    {
+        var online = _client.Connected && !string.IsNullOrWhiteSpace(_client.BaseUrl);
+        if (row.OnServer && online)
+        {
+            await OpenIqRecordingAsync(row.Rec.Id);
+            return;
+        }
+        if (row.OnClient && File.Exists(row.LocalPath))
+        {
+            await IqOpenLocalAsync(row.LocalPath, "cu8", row.Rec.SampleRate,
+                row.Rec.CenterFreq, row.Rec);
+            return;
+        }
+        if (row.OnServer)
+            await OpenIqRecordingAsync(row.Rec.Id);
     }
 
     private static string ParseHttpError(string body, int status)

@@ -21,7 +21,7 @@ internal sealed class IqManageDialog : Window
     public IqManageAction Action { get; private set; } = IqManageAction.Cancel;
     public List<string> SelectedIds { get; } = new();
 
-    private readonly IReadOnlyList<IqRecordingInfo> _items;
+    private readonly IReadOnlyList<IqRecordingRow> _items;
     private readonly List<CheckBox> _checks = new();
     private readonly Button _syncSelected;
     private readonly Button _deleteSelected;
@@ -32,7 +32,8 @@ internal sealed class IqManageDialog : Window
     private IqManageAction _pendingAction = IqManageAction.Cancel;
     private bool _syncingChecks;
 
-    public IqManageDialog(IReadOnlyList<IqRecordingInfo> items)
+    public IqManageDialog(IReadOnlyList<IqRecordingRow> items,
+        string serverDir = "", string clientDir = "")
     {
         _items = items;
 
@@ -121,9 +122,12 @@ internal sealed class IqManageDialog : Window
         topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         topRow.Children.Add(new TextBlock
         {
-            Text = "Виберіть IQ-записи для видалення:",
+            Text = "Позначте IQ-записи (у дужках — де зараз лежить файл):\n" +
+                   $"Сервер: {(string.IsNullOrWhiteSpace(serverDir) ? "—" : serverDir)}\n" +
+                   $"Клієнт: {(string.IsNullOrWhiteSpace(clientDir) ? "—" : clientDir)}",
             Foreground = muted,
             FontSize = 11,
+            TextWrapping = TextWrapping.Wrap,
             VerticalAlignment = VerticalAlignment.Center,
         });
         var selectButtons = new StackPanel { Orientation = Orientation.Horizontal };
@@ -188,10 +192,10 @@ internal sealed class IqManageDialog : Window
                 };
                 var cb = new CheckBox
                 {
-                    Content = MainWindow.IqFormatRecording(rec),
+                    Content = rec.Display,
                     Foreground = text,
-                    Tag = rec.Id,
-                    ToolTip = rec.Name,
+                    Tag = rec.Rec.Id,
+                    ToolTip = rec.LocationDetails,
                     VerticalAlignment = VerticalAlignment.Center,
                 };
                 AutomationProperties.SetAutomationId(cb, $"IqManageItem_{i}");
@@ -430,7 +434,7 @@ internal sealed class IqManageDialog : Window
     {
         _pendingAction = action;
         _pendingIds = action == IqManageAction.DeleteAll
-            ? _items.Select(r => r.Id).ToList()
+            ? _items.Select(r => r.Rec.Id).ToList()
             : _checks.Where(cb => cb.IsChecked == true).Select(cb => (string)cb.Tag).ToList();
         if (_pendingIds.Count == 0) return;
         _confirmTitle.Text = action == IqManageAction.DeleteAll

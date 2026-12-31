@@ -28,6 +28,7 @@ public partial class MainWindow : Window
     private readonly AudioOut _audio = new();
     private LocalStore _store = null!;
     private string? _recordingsDir;
+    private string _iqClientDir = "";
 
     private static readonly string SettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -197,6 +198,7 @@ public partial class MainWindow : Window
             if (settings == null) return;
 
             _recordingsDir = settings.RecordingsDir;
+            _iqClientDir = string.IsNullOrWhiteSpace(settings.IqDir) ? "" : settings.IqDir.Trim();
             if (settings.SpectrumHeight >= 70) ApplySpectrumHeight(settings.SpectrumHeight);
             if (settings.AnalysisWaveHeight >= 70) ApplyAnalysisWaveHeight(settings.AnalysisWaveHeight);
             ApplyDisplayValues(settings.DisplayZoom, settings.DisplayContrast, settings.DisplayOffset);
@@ -337,6 +339,7 @@ public partial class MainWindow : Window
                     Host = HostBox.Text.Trim(),
                     Port = TryParsePort() ?? Settings.DefaultPort,
                     RecordingsDir = _recordingsDir,
+                    IqDir = _iqClientDir,
                     SpectrumHeight = _savedSpectrumHeight,
                     DisplayZoom = _displayZoom,
                     DisplayContrast = _displayContrast,

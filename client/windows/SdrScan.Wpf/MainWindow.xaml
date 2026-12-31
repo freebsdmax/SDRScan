@@ -1758,16 +1758,17 @@
                                     Height="28" Padding="6,3"/>
                             <TextBlock Text="або IQ-запис" Style="{StaticResource Label}" Margin="10,0,6,0"
                                        VerticalAlignment="Center"/>
-                            <ComboBox x:Name="IqCombo" Width="330" Height="28" SelectionChanged="IqCombo_Changed"
-                                      DropDownOpened="IqCombo_DropDownOpened"/>
+                            <ComboBox x:Name="IqCombo" Width="470" Height="28" SelectionChanged="IqCombo_Changed"
+                                      DropDownOpened="IqCombo_DropDownOpened"
+                                      ToolTip="[сервер], [клієнт] або [сервер + клієнт] — де зараз лежить IQ-запис"/>
                             <Button x:Name="ManageIqBtn" Content="🗂  Керувати…" Click="ManageIq_Click"
                                     Height="28" Padding="8,3" FontSize="11" Margin="6,0,0,0"
                                     IsEnabled="False"
-                                    ToolTip="Керування IQ-записами: видалити вибрані або всі"/>
-                            <Button x:Name="IqDirBtn" Content="📁  Папка IQ…" Click="IqDir_Click"
+                                    ToolTip="Керування IQ-записами: розташування (сервер/клієнт), синхронізація, видалення"/>
+                            <Button x:Name="IqDirBtn" Content="📁  Тека IQ…" Click="IqDir_Click"
                                     Height="28" Padding="8,3" FontSize="11" Margin="6,0,0,0"
                                     IsEnabled="False"
-                                    ToolTip="Тека, куди сервер зберігає IQ-записи спектру"/>
+                                    ToolTip="Локальна тека IQ-записів клієнта (для синхронізації та локального аналізу)"/>
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,4,0,0" VerticalAlignment="Center">
                             <TextBlock Text="Формат" Style="{StaticResource Label}" Margin="0,0,6,0" VerticalAlignment="Center"/>

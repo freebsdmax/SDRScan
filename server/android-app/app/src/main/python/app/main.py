@@ -570,6 +570,78 @@ async def iq_recordings_dir_set(path: str = "") -> dict:
     return {"path": str(resolved), "custom": bool(str(path or "").strip())}
 
 
+@app.post("/api/iq/recordings/upload")
+async def iq_recording_upload(
+    request: Request,
+    name: str = "recording.cu8",
+    id: str = "",
+    sample_rate: float = 2_400_000.0,
+    center_freq: float = 0.0,
+    mode: str = "nfm",
+    offset_hz: float = 0.0,
+    bandwidth_hz: float = 0.0,
+    fft: int = 1024,
+    avg: int = 8,
+    flatten: bool = False,
+    created_at: str = "",
+    device_id: str = "",
+    device_name: str = "",
+) -> dict:
+    if not (float(sample_rate) >= 8000.0):
+        raise HTTPException(status_code=400, detail="invalid sample_rate")
+    target = await asyncio.to_thread(
+        iq_engine.prepare_recording_import,
+        config.DATA_DIR, config.IQ_RECORDINGS_DIR, name, id,
+    )
+    total = 0
+    try:
+        with target["tmp_path"].open("wb") as fh:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > iq_engine.MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="IQ file is too large")
+                await asyncio.to_thread(fh.write, chunk)
+        if total < 32:
+            raise HTTPException(status_code=400, detail="empty IQ file")
+        os.replace(target["tmp_path"], target["final_path"])
+        samples = total // 2
+        meta = {
+            "id": target["id"],
+            "name": target["file"],
+            "file": target["file"],
+            "format": "cu8",
+            "sample_rate": float(sample_rate),
+            "center_freq": float(center_freq),
+            "freq_low_hz": float(center_freq) - float(sample_rate) / 2.0,
+            "freq_high_hz": float(center_freq) + float(sample_rate) / 2.0,
+            "mode": str(mode or "nfm").strip().lower() or "nfm",
+            "offset_hz": float(offset_hz),
+            "bandwidth_hz": float(bandwidth_hz),
+            "fft": int(fft),
+            "avg": int(avg),
+            "flatten": bool(flatten),
+            "flatten_ver": 2,
+            "samples": samples,
+            "size_bytes": total,
+            "duration_s": samples / float(sample_rate),
+            "created_at": str(created_at or datetime.now(timezone.utc).isoformat()),
+            "device_id": str(device_id or ""),
+            "device_name": str(device_name or ""),
+        }
+        target["meta_path"].write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2) + "\n", "utf-8"
+        )
+        return meta
+    except HTTPException:
+        target["tmp_path"].unlink(missing_ok=True)
+        raise
+    except Exception as exc:  # noqa: BLE001
+        target["tmp_path"].unlink(missing_ok=True)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 @app.get("/api/iq/recordings/{rec_id}/file")
 async def iq_recording_file(rec_id: str) -> FileResponse:
     try:

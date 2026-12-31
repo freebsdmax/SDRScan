@@ -235,7 +235,7 @@ public sealed class ServerSettingsDialog : Window
         AddRow("Зберігати записи, год", _retention, "типово 72");
         AddRow("Макс. запис, с", _maxRecord, "типово 300");
         AddRow("Тека даних сервера (порожньо = типово)", _dataDir);
-        AddRow("Тека IQ-записів (порожньо = типово)", _iqDir);
+        AddRow("Тека IQ-записів сервера (порожньо = типово)", _iqDir);
 
         var mockFolderRow = new Grid();
         mockFolderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
