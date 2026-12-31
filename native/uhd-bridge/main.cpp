@@ -217,9 +217,49 @@ int __stdcall submit_hook(Transfer* t) {
     return rc;
 }
 
+void install();
+
+HMODULE find_sibling_uhd() {
+    // Fresh-generation copies live in their own directory together with a
+    // uniquely named UHD runtime (uh0.dll, uh1.dll, ...).  Locate the copy in
+    // this wrapper's directory instead of whichever "uhd.dll" happens to be
+    // loaded first in the process.
+    HMODULE self_mod = nullptr;
+    if (GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&install), &self_mod)) {
+        wchar_t self_path[MAX_PATH];
+        DWORD len = GetModuleFileNameW(self_mod, self_path, MAX_PATH);
+        if (len > 0 && len < MAX_PATH) {
+            std::error_code ec;
+            const fs::path dir = fs::path(self_path).parent_path();
+            for (const auto& entry : fs::directory_iterator(dir, ec)) {
+                if (ec) break;
+                if (!entry.is_regular_file(ec)) continue;
+                std::wstring name = entry.path().filename().wstring();
+                if (name.size() != 7) continue;
+                for (auto& ch : name) {
+                    if (ch >= L'A' && ch <= L'Z') ch = ch - L'A' + L'a';
+                }
+                auto alnum = [](wchar_t ch) {
+                    return (ch >= L'0' && ch <= L'9')
+                        || (ch >= L'a' && ch <= L'z');
+                };
+                if (alnum(name[0]) && alnum(name[1]) && alnum(name[2])
+                    && name[3] == L'.' && name[4] == L'd'
+                    && name[5] == L'l' && name[6] == L'l') {
+                    if (HMODULE h = GetModuleHandleW(entry.path().c_str())) return h;
+                }
+            }
+        }
+    }
+    return GetModuleHandleW(L"uhd.dll");
+}
+
 void install() {
     if (g_submit) return;
-    HMODULE uhd = GetModuleHandleW(L"uhd.dll");
+    HMODULE uhd = find_sibling_uhd();
     HMODULE lib = GetModuleHandleW(L"libusb-1.0.dll");
     if (!uhd || !lib) return;
     g_supports =
@@ -873,6 +913,11 @@ SDRSCAN_UHD_API void sdrscan_uhd_close(void* handle) {
         return;
     }
     delete s;
+}
+
+SDRSCAN_UHD_API unsigned long long sdrscan_uhd_abandoned_count() {
+    std::lock_guard<std::mutex> lk(g_abandoned_mutex);
+    return static_cast<unsigned long long>(g_abandoned.size());
 }
 
 SDRSCAN_UHD_API int sdrscan_uhd_list(char* out, int out_len) {

@@ -1747,6 +1747,8 @@ struct UhdNativeApi {
 
 struct UhdNativeLib {
     _lib: libloading::Library,
+    _preloads: Vec<libloading::Library>,
+    abandoned_count: Option<UhdAbandonedCountFn>,
     api: UhdNativeApi,
     open: unsafe extern "C" fn(
         *const c_char,
@@ -1779,39 +1781,200 @@ type UhdRecvFn =
     unsafe extern "C" fn(*mut c_void, *mut c_void, usize, *mut u32, c_int) -> c_long;
 type UhdCloseFn = unsafe extern "C" fn(*mut c_void);
 type UhdAbandonFn = unsafe extern "C" fn(*mut c_void);
+type UhdAbandonedCountFn = unsafe extern "C" fn() -> u64;
 type UhdListFn = unsafe extern "C" fn(*mut c_char, c_int) -> c_int;
+
+impl UhdNativeLib {
+    fn abandoned_sessions(&self) -> u64 {
+        match self.abandoned_count {
+            Some(count) => unsafe { count() },
+            None => 0,
+        }
+    }
+}
+
+unsafe fn load_uhd_symbols(
+    lib: libloading::Library,
+    preloads: Vec<libloading::Library>,
+) -> Result<UhdNativeLib, String> {
+    let open = *lib
+        .get::<UhdOpenFn>(b"sdrscan_uhd_open\0")
+        .map_err(|e| format!("sdrscan_uhd_open: {e}"))?;
+    let control = *lib
+        .get::<UhdControlFn>(b"sdrscan_uhd_control\0")
+        .map_err(|e| format!("sdrscan_uhd_control: {e}"))?;
+    let recv = *lib
+        .get::<UhdRecvFn>(b"sdrscan_uhd_recv\0")
+        .map_err(|e| format!("sdrscan_uhd_recv: {e}"))?;
+    let close = *lib
+        .get::<UhdCloseFn>(b"sdrscan_uhd_close\0")
+        .map_err(|e| format!("sdrscan_uhd_close: {e}"))?;
+    let abandon = lib
+        .get::<UhdAbandonFn>(b"sdrscan_uhd_abandon\0")
+        .ok()
+        .map(|s| *s);
+    let abandoned_count = lib
+        .get::<UhdAbandonedCountFn>(b"sdrscan_uhd_abandoned_count\0")
+        .ok()
+        .map(|s| *s);
+    let list = *lib
+        .get::<UhdListFn>(b"sdrscan_uhd_list\0")
+        .map_err(|e| format!("sdrscan_uhd_list: {e}"))?;
+    Ok(UhdNativeLib {
+        _lib: lib,
+        _preloads: preloads,
+        abandoned_count,
+        api: UhdNativeApi { control, recv, close, abandon },
+        open,
+        list,
+    })
+}
 
 fn load_uhd_library(path: &Path) -> Result<UhdNativeLib, String> {
     unsafe {
         let lib = libloading::Library::new(path)
             .map_err(|e| format!("cannot load {}: {e}", path.display()))?;
-        let open = *lib
-            .get::<UhdOpenFn>(b"sdrscan_uhd_open\0")
-            .map_err(|e| format!("sdrscan_uhd_open: {e}"))?;
-        let control = *lib
-            .get::<UhdControlFn>(b"sdrscan_uhd_control\0")
-            .map_err(|e| format!("sdrscan_uhd_control: {e}"))?;
-        let recv = *lib
-            .get::<UhdRecvFn>(b"sdrscan_uhd_recv\0")
-            .map_err(|e| format!("sdrscan_uhd_recv: {e}"))?;
-        let close = *lib
-            .get::<UhdCloseFn>(b"sdrscan_uhd_close\0")
-            .map_err(|e| format!("sdrscan_uhd_close: {e}"))?;
-        let abandon = lib
-            .get::<UhdAbandonFn>(b"sdrscan_uhd_abandon\0")
-            .ok()
-            .map(|s| *s);
-        let list = *lib
-            .get::<UhdListFn>(b"sdrscan_uhd_list\0")
-            .map_err(|e| format!("sdrscan_uhd_list: {e}"))?;
-        Ok(UhdNativeLib {
-            _lib: lib,
-            api: UhdNativeApi { control, recv, close, abandon },
-            open,
-            list,
-        })
+        load_uhd_symbols(lib, Vec::new())
     }
 }
+
+/// Load an isolated per-session copy of the UHD wrapper + UHD runtime on Windows.
+///
+/// libuhd keeps a process-global libusb session alive as long as any leaked
+/// (abandoned after USB loss) UHD object exists.  After a B200 replug that stale
+/// session prevents the next `multi_usrp::make` from seeing the re-enumerated
+/// device, producing an endless firmware-load loop.  Loading fresh copies of
+/// the wrapper and of `uhd.dll` under a unique name gives each session its own
+/// UHD globals while still working entirely through the DLL API in-process.
+/// Clean copies are pooled and reused across failed reconnect attempts; a copy
+/// that had to abandon a UHD session stays loaded forever (and is never
+/// reused), because abandoned objects can still reference its code/data.
+#[cfg(windows)]
+static UHD_CLEAN_POOL: Mutex<Vec<Arc<UhdNativeLib>>> = Mutex::new(Vec::new());
+#[cfg(windows)]
+static UHD_KEEPALIVE: Mutex<Vec<Arc<UhdNativeLib>>> = Mutex::new(Vec::new());
+
+#[cfg(windows)]
+fn load_uhd_library_copy(original_path: &Path) -> Result<Arc<UhdNativeLib>, String> {
+    use std::sync::atomic::AtomicUsize;
+    static NEXT_GEN: AtomicUsize = AtomicUsize::new(0);
+    const TAGS: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
+    let src_dir = original_path
+        .parent()
+        .ok_or_else(|| "UHD library path has no parent directory".to_string())?;
+    let uhd_src = src_dir.join("uhd.dll");
+    let usb_src = src_dir.join("libusb-1.0.dll");
+    if !uhd_src.is_file() {
+        return Err(format!("UHD runtime not found: {}", uhd_src.display()));
+    }
+    const GEN_LIMIT: usize = 36 * 36 * 36;
+    let generation = NEXT_GEN.fetch_add(1, Ordering::SeqCst);
+    if generation >= GEN_LIMIT {
+        return shared_uhd_library(original_path);
+    }
+    // Three base-36 characters keep the replacement import name exactly seven
+    // characters ("uhd.dll" -> e.g. "0a7.dll") while allowing 46656 copies.
+    let uhd_name = format!(
+        "{}{}{}.dll",
+        TAGS[generation % 36] as char,
+        TAGS[(generation / 36) % 36] as char,
+        TAGS[(generation / (36 * 36)) % 36] as char
+    );
+    let gen_dir = std::env::temp_dir()
+        .join("sdrscan-uhd-gen")
+        .join(format!("{}-{}", std::process::id(), generation));
+    let _ = std::fs::remove_dir_all(&gen_dir);
+    std::fs::create_dir_all(&gen_dir)
+        .map_err(|e| format!("cannot create UHD session dir {}: {e}", gen_dir.display()))?;
+
+    // Patch the wrapper's import table copy ("uhd.dll" -> "0a7.dll", same
+    // length) so this wrapper binds to its own fresh UHD runtime.
+    let mut wrapper_bytes = std::fs::read(original_path)
+        .map_err(|e| format!("cannot read {}: {e}", original_path.display()))?;
+    let needle = b"\x00uhd.dll\x00";
+    let replacement = format!("\x00{uhd_name}\x00").into_bytes();
+    if replacement.len() != needle.len() {
+        return Err("UHD wrapper import name length mismatch".to_string());
+    }
+    let positions: Vec<usize> = wrapper_bytes
+        .windows(needle.len())
+        .enumerate()
+        .filter_map(|(i, w)| (w == needle).then_some(i))
+        .collect();
+    if positions.len() != 1 {
+        return Err(format!(
+            "UHD wrapper import table unexpected layout ({})",
+            positions.len()
+        ));
+    }
+    let p = positions[0];
+    wrapper_bytes[p..p + needle.len()].copy_from_slice(&replacement);
+    let wrapper_dst = gen_dir.join("sdrscan-uhd.dll");
+    let uhd_dst = gen_dir.join(&uhd_name);
+    std::fs::write(&wrapper_dst, &wrapper_bytes)
+        .map_err(|e| format!("cannot write {}: {e}", wrapper_dst.display()))?;
+    // Copies (not hard links): Windows deduplicates hard links by file
+    // identity, which would bind the wrapper to the already-loaded uhd.dll
+    // instead of an isolated runtime under the generated module name.
+    std::fs::copy(&uhd_src, &uhd_dst)
+        .map_err(|e| format!("cannot copy UHD runtime: {e}"))?;
+    let usb_dst = gen_dir.join("libusb-1.0.dll");
+    let _ = std::fs::copy(&usb_src, &usb_dst);
+
+    unsafe {
+        let mut preloads: Vec<libloading::Library> = Vec::new();
+        if usb_dst.is_file() {
+            let usb = libloading::Library::new(&usb_dst)
+                .map_err(|e| format!("cannot preload libusb: {e}"))?;
+            preloads.push(usb);
+        }
+        let uhd = libloading::Library::new(&uhd_dst)
+            .map_err(|e| format!("cannot preload {}: {e}", uhd_dst.display()))?;
+        preloads.push(uhd);
+        let wrapper = libloading::Library::new(&wrapper_dst)
+            .map_err(|e| format!("cannot load {}: {e}", wrapper_dst.display()))?;
+        let lib = Arc::new(load_uhd_symbols(wrapper, preloads)?);
+        Ok(lib)
+    }
+}
+
+#[cfg(windows)]
+fn acquire_uhd_library(original_path: &Path) -> Result<Arc<UhdNativeLib>, String> {
+    if let Some(lib) = UHD_CLEAN_POOL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .pop()
+    {
+        return Ok(lib);
+    }
+    load_uhd_library_copy(original_path)
+}
+
+#[cfg(windows)]
+fn release_uhd_library(lib: Arc<UhdNativeLib>, contaminated: bool) {
+    if contaminated {
+        // Never unload a contaminated copy: abandoned UHD objects/threads may
+        // still reference code/data inside these modules.
+        UHD_KEEPALIVE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(lib);
+    } else {
+        UHD_CLEAN_POOL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(lib);
+    }
+}
+
+#[cfg(not(windows))]
+fn acquire_uhd_library(original_path: &Path) -> Result<Arc<UhdNativeLib>, String> {
+    shared_uhd_library(original_path)
+}
+
+#[cfg(not(windows))]
+fn release_uhd_library(_lib: Arc<UhdNativeLib>, _contaminated: bool) {}
 
 /// Keep the UHD shared library loaded for the whole process lifetime: the
 /// WinUSB RAW_IO hook patches uhd.dll's IAT once, and unloading/reloading the
@@ -2182,15 +2345,17 @@ impl B200Device {
         filter: Option<u32>,
         effective_args: &str,
     ) -> Result<(), String> {
-        let lib = shared_uhd_library(lib_path)?;
         let c_serial = CString::new(serial).map_err(|_| "invalid UHD serial".to_string())?;
         let c_args = CString::new(effective_args).map_err(|_| "invalid UHD args".to_string())?;
         let c_antenna = CString::new(antenna).map_err(|_| "invalid UHD antenna".to_string())?;
+        let lib = acquire_uhd_library(lib_path)?;
+        let abandoned_before = lib.abandoned_sessions();
+        let lib_for_open = lib.clone();
         let joined = tokio::task::spawn_blocking(move || {
             big_stack(move || {
                 let mut err = [0i8; 1024];
                 let handle_ptr = unsafe {
-                    (lib.open)(
+                    (lib_for_open.open)(
                         c_serial.as_ptr(),
                         c_args.as_ptr(),
                         rate as f64,
@@ -2211,13 +2376,33 @@ impl B200Device {
                 } else {
                     Ok(handle_ptr as usize)
                 };
-                (lib, res)
+                (lib_for_open, res)
             })
         })
-        .await
-        .map_err(|e| format!("UHD open task failed: {e}"))?;
-        let (lib, open_res) = joined.map_err(|e| format!("UHD open thread failed: {e}"))?;
-        let handle_addr = open_res?;
+        .await;
+        let joined = match joined {
+            Ok(inner) => inner,
+            Err(e) => {
+                release_uhd_library(lib, true);
+                return Err(format!("UHD open task failed: {e}"));
+            }
+        };
+        let (lib_open, open_res) = match joined {
+            Ok(v) => v,
+            Err(e) => {
+                release_uhd_library(lib, true);
+                return Err(format!("UHD open thread failed: {e}"));
+            }
+        };
+        drop(lib_open);
+        let handle_addr = match open_res {
+            Ok(h) => h,
+            Err(e) => {
+                let contaminated = lib.abandoned_sessions() > abandoned_before;
+                release_uhd_library(lib, contaminated);
+                return Err(e);
+            }
+        };
         let api = lib.api;
         let hello = match tokio::task::spawn_blocking(move || {
             match big_stack(move || native_control(api, handle_addr, "HELLO")) {
@@ -2230,10 +2415,14 @@ impl B200Device {
             Ok(Ok(v)) => v,
             Ok(Err(e)) => {
                 native_abandon_and_close(lib.api, handle_addr);
+                let contaminated = lib.abandoned_sessions() > abandoned_before;
+                release_uhd_library(lib, contaminated);
                 return Err(e);
             }
             Err(e) => {
                 native_abandon_and_close(lib.api, handle_addr);
+                let contaminated = lib.abandoned_sessions() > abandoned_before;
+                release_uhd_library(lib, contaminated);
                 return Err(format!("UHD hello task failed: {e}"));
             }
         };
@@ -2277,6 +2466,8 @@ impl B200Device {
             Ok(t) => t,
             Err(e) => {
                 native_abandon_and_close(api, handle_addr);
+                let contaminated = lib.abandoned_sessions() > abandoned_before;
+                release_uhd_library(lib, contaminated);
                 return Err(format!("cannot start UHD receiver thread: {e}"));
             }
         };
@@ -2306,7 +2497,8 @@ impl B200Device {
         *self.frames.lock().await = None;
         let conn = self.conn.lock().await.take();
         if let Some(conn) = conn {
-            let B200Conn { api, handle, stop, thread, _lib } = conn;
+            let B200Conn { api, handle, stop, thread, _lib: lib } = conn;
+            let abandoned_before = lib.abandoned_sessions();
             stop.store(true, Ordering::SeqCst);
             let mut joined = true;
             if let Some(t) = thread {
@@ -2328,7 +2520,10 @@ impl B200Device {
             }
             // When the receiver thread is still stuck inside a UHD call we
             // deliberately leak the abandoned session rather than delete
-            // objects it is still using.
+            // objects it is still using.  A library that abandoned a session
+            // is never reused or unloaded; a clean one goes back to the pool.
+            let contaminated = faulted || lib.abandoned_sessions() > abandoned_before;
+            release_uhd_library(lib, contaminated);
             NATIVE_UHD_SESSIONS.fetch_sub(1, Ordering::SeqCst);
         }
         self.faulted.store(false, Ordering::SeqCst);
