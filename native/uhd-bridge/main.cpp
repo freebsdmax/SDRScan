@@ -612,6 +612,151 @@ long long sim_fault_after_ms() {
     return ms > 0 ? ms : 0;
 }
 
+#ifdef _WIN32
+// Minimal libusb ABI (resolved dynamically from libusb-1.0.dll) used only to
+// send the B200 FX3 firmware reset request.  This is the software equivalent
+// of physically replugging the receiver: the FX3 reboots into its bootloader,
+// re-enumerates, and UHD reloads firmware + FPGA instead of reusing a wedged
+// streaming state left behind by a killed core process.
+struct LibusbDeviceDescriptor {
+    uint8_t bLength;
+    uint8_t bDescriptorType;
+    uint16_t bcdUSB;
+    uint8_t bDeviceClass;
+    uint8_t bDeviceSubClass;
+    uint8_t bDeviceProtocol;
+    uint8_t bMaxPacketSize0;
+    uint16_t idVendor;
+    uint16_t idProduct;
+    uint16_t bcdDevice;
+    uint8_t iManufacturer;
+    uint8_t iProduct;
+    uint8_t iSerialNumber;
+    uint8_t bNumConfigurations;
+};
+
+struct LibusbApi {
+    HMODULE module = nullptr;
+    int (WINAPI* init)(void**) = nullptr;
+    void (WINAPI* exit)(void*) = nullptr;
+    intptr_t (WINAPI* get_device_list)(void*, void***) = nullptr;
+    void (WINAPI* free_device_list)(void**, int) = nullptr;
+    int (WINAPI* get_device_descriptor)(void*, LibusbDeviceDescriptor*) = nullptr;
+    int (WINAPI* open)(void*, void**) = nullptr;
+    void (WINAPI* close)(void*) = nullptr;
+    int (WINAPI* get_string_descriptor_ascii)(void*, uint8_t, unsigned char*, int) = nullptr;
+    int (WINAPI* control_transfer)(void*, uint8_t, uint8_t, uint16_t, uint16_t,
+        unsigned char*, uint16_t, unsigned int) = nullptr;
+
+    template <typename T>
+    bool load_fn(const char* name, T& target, std::string& err) {
+        FARPROC proc = GetProcAddress(module, name);
+        if (!proc) {
+            err = std::string("libusb symbol missing: ") + name;
+            return false;
+        }
+        target = reinterpret_cast<T>(reinterpret_cast<void*>(proc));
+        return true;
+    }
+
+    bool load(std::string& err) {
+        module = GetModuleHandleW(L"libusb-1.0.dll");
+        if (!module) {
+            HMODULE self = nullptr;
+            if (GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                        | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                    reinterpret_cast<LPCWSTR>(&load_bool_probe), &self)) {
+                wchar_t path[MAX_PATH];
+                DWORD len = GetModuleFileNameW(self, path, MAX_PATH);
+                if (len > 0 && len < MAX_PATH) {
+                    fs::path sibling = fs::path(path).parent_path() / L"libusb-1.0.dll";
+                    module = LoadLibraryW(sibling.c_str());
+                }
+            }
+        }
+        if (!module) module = LoadLibraryW(L"libusb-1.0.dll");
+        if (!module) {
+            err = "cannot load libusb-1.0.dll";
+            return false;
+        }
+        return load_fn("libusb_init", init, err)
+            && load_fn("libusb_exit", exit, err)
+            && load_fn("libusb_get_device_list", get_device_list, err)
+            && load_fn("libusb_free_device_list", free_device_list, err)
+            && load_fn("libusb_get_device_descriptor", get_device_descriptor, err)
+            && load_fn("libusb_open", open, err)
+            && load_fn("libusb_close", close, err)
+            && load_fn("libusb_get_string_descriptor_ascii", get_string_descriptor_ascii, err)
+            && load_fn("libusb_control_transfer", control_transfer, err);
+    }
+    static void load_bool_probe() {}
+};
+
+int reset_b200_fx3_libusb(const char* serial, std::string& err) {
+    LibusbApi api;
+    if (!api.load(err)) return -1;
+    void* ctx = nullptr;
+    if (api.init(&ctx) != 0 || !ctx) {
+        err = "libusb_init failed";
+        return -1;
+    }
+    std::string want = serial ? serial : "";
+    while (!want.empty() && (want.front() == ' ' || want.front() == '\t')) want.erase(want.begin());
+    while (!want.empty() && (want.back() == ' ' || want.back() == '\t')) want.pop_back();
+
+    void** list = nullptr;
+    intptr_t count = api.get_device_list(ctx, reinterpret_cast<void***>(&list));
+    if (count < 0) {
+        err = "libusb_get_device_list failed";
+        api.exit(ctx);
+        return -1;
+    }
+    int reset_count = 0;
+    std::string failures;
+    for (intptr_t i = 0; i < count; ++i) {
+        void* dev = list[i];
+        if (!dev) continue;
+        LibusbDeviceDescriptor desc{};
+        if (api.get_device_descriptor(dev, &desc) != 0) continue;
+        if (desc.idVendor != 0x2500 || desc.idProduct != 0x0021) continue;
+        void* handle = nullptr;
+        if (api.open(dev, &handle) != 0 || !handle) {
+            if (!want.empty()) failures += "libusb_open failed; ";
+            continue;
+        }
+        std::string dev_serial;
+        if (desc.iSerialNumber) {
+            unsigned char buf[256] = {0};
+            int n = api.get_string_descriptor_ascii(handle, desc.iSerialNumber, buf, sizeof(buf));
+            if (n > 0) dev_serial.assign(reinterpret_cast<char*>(buf), static_cast<size_t>(n));
+        }
+        if (!want.empty() && dev_serial != want) {
+            api.close(handle);
+            continue;
+        }
+        unsigned char data[4] = {0, 0, 0, 0};
+        // VRT_VENDOR_OUT (0x40), B200_VREQ_FX3_RESET (0x99), 4 zero bytes.
+        int rc = api.control_transfer(handle, 0x40, 0x99, 0, 0, data, sizeof(data), 1000);
+        if (rc == static_cast<int>(sizeof(data))) {
+            ++reset_count;
+        } else {
+            failures += "FX3 reset " + dev_serial + " rc=" + std::to_string(rc) + "; ";
+        }
+        api.close(handle);
+    }
+    api.free_device_list(list, 1);
+    api.exit(ctx);
+    if (reset_count == 0) {
+        err = failures.empty()
+            ? (want.empty() ? "no B200 (VID 2500:PID 0021) found" : "B200 " + want + " not found")
+            : failures;
+        return 0;
+    }
+    return reset_count;
+}
+#endif
+
 } // namespace
 
 extern "C" {
@@ -850,10 +995,17 @@ SDRSCAN_UHD_API long sdrscan_uhd_recv(
         size_t n = s->rx_stream->recv(
             reinterpret_cast<std::complex<int16_t>*>(out_sc16), max_samples, md, timeout, false);
         unsigned int flags = 0;
-        if (md.error_code == uhd::rx_metadata_t::ERROR_CODE_OVERFLOW) {
+        if (md.error_code == uhd::rx_metadata_t::ERROR_CODE_OVERFLOW ||
+            md.error_code == uhd::rx_metadata_t::ERROR_CODE_BAD_PACKET) {
+            // A corrupted VRT packet / overflow is recoverable: UHD's packet
+            // handler logs it and subsequent recv() calls continue.  Treating
+            // it as fatal abandoned the UHD session and its open WinUSB handle,
+            // permanently blocking reconnects of that B200 until a replug.
             flags |= 1;
         } else if (md.error_code != uhd::rx_metadata_t::ERROR_CODE_NONE &&
                    md.error_code != uhd::rx_metadata_t::ERROR_CODE_TIMEOUT) {
+            std::cerr << "[uhd-bridge] recv fatal error code "
+                      << static_cast<int>(md.error_code) << "\n";
             flags |= 2;
         }
         if (n > 0) {
@@ -918,6 +1070,19 @@ SDRSCAN_UHD_API void sdrscan_uhd_close(void* handle) {
 SDRSCAN_UHD_API unsigned long long sdrscan_uhd_abandoned_count() {
     std::lock_guard<std::mutex> lk(g_abandoned_mutex);
     return static_cast<unsigned long long>(g_abandoned.size());
+}
+
+SDRSCAN_UHD_API int sdrscan_uhd_reset_fx3(const char* serial, char* err, int err_len) {
+#ifdef _WIN32
+    std::string detail;
+    int count = reset_b200_fx3_libusb(serial, detail);
+    if (!detail.empty()) lib_set_err(err, err_len, detail);
+    return count;
+#else
+    (void)serial;
+    lib_set_err(err, err_len, "FX3 reset is only implemented on Windows");
+    return -1;
+#endif
 }
 
 SDRSCAN_UHD_API int sdrscan_uhd_list(char* out, int out_len) {

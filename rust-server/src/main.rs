@@ -48,6 +48,7 @@ struct AppState {
     updater: Arc<updater::Updater>,
     started_at: Instant,
     device_driver: Arc<String>,
+    shutdown: tokio::sync::watch::Sender<bool>,
 }
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -103,6 +104,17 @@ async fn health(State(st): State<AppState>) -> Json<Value> {
         "recordings": st.storage.count(),
         "engine": st.engine.snapshot().await.get("state").cloned().unwrap_or(json!("idle")),
     }))
+}
+
+async fn shutdown_core(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(st): State<AppState>,
+) -> Response {
+    if !addr.ip().is_loopback() {
+        return (StatusCode::FORBIDDEN, Json(json!({"detail": "loopback only"}))).into_response();
+    }
+    let _ = st.shutdown.send(true);
+    Json(json!({"ok": true})).into_response()
 }
 
 async fn system_stats() -> Json<Value> {
@@ -1370,6 +1382,14 @@ async fn main() {
         }
     };
     let hub = Arc::new(Hub::new());
+    #[cfg(windows)]
+    {
+        // A B200 kept running across a core restart (even a clean one) often
+        // refuses to stream until it is physically replugged.  Reset the FX3
+        // through the UHD DLL before discovery so it reboots and UHD reloads
+        // firmware + FPGA, exactly like a real replug.
+        tuners::rtltcp::reset_windows_b200_ports_for_startup().await;
+    }
     let (device, driver, discovery) = tuners::create_device(None).await;
     let engine = Engine::new(device.clone(), storage.clone(), hub.clone());
     {
@@ -1400,6 +1420,7 @@ async fn main() {
     }
 
     let updater = Arc::new(updater::Updater::new(&cfg, VERSION));
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let st = AppState {
         cfg: cfg.clone(),
         storage,
@@ -1408,11 +1429,13 @@ async fn main() {
         updater,
         started_at: Instant::now(),
         device_driver: Arc::new(driver),
+        shutdown: shutdown_tx,
     };
 
     let app = Router::new()
         .route("/api/health", get(health))
         .route("/api/system", get(system_stats))
+        .route("/api/system/shutdown", post(shutdown_core))
         .route("/api/update/check", get(update_check))
         .route("/api/update/status", get(update_status))
         .route("/api/update/start", post(update_start))
@@ -1456,16 +1479,36 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let serve = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        });
-    if let Err(e) = serve.await {
-        eprintln!("[server] error: {e}");
+    let serve = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>());
+    tokio::select! {
+        res = serve => {
+            if let Err(e) = res {
+                eprintln!("[server] error: {e}");
+            }
+        }
+        _ = async {
+            while !*shutdown_rx.borrow() {
+                if shutdown_rx.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+            // Give the local HTTP shutdown response time to reach the agent.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        } => {
+            eprintln!("[server] graceful shutdown");
+        }
+        _ = tokio::signal::ctrl_c() => {
+            eprintln!("[server] shutdown signal");
+        }
     }
-    engine.stop().await;
     if let Some(handle) = discovery {
         handle.close().await;
+    }
+    engine.stop().await;
+    // Explicitly close the device tree so UHD sessions are stopped/deleted
+    // before process exit.
+    if let Err(e) = device.close().await {
+        eprintln!("[server] device close error: {e}");
     }
 }
 

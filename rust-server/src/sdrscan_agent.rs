@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 
@@ -377,24 +377,72 @@ async fn start_core(ctx: &AgentCtx) -> Option<Child> {
     }
 }
 
+/// Ask the core to shut down gracefully so it closes UHD/B200 sessions and
+/// releases USB endpoints before the process exits.  Returns true only when
+/// the local HTTP endpoint acknowledged the request.
+async fn request_core_shutdown(ctx: &AgentCtx) -> bool {
+    let cfg = read_json_file(&ctx.config_path);
+    let port = cfg
+        .get("port")
+        .and_then(|v| v.as_u64())
+        .filter(|p| *p > 0 && *p < 65535)
+        .unwrap_or(47391) as u16;
+    let attempt = async {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .ok()?;
+        let req = format!(
+            "POST /api/system/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).await.ok()?;
+        let mut buf = [0u8; 256];
+        let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
+            .await
+            .ok()?
+            .ok()?;
+        let text = String::from_utf8_lossy(&buf[..n]);
+        let first = text.lines().next().unwrap_or("");
+        Some(first.starts_with("HTTP/1.1 200") || first.starts_with("HTTP/1.0 200"))
+    };
+    matches!(
+        tokio::time::timeout(Duration::from_secs(3), attempt).await,
+        Ok(Some(true))
+    )
+}
+
 async fn stop_core(ctx: &AgentCtx, child: &mut Child) {
     let pid = child.id();
     push_log(ctx, &format!("[INFO] зупинка ядра (pid {})", pid.unwrap_or(0)));
-    #[cfg(windows)]
-    {
-        if let Some(pid) = pid {
-            let _ = Command::new("taskkill")
-                .args(["/F", "/T", "/PID", &pid.to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .await;
+    let mut exited = false;
+    if request_core_shutdown(ctx).await {
+        push_log(ctx, "[INFO] ядро завершується штатно");
+        for _ in 0..100 {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    exited = true;
+                    break;
+                }
+                _ => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
         }
     }
-    #[cfg(not(windows))]
-    {
-        let _ = child.kill().await;
+    if !exited {
+        #[cfg(windows)]
+        {
+            if let Some(pid) = pid {
+                let _ = Command::new("taskkill")
+                    .args(["/F", "/T", "/PID", &pid.to_string()])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await;
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = child.kill().await;
+        }
     }
     let _ = child.wait().await;
     let mut inner = ctx.inner.lock().unwrap_or_else(|e| e.into_inner());

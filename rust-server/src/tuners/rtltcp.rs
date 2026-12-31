@@ -1749,6 +1749,7 @@ struct UhdNativeLib {
     _lib: libloading::Library,
     _preloads: Vec<libloading::Library>,
     abandoned_count: Option<UhdAbandonedCountFn>,
+    reset_fx3: Option<UhdResetFx3Fn>,
     api: UhdNativeApi,
     open: unsafe extern "C" fn(
         *const c_char,
@@ -1782,6 +1783,7 @@ type UhdRecvFn =
 type UhdCloseFn = unsafe extern "C" fn(*mut c_void);
 type UhdAbandonFn = unsafe extern "C" fn(*mut c_void);
 type UhdAbandonedCountFn = unsafe extern "C" fn() -> u64;
+type UhdResetFx3Fn = unsafe extern "C" fn(*const c_char, *mut c_char, c_int) -> c_int;
 type UhdListFn = unsafe extern "C" fn(*mut c_char, c_int) -> c_int;
 
 impl UhdNativeLib {
@@ -1817,6 +1819,10 @@ unsafe fn load_uhd_symbols(
         .get::<UhdAbandonedCountFn>(b"sdrscan_uhd_abandoned_count\0")
         .ok()
         .map(|s| *s);
+    let reset_fx3 = lib
+        .get::<UhdResetFx3Fn>(b"sdrscan_uhd_reset_fx3\0")
+        .ok()
+        .map(|s| *s);
     let list = *lib
         .get::<UhdListFn>(b"sdrscan_uhd_list\0")
         .map_err(|e| format!("sdrscan_uhd_list: {e}"))?;
@@ -1824,6 +1830,7 @@ unsafe fn load_uhd_symbols(
         _lib: lib,
         _preloads: preloads,
         abandoned_count,
+        reset_fx3,
         api: UhdNativeApi { control, recv, close, abandon },
         open,
         list,
@@ -2182,6 +2189,81 @@ pub async fn list_b200_devices() -> Vec<B200DeviceInfo> {
     }
     Vec::new()
 }
+
+/// Software "replug" of running B200 receiver(s) through the UHD DLL: send the
+/// FX3 firmware reset request (B200_VREQ_FX3_RESET) so the USB controller
+/// reboots into its bootloader and re-enumerates.  UHD then reloads firmware +
+/// FPGA instead of reusing the wedged streaming state left by an unclean core
+/// stop.  Must run before this process opens any UHD session.
+#[cfg(windows)]
+pub async fn reset_windows_b200_ports_for_startup() {
+    let Some(lib_path) = find_uhd_library() else {
+        eprintln!("[usb] UHD library not found; cannot reset B200 FX3");
+        return;
+    };
+    let lib = match shared_uhd_library(&lib_path) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("[usb] cannot load UHD library for B200 reset: {e}");
+            return;
+        }
+    };
+    let Some(reset) = lib.reset_fx3 else {
+        eprintln!("[usb] sdrscan-uhd library has no FX3 reset export; skipping B200 reset");
+        return;
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let mut err = [0i8; 512];
+        let n = unsafe { reset(std::ptr::null(), err.as_mut_ptr(), err.len() as c_int) };
+        let msg = unsafe { CStr::from_ptr(err.as_ptr()) }
+            .to_string_lossy()
+            .trim()
+            .to_string();
+        (n, msg)
+    })
+    .await;
+    match result {
+        Ok((n, msg)) if n > 0 => {
+            eprintln!("[usb] reset FX3 on {n} B200 device(s); waiting for re-enumeration");
+            // FX3 reboot + USB bootloader enumeration takes several seconds;
+            // calling UHD too early makes firmware loading fail with
+            // "Failed to read EEPROM" and leaves discovery with placeholders.
+            tokio::time::sleep(Duration::from_secs(7)).await;
+            let expected = n as usize;
+            for _ in 0..25 {
+                let found = list_b200_devices().await;
+                let ready = found
+                    .iter()
+                    .filter(|d| !d.serial.trim().is_empty())
+                    .count();
+                if ready >= expected {
+                    let serials: Vec<String> = found
+                        .iter()
+                        .filter(|d| !d.serial.trim().is_empty())
+                        .map(|d| d.serial.clone())
+                        .collect();
+                    eprintln!(
+                        "[usb] B200 ready after FX3 reset: {}",
+                        serials.join(", ")
+                    );
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            eprintln!("[usb] B200 did not enumerate after FX3 reset");
+        }
+        Ok((_, msg)) if msg.contains("no B200") || msg.contains("not found") => {}
+        Ok((_, msg)) => {
+            if !msg.is_empty() {
+                eprintln!("[usb] B200 FX3 reset failed: {msg}");
+            }
+        }
+        Err(e) => eprintln!("[usb] B200 FX3 reset task failed: {e}"),
+    }
+}
+
+#[cfg(not(windows))]
+pub async fn reset_windows_b200_ports_for_startup() {}
 
 pub struct B200Device {
     info: Mutex<SdrInfo>,
