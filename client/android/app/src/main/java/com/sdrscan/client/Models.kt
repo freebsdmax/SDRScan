@@ -653,6 +653,16 @@ data class IqRecordingInfo(
     val deviceName: String = "",
     val freqLowHz: Double = 0.0,
     val freqHighHz: Double = 0.0,
+    val file: String = "",
+    val format: String = "cu8",
+    val mode: String = "nfm",
+    val offsetHz: Double = 0.0,
+    val bandwidthHz: Double = 0.0,
+    val fft: Int = 1024,
+    val avg: Int = 8,
+    val flatten: Boolean = false,
+    val samples: Long = 0L,
+    val createdAt: String = "",
 ) {
     fun display(): String {
         val dur = String.format(Locale.US, "%.1f с", durationS)
@@ -674,6 +684,16 @@ data class IqRecordingInfo(
             deviceName = json.optString("device_name", ""),
             freqLowHz = json.optDouble("freq_low_hz", 0.0),
             freqHighHz = json.optDouble("freq_high_hz", 0.0),
+            file = json.optString("file", "").ifBlank { json.optString("name", "") },
+            format = json.optString("format", "cu8").ifBlank { "cu8" },
+            mode = json.optString("mode", "nfm").ifBlank { "nfm" },
+            offsetHz = json.optDouble("offset_hz", 0.0),
+            bandwidthHz = json.optDouble("bandwidth_hz", 0.0),
+            fft = json.optInt("fft", 1024),
+            avg = json.optInt("avg", 8),
+            flatten = json.optBoolean("flatten", false),
+            samples = json.optLong("samples", 0L),
+            createdAt = json.optString("created_at", ""),
         )
     }
 }

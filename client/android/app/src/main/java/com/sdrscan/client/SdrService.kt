@@ -310,11 +310,13 @@ class SdrService : Service(), SdrClient.Listener {
         SdrState.message.value = "підключення…"
         updateNotification("підключення…")
         client.connect(url)
+        SdrState.baseUrl.value = client.serverUrl
     }
 
     private fun disconnect() {
         client.disconnect()
         SdrState.connected.value = false
+        SdrState.baseUrl.value = ""
         SdrState.manualRecord.value = false
         SdrState.uvd.value = null
         SdrState.iqActive.value = false
@@ -450,6 +452,7 @@ class SdrService : Service(), SdrClient.Listener {
             serverError = false
             lastDevice = device
             SdrState.connected.value = true
+            SdrState.baseUrl.value = client.serverUrl
             SdrState.status.value = status
             status.uvd?.let { SdrState.uvd.value = it }
             SdrState.message.value = "онлайн · $device"
@@ -631,6 +634,7 @@ class SdrService : Service(), SdrClient.Listener {
 
     override fun onReconnecting() {
         SdrState.connected.value = false
+        SdrState.baseUrl.value = ""
         SdrState.manualRecord.value = false
         SdrState.message.value = "перепідключення…"
         updateNotification("перепідключення…")
@@ -638,6 +642,7 @@ class SdrService : Service(), SdrClient.Listener {
 
     override fun onClosed() {
         SdrState.connected.value = false
+        SdrState.baseUrl.value = ""
         SdrState.manualRecord.value = false
         SdrState.uvd.value = null
         SdrState.iqActive.value = false

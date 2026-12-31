@@ -258,7 +258,10 @@ fun App(initialHost: String, initialPort: Int) {
         Spacer(Modifier.height(8.dp))
 
         ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
-            listOf("Сканер", "Спектр", "Профіль", "Пристрої", "UVD-декодер", "Аналіз", "Записи").forEachIndexed { index, title ->
+            listOf(
+                "Сканер", "Спектр", "Профіль", "Пристрої", "UVD-декодер",
+                "Аналіз", "IQ-аналіз", "Записи",
+            ).forEachIndexed { index, title ->
                 Tab(
                     selected = tab == index,
                     onClick = { tab = index },
@@ -274,6 +277,7 @@ fun App(initialHost: String, initialPort: Int) {
             3 -> DevicesTab(status)
             4 -> UvdTab(status)
             5 -> AnalysisTab(signals, local)
+            6 -> IqAnalysisTab()
             else -> RecordingsTab(signals, local)
         }
     }
@@ -2252,6 +2256,9 @@ fun UvdTab(status: Status) {
 @Composable
 fun RecordingsTab(signals: List<Recording>, local: List<LocalRecording>) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showIqManager by remember { mutableStateOf(false) }
+    val baseUrl by SdrState.baseUrl.collectAsState()
     val prefs = remember {
         context.getSharedPreferences("sdrscan", android.content.Context.MODE_PRIVATE)
     }
@@ -2343,10 +2350,17 @@ fun RecordingsTab(signals: List<Recording>, local: List<LocalRecording>) {
             )
         }
 
+        Button(
+            onClick = { showIqManager = true },
+            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+        ) {
+            Text("🗂 Керувати IQ-записами (сервер + клієнт)")
+        }
+
         LazyColumn(Modifier.weight(1f)) {
             item {
                 Text(
-                    "IQ-записи (cu8) на сервері",
+                    "IQ-записи (cu8)",
                     color = Muted,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 10.dp),
@@ -2368,7 +2382,7 @@ fun RecordingsTab(signals: List<Recording>, local: List<LocalRecording>) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(rec.display(), fontSize = 11.sp)
+                        Text("[сервер] ${rec.display()}", fontSize = 11.sp)
                         if (rec.sampleRate > 0) {
                             Text(
                                 String.format(Locale.US, "Fs %.2f МГц/с", rec.sampleRate / 1e6),
@@ -2377,11 +2391,6 @@ fun RecordingsTab(signals: List<Recording>, local: List<LocalRecording>) {
                             )
                         }
                     }
-                    TextButton(onClick = {
-                        SdrService.send(context, SdrService.ACTION_IQ_DELETE) {
-                            putExtra(SdrService.EXTRA_ID, rec.id)
-                        }
-                    }) { Text("✕") }
                 }
             }
             item {
@@ -2414,6 +2423,24 @@ fun RecordingsTab(signals: List<Recording>, local: List<LocalRecording>) {
                     }) { Text("✕") }
                 }
             }
+        }
+
+        if (showIqManager) {
+            IqManagerDialog(
+                baseUrl = baseUrl,
+                onDismiss = {
+                    showIqManager = false
+                    SdrService.send(context, SdrService.ACTION_IQ_REFRESH)
+                },
+                onChanged = { SdrService.send(context, SdrService.ACTION_IQ_REFRESH) },
+                onDeleteRequested = { kind, target ->
+                    scope.launch {
+                        val message = deleteIqRows(baseUrl, kind, target, iqClientDir(context))
+                        SdrState.message.value = message
+                        SdrService.send(context, SdrService.ACTION_IQ_REFRESH)
+                    }
+                },
+            )
         }
     }
 }

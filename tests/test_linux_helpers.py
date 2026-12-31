@@ -244,6 +244,23 @@ class _FakeIqHandler(BaseHTTPRequestHandler):
             payload = self.rfile.read(length)
             body = json.dumps({"iq_id": "up1", "samples": len(payload) // 2}).encode()
             self.send_response(200)
+        elif parsed.path == "/api/iq/recordings/upload":
+            length = int(self.headers.get("Content-Length") or 0)
+            payload = self.rfile.read(length)
+            query = parse_qs(parsed.query)
+            body = json.dumps({
+                "id": (query.get("id") or ["uploaded"])[0] or "uploaded",
+                "name": (query.get("name") or ["upload.cu8"])[0],
+                "file": (query.get("name") or ["upload.cu8"])[0],
+                "sample_rate": float((query.get("sample_rate") or ["2400000"])[0]),
+                "center_freq": float((query.get("center_freq") or ["0"])[0]),
+                "size_bytes": len(payload),
+                "samples": len(payload) // 2,
+            }).encode()
+            self.send_response(200)
+        elif parsed.path == "/api/iq/recordings/r1/file":
+            body = b"\x01\x02" * 256
+            self.send_response(200)
         else:
             body = b"{}"
             self.send_response(200)
@@ -325,6 +342,58 @@ class IqApiTests(unittest.TestCase):
             self.assertEqual(query["format"], ["cu8"])
             self.assertEqual(query["sample_rate"], ["2400000"])
             self.assertEqual(query["center_freq"], ["1450000.000"])
+
+    def test_unified_rows_sync_and_local_delete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client_dir = Path(tmp) / "client"
+            server = [
+                {"id": "r1", "name": "a.cu8", "file": "a.cu8",
+                 "sample_rate": 2_400_000.0, "center_freq": 2_400_000.0,
+                 "duration_s": 0.5, "size_bytes": 512.0,
+                 "created_at": "2026-12-13T12:30:00+00:00"},
+                {"id": "r2", "name": "b.cu8", "file": "b.cu8",
+                 "sample_rate": 2_400_000.0, "center_freq": 2_400_000.0,
+                 "duration_s": 0.5, "size_bytes": 1024.0,
+                 "created_at": "2026-12-13T12:31:00+00:00"},
+            ]
+            rows = iq_api.build_iq_rows(server, client_dir)
+            self.assertEqual(len(rows), 2)
+            self.assertTrue(all("on_server" in r and "on_client" in r for r in rows))
+            self.assertEqual(iq_api.format_iq_row(rows[0]).split("]")[0], "[сервер")
+            api = iq_api.IqApi(self.base)
+
+            result = iq_api.sync_iq_rows(api, rows, ["r1"], client_dir)
+            self.assertEqual(result["downloaded"], 1)
+            self.assertEqual(result["failed"], 0)
+            self.assertTrue((client_dir / "a.cu8").is_file())
+            self.assertTrue((client_dir / "r1.json").is_file())
+
+            rows2 = iq_api.build_iq_rows(server, client_dir)
+            row1 = next(r for r in rows2 if r["id"] == "r1")
+            self.assertTrue(row1["on_server"] and row1["on_client"])
+            self.assertIn("[сервер + клієнт]", iq_api.format_iq_row(row1))
+
+            result = iq_api.sync_iq_rows(api, rows2, ["r1"], client_dir)
+            self.assertEqual(result["skipped"], 1)
+
+            local_dir = Path(tmp) / "local"
+            local_dir.mkdir()
+            (local_dir / "loc.cu8").write_bytes(b"\x05" * 64)
+            iq_api.write_local_iq_sidecar(local_dir, {
+                "id": "loc1", "name": "loc.cu8", "file": "loc.cu8",
+                "sample_rate": 240_000.0, "center_freq": 100e6,
+                "created_at": "2026-01-01T00:00:00Z", "size_bytes": 64,
+            }, "loc.cu8")
+            rows3 = iq_api.build_iq_rows([], local_dir)
+            self.assertEqual(len(rows3), 1)
+            self.assertEqual(iq_api.iq_location_label(rows3[0]), "клієнт")
+            result = iq_api.sync_iq_rows(api, rows3, ["loc1"], local_dir)
+            self.assertEqual(result["uploaded"], 1)
+            self.assertEqual(result["failed"], 0)
+
+            iq_api.delete_local_iq(rows3[0], local_dir)
+            self.assertFalse((local_dir / "loc.cu8").exists())
+            self.assertFalse((local_dir / "loc1.json").exists())
 
 
 class LocalIqTests(unittest.TestCase):

@@ -397,6 +397,7 @@ class AnalysisPanel:
         # IQ state
         self.iq_info: dict | None = None
         self.iq_source_id: str | None = None
+        self._iq_pending_id: str | None = None
         self.iq_local = None
         self.iq_spec_raw: bytes = b""
         self.iq_spec_fft = 0
@@ -536,14 +537,21 @@ class AnalysisPanel:
         self.iq_combo.connect("notify::selected", self._iq_combo_changed)
         row1.append(self.iq_combo)
         self.manage_iq_btn = Gtk.Button(label="Керувати…")
-        self.manage_iq_btn.set_tooltip_text("Керування IQ-записами: вибрати кілька чи всі")
-        self.manage_iq_btn.set_sensitive(False)
+        self.manage_iq_btn.set_tooltip_text(
+            "Керування IQ-записами: сервер і клієнт, синхронізація та видалення"
+        )
         self.manage_iq_btn.connect("clicked", lambda *_: self._manage_iq_clicked())
-        self.iq_dir_btn = Gtk.Button(label="📁 Папка IQ…")
+        self.iq_client_dir_btn = Gtk.Button(label="📁 Тека клієнта…")
+        self.iq_client_dir_btn.set_tooltip_text(
+            "Локальна тека IQ-записів клієнта (синхронізація та локальний аналіз)"
+        )
+        self.iq_client_dir_btn.connect("clicked", lambda *_: self._iq_client_dir_clicked())
+        self.iq_dir_btn = Gtk.Button(label="📁 Тека сервера…")
         self.iq_dir_btn.set_tooltip_text("Тека, куди сервер зберігає IQ-записи")
         self.iq_dir_btn.set_sensitive(False)
         self.iq_dir_btn.connect("clicked", lambda *_: self._iq_dir_clicked())
         row1.append(self.manage_iq_btn)
+        row1.append(self.iq_client_dir_btn)
         row1.append(self.iq_dir_btn)
         left.append(row1)
 
@@ -1075,7 +1083,9 @@ class AnalysisPanel:
         self.iq_refresh_recordings()
 
     def on_disconnected(self) -> None:
-        pass
+        self.manage_iq_btn.set_sensitive(True)
+        self.iq_dir_btn.set_sensitive(False)
+        self.iq_refresh_recordings()
 
     def cleanup(self) -> None:
         for timer_name in ("_filter_rebuild_timer", "_filter_save_timer"):
@@ -1100,11 +1110,16 @@ class AnalysisPanel:
         self._close_manage_dialog()
 
     def _close_manage_dialog(self) -> None:
-        if self._manage_dialog is not None:
+        dialog = self._manage_dialog
+        self._manage_dialog = None
+        if dialog is not None:
             try:
-                self._manage_dialog.destroy()
+                dialog.destroy()
             except Exception:  # noqa: BLE001
                 pass
+
+    def _on_manage_destroyed(self, dialog) -> None:
+        if self._manage_dialog is dialog:
             self._manage_dialog = None
 
     # -- local recordings combo ------------------------------------------
@@ -1930,67 +1945,146 @@ class AnalysisPanel:
     # -- WAV playback via the shared FilePlayer? separate instance above ---
 
     # -- IQ: combo, open, close ------------------------------------------
+    def _client_iq_dir(self) -> Path:
+        raw = str(_load_client_setting("iq_dir", "") or "").strip()
+        try:
+            return iq_api.default_iq_download_dir(raw or None)
+        except OSError:
+            return iq_api.default_iq_download_dir(None)
+
     def iq_refresh_recordings(self, select_id: str | None = None) -> None:
         api = self._api()
-        if api is None:
-            return
+
+        def load():
+            if api is None:
+                return []
+            try:
+                return api.list_recordings()
+            except Exception:  # noqa: BLE001 - still show local client recordings
+                return []
 
         def done(items) -> None:
-            self.iq_recording_items = items if isinstance(items, list) else []
-            labels = [iq_api.format_iq_recording(item) for item in self.iq_recording_items] or ["—"]
-            keep_id = select_id or self.iq_source_id
+            server_items = [item for item in (items if isinstance(items, list) else [])
+                            if isinstance(item, dict)]
+            rows = iq_api.build_iq_rows(server_items, self._client_iq_dir())
+            self.iq_recording_items = rows
+            labels = [iq_api.format_iq_row(item) for item in rows] or ["—"]
+            keep_id = select_id or self.iq_source_id or self._iq_pending_id
             keep_index = 0
             if keep_id:
-                for idx, item in enumerate(self.iq_recording_items):
+                for idx, item in enumerate(rows):
                     if str(item.get("id")) == str(keep_id):
                         keep_index = idx
                         break
             self._combo_busy = True
             try:
                 self.iq_combo.set_model(Gtk.StringList.new(labels))
-                self.iq_combo.set_selected(keep_index if self.iq_recording_items else 0)
+                self.iq_combo.set_selected(keep_index if rows else 0)
             finally:
                 self._combo_busy = False
 
-        self._run_bg(api.list_recordings, done, None)
+        self._run_bg(load, done, None)
 
     def _iq_combo_changed(self, dropdown, _pspec) -> None:
-        if self._combo_busy or not self._connected():
+        if self._combo_busy:
             return
         index = dropdown.get_selected()
         if index < 0 or index >= len(self.iq_recording_items):
             return
         rec = self.iq_recording_items[index]
         rec_id = str(rec.get("id") or "")
-        if not rec_id or rec_id == self.iq_source_id:
+        if not rec_id or rec_id == self.iq_source_id or rec_id == self._iq_pending_id:
             return
-        self._open_iq_recording(rec_id)
+        if rec.get("on_server"):
+            self._open_iq_recording(rec_id)
+        elif rec.get("on_client"):
+            self._open_local_iq_row(rec)
 
     def _set_iq_combo_selection(self, rec_id: str | None) -> None:
-        if not rec_id:
-            return
-        for idx, item in enumerate(self.iq_recording_items):
-            if str(item.get("id")) == str(rec_id):
-                self._combo_busy = True
-                try:
-                    self.iq_combo.set_selected(idx)
-                finally:
-                    self._combo_busy = False
+        self._combo_busy = True
+        try:
+            if not rec_id:
+                self.iq_combo.set_selected(0)
                 return
+            for idx, item in enumerate(self.iq_recording_items):
+                if str(item.get("id")) == str(rec_id):
+                    self.iq_combo.set_selected(idx)
+                    return
+        finally:
+            self._combo_busy = False
+
+    def _apply_local_iq_row(self, row: dict, sess) -> None:
+        info = dict(sess.to_json())
+        for key in ("mode", "offset_hz", "bandwidth_hz", "fft", "avg", "flatten"):
+            if row.get(key) is not None:
+                info[key] = row[key]
+        self._apply_opened_iq(info, source_id=str(row.get("id") or ""), local_sess=sess)
+
+    def _open_local_iq_row(self, row: dict) -> None:
+        path = str(row.get("local_path") or "")
+        rec_id = str(row.get("id") or "")
+        if not path or not Path(path).is_file():
+            self._status("Локальний IQ-файл відсутній: " + path)
+            self._set_iq_combo_selection(self.iq_source_id)
+            return
+        if local_iq is None:
+            self._status("Локальний IQ-аналіз потребує numpy (python3-numpy)")
+            self._set_iq_combo_selection(self.iq_source_id)
+            return
+        try:
+            sr = float(row.get("sample_rate") or 0.0)
+        except (TypeError, ValueError):
+            sr = 0.0
+        if sr < 8000.0:
+            sr = 2_400_000.0
+        try:
+            center = float(row.get("center_freq") or 0.0)
+        except (TypeError, ValueError):
+            center = 0.0
+        self._iq_pending_id = rec_id
+        self._status("Відкриття IQ локально: " + Path(path).name)
+
+        def done(sess) -> None:
+            self._iq_pending_id = None
+            self._apply_local_iq_row(row, sess)
+            self._set_iq_combo_selection(rec_id)
+            self._status("IQ-запис відкрито локально: " + Path(path).name)
+
+        def failed(exc) -> None:
+            self._iq_pending_id = None
+            self._status(f"IQ: {exc}")
+            self._set_iq_combo_selection(self.iq_source_id)
+
+        self._run_bg(lambda: local_iq.open_local_iq(path, "cu8", sr, center), done, failed)
 
     def _open_iq_recording(self, rec_id: str) -> None:
         api = self._api()
         if api is None:
             self._status("Потрібне підключення до сервера")
+            self._set_iq_combo_selection(self.iq_source_id)
             return
+        if rec_id == self.iq_source_id or rec_id == self._iq_pending_id:
+            return
+        self._iq_pending_id = rec_id
         self._status("Відкриття IQ-запису…")
 
         def done(info) -> None:
+            if self._iq_pending_id == rec_id:
+                self._iq_pending_id = None
+            if not isinstance(info, dict) or not info.get("iq_id"):
+                self._status("IQ-запис: сервер не повернув iq_id")
+                self._set_iq_combo_selection(self.iq_source_id)
+                return
             self._apply_opened_iq(info, source_id=rec_id)
             self._set_iq_combo_selection(rec_id)
 
-        self._run_bg(lambda: api.open_recording(rec_id), done,
-                     lambda exc: self._status(f"IQ-запис: {exc}"))
+        def failed(exc) -> None:
+            if self._iq_pending_id == rec_id:
+                self._iq_pending_id = None
+            self._status(f"IQ-запис: {exc}")
+            self._set_iq_combo_selection(self.iq_source_id)
+
+        self._run_bg(lambda: api.open_recording(rec_id), done, failed)
 
     def _iq_open_clicked(self) -> None:
         try:
@@ -2747,44 +2841,175 @@ class AnalysisPanel:
         if self.iq_playing:
             self._restart_iq_audio()
 
-    # -- IQ recording manager / folder -----------------------------------
+    # -- IQ recording manager / folders ----------------------------------
     def _manage_iq_clicked(self) -> None:
         api = self._api()
-        if api is None:
-            self._status("Потрібне підключення до сервера")
-            return
         self._status("Отримання списку IQ-записів…")
-        self._run_bg(
-            api.list_recordings,
-            self._show_manage_dialog,
-            lambda exc: self._status(f"IQ записи: {exc}"),
-        )
 
-    def _show_manage_dialog(self, items) -> None:
-        api = self._api()
-        if api is None:
-            return
+        def load():
+            items = []
+            server_dir = ""
+            error = ""
+            if api is not None:
+                try:
+                    items = api.list_recordings()
+                except Exception as exc:  # noqa: BLE001
+                    error = str(exc)
+                try:
+                    server_dir = str((api.recordings_dir() or {}).get("path") or "")
+                except Exception:  # noqa: BLE001
+                    server_dir = ""
+            return items, server_dir, error
+
+        def done(result) -> None:
+            items, server_dir, error = result
+            if error:
+                self._status(f"IQ записи: {error}")
+            self._show_manage_dialog(items if isinstance(items, list) else [], server_dir, api)
+
+        self._run_bg(load, done, lambda _exc: self._show_manage_dialog([], "", api))
+
+    def _show_manage_dialog(self, items, server_dir: str = "", api: IqApi | None = None) -> None:
+        api = api if api is not None else self._api()
         self._close_manage_dialog()
+        client_dir = str(self._client_iq_dir())
+        rows = iq_api.build_iq_rows(items if isinstance(items, list) else [], client_dir)
         dialog = _IqManageDialog(
             self.window,
             api,
-            items if isinstance(items, list) else [],
+            rows,
+            client_dir,
+            server_dir,
             on_changed=self._after_manage_changed,
-            on_deleted=self._iq_recordings_deleted,
+            on_delete_requested=self._delete_iq_selected,
         )
         self._manage_dialog = dialog
+        dialog.connect("destroy", lambda *_: self._on_manage_destroyed(dialog))
         dialog.present()
-        self._status(f"IQ-записів: {len(dialog.items)}")
+        self._status(
+            f"IQ-записів: {len(rows)} · сервер: {server_dir or '—'} · клієнт: {client_dir}"
+        )
 
     def _after_manage_changed(self) -> None:
         self.iq_refresh_recordings()
 
-    def _iq_recordings_deleted(self, ids: list[str]) -> None:
-        sources = {str(item) for item in ids}
-        if self.iq_source_id and str(self.iq_source_id) in sources:
-            self._close_iq_session(delete_remote=False)
-        if self.iq_info is not None and str(self.iq_info.get("id") or "") in sources:
-            self._close_iq_session(delete_remote=False)
+    def _delete_iq_selected(self, kind: str, rows: list[dict]) -> None:
+        items = [dict(row) for row in (rows or []) if isinstance(row, dict)]
+        if not items:
+            return
+        if kind == "server":
+            api = self._api()
+            if api is None:
+                self._status("Потрібне підключення до сервера")
+                return
+            ids = [str(row.get("id") or "") for row in items
+                   if row.get("on_server") and row.get("id")]
+            if not ids:
+                return
+            if self.iq_info is not None and self.iq_local is None:
+                active = {str(self.iq_source_id or ""), str(self.iq_info.get("id") or "")}
+                if any(rec_id in active for rec_id in ids):
+                    self._close_iq_session(delete_remote=True)
+            self._status(f"Видалення IQ-записів із сервера ({len(ids)})…")
+
+            def work():
+                removed = failed = 0
+                last_error = ""
+                for rec_id in ids:
+                    try:
+                        api.delete_recording(rec_id)
+                        removed += 1
+                    except Exception as exc:  # noqa: BLE001
+                        failed += 1
+                        last_error = str(exc)
+                return removed, failed, last_error
+
+            def done(result) -> None:
+                removed, failed, last_error = result
+                text = f"Видалено IQ-записів із сервера: {removed}"
+                if failed:
+                    text += f"; не вдалося: {failed}"
+                    if last_error:
+                        text += f" ({last_error})"
+                self._status(text)
+                self.iq_refresh_recordings()
+
+            self._run_bg(work, done, lambda exc: self._status(f"Видалення IQ із сервера: {exc}"))
+            return
+
+        for row in items:
+            if not row.get("on_client"):
+                continue
+            local_path = str(row.get("local_path") or "")
+            local_sess = self.iq_local
+            if local_sess is not None and local_path and str(getattr(local_sess, "path", "")) == local_path:
+                self._close_iq_session(delete_remote=False)
+        self._status(f"Видалення IQ-записів з клієнта ({len(items)})…")
+        client_dir = self._client_iq_dir()
+
+        def work_client():
+            removed = failed = 0
+            last_error = ""
+            for row in items:
+                if not row.get("on_client"):
+                    continue
+                try:
+                    iq_api.delete_local_iq(row, client_dir)
+                    removed += 1
+                except Exception as exc:  # noqa: BLE001
+                    failed += 1
+                    last_error = str(exc)
+            return removed, failed, last_error
+
+        def done_client(result) -> None:
+            removed, failed, last_error = result
+            text = f"Видалено IQ-записів з клієнта: {removed}"
+            if failed:
+                text += f"; не вдалося: {failed}"
+                if last_error:
+                    text += f" ({last_error})"
+            self._status(text)
+            self.iq_refresh_recordings()
+
+        self._run_bg(work_client, done_client,
+                     lambda exc: self._status(f"Видалення IQ з клієнта: {exc}"))
+
+    def _iq_client_dir_clicked(self) -> None:
+        current = self._client_iq_dir()
+        dialog = Gtk.FileChooserDialog(
+            title="Тека IQ-записів клієнта",
+            transient_for=self.window,
+            action=Gtk.FileChooserAction.SELECT_FOLDER,
+        )
+        dialog.add_button("Скасувати", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Вибрати", Gtk.ResponseType.ACCEPT)
+        try:
+            dialog.set_current_folder(Gio.File.new_for_path(str(current)))
+        except Exception:  # noqa: BLE001
+            pass
+
+        def on_response(dialog_window, response):
+            selected = dialog_window.get_file()
+            path = selected.get_path() if (
+                response == Gtk.ResponseType.ACCEPT and selected is not None
+            ) else None
+            dialog_window.destroy()
+            if path:
+                self._save_client_iq_dir(path)
+
+        dialog.connect("response", on_response)
+        dialog.present()
+
+    def _save_client_iq_dir(self, path: str) -> None:
+        folder = Path(path).expanduser()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            self._status(f"Тека клієнта: {exc}")
+            return
+        _set_client_setting("iq_dir", str(folder))
+        self._status("Теку IQ-записів клієнта змінено: " + str(folder))
+        self.iq_refresh_recordings()
 
     def _iq_dir_clicked(self) -> None:
         api = self._api()
@@ -3629,16 +3854,24 @@ class AnalysisPanel:
 
 
 class _IqManageDialog(Gtk.Window):
-    def __init__(self, parent, api: IqApi, items: list[dict], on_changed, on_deleted) -> None:
+    def __init__(self, parent, api: IqApi | None, rows: list[dict],
+                 client_dir: str, server_dir: str = "",
+                 on_changed=None, on_delete_requested=None) -> None:
         super().__init__(transient_for=parent, modal=True, title="Керування IQ-записами")
-        self.set_default_size(680, 480)
+        self.set_default_size(920, 560)
         self.api = api
-        self.items = [dict(item) for item in items if isinstance(item, dict)]
+        self.rows = [dict(row) for row in (rows or []) if isinstance(row, dict)]
+        self.client_dir = str(client_dir or "")
+        self.server_dir = str(server_dir or "")
         self.on_changed = on_changed
-        self.on_deleted = on_deleted
+        self.on_delete_requested = on_delete_requested
+        self._pending: set[str] = set()
         self._checks: list[tuple[Gtk.CheckButton, str]] = []
+        self._busy = False
+        self._rendering = False
         self._status_label = Gtk.Label(label="", xalign=0)
         self._status_label.add_css_class("muted")
+        self._status_label.set_wrap(True)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         root.set_margin_top(12)
@@ -3646,10 +3879,16 @@ class _IqManageDialog(Gtk.Window):
         root.set_margin_start(12)
         root.set_margin_end(12)
         header = Gtk.Label(
-            label="Виберіть IQ-записи, які треба видалити з сервера:", xalign=0
+            label=("Позначте IQ-записи (у дужках — де зараз лежить файл):\n"
+                   f"Сервер: {self.server_dir or '—'}\n"
+                   f"Клієнт: {self.client_dir or '—'}"),
+            xalign=0,
         )
+        header.set_wrap(True)
         root.append(header)
+
         self.list_box = Gtk.ListBox()
+        self.list_box.set_selection_mode(Gtk.SelectionMode.NONE)
         scroller = Gtk.ScrolledWindow()
         scroller.set_vexpand(True)
         scroller.set_hexpand(True)
@@ -3657,190 +3896,279 @@ class _IqManageDialog(Gtk.Window):
         root.append(scroller)
         root.append(self._status_label)
 
-        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.select_all = Gtk.CheckButton(label="Вибрати все")
+        selection = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.select_all = Gtk.CheckButton(label="Вибрати всі")
         self.select_all.connect("toggled", self._on_select_all)
-        buttons.append(self.select_all)
+        clear_btn = Gtk.Button(label="Зняти вибір")
+        clear_btn.connect("clicked", lambda *_: self._clear_selection())
         refresh = Gtk.Button(label="Оновити")
         refresh.connect("clicked", lambda *_: self._refresh_from_server())
-        buttons.append(refresh)
+        selection.append(self.select_all)
+        selection.append(clear_btn)
+        selection.append(refresh)
+        root.append(selection)
+
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.sync_btn = Gtk.Button(label="Синхронізувати вибрані")
         self.sync_btn.set_tooltip_text(
-            "Завантажити вибрані IQ-записи на цей комп'ютер (локальна тека ~/.local/share/SdrScan/iq)"
+            "Двостороння синхронізація: відсутні на клієнті завантажуються з сервера, "
+            "відсутні на сервері — завантажуються на сервер"
         )
-        self.sync_btn.set_sensitive(False)
         self.sync_btn.connect("clicked", lambda *_: self._sync_selected())
-        buttons.append(self.sync_btn)
-        self.delete_btn = Gtk.Button(label="Видалити вибрані")
-        self.delete_btn.set_sensitive(False)
-        self.delete_btn.connect("clicked", lambda *_: self._confirm_delete())
-        buttons.append(self.delete_btn)
+        self.delete_server_btn = Gtk.Button(label="Видалити із сервера")
+        self.delete_server_btn.set_tooltip_text(
+            "Видалити вибрані записи лише з сервера (локальні копії залишаться)"
+        )
+        self.delete_server_btn.connect("clicked", lambda *_: self._request_delete("server"))
+        self.delete_client_btn = Gtk.Button(label="Видалити з клієнта")
+        self.delete_client_btn.set_tooltip_text(
+            "Видалити вибрані локальні копії на цьому комп'ютері (серверні записи залишаться)"
+        )
+        self.delete_client_btn.connect("clicked", lambda *_: self._request_delete("client"))
         close = Gtk.Button(label="Закрити")
         close.connect("clicked", lambda *_: self.destroy())
-        buttons.append(close)
-        root.append(buttons)
+        actions.append(self.sync_btn)
+        actions.append(self.delete_server_btn)
+        actions.append(self.delete_client_btn)
+        actions.append(close)
+        root.append(actions)
         self.set_child(root)
         self._render_rows()
 
     def _render_rows(self) -> None:
-        self.list_box.remove_all()
-        self._checks = []
-        if not self.items:
-            row = Gtk.ListBoxRow()
-            label = Gtk.Label(label="IQ-записів немає", xalign=0)
-            label.add_css_class("muted")
-            row.set_child(label)
-            self.list_box.append(row)
-        for item in self.items:
-            row = Gtk.ListBoxRow()
-            line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            check = Gtk.CheckButton()
-            rec_id = str(item.get("id") or "")
-            check.connect("toggled", self._on_check_toggled)
-            label = Gtk.Label(label=iq_api.format_iq_recording(item), xalign=0)
-            label.set_wrap(True)
-            label.set_hexpand(True)
-            line.append(check)
-            line.append(label)
-            row.set_child(line)
-            self.list_box.append(row)
-            self._checks.append((check, rec_id))
-        self.select_all.set_active(False)
-        self._update_delete_state()
+        self._rendering = True
+        try:
+            self.list_box.remove_all()
+            self._checks = []
+            if not self.rows:
+                row = Gtk.ListBoxRow()
+                label = Gtk.Label(label="Збережених IQ-записів немає.", xalign=0)
+                label.add_css_class("muted")
+                row.set_child(label)
+                self.list_box.append(row)
+            for item in self.rows:
+                rec_id = str(item.get("id") or "")
+                row = Gtk.ListBoxRow()
+                line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                check = Gtk.CheckButton()
+                if rec_id in self._pending:
+                    check.set_active(True)
+                check.connect("toggled", self._on_check_toggled, rec_id)
+                label = Gtk.Label(label=iq_api.format_iq_row(item), xalign=0)
+                label.set_wrap(True)
+                label.set_hexpand(True)
+                locations = []
+                if item.get("on_server"):
+                    locations.append("сервер")
+                if item.get("on_client"):
+                    locations.append("клієнт: " + str(item.get("local_path") or ""))
+                if locations:
+                    line.set_tooltip_text(" · ".join(locations))
+                line.append(check)
+                line.append(label)
+                row.set_child(line)
+                self.list_box.append(row)
+                self._checks.append((check, rec_id))
+            self.select_all.set_active(False)
+            self.select_all.set_sensitive(bool(self.rows))
+        finally:
+            self._rendering = False
+        self._update_buttons()
 
-    def _on_check_toggled(self, _check) -> None:
-        self._update_delete_state()
+    def _on_check_toggled(self, check, rec_id: str) -> None:
+        if self._rendering:
+            return
+        if check.get_active():
+            self._pending.add(rec_id)
+        else:
+            self._pending.discard(rec_id)
+        self._update_buttons()
 
     def _on_select_all(self, check: Gtk.CheckButton) -> None:
+        if self._rendering:
+            return
         active = bool(check.get_active())
-        for row_check, _rec_id in self._checks:
-            row_check.set_active(active)
-        self._update_delete_state()
+        self._rendering = True
+        try:
+            for row_check, rec_id in self._checks:
+                row_check.set_active(active)
+                if active:
+                    self._pending.add(rec_id)
+                else:
+                    self._pending.discard(rec_id)
+        finally:
+            self._rendering = False
+        self._update_buttons()
 
-    def _update_delete_state(self) -> None:
-        selected = sum(1 for check, _ in self._checks if check.get_active())
-        self.delete_btn.set_sensitive(selected > 0)
-        self.sync_btn.set_sensitive(selected > 0)
-        if self._checks:
-            self.delete_btn.set_label(f"Видалити вибрані ({selected})")
-            self.sync_btn.set_label(f"Синхронізувати вибрані ({selected})")
-        else:
-            self.sync_btn.set_label("Синхронізувати вибрані")
+    def _clear_selection(self) -> None:
+        if self._rendering:
+            return
+        self._pending.clear()
+        self._rendering = True
+        try:
+            for row_check, _rec_id in self._checks:
+                row_check.set_active(False)
+            self.select_all.set_active(False)
+        finally:
+            self._rendering = False
+        self._update_buttons()
+
+    def _selected_rows(self) -> list[dict]:
+        return [row for row in self.rows if str(row.get("id") or "") in self._pending]
+
+    def _update_buttons(self) -> None:
+        selected = self._selected_rows()
+        count = len(selected)
+        server_count = sum(1 for row in selected if row.get("on_server"))
+        client_count = sum(1 for row in selected if row.get("on_client"))
+        self.sync_btn.set_sensitive(
+            not self._busy and self.api is not None and count > 0
+        )
+        self.delete_server_btn.set_sensitive(
+            not self._busy and self.api is not None and server_count > 0
+        )
+        self.delete_client_btn.set_sensitive(
+            not self._busy and client_count > 0
+        )
+        self.sync_btn.set_label(
+            f"Синхронізувати вибрані ({count})" if count else "Синхронізувати вибрані"
+        )
+        self.delete_server_btn.set_label(
+            f"Видалити із сервера ({server_count})" if server_count else "Видалити із сервера"
+        )
+        self.delete_client_btn.set_label(
+            f"Видалити з клієнта ({client_count})" if client_count else "Видалити з клієнта"
+        )
+
+    def _set_status_text(self, text: str) -> bool:
+        self._status_label.set_text(text)
+        return False
 
     def _refresh_from_server(self) -> None:
+        if self._busy:
+            return
+        api = self.api
         self._status_label.set_text("Оновлення…")
 
-        def done(items) -> None:
-            self.items = [dict(item) for item in (items if isinstance(items, list) else [])]
+        def work():
+            items = api.list_recordings() if api is not None else []
+            return iq_api.build_iq_rows(items, self.client_dir)
+
+        def done(rows) -> None:
+            self.rows = [dict(row) for row in (rows or []) if isinstance(row, dict)]
+            valid = {str(row.get("id") or "") for row in self.rows}
+            self._pending &= valid
             self._render_rows()
-            self._status_label.set_text(f"Записів: {len(self.items)}")
+            self._status_label.set_text(f"Записів: {len(self.rows)}")
             if self.on_changed:
                 self.on_changed()
 
         def failed(exc) -> None:
             self._status_label.set_text(f"Помилка: {exc}")
 
-        self._run_bg(self.api.list_recordings, done, failed)
+        self._run_bg(work, done, failed)
 
     def _sync_selected(self) -> None:
-        ids = [rec_id for check, rec_id in self._checks if check.get_active() and rec_id]
+        if self._busy:
+            return
+        if self.api is None:
+            self._status_label.set_text("Потрібне підключення до сервера")
+            return
+        ids = [str(row.get("id") or "") for row in self._selected_rows()
+               if str(row.get("id") or "")]
         if not ids:
             return
-        by_id = {str(item.get("id") or ""): item for item in self.items}
-        target_dir = iq_api.default_iq_download_dir()
-        self.sync_btn.set_sensitive(False)
-        self.delete_btn.set_sensitive(False)
-        self._status_label.set_text(f"Синхронізація IQ → {target_dir} …")
+        rows = [dict(row) for row in self.rows]
+        api = self.api
+        self._busy = True
+        self._update_buttons()
+        self._status_label.set_text("Синхронізація…")
 
-        def worker():
-            saved = skipped = failed = 0
-            last_error = None
-            for rec_id in ids:
-                item = by_id.get(rec_id) or {}
-                name = Path(str(item.get("name") or item.get("file") or rec_id)).name
-                if not name:
-                    name = f"{rec_id}.cu8"
-                dest = target_dir / name
-                try:
-                    expected = int(item.get("size_bytes") or 0)
-                    if expected > 0 and dest.is_file() and dest.stat().st_size == expected:
-                        skipped += 1
-                        continue
-                    self.api.download_recording(rec_id, dest)
-                    saved += 1
-                except Exception as exc:  # noqa: BLE001
-                    failed += 1
-                    last_error = str(exc)
-            return saved, skipped, failed, last_error
+        def progress(message: str) -> None:
+            GLib.idle_add(self._set_status_text, message)
+
+        def work():
+            return iq_api.sync_iq_rows_with_refresh(
+                api, rows, ids, self.client_dir, progress=progress
+            )
 
         def done(result) -> None:
-            saved, skipped, failed, last_error = result
-            text = f"Синхронізовано: {saved}, пропущено: {skipped} → {target_dir}"
-            if failed:
-                text += f"; помилок: {failed}" + (f" ({last_error})" if last_error else "")
+            new_rows, info = result
+            self.rows = [dict(row) for row in (new_rows or []) if isinstance(row, dict)]
+            valid = {str(row.get("id") or "") for row in self.rows}
+            self._pending &= valid
+            self._busy = False
+            self._render_rows()
+            text = (
+                f"Синхронізовано: з сервера {info['downloaded']}, "
+                f"на сервер {info['uploaded']}, пропущено {info['skipped']} → {info['dir']}"
+            )
+            if info.get("failed"):
+                text += f"; помилок: {info['failed']}"
+                if info.get("last_error"):
+                    text += f" ({info['last_error']})"
             self._status_label.set_text(text)
-            self._update_delete_state()
+            if self.on_changed:
+                self.on_changed()
 
         def failed(exc) -> None:
+            self._busy = False
+            self._update_buttons()
             self._status_label.set_text(f"Помилка синхронізації: {exc}")
-            self._update_delete_state()
 
-        self._run_bg(worker, done, failed)
+        self._run_bg(work, done, failed)
 
-    def _confirm_delete(self) -> None:
-        ids = [rec_id for check, rec_id in self._checks if check.get_active() and rec_id]
-        if not ids:
+    def _request_delete(self, kind: str) -> None:
+        if self._busy:
             return
+        field = "on_server" if kind == "server" else "on_client"
+        affected = [dict(row) for row in self._selected_rows()
+                    if row.get(field) and row.get("id")]
+        if not affected:
+            return
+        if kind == "server" and self.api is None:
+            self._status_label.set_text("Потрібне підключення до сервера")
+            return
+        count = len(affected)
+        if kind == "server":
+            title = f"Видалення файлів із СЕРВЕРА ({count})"
+            message = (
+                f"Ви видаляєте {count} IQ-запис(ів) із сервера.\n"
+                "Файли буде стерто з диска сервера без можливості відновлення.\n"
+                "Ви точно впевнені, що це потрібно?"
+            )
+        else:
+            title = f"Видалення файлів з клієнта ({count})"
+            message = (
+                f"Ви видаляєте {count} локальних IQ-запис(ів) з цього комп'ютера.\n"
+                "Локальні файли буде стерто без можливості відновлення.\n"
+                "Ви точно впевнені, що це потрібно?"
+            )
         dialog = Gtk.MessageDialog(
             transient_for=self,
             modal=True,
             message_type=Gtk.MessageType.WARNING,
             buttons=Gtk.ButtonsType.YES_NO,
-            text=f"Видалити IQ-записи ({len(ids)})?",
+            text=title,
         )
         try:
-            dialog.format_secondary_text("Файли буде видалено з сервера без можливості відновлення.")
+            dialog.format_secondary_text(message)
         except Exception:  # noqa: BLE001
             pass
 
         def on_response(dialog_window, response):
             dialog_window.destroy()
             if response == Gtk.ResponseType.YES:
-                self._delete_ids(ids)
+                callback = self.on_delete_requested
+                try:
+                    self.destroy()
+                except Exception:  # noqa: BLE001
+                    pass
+                if callback:
+                    callback(kind, affected)
 
         dialog.connect("response", on_response)
         dialog.present()
-
-    def _delete_ids(self, ids: list[str]) -> None:
-        self.delete_btn.set_sensitive(False)
-        self._status_label.set_text("Видалення…")
-
-        def worker():
-            removed = 0
-            failed = 0
-            for rec_id in ids:
-                try:
-                    self.api.delete_recording(rec_id)
-                    removed += 1
-                except Exception:  # noqa: BLE001
-                    failed += 1
-            return removed, failed
-
-        def done(result) -> None:
-            removed, failed = result
-            self._status_label.set_text(
-                f"Видалено: {removed}" + (f"; не вдалося: {failed}" if failed else "")
-            )
-            if self.on_deleted:
-                self.on_deleted(ids)
-            if self.on_changed:
-                self.on_changed()
-            self._refresh_from_server()
-
-        def failed(exc) -> None:
-            self._status_label.set_text(f"Помилка: {exc}")
-
-        self._run_bg(worker, done, failed)
 
     @staticmethod
     def _bg_ok_callback(callback, result) -> bool:

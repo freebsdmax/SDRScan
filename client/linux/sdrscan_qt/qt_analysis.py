@@ -430,22 +430,27 @@ class _FilterSpecCanvas(QWidget):
 # IQ recordings manager dialog
 # ---------------------------------------------------------------------------
 class IqManageDialog(QDialog):
-    """Select several (or all) server IQ recordings and delete them."""
+    """Unified server/client IQ manager: sync and delete from either side."""
 
     bg = Signal(object, object, bool)  # callback, payload, is_error
 
-    def __init__(self, parent, api: IqApi, items: list[dict], on_changed=None,
-                 on_deleted=None) -> None:
+    def __init__(self, parent, api: IqApi | None, rows: list[dict],
+                 client_dir: str, server_dir: str = "",
+                 on_changed=None, on_delete_requested=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Керування IQ-записами")
         self.setWindowModality(Qt.WindowModality.WindowModal)
-        self.resize(680, 480)
-        self.setMinimumSize(520, 340)
+        self.resize(920, 560)
+        self.setMinimumSize(760, 420)
         self.api = api
-        self.items = [dict(item) for item in (items or []) if isinstance(item, dict)]
+        self.rows = [dict(row) for row in (rows or []) if isinstance(row, dict)]
+        self.client_dir = str(client_dir or "")
+        self.server_dir = str(server_dir or "")
         self.on_changed = on_changed
-        self.on_deleted = on_deleted
+        self.on_delete_requested = on_delete_requested
+        self._pending: set[str] = set()
         self._rendering = False
+        self._busy = False
         self.bg.connect(self._on_bg)
         check_url = (T.ASSETS / "check.png").as_posix()
         self.setStyleSheet(
@@ -463,7 +468,12 @@ class IqManageDialog(QDialog):
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(8)
 
-        header = QLabel("Виберіть IQ-записи, які треба видалити з сервера:")
+        header = QLabel(
+            "Позначте IQ-записи (у дужках — де зараз лежить файл):\n"
+            f"Сервер: {self.server_dir or '—'}\n"
+            f"Клієнт: {self.client_dir or '—'}"
+        )
+        header.setWordWrap(True)
         root.addWidget(header)
 
         self.list_widget = QListWidget()
@@ -476,30 +486,49 @@ class IqManageDialog(QDialog):
         self._status_label = _label("", muted=True, wrap=True)
         root.addWidget(self._status_label)
 
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
+        selection = QHBoxLayout()
+        selection.setSpacing(8)
         self.select_all = QCheckBox("Вибрати все")
         self.select_all.toggled.connect(self._on_select_all)
-        buttons.addWidget(self.select_all)
-        refresh = _button("Оновити")
-        refresh.clicked.connect(self._refresh_from_server)
-        buttons.addWidget(refresh)
-        buttons.addStretch(1)
+        selection.addWidget(self.select_all)
+        clear_btn = _button("Зняти вибір")
+        clear_btn.clicked.connect(self._clear_selection)
+        selection.addWidget(clear_btn)
+        self.refresh_btn = _button("Оновити")
+        self.refresh_btn.clicked.connect(self._refresh_from_server)
+        selection.addWidget(self.refresh_btn)
+        selection.addStretch(1)
+        root.addLayout(selection)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        actions.addStretch(1)
         self.sync_btn = _button("Синхронізувати вибрані")
         self.sync_btn.setToolTip(
-            "Завантажити вибрані IQ-записи на цей комп'ютер (тека ~/.local/share/SdrScan/iq)"
+            "Двостороння синхронізація: відсутні на клієнті завантажуються з сервера, "
+            "відсутні на сервері — завантажуються на сервер"
         )
         self.sync_btn.setEnabled(False)
         self.sync_btn.clicked.connect(self._sync_selected)
-        buttons.addWidget(self.sync_btn)
-        self.delete_btn = _button("Видалити вибрані", danger=True)
-        self.delete_btn.setEnabled(False)
-        self.delete_btn.clicked.connect(self._confirm_delete)
-        buttons.addWidget(self.delete_btn)
+        actions.addWidget(self.sync_btn)
+        self.delete_server_btn = _button("Видалити із сервера", danger=True)
+        self.delete_server_btn.setToolTip(
+            "Видалити вибрані записи лише з сервера (локальні копії залишаться)"
+        )
+        self.delete_server_btn.setEnabled(False)
+        self.delete_server_btn.clicked.connect(lambda: self._request_delete("server"))
+        actions.addWidget(self.delete_server_btn)
+        self.delete_client_btn = _button("Видалити з клієнта", danger=True)
+        self.delete_client_btn.setToolTip(
+            "Видалити вибрані локальні копії на цьому комп'ютері (серверні записи залишаться)"
+        )
+        self.delete_client_btn.setEnabled(False)
+        self.delete_client_btn.clicked.connect(lambda: self._request_delete("client"))
+        actions.addWidget(self.delete_client_btn)
         close = _button("Закрити")
         close.clicked.connect(self.close)
-        buttons.addWidget(close)
-        root.addLayout(buttons)
+        actions.addWidget(close)
+        root.addLayout(actions)
 
         self._render_rows()
 
@@ -509,23 +538,36 @@ class IqManageDialog(QDialog):
         self.list_widget.blockSignals(True)
         try:
             self.list_widget.clear()
-            if not self.items:
-                item = QListWidgetItem("IQ-записів немає")
+            valid = {str(row.get("id") or "") for row in self.rows}
+            self._pending &= valid
+            if not self.rows:
+                item = QListWidgetItem("Збережених IQ-записів немає.")
                 item.setFlags(Qt.ItemFlag.NoItemFlags)
                 self.list_widget.addItem(item)
-            for rec in self.items:
-                item = QListWidgetItem(iq_api.format_iq_recording(rec))
+            for rec in self.rows:
+                rec_id = str(rec.get("id") or "")
+                item = QListWidgetItem(iq_api.format_iq_row(rec))
                 item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
-                item.setCheckState(Qt.CheckState.Unchecked)
-                item.setData(Qt.ItemDataRole.UserRole, str(rec.get("id") or ""))
+                item.setCheckState(
+                    Qt.CheckState.Checked if rec_id in self._pending else Qt.CheckState.Unchecked
+                )
+                item.setData(Qt.ItemDataRole.UserRole, rec_id)
+                locations = []
+                if rec.get("on_server"):
+                    locations.append("сервер")
+                if rec.get("on_client"):
+                    locations.append("клієнт: " + str(rec.get("local_path") or ""))
+                if locations:
+                    item.setToolTip(" · ".join(locations))
                 self.list_widget.addItem(item)
             self.select_all.blockSignals(True)
             self.select_all.setChecked(False)
             self.select_all.blockSignals(False)
+            self.select_all.setEnabled(bool(self.rows))
         finally:
             self.list_widget.blockSignals(False)
             self._rendering = False
-        self._update_delete_state()
+        self._update_buttons()
 
     def _checkable_items(self) -> list[QListWidgetItem]:
         out: list[QListWidgetItem] = []
@@ -540,12 +582,17 @@ class IqManageDialog(QDialog):
         for item in self._checkable_items():
             if item.checkState() == Qt.CheckState.Checked:
                 rec_id = str(item.data(Qt.ItemDataRole.UserRole) or "")
-                if rec_id:
+                if rec_id and rec_id not in ids:
                     ids.append(rec_id)
         return ids
 
+    def _checked_rows(self) -> list[dict]:
+        by_id = {str(row.get("id") or ""): row for row in self.rows}
+        return [dict(by_id[rec_id]) for rec_id in self._checked_ids() if rec_id in by_id]
+
     def _on_item_changed(self, _item) -> None:
-        self._update_delete_state()
+        self._pending = set(self._checked_ids())
+        self._update_buttons()
 
     def _on_select_all(self, checked: bool) -> None:
         if self._rendering:
@@ -557,19 +604,44 @@ class IqManageDialog(QDialog):
                 item.setCheckState(state)
         finally:
             self.list_widget.blockSignals(False)
-        self._update_delete_state()
+        self._pending = set(self._checked_ids())
+        self._update_buttons()
 
-    def _update_delete_state(self) -> None:
+    def _clear_selection(self) -> None:
         if self._rendering:
             return
-        selected = len(self._checked_ids())
-        self.delete_btn.setEnabled(selected > 0)
-        self.sync_btn.setEnabled(selected > 0)
-        if self.items:
-            self.delete_btn.setText(f"Видалити вибрані ({selected})")
-            self.sync_btn.setText(f"Синхронізувати вибрані ({selected})")
-        else:
-            self.sync_btn.setText("Синхронізувати вибрані")
+        self.list_widget.blockSignals(True)
+        try:
+            for item in self._checkable_items():
+                item.setCheckState(Qt.CheckState.Unchecked)
+        finally:
+            self.list_widget.blockSignals(False)
+        self.select_all.blockSignals(True)
+        self.select_all.setChecked(False)
+        self.select_all.blockSignals(False)
+        self._pending.clear()
+        self._update_buttons()
+
+    def _update_buttons(self) -> None:
+        rows = self._checked_rows()
+        count = len(rows)
+        server_count = sum(1 for row in rows if row.get("on_server"))
+        client_count = sum(1 for row in rows if row.get("on_client"))
+        self.sync_btn.setEnabled(not self._busy and self.api is not None and count > 0)
+        self.delete_server_btn.setEnabled(
+            not self._busy and self.api is not None and server_count > 0
+        )
+        self.delete_client_btn.setEnabled(not self._busy and client_count > 0)
+        self.refresh_btn.setEnabled(not self._busy)
+        self.sync_btn.setText(
+            f"Синхронізувати вибрані ({count})" if count else "Синхронізувати вибрані"
+        )
+        self.delete_server_btn.setText(
+            f"Видалити із сервера ({server_count})" if server_count else "Видалити із сервера"
+        )
+        self.delete_client_btn.setText(
+            f"Видалити з клієнта ({client_count})" if client_count else "Видалити з клієнта"
+        )
 
     # -- background helper ----------------------------------------------
     @Slot(object, object, bool)
@@ -601,112 +673,126 @@ class IqManageDialog(QDialog):
 
     # -- actions ---------------------------------------------------------
     def _refresh_from_server(self) -> None:
+        if self._busy:
+            return
+        api = self.api
         self._status_label.setText("Оновлення…")
 
-        def done(items) -> None:
-            self.items = [dict(item) for item in (items if isinstance(items, list) else [])
-                          if isinstance(item, dict)]
+        def work():
+            items = api.list_recordings() if api is not None else []
+            return iq_api.build_iq_rows(items, self.client_dir)
+
+        def done(rows) -> None:
+            self.rows = [dict(row) for row in (rows or []) if isinstance(row, dict)]
+            valid = {str(row.get("id") or "") for row in self.rows}
+            self._pending &= valid
             self._render_rows()
-            self._status_label.setText(f"Записів: {len(self.items)}")
+            self._status_label.setText(f"Записів: {len(self.rows)}")
             if self.on_changed:
                 self.on_changed()
 
         def failed(exc) -> None:
             self._status_label.setText(f"Помилка: {exc}")
 
-        self._run_bg(self.api.list_recordings, done, failed)
+        self._run_bg(work, done, failed)
 
     def _sync_selected(self) -> None:
+        if self._busy:
+            return
+        if self.api is None:
+            self._status_label.setText("Потрібне підключення до сервера")
+            return
         ids = self._checked_ids()
         if not ids:
             return
-        by_id = {str(item.get("id") or ""): item for item in self.items}
-        target_dir = iq_api.default_iq_download_dir()
-        self.sync_btn.setEnabled(False)
-        self.delete_btn.setEnabled(False)
-        self._status_label.setText(f"Синхронізація IQ → {target_dir} …")
+        rows = [dict(row) for row in self.rows]
+        api = self.api
+        self._busy = True
+        self._update_buttons()
+        self._status_label.setText("Синхронізація…")
 
-        def worker():
-            saved = skipped = failed = 0
-            last_error = None
-            for rec_id in ids:
-                item = by_id.get(rec_id) or {}
-                name = Path(str(item.get("name") or item.get("file") or rec_id)).name
-                if not name:
-                    name = f"{rec_id}.cu8"
-                dest = target_dir / name
-                try:
-                    expected = int(item.get("size_bytes") or 0)
-                    if expected > 0 and dest.is_file() and dest.stat().st_size == expected:
-                        skipped += 1
-                        continue
-                    self.api.download_recording(rec_id, dest)
-                    saved += 1
-                except Exception as exc:  # noqa: BLE001
-                    failed += 1
-                    last_error = str(exc)
-            return saved, skipped, failed, last_error
+        def progress(message: str) -> None:
+            try:
+                self.bg.emit(lambda text: self._status_label.setText(text), message, False)
+            except RuntimeError:
+                pass
 
-        def done(result) -> None:
-            saved, skipped, failed, last_error = result
-            text = f"Синхронізовано: {saved}, пропущено: {skipped} → {target_dir}"
-            if failed:
-                text += f"; помилок: {failed}" + (f" ({last_error})" if last_error else "")
-            self._status_label.setText(text)
-            self._update_delete_state()
-
-        def failed(exc) -> None:
-            self._status_label.setText(f"Помилка синхронізації: {exc}")
-            self._update_delete_state()
-
-        self._run_bg(worker, done, failed)
-
-    def _confirm_delete(self) -> None:
-        ids = self._checked_ids()
-        if not ids:
-            return
-        answer = QMessageBox.question(
-            self,
-            "Видалення IQ-записів",
-            f"Видалити IQ-записи ({len(ids)})?\n\n"
-            "Файли буде видалено з сервера без можливості відновлення.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer == QMessageBox.StandardButton.Yes:
-            self._delete_ids(ids)
-
-    def _delete_ids(self, ids: list[str]) -> None:
-        self.delete_btn.setEnabled(False)
-        self._status_label.setText("Видалення…")
-
-        def worker():
-            removed = 0
-            failed = 0
-            for rec_id in ids:
-                try:
-                    self.api.delete_recording(rec_id)
-                    removed += 1
-                except Exception:  # noqa: BLE001
-                    failed += 1
-            return removed, failed
-
-        def done(result) -> None:
-            removed, failed = result
-            self._status_label.setText(
-                f"Видалено: {removed}" + (f"; не вдалося: {failed}" if failed else "")
+        def work():
+            return iq_api.sync_iq_rows_with_refresh(
+                api, rows, ids, self.client_dir, progress=progress
             )
-            if self.on_deleted:
-                self.on_deleted(ids)
+
+        def done(result) -> None:
+            new_rows, info = result
+            self.rows = [dict(row) for row in (new_rows or []) if isinstance(row, dict)]
+            valid = {str(row.get("id") or "") for row in self.rows}
+            self._pending &= valid
+            self._busy = False
+            self._render_rows()
+            text = (
+                f"Синхронізовано: з сервера {info['downloaded']}, "
+                f"на сервер {info['uploaded']}, пропущено {info['skipped']} → {info['dir']}"
+            )
+            if info.get("failed"):
+                text += f"; помилок: {info['failed']}"
+                if info.get("last_error"):
+                    text += f" ({info['last_error']})"
+            self._status_label.setText(text)
             if self.on_changed:
                 self.on_changed()
-            self._refresh_from_server()
 
         def failed(exc) -> None:
-            self._status_label.setText(f"Помилка: {exc}")
-            self._update_delete_state()
+            self._busy = False
+            self._update_buttons()
+            self._status_label.setText(f"Помилка синхронізації: {exc}")
 
-        self._run_bg(worker, done, failed)
+        self._run_bg(work, done, failed)
+
+    def _request_delete(self, kind: str) -> None:
+        if self._busy:
+            return
+        field = "on_server" if kind == "server" else "on_client"
+        affected = [row for row in self._checked_rows()
+                    if row.get(field) and row.get("id")]
+        if not affected:
+            return
+        if kind == "server" and self.api is None:
+            self._status_label.setText("Потрібне підключення до сервера")
+            return
+        count = len(affected)
+        if kind == "server":
+            title = f"Видалення файлів із СЕРВЕРА ({count})"
+            message = (
+                f"Ви видаляєте {count} IQ-запис(ів) із сервера.\n"
+                "Файли буде стерто з диска сервера без можливості відновлення.\n"
+                "Ви точно впевнені, що це потрібно?"
+            )
+            window_title = "Видалення IQ-записів із сервера"
+        else:
+            title = f"Видалення файлів з клієнта ({count})"
+            message = (
+                f"Ви видаляєте {count} локальних IQ-запис(ів) з цього комп'ютера.\n"
+                "Локальні файли буде стерто без можливості відновлення.\n"
+                "Ви точно впевнені, що це потрібно?"
+            )
+            window_title = "Видалення IQ-записів з клієнта"
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(window_title)
+        box.setText(title)
+        box.setInformativeText(message)
+        yes = box.addButton("Так, видалити", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton("Скасувати", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.exec()
+        if box.clickedButton() is yes:
+            callback = self.on_delete_requested
+            selected = [dict(row) for row in affected]
+            self.close()
+            if callback:
+                callback(kind, selected)
+
 
 
 # ---------------------------------------------------------------------------
@@ -969,18 +1055,27 @@ class AnalysisPanel(QWidget):
         self.iq_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.iq_combo.setMinimumContentsLength(12)
         self.iq_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.iq_combo.setToolTip("IQ-записи на сервері")
+        self.iq_combo.setToolTip("IQ-записи на сервері та в локальній теці клієнта")
         self.iq_combo.addItem("—")
         self.iq_combo.currentIndexChanged.connect(self._iq_combo_changed)
         # "activated" also fires when the user re-picks the already-current entry
         # (e.g. the only saved recording is shown selected right after refresh).
         self.iq_combo.activated.connect(self._iq_combo_changed)
         row1.addWidget(self.iq_combo, 1)
-        self.manage_iq_btn = _button("Керувати…", tooltip="Керування IQ-записами: вибрати кілька чи всі")
-        self.manage_iq_btn.setEnabled(False)
+        self.manage_iq_btn = _button(
+            "Керувати…",
+            tooltip="Керування IQ-записами: сервер і клієнт, синхронізація та видалення",
+        )
+        self.manage_iq_btn.setEnabled(True)
         self.manage_iq_btn.clicked.connect(self._manage_iq_clicked)
         row1.addWidget(self.manage_iq_btn)
-        self.iq_dir_btn = _button("📁 Папка IQ…", tooltip="Тека, куди сервер зберігає IQ-записи")
+        self.iq_client_dir_btn = _button(
+            "📁 Тека клієнта…",
+            tooltip="Локальна тека IQ-записів клієнта (синхронізація та локальний аналіз)",
+        )
+        self.iq_client_dir_btn.clicked.connect(self._iq_client_dir_clicked)
+        row1.addWidget(self.iq_client_dir_btn)
+        self.iq_dir_btn = _button("📁 Тека сервера…", tooltip="Тека, куди сервер зберігає IQ-записи")
         self.iq_dir_btn.setEnabled(False)
         self.iq_dir_btn.clicked.connect(self._iq_dir_clicked)
         row1.addWidget(self.iq_dir_btn)
@@ -1498,8 +1593,7 @@ class AnalysisPanel(QWidget):
         except Exception:  # noqa: BLE001
             pass
         try:
-            if self._connected():
-                self.iq_refresh_recordings()
+            self.iq_refresh_recordings()
         except Exception:  # noqa: BLE001
             pass
 
@@ -1510,7 +1604,9 @@ class AnalysisPanel(QWidget):
         self.iq_refresh_recordings()
 
     def on_disconnected(self) -> None:
-        pass
+        self.manage_iq_btn.setEnabled(True)
+        self.iq_dir_btn.setEnabled(False)
+        self.iq_refresh_recordings()
 
     def cleanup(self) -> None:
         for timer in (self._filter_rebuild_timer, self._filter_save_timer,
@@ -2350,19 +2446,34 @@ class AnalysisPanel(QWidget):
             self._syncing = False
 
     # ---------------------------------------------------------- IQ: combo/open
+    def _client_iq_dir(self) -> Path:
+        raw = str(self._load_client_setting("iq_dir", "") or "").strip()
+        try:
+            return iq_api.default_iq_download_dir(raw or None)
+        except OSError:
+            return iq_api.default_iq_download_dir(None)
+
     def iq_refresh_recordings(self, select_id: str | None = None) -> None:
         api = self._api()
-        if api is None:
-            return
+
+        def load():
+            if api is None:
+                return []
+            try:
+                return api.list_recordings()
+            except Exception:  # noqa: BLE001 - still show local client recordings
+                return []
 
         def done(items) -> None:
-            self.iq_recording_items = items if isinstance(items, list) else []
-            self.iq_recording_items = [i for i in self.iq_recording_items if isinstance(i, dict)]
-            labels = [iq_api.format_iq_recording(item) for item in self.iq_recording_items] or ["—"]
-            keep_id = select_id or self.iq_source_id
+            server_items = [item for item in (items if isinstance(items, list) else [])
+                            if isinstance(item, dict)]
+            rows = iq_api.build_iq_rows(server_items, self._client_iq_dir())
+            self.iq_recording_items = rows
+            labels = [iq_api.format_iq_row(item) for item in rows] or ["—"]
+            keep_id = select_id or self.iq_source_id or self._iq_pending_id
             keep_index = 0
             if keep_id:
-                for idx, item in enumerate(self.iq_recording_items):
+                for idx, item in enumerate(rows):
                     if str(item.get("id")) == str(keep_id):
                         keep_index = idx
                         break
@@ -2370,18 +2481,18 @@ class AnalysisPanel(QWidget):
             try:
                 self.iq_combo.clear()
                 self.iq_combo.addItems(labels)
-                self.iq_combo.setCurrentIndex(keep_index if self.iq_recording_items else 0)
+                self.iq_combo.setCurrentIndex(keep_index if rows else 0)
                 try:
-                    self.iq_combo.view().setMinimumWidth(620)
+                    self.iq_combo.view().setMinimumWidth(760)
                 except Exception:  # noqa: BLE001
                     pass
             finally:
                 self._combo_busy = False
 
-        self._run_bg(api.list_recordings, done, None)
+        self._run_bg(load, done, None)
 
     def _iq_combo_changed(self, index: int) -> None:
-        if self._combo_busy or not self._connected():
+        if self._combo_busy:
             return
         if index < 0 or index >= len(self.iq_recording_items):
             return
@@ -2389,24 +2500,73 @@ class AnalysisPanel(QWidget):
         rec_id = str(rec.get("id") or "")
         if not rec_id or rec_id == self.iq_source_id or rec_id == self._iq_pending_id:
             return
-        self._open_iq_recording(rec_id)
+        if rec.get("on_server"):
+            self._open_iq_recording(rec_id)
+        elif rec.get("on_client"):
+            self._open_local_iq_row(rec)
 
     def _set_iq_combo_selection(self, rec_id: str | None) -> None:
-        if not rec_id:
-            return
-        for idx, item in enumerate(self.iq_recording_items):
-            if str(item.get("id")) == str(rec_id):
-                self._combo_busy = True
-                try:
-                    self.iq_combo.setCurrentIndex(idx)
-                finally:
-                    self._combo_busy = False
+        self._combo_busy = True
+        try:
+            if not rec_id:
+                self.iq_combo.setCurrentIndex(0)
                 return
+            for idx, item in enumerate(self.iq_recording_items):
+                if str(item.get("id")) == str(rec_id):
+                    self.iq_combo.setCurrentIndex(idx)
+                    return
+        finally:
+            self._combo_busy = False
+
+    def _apply_local_iq_row(self, row: dict, sess) -> None:
+        info = dict(sess.to_json())
+        for key in ("mode", "offset_hz", "bandwidth_hz", "fft", "avg", "flatten"):
+            if row.get(key) is not None:
+                info[key] = row[key]
+        self._apply_opened_iq(info, source_id=str(row.get("id") or ""), local_sess=sess)
+
+    def _open_local_iq_row(self, row: dict) -> None:
+        path = str(row.get("local_path") or "")
+        rec_id = str(row.get("id") or "")
+        if not path or not Path(path).is_file():
+            self._status("Локальний IQ-файл відсутній: " + path)
+            self._set_iq_combo_selection(self.iq_source_id)
+            return
+        if local_iq is None:
+            self._status("Локальний IQ-аналіз потребує numpy (python3-numpy)")
+            self._set_iq_combo_selection(self.iq_source_id)
+            return
+        try:
+            sr = float(row.get("sample_rate") or 0.0)
+        except (TypeError, ValueError):
+            sr = 0.0
+        if sr < 8000.0:
+            sr = 2_400_000.0
+        try:
+            center = float(row.get("center_freq") or 0.0)
+        except (TypeError, ValueError):
+            center = 0.0
+        self._iq_pending_id = rec_id
+        self._status("Відкриття IQ локально: " + Path(path).name)
+
+        def done(sess) -> None:
+            self._iq_pending_id = None
+            self._apply_local_iq_row(row, sess)
+            self._set_iq_combo_selection(rec_id)
+            self._status("IQ-запис відкрито локально: " + Path(path).name)
+
+        def failed(exc) -> None:
+            self._iq_pending_id = None
+            self._status(f"IQ: {exc}")
+            self._set_iq_combo_selection(self.iq_source_id)
+
+        self._run_bg(lambda: local_iq.open_local_iq(path, "cu8", sr, center), done, failed)
 
     def _open_iq_recording(self, rec_id: str) -> None:
         api = self._api()
         if api is None:
             self._status("Потрібне підключення до сервера")
+            self._set_iq_combo_selection(self.iq_source_id)
             return
         if rec_id == self.iq_source_id or rec_id == self._iq_pending_id:
             return
@@ -3199,41 +3359,157 @@ class AnalysisPanel(QWidget):
     # ---------------------------------------------- IQ recording manager/dir
     def _manage_iq_clicked(self) -> None:
         api = self._api()
-        if api is None:
-            self._status("Потрібне підключення до сервера")
-            return
         self._status("Отримання списку IQ-записів…")
-        self._run_bg(
-            api.list_recordings,
-            self._show_manage_dialog,
-            lambda exc: self._status(f"IQ записи: {exc}"),
-        )
 
-    def _show_manage_dialog(self, items) -> None:
-        api = self._api()
-        if api is None:
-            return
+        def load():
+            items = []
+            server_dir = ""
+            error = ""
+            if api is not None:
+                try:
+                    items = api.list_recordings()
+                except Exception as exc:  # noqa: BLE001
+                    error = str(exc)
+                try:
+                    server_dir = str((api.recordings_dir() or {}).get("path") or "")
+                except Exception:  # noqa: BLE001
+                    server_dir = ""
+            return items, server_dir, error
+
+        def done(result) -> None:
+            items, server_dir, error = result
+            if error:
+                self._status(f"IQ записи: {error}")
+            self._show_manage_dialog(items if isinstance(items, list) else [], server_dir, api)
+
+        self._run_bg(load, done, lambda _exc: self._show_manage_dialog([], "", api))
+
+    def _show_manage_dialog(self, items, server_dir: str = "",
+                            api: IqApi | None = None) -> None:
+        api = api if api is not None else self._api()
         self._close_manage_dialog()
+        client_dir = str(self._client_iq_dir())
+        rows = iq_api.build_iq_rows(items if isinstance(items, list) else [], client_dir)
         dialog = IqManageDialog(
             self,
             api,
-            items if isinstance(items, list) else [],
+            rows,
+            client_dir,
+            server_dir,
             on_changed=self._after_manage_changed,
-            on_deleted=self._iq_recordings_deleted,
+            on_delete_requested=self._delete_iq_selected,
         )
         self._manage_dialog = dialog
+        dialog.finished.connect(lambda _result, d=dialog: self._on_manage_finished(d))
         dialog.show()
-        self._status(f"IQ-записів: {len(dialog.items)}")
+        self._status(
+            f"IQ-записів: {len(rows)} · сервер: {server_dir or '—'} · клієнт: {client_dir}"
+        )
+
+    def _on_manage_finished(self, dialog) -> None:
+        if self._manage_dialog is dialog:
+            self._manage_dialog = None
 
     def _after_manage_changed(self) -> None:
         self.iq_refresh_recordings()
 
-    def _iq_recordings_deleted(self, ids: list[str]) -> None:
-        sources = {str(item) for item in ids}
-        if self.iq_source_id and str(self.iq_source_id) in sources:
-            self._close_iq_session(delete_remote=False)
-        if self.iq_info is not None and str(self.iq_info.get("id") or "") in sources:
-            self._close_iq_session(delete_remote=False)
+    def _delete_iq_selected(self, kind: str, rows: list[dict]) -> None:
+        items = [dict(row) for row in (rows or []) if isinstance(row, dict)]
+        if not items:
+            return
+        if kind == "server":
+            api = self._api()
+            if api is None:
+                self._status("Потрібне підключення до сервера")
+                return
+            ids = [str(row.get("id") or "") for row in items
+                   if row.get("on_server") and row.get("id")]
+            if not ids:
+                return
+            if self.iq_info is not None and self.iq_local is None:
+                active = {str(self.iq_source_id or ""), str(self.iq_info.get("id") or "")}
+                if any(rec_id in active for rec_id in ids):
+                    self._close_iq_session(delete_remote=True)
+            self._status(f"Видалення IQ-записів із сервера ({len(ids)})…")
+
+            def work():
+                removed = failed = 0
+                last_error = ""
+                for rec_id in ids:
+                    try:
+                        api.delete_recording(rec_id)
+                        removed += 1
+                    except Exception as exc:  # noqa: BLE001
+                        failed += 1
+                        last_error = str(exc)
+                return removed, failed, last_error
+
+            def done(result) -> None:
+                removed, failed, last_error = result
+                text = f"Видалено IQ-записів із сервера: {removed}"
+                if failed:
+                    text += f"; не вдалося: {failed}"
+                    if last_error:
+                        text += f" ({last_error})"
+                self._status(text)
+                self.iq_refresh_recordings()
+
+            self._run_bg(work, done, lambda exc: self._status(f"Видалення IQ із сервера: {exc}"))
+            return
+
+        for row in items:
+            if not row.get("on_client"):
+                continue
+            local_path = str(row.get("local_path") or "")
+            local_sess = self.iq_local
+            if local_sess is not None and local_path and str(getattr(local_sess, "path", "")) == local_path:
+                self._close_iq_session(delete_remote=False)
+        self._status(f"Видалення IQ-записів з клієнта ({len(items)})…")
+        client_dir = self._client_iq_dir()
+
+        def work_client():
+            removed = failed = 0
+            last_error = ""
+            for row in items:
+                if not row.get("on_client"):
+                    continue
+                try:
+                    iq_api.delete_local_iq(row, client_dir)
+                    removed += 1
+                except Exception as exc:  # noqa: BLE001
+                    failed += 1
+                    last_error = str(exc)
+            return removed, failed, last_error
+
+        def done_client(result) -> None:
+            removed, failed, last_error = result
+            text = f"Видалено IQ-записів з клієнта: {removed}"
+            if failed:
+                text += f"; не вдалося: {failed}"
+                if last_error:
+                    text += f" ({last_error})"
+            self._status(text)
+            self.iq_refresh_recordings()
+
+        self._run_bg(work_client, done_client,
+                     lambda exc: self._status(f"Видалення IQ з клієнта: {exc}"))
+
+    def _iq_client_dir_clicked(self) -> None:
+        current = str(self._client_iq_dir())
+        path = QFileDialog.getExistingDirectory(
+            self, "Тека IQ-записів клієнта", current
+        )
+        if not path:
+            return
+        folder = Path(path).expanduser()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            self._status(f"Тека клієнта: {exc}")
+            return
+        self._set_client_setting("iq_dir", str(folder))
+        self._status("Теку IQ-записів клієнта змінено: " + str(folder))
+        self.iq_refresh_recordings()
 
     def _iq_dir_clicked(self) -> None:
         api = self._api()

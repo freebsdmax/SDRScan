@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -29,13 +30,252 @@ def normalize_base_url(url: str) -> str:
     return text.rstrip("/")
 
 
-def default_iq_download_dir() -> Path:
-    """Local client folder for explicitly synced (downloaded) IQ recordings."""
-    raw = str(os.environ.get("XDG_DATA_HOME", "") or "").strip()
-    base = Path(raw).expanduser() if raw else (Path.home() / ".local" / "share")
-    target = base / "SdrScan" / "iq"
+def default_iq_download_dir(directory: str | None = None) -> Path:
+    """Local client folder for synced/analyzed IQ recordings."""
+    raw_dir = str(directory or "").strip()
+    if raw_dir:
+        target = Path(raw_dir).expanduser()
+    else:
+        raw = str(os.environ.get("XDG_DATA_HOME", "") or "").strip()
+        base = Path(raw).expanduser() if raw else (Path.home() / ".local" / "share")
+        target = base / "SdrScan" / "iq"
     target.mkdir(parents=True, exist_ok=True)
     return target
+
+
+def _safe_file_name(name: str, fallback: str = "recording.cu8") -> str:
+    leaf = str(name or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    leaf = re.sub(r"[^A-Za-z0-9._-]", "_", leaf)
+    return leaf or fallback
+
+
+def iq_location_label(rec: dict) -> str:
+    on_server = bool(rec.get("on_server"))
+    on_client = bool(rec.get("on_client"))
+    if on_server and on_client:
+        return "сервер + клієнт"
+    if on_server:
+        return "сервер"
+    if on_client:
+        return "клієнт"
+    return ""
+
+
+def format_iq_row(rec: dict) -> str:
+    loc = iq_location_label(rec)
+    base = format_iq_recording(rec)
+    return f"[{loc}] {base}" if loc else base
+
+
+def write_local_iq_sidecar(directory: str | Path, rec: dict, file_name: str) -> Path:
+    folder = Path(directory)
+    folder.mkdir(parents=True, exist_ok=True)
+    rid = _safe_file_name(str(rec.get("id") or Path(file_name).stem), "recording")
+    payload = {
+        "id": str(rec.get("id") or rid),
+        "name": file_name,
+        "file": file_name,
+        "format": str(rec.get("format") or "cu8"),
+        "sample_rate": float(rec.get("sample_rate") or 0.0),
+        "center_freq": float(rec.get("center_freq") or 0.0),
+        "freq_low_hz": float(rec.get("freq_low_hz") or 0.0),
+        "freq_high_hz": float(rec.get("freq_high_hz") or 0.0),
+        "mode": str(rec.get("mode") or "nfm"),
+        "offset_hz": float(rec.get("offset_hz") or 0.0),
+        "bandwidth_hz": float(rec.get("bandwidth_hz") or 0.0),
+        "fft": int(rec.get("fft") or 1024),
+        "avg": int(rec.get("avg") or 8),
+        "flatten": bool(rec.get("flatten", False)),
+        "flatten_ver": 2,
+        "samples": int(rec.get("samples") or 0),
+        "size_bytes": int(rec.get("size_bytes") or 0),
+        "duration_s": float(rec.get("duration_s") or 0.0),
+        "created_at": str(rec.get("created_at") or ""),
+        "device_id": str(rec.get("device_id") or ""),
+        "device_name": str(rec.get("device_name") or ""),
+    }
+    path = folder / f"{rid}.json"
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", "utf-8")
+    return path
+
+
+def load_local_iq_recordings(directory: str | Path) -> list[dict]:
+    folder = Path(directory)
+    if not folder.is_dir():
+        return []
+    out: list[dict] = []
+    for meta_path in folder.glob("*.json"):
+        try:
+            raw = json.loads(meta_path.read_text("utf-8"))
+            if not isinstance(raw, dict):
+                continue
+            rec = dict(raw)
+            fname = _safe_file_name(str(rec.get("file") or rec.get("name") or ""), "")
+            if not fname:
+                continue
+            path = folder / fname
+            if not path.is_file():
+                continue
+            size = path.stat().st_size
+            if size < 32:
+                continue
+            rec["id"] = str(rec.get("id") or meta_path.stem)
+            rec["file"] = fname
+            rec["name"] = fname
+            rec["format"] = "cu8"
+            rec["size_bytes"] = size
+            rec["samples"] = size // 2
+            sr = float(rec.get("sample_rate") or 0.0)
+            if sr > 0:
+                rec["duration_s"] = (size // 2) / sr
+            rec["on_server"] = False
+            rec["on_client"] = True
+            rec["local_path"] = str(path)
+            rec["location_label"] = "клієнт"
+            out.append(rec)
+        except Exception:  # noqa: BLE001
+            continue
+    out.sort(key=lambda m: str(m.get("created_at") or ""), reverse=True)
+    return out
+
+
+def build_iq_rows(server_items: list[dict] | None, client_dir: str | Path) -> list[dict]:
+    local = load_local_iq_recordings(client_dir)
+    by_id = {str(item.get("id") or ""): item for item in local}
+    by_name = {str(item.get("file") or ""): item for item in local}
+    used: set[str] = set()
+    rows: list[dict] = []
+    for item in server_items or []:
+        if not isinstance(item, dict):
+            continue
+        rec = dict(item)
+        rec["on_server"] = True
+        rid = str(rec.get("id") or "")
+        fname = str(rec.get("file") or rec.get("name") or "")
+        loc = by_id.get(rid) or by_name.get(fname)
+        if loc is not None and Path(str(loc.get("local_path") or "")).is_file():
+            rec["on_client"] = True
+            rec["local_path"] = loc["local_path"]
+            used.add(str(loc.get("id") or ""))
+        else:
+            rec["on_client"] = False
+            rec["local_path"] = ""
+        rec["location_label"] = iq_location_label(rec)
+        rows.append(rec)
+    for loc in local:
+        if str(loc.get("id") or "") in used:
+            continue
+        rows.append(dict(loc))
+    return rows
+
+
+def delete_local_iq(row: dict, client_dir: str | Path) -> None:
+    folder = Path(client_dir)
+    path = Path(str(row.get("local_path") or ""))
+    if not str(path):
+        fname = _safe_file_name(str(row.get("name") or row.get("file") or ""), "")
+        if fname:
+            path = folder / fname
+    with contextlib.suppress(OSError):
+        if path and path.is_file():
+            path.unlink()
+    rid = _safe_file_name(str(row.get("id") or Path(str(path)).stem), "recording")
+    with contextlib.suppress(OSError):
+        (folder / f"{rid}.json").unlink()
+
+
+def sync_iq_rows(
+    api: "IqApi | None",
+    rows: list[dict],
+    selected_ids: list[str],
+    client_dir: str | Path,
+    progress=None,
+) -> dict:
+    """Synchronise selected IQ rows between the server and the local client folder.
+
+    * on both sides with equal size -> only refresh the local sidecar (skipped);
+    * on both sides with different size -> download the server copy;
+    * server only -> download to client;
+    * client only -> upload to server and update the local sidecar with server id.
+    """
+    folder = default_iq_download_dir(str(client_dir))
+    by_id = {str(r.get("id") or ""): r for r in rows if isinstance(r, dict)}
+    downloaded = uploaded = skipped = failed = 0
+    last_error = ""
+    ids = list(dict.fromkeys(str(i) for i in selected_ids if str(i)))
+    for index, rid in enumerate(ids):
+        row = by_id.get(rid)
+        if row is None:
+            continue
+        name = _safe_file_name(str(row.get("name") or row.get("file") or rid), f"{rid}.cu8")
+        dest = folder / name
+        local_path = Path(str(row.get("local_path") or "")) if row.get("on_client") else None
+        if local_path is not None and local_path.is_file():
+            dest = local_path
+            name = dest.name
+        try:
+            if row.get("on_server"):
+                if api is None:
+                    if row.get("on_client") and dest.is_file():
+                        write_local_iq_sidecar(folder, row, dest.name)
+                        skipped += 1
+                        continue
+                    raise IqApiError("немає з'єднання із сервером")
+                expected = int(row.get("size_bytes") or 0)
+                if row.get("on_client") and dest.is_file():
+                    if expected <= 0 or dest.stat().st_size == expected:
+                        write_local_iq_sidecar(folder, row, dest.name)
+                        skipped += 1
+                        continue
+                if progress:
+                    progress(f"Синхронізація з сервера {index + 1}/{len(ids)}: {name}")
+                api.download_recording(rid, dest)
+                write_local_iq_sidecar(folder, row, dest.name)
+                downloaded += 1
+            elif row.get("on_client"):
+                if api is None:
+                    raise IqApiError("немає з'єднання із сервером")
+                if not dest.is_file():
+                    raise IqApiError("локальний IQ-файл відсутній")
+                if progress:
+                    progress(f"Синхронізація на сервер {index + 1}/{len(ids)}: {name}")
+                saved = api.upload_recording(dest, row)
+                old_id = str(row.get("id") or "")
+                new_id = str(saved.get("id") or old_id)
+                if old_id and new_id and old_id != new_id:
+                    with contextlib.suppress(OSError):
+                        (folder / f"{_safe_file_name(old_id, 'recording')}.json").unlink()
+                write_local_iq_sidecar(folder, saved, dest.name)
+                uploaded += 1
+        except Exception as exc:  # noqa: BLE001
+            failed += 1
+            last_error = str(exc)
+    return {
+        "downloaded": downloaded,
+        "uploaded": uploaded,
+        "skipped": skipped,
+        "failed": failed,
+        "last_error": last_error,
+        "dir": str(folder),
+    }
+
+
+def sync_iq_rows_with_refresh(
+    api: "IqApi",
+    rows: list[dict],
+    selected_ids: list[str],
+    client_dir: str | Path,
+    progress=None,
+) -> tuple[list[dict], dict]:
+    """Run :func:`sync_iq_rows` then rebuild the unified rows from fresh metadata."""
+    result = sync_iq_rows(api, rows, selected_ids, client_dir, progress)
+    server_items: list[dict] = []
+    if api is not None:
+        try:
+            server_items = api.list_recordings()
+        except Exception:  # noqa: BLE001 - keep local rows even if refresh failed
+            server_items = [r for r in rows if r.get("on_server")]
+    return build_iq_rows(server_items, client_dir), result
 
 
 def _format_time(seconds: float) -> str:
@@ -229,6 +469,43 @@ class IqApi:
     def delete_recording(self, rec_id: str) -> dict:
         return self._delete(f"/api/iq/recordings/{urllib.parse.quote(rec_id, safe='')}") or {}
 
+    def upload_recording(self, path: str | Path, rec: dict,
+                         timeout: float = 3600.0) -> dict:
+        """Upload one local IQ recording into the server IQ-recordings folder."""
+        file_path = Path(path)
+        params = {
+            "name": file_path.name,
+            "id": str(rec.get("id") or ""),
+            "sample_rate": f"{float(rec.get('sample_rate') or 2_400_000):.3f}",
+            "center_freq": f"{float(rec.get('center_freq') or 0):.3f}",
+            "mode": str(rec.get("mode") or "nfm"),
+            "offset_hz": f"{float(rec.get('offset_hz') or 0):.3f}",
+            "bandwidth_hz": f"{float(rec.get('bandwidth_hz') or 0):.3f}",
+            "fft": str(int(rec.get("fft") or 1024)),
+            "avg": str(int(rec.get("avg") or 8)),
+            "flatten": "true" if rec.get("flatten") else "false",
+            "created_at": str(rec.get("created_at") or ""),
+            "device_id": str(rec.get("device_id") or ""),
+            "device_name": str(rec.get("device_name") or ""),
+        }
+        query = urllib.parse.urlencode(params)
+        url = self.base_url + "/api/iq/recordings/upload?" + query
+        size = file_path.stat().st_size
+        with file_path.open("rb") as handle:
+            raw = self._open(
+                "POST", "/api/iq/recordings/upload?" + query,
+                data=handle,
+                headers={
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": str(size),
+                },
+                timeout=timeout,
+            )
+        data = json.loads(raw.decode("utf-8")) if raw else {}
+        if not isinstance(data, dict) or not data.get("id"):
+            raise IqApiError("сервер не повернув метадані IQ-запису")
+        return data
+
     def download_recording(self, rec_id: str, dest_path: str | Path,
                            timeout: float = 3600.0) -> int:
         """Stream one server IQ recording into ``dest_path`` (atomic .part -> file)."""
@@ -403,8 +680,16 @@ class IqApi:
 __all__ = [
     "IqApi",
     "IqApiError",
+    "build_iq_rows",
     "default_iq_download_dir",
+    "delete_local_iq",
     "format_iq_recording",
+    "format_iq_row",
     "format_iq_scan_signal",
+    "iq_location_label",
+    "load_local_iq_recordings",
     "normalize_base_url",
+    "sync_iq_rows",
+    "sync_iq_rows_with_refresh",
+    "write_local_iq_sidecar",
 ]
