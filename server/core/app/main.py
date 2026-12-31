@@ -745,11 +745,16 @@ async def _broadcast_record_filter() -> None:
     )
 
 
-async def _handle_ws(msg: dict) -> None:
+async def _handle_ws(msg: dict, client: Client | None = None) -> None:
     assert state.engine is not None
     engine = state.engine
     kind = msg.get("type")
 
+    if kind == "spectrum_subscribe":
+        if client is not None:
+            value = msg.get("on", msg.get("enabled", True))
+            client.wants_spectrum = bool(value)
+        return
     if kind == "start":
         await engine.start()
     elif kind == "stop":
@@ -967,7 +972,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
             except json.JSONDecodeError:
                 continue
             if isinstance(msg, dict):
-                await _handle_ws(msg)
+                await _handle_ws(msg, client)
     except _WS_CLOSED_ERRORS:
         pass
     except Exception:  # noqa: BLE001

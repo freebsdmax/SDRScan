@@ -443,6 +443,9 @@ public partial class MainWindow : Window
             ApplyServerGain(device?.GainDb);
             if (!appliedServerSettings)
                 await SendSpectrumSettingsAsync();
+            // A fresh WebSocket defaults to streaming; re-apply our tab state.
+            _spectrumSubscribed = null;
+            UpdateSpectrumSubscription();
             await LoadSignalsAsync();
             _ = SyncAsync(silent: true);
             return true;

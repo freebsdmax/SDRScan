@@ -390,6 +390,23 @@ public partial class MainWindow
         bitmap.WritePixels(new Int32Rect(0, 0, width, height), buffer, width * 4, 0);
     }
 
+    private bool? _spectrumSubscribed;
+
+    /// <summary>Tells the server to stream live spectrum frames only when the
+    /// Spectrum tab is active (saves network traffic on mobile/LAN links).</summary>
+    private void UpdateSpectrumSubscription()
+    {
+        var on = MainTabs != null && MainTabs.SelectedIndex == 1;
+        if (_spectrumSubscribed == on) return;
+        _spectrumSubscribed = on;
+        if (!on)
+        {
+            lock (_spectrumLock) _spectrumPending.Clear();
+        }
+        if (_client.Connected)
+            _ = SendSafe(new { type = "spectrum_subscribe", on });
+    }
+
     private void OnSpectrumReceived(SpectrumMsg msg)
     {
         lock (_spectrumLock)

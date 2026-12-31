@@ -40,3 +40,15 @@ target_link_libraries(sdrscan-uhd-bridge PRIVATE ${SDRSCAN_UHD_LIBRARIES})
 if(WIN32)
     target_link_libraries(sdrscan-uhd-bridge PRIVATE ws2_32)
 endif()
+
+# In-process shared library used by the Rust server (loaded via libloading).
+add_library(sdrscan-uhd SHARED main.cpp)
+target_compile_definitions(sdrscan-uhd PRIVATE SDRSCAN_UHD_LIBRARY)
+target_include_directories(sdrscan-uhd PRIVATE
+    ${SDRSCAN_UHD_INCLUDE_DIRS} ${SDRSCAN_BOOST_INCLUDE_DIR})
+target_link_libraries(sdrscan-uhd PRIVATE ${SDRSCAN_UHD_LIBRARIES})
+if(WIN32)
+    target_link_libraries(sdrscan-uhd PRIVATE ws2_32)
+else()
+    set_target_properties(sdrscan-uhd PROPERTIES PREFIX "")
+endif()

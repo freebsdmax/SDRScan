@@ -54,6 +54,7 @@ static constexpr socket_t kInvalidSocket = -1;
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -835,6 +836,7 @@ int run_bridge(const Options& opt) {
 
 } // namespace
 
+#ifndef SDRSCAN_UHD_LIBRARY
 int main(int argc, char** argv) {
 #ifdef _WIN32
     WSADATA wsa{};
@@ -850,3 +852,337 @@ int main(int argc, char** argv) {
         return 1;
     }
 }
+#endif
+
+#ifdef SDRSCAN_UHD_LIBRARY
+// ---------------------------------------------------------------------------
+// In-process shared-library API for the Rust server (like SDR++'s usrp_source
+// module): no bridge process, no loopback TCP, recv writes directly into the
+// caller's buffer.  Exported with a plain C ABI and loaded via libloading.
+// ---------------------------------------------------------------------------
+#ifdef _WIN32
+#define SDRSCAN_UHD_API __declspec(dllexport)
+#else
+#define SDRSCAN_UHD_API __attribute__((visibility("default")))
+#endif
+
+namespace {
+
+struct UhdLibSession {
+    Options opt;
+    uhd::usrp::multi_usrp::sptr usrp;
+    uhd::rx_streamer::sptr rx_stream;
+    bool bandwidth_auto = true;
+    double bandwidth_hz = 0.0;
+    double actual_rate = 0.0;
+    double actual_freq = 0.0;
+    double actual_gain = 0.0;
+    std::string actual_antenna;
+    std::string serial;
+    std::string product;
+    std::mutex mtx;
+
+    void apply_bandwidth(bool auto_mode, double requested) {
+        double target = auto_mode ? usrp->get_rx_rate() : requested;
+        usrp->set_rx_bandwidth(target);
+        bandwidth_hz = usrp->get_rx_bandwidth();
+        bandwidth_auto = auto_mode;
+    }
+};
+
+void lib_set_err(char* err, int err_len, const std::string& msg) {
+    if (!err || err_len <= 0) return;
+    std::strncpy(err, msg.c_str(), static_cast<size_t>(err_len - 1));
+    err[err_len - 1] = '\0';
+}
+
+std::string lib_reply(const std::string& text) {
+    return text;
+}
+
+std::string lib_hello(const UhdLibSession& s) {
+    std::string antenna = s.actual_antenna;
+    std::replace(antenna.begin(), antenna.end(), ' ', '_');
+    std::string product = s.product;
+    std::replace(product.begin(), product.end(), ' ', '_');
+    return std::string("connected") +
+        " rate=" + format_double(s.actual_rate, 3) +
+        " freq=" + format_double(s.actual_freq, 3) +
+        " gain=" + format_double(s.actual_gain, 3) +
+        " bandwidth=" + format_double(s.bandwidth_hz, 3) +
+        " antenna=" + antenna +
+        " otw=" + s.opt.otw_format +
+        " clock=" + (s.opt.clock_source.empty() ? std::string("internal") : s.opt.clock_source) +
+        " time=" + (s.opt.time_source.empty() ? std::string("internal") : s.opt.time_source) +
+        " serial=" + s.serial +
+        " product=" + product;
+}
+
+std::string lib_trim(const std::string& in) {
+    size_t a = in.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return std::string();
+    size_t b = in.find_last_not_of(" \t\r\n");
+    return in.substr(a, b - a + 1);
+}
+
+} // namespace
+
+extern "C" {
+
+SDRSCAN_UHD_API void* sdrscan_uhd_open(
+    const char* serial,
+    const char* args,
+    double rate,
+    double freq,
+    double gain,
+    const char* antenna,
+    double bandwidth,
+    char* err,
+    int err_len) {
+    try {
+        configure_images_dir();
+#ifdef _WIN32
+        winusb_raw_io::install();
+#endif
+        std::vector<std::string> owned;
+        owned.push_back("sdrscan-uhd");
+        owned.push_back("--rate");
+        owned.push_back(format_double(rate, 3));
+        owned.push_back("--freq");
+        owned.push_back(format_double(freq, 3));
+        owned.push_back("--gain");
+        owned.push_back(format_double(gain, 3));
+        if (serial && *serial) {
+            owned.push_back("--serial");
+            owned.push_back(serial);
+        }
+        if (antenna && *antenna) {
+            owned.push_back("--antenna");
+            owned.push_back(antenna);
+        }
+        if (bandwidth > 0.0) {
+            owned.push_back("--bandwidth");
+            owned.push_back(format_double(bandwidth, 3));
+        }
+        if (args && *args) {
+            owned.push_back("--args");
+            owned.push_back(args);
+        }
+        std::vector<char*> argv;
+        argv.reserve(owned.size());
+        for (auto& s : owned) argv.push_back(const_cast<char*>(s.c_str()));
+        Options opt = parse_options(static_cast<int>(argv.size()), argv.data());
+
+        auto session = std::make_unique<UhdLibSession>();
+        session->opt = opt;
+        uhd::device_addr_t addr(make_device_args(opt));
+        session->usrp = uhd::usrp::multi_usrp::make(addr);
+        auto& usrp = session->usrp;
+
+        if (!opt.clock_source.empty()) usrp->set_clock_source(opt.clock_source);
+        if (!opt.time_source.empty()) usrp->set_time_source(opt.time_source);
+
+        usrp->set_rx_rate(opt.rate);
+        session->actual_rate = usrp->get_rx_rate();
+        usrp->set_rx_freq(uhd::tune_request_t(opt.freq));
+        session->actual_freq = usrp->get_rx_freq();
+        usrp->set_rx_gain(opt.gain);
+        session->actual_gain = usrp->get_rx_gain();
+        if (!opt.antenna.empty()) usrp->set_rx_antenna(opt.antenna);
+        session->actual_antenna = usrp->get_rx_antenna();
+
+        try {
+            if (opt.bandwidth > 0.0) {
+                session->apply_bandwidth(false, opt.bandwidth);
+            } else {
+                session->apply_bandwidth(true, 0.0);
+            }
+        } catch (const std::exception& e) {
+            session->bandwidth_auto = true;
+            try {
+                session->bandwidth_hz = usrp->get_rx_bandwidth();
+            } catch (const std::exception&) {
+                session->bandwidth_hz = 0.0;
+            }
+            std::cerr << "[uhd-bridge] bandwidth not applied: " << e.what() << '\n';
+        }
+
+        session->serial = opt.serial;
+        session->product = "B200mini";
+        try {
+            auto info = usrp->get_usrp_rx_info(0);
+            if (info.has_key("serial") && session->serial.empty()) session->serial = info["serial"];
+            if (info.has_key("name")) session->product = info["name"];
+        } catch (const std::exception&) {
+        }
+        try {
+            auto mboard = usrp->get_mboard_name(0);
+            if (!mboard.empty()) session->product = mboard;
+        } catch (const std::exception&) {
+        }
+
+        uhd::stream_args_t stream_args("sc16", opt.otw_format);
+        stream_args.channels = {0};
+        session->rx_stream = usrp->get_rx_stream(stream_args);
+        uhd::stream_cmd_t stream_cmd(uhd::stream_cmd_t::STREAM_MODE_START_CONTINUOUS);
+        stream_cmd.stream_now = true;
+        session->rx_stream->issue_stream_cmd(stream_cmd);
+        return static_cast<void*>(session.release());
+    } catch (const std::exception& e) {
+        lib_set_err(err, err_len, e.what());
+        return nullptr;
+    } catch (...) {
+        lib_set_err(err, err_len, "unknown UHD open error");
+        return nullptr;
+    }
+}
+
+SDRSCAN_UHD_API int sdrscan_uhd_control(
+    void* handle, const char* line, char* reply, int reply_len) {
+    if (!handle || !line) return -1;
+    auto* s = static_cast<UhdLibSession*>(handle);
+    std::lock_guard<std::mutex> lock(s->mtx);
+    try {
+        std::istringstream is(line);
+        std::string cmd;
+        is >> cmd;
+        for (auto& c : cmd) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        std::string rest;
+        std::getline(is, rest);
+        rest = lib_trim(rest);
+        std::string out;
+        if (cmd == "PING") {
+            out = "pong";
+        } else if (cmd == "STATE") {
+            out = "rate=" + format_double(s->usrp->get_rx_rate(), 3) +
+                " freq=" + format_double(s->usrp->get_rx_freq(), 3) +
+                " gain=" + format_double(s->usrp->get_rx_gain(), 3) +
+                " bandwidth=" + format_double(s->usrp->get_rx_bandwidth(), 3) +
+                " antenna=" + s->usrp->get_rx_antenna();
+        } else if (cmd == "HELLO") {
+            out = lib_hello(*s);
+        } else if (cmd == "TUNE") {
+            double f = parse_double(rest);
+            s->usrp->set_rx_freq(uhd::tune_request_t(f));
+            s->actual_freq = s->usrp->get_rx_freq();
+            out = format_double(s->actual_freq, 3);
+        } else if (cmd == "RATE") {
+            double r = parse_double(rest);
+            s->usrp->set_rx_rate(r);
+            s->actual_rate = s->usrp->get_rx_rate();
+            if (s->bandwidth_auto) {
+                s->apply_bandwidth(true, 0.0);
+            } else {
+                s->apply_bandwidth(false, s->bandwidth_hz);
+            }
+            out = format_double(s->actual_rate, 3) + " bandwidth=" + format_double(s->bandwidth_hz, 3);
+        } else if (cmd == "BANDWIDTH") {
+            std::string low = rest;
+            for (auto& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (low.empty() || low == "auto" || low == "0") {
+                s->apply_bandwidth(true, 0.0);
+            } else {
+                s->apply_bandwidth(false, parse_double(rest));
+            }
+            out = format_double(s->bandwidth_hz, 3);
+        } else if (cmd == "GAIN") {
+            double g = parse_double(rest);
+            s->usrp->set_rx_gain(g);
+            s->actual_gain = s->usrp->get_rx_gain();
+            out = format_double(s->actual_gain, 3);
+        } else if (cmd == "ANTENNA") {
+            if (rest.empty()) throw std::runtime_error("missing antenna");
+            s->usrp->set_rx_antenna(rest);
+            s->actual_antenna = s->usrp->get_rx_antenna();
+            std::string token = s->actual_antenna;
+            std::replace(token.begin(), token.end(), ' ', '_');
+            out = token;
+        } else {
+            if (reply && reply_len > 0) lib_set_err(reply, reply_len, "unknown command " + cmd);
+            return -1;
+        }
+        if (reply && reply_len > 0) {
+            std::strncpy(reply, out.c_str(), static_cast<size_t>(reply_len - 1));
+            reply[reply_len - 1] = '\0';
+        }
+        return 0;
+    } catch (const std::exception& e) {
+        lib_set_err(reply, reply_len, e.what());
+        return -1;
+    } catch (...) {
+        lib_set_err(reply, reply_len, "unknown UHD control error");
+        return -1;
+    }
+}
+
+SDRSCAN_UHD_API long sdrscan_uhd_recv(
+    void* handle,
+    void* out_sc16,
+    size_t max_samples,
+    unsigned int* flags_out,
+    int timeout_ms) {
+    if (flags_out) *flags_out = 0;
+    if (!handle || !out_sc16) return -1;
+    auto* s = static_cast<UhdLibSession*>(handle);
+    std::lock_guard<std::mutex> lock(s->mtx);
+    try {
+        uhd::rx_metadata_t md;
+        double timeout = timeout_ms > 0 ? static_cast<double>(timeout_ms) / 1000.0 : 0.0;
+        size_t n = s->rx_stream->recv(
+            reinterpret_cast<std::complex<int16_t>*>(out_sc16), max_samples, md, timeout, false);
+        unsigned int flags = 0;
+        if (md.error_code == uhd::rx_metadata_t::ERROR_CODE_OVERFLOW) {
+            flags |= 1;
+        } else if (md.error_code != uhd::rx_metadata_t::ERROR_CODE_NONE &&
+                   md.error_code != uhd::rx_metadata_t::ERROR_CODE_TIMEOUT) {
+            flags |= 2;
+        }
+        if (flags_out) *flags_out = flags;
+        return static_cast<long>(n);
+    } catch (...) {
+        if (flags_out) *flags_out = 2;
+        return -1;
+    }
+}
+
+SDRSCAN_UHD_API void sdrscan_uhd_close(void* handle) {
+    if (!handle) return;
+    auto* s = static_cast<UhdLibSession*>(handle);
+    {
+        std::lock_guard<std::mutex> lock(s->mtx);
+        try {
+            uhd::stream_cmd_t stop_cmd(uhd::stream_cmd_t::STREAM_MODE_STOP_CONTINUOUS);
+            stop_cmd.stream_now = true;
+            if (s->rx_stream) s->rx_stream->issue_stream_cmd(stop_cmd);
+        } catch (const std::exception&) {
+        }
+    }
+    delete s;
+}
+
+SDRSCAN_UHD_API int sdrscan_uhd_list(char* out, int out_len) {
+    if (!out || out_len <= 0) return -1;
+    out[0] = '\0';
+    try {
+        configure_images_dir();
+        uhd::device_addr_t hint("type=b200");
+        auto addrs = uhd::device::find(hint, uhd::device::USRP);
+        std::string text;
+        for (const auto& addr : addrs) {
+            std::string serial = addr.get("serial", "");
+            std::string product = addr.get("product", "");
+            std::string name = addr.get("name", "");
+            if (product.empty()) product = name.empty() ? "USRP" : name;
+            if (name.empty()) name = product;
+            text += serial + "\t" + product + "\t" + name + "\n";
+        }
+        std::strncpy(out, text.c_str(), static_cast<size_t>(out_len - 1));
+        out[out_len - 1] = '\0';
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+} // extern "C"
+#endif // SDRSCAN_UHD_LIBRARY

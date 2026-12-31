@@ -323,6 +323,9 @@ def fresh_linux_server_tarball(dest: Path) -> None:
         rust_bin = ROOT / "dist" / "linux" / "rust" / "sdrscan-server-rust"
         if rust_bin.is_file():
             _add_tar_entry(tar, rust_bin, f"{top}/sdrscan-server-rust", 0o755)
+        uhd_lib = ROOT / "dist" / "linux" / "uhd" / "sdrscan-uhd.so"
+        if uhd_lib.is_file():
+            _add_tar_entry(tar, uhd_lib, f"{top}/bin/sdrscan-uhd.so", 0o755)
         uhd_bin = ROOT / "dist" / "linux" / "uhd" / "sdrscan-uhd-bridge"
         if uhd_bin.is_file():
             _add_dir_entry(tar, f"{top}/bin")

@@ -1147,6 +1147,16 @@ class Window(Gtk.ApplicationWindow):
                 self._render_devices_tab()
             elif page_num == 0:
                 self._refresh_local()
+        self._send_spectrum_subscription(page_num == 1)
+
+    def _send_spectrum_subscription(self, on: bool | None = None) -> None:
+        # Pause live spectrum frames on the server while another tab is shown.
+        if not getattr(self, "connected", False):
+            return
+        if on is None:
+            notebook = getattr(self, "notebook", None)
+            on = notebook is not None and notebook.get_current_page() == 1
+        self.send({"type": "spectrum_subscribe", "on": bool(on)})
 
     def _on_tab_toggled(self, button: Gtk.ToggleButton, index: int) -> None:
         if self._tab_syncing:
@@ -5124,6 +5134,7 @@ class Window(Gtk.ApplicationWindow):
             self._status("підключено")
             if hasattr(self, "analysis_tab"):
                 self.analysis_tab.on_connected()
+            self._send_spectrum_subscription()
             threading.Thread(target=self._sync_iq_record_status, daemon=True).start()
             threading.Thread(target=self._sync, daemon=True).start()
         elif kind == "state":

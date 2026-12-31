@@ -23,6 +23,9 @@ class Client:
         self.connected_at = datetime.now(timezone.utc)
         self.queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue(maxsize=256)
         self.task: asyncio.Task | None = None
+        # Live spectrum frames are skipped for clients whose Spectrum tab is
+        # not active (per-client pause via `spectrum_subscribe`).
+        self.wants_spectrum = True
 
     def send_json(self, obj: dict) -> None:
         self._put(("json", obj))
@@ -82,7 +85,10 @@ class Hub:
         return len(self.clients)
 
     async def publish_json(self, obj: dict) -> None:
+        is_spectrum = obj.get("type") == "spectrum"
         for client in list(self.clients):
+            if is_spectrum and not client.wants_spectrum:
+                continue
             client.send_json(obj)
 
     async def publish_audio(self, meta: dict, pcm: bytes) -> None:

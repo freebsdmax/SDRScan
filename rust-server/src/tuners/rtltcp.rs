@@ -12,8 +12,9 @@ use crate::models::SdrInfo;
 use async_trait::async_trait;
 use num_complex::Complex32;
 use std::collections::HashMap;
+use std::ffi::{c_char, c_int, c_long, c_void, CStr, CString};
 use std::f64::consts::PI;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::path::{Path, PathBuf};
@@ -1713,6 +1714,12 @@ pub struct B200DeviceInfo {
 }
 
 static B200_BRIDGE_MISSING_LOGGED: AtomicBool = AtomicBool::new(false);
+/// libuhd's device enumeration is not safe while a device session is active in
+/// the same process (it re-opens WinUSB and crashes).  While at least one
+/// in-process B200 session is open, discovery serves the cached scan result.
+static NATIVE_UHD_SESSIONS: AtomicUsize = AtomicUsize::new(0);
+static NATIVE_UHD_LIST_LOCK: Mutex<()> = Mutex::new(());
+static LAST_B200_LIST: Mutex<String> = Mutex::new(String::new());
 
 fn uhd_bridge_names() -> &'static [&'static str] {
     #[cfg(windows)]
@@ -1856,35 +1863,257 @@ async fn b200_read_reply(
 }
 
 struct B200Conn {
-    child: Child,
-    ctrl: TcpStream,
-    ctrl_buf: Vec<u8>,
+    backend: B200Backend,
+}
+
+enum B200Backend {
+    Bridge {
+        child: Child,
+        ctrl: TcpStream,
+        ctrl_buf: Vec<u8>,
+    },
+    Native {
+        api: UhdNativeApi,
+        handle: usize,
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+        _lib: Arc<UhdNativeLib>,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct UhdNativeApi {
+    control: unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_char, c_int) -> c_int,
+    recv: unsafe extern "C" fn(*mut c_void, *mut c_void, usize, *mut u32, c_int) -> c_long,
+    close: unsafe extern "C" fn(*mut c_void),
+}
+
+struct UhdNativeLib {
+    _lib: libloading::Library,
+    api: UhdNativeApi,
+    open: unsafe extern "C" fn(
+        *const c_char,
+        *const c_char,
+        f64,
+        f64,
+        f64,
+        *const c_char,
+        f64,
+        *mut c_char,
+        c_int,
+    ) -> *mut c_void,
+    list: unsafe extern "C" fn(*mut c_char, c_int) -> c_int,
+}
+
+type UhdOpenFn = unsafe extern "C" fn(
+    *const c_char,
+    *const c_char,
+    f64,
+    f64,
+    f64,
+    *const c_char,
+    f64,
+    *mut c_char,
+    c_int,
+) -> *mut c_void;
+type UhdControlFn =
+    unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_char, c_int) -> c_int;
+type UhdRecvFn =
+    unsafe extern "C" fn(*mut c_void, *mut c_void, usize, *mut u32, c_int) -> c_long;
+type UhdCloseFn = unsafe extern "C" fn(*mut c_void);
+type UhdListFn = unsafe extern "C" fn(*mut c_char, c_int) -> c_int;
+
+fn load_uhd_library(path: &Path) -> Result<UhdNativeLib, String> {
+    unsafe {
+        let lib = libloading::Library::new(path)
+            .map_err(|e| format!("cannot load {}: {e}", path.display()))?;
+        let open = *lib
+            .get::<UhdOpenFn>(b"sdrscan_uhd_open\0")
+            .map_err(|e| format!("sdrscan_uhd_open: {e}"))?;
+        let control = *lib
+            .get::<UhdControlFn>(b"sdrscan_uhd_control\0")
+            .map_err(|e| format!("sdrscan_uhd_control: {e}"))?;
+        let recv = *lib
+            .get::<UhdRecvFn>(b"sdrscan_uhd_recv\0")
+            .map_err(|e| format!("sdrscan_uhd_recv: {e}"))?;
+        let close = *lib
+            .get::<UhdCloseFn>(b"sdrscan_uhd_close\0")
+            .map_err(|e| format!("sdrscan_uhd_close: {e}"))?;
+        let list = *lib
+            .get::<UhdListFn>(b"sdrscan_uhd_list\0")
+            .map_err(|e| format!("sdrscan_uhd_list: {e}"))?;
+        Ok(UhdNativeLib {
+            _lib: lib,
+            api: UhdNativeApi { control, recv, close },
+            open,
+            list,
+        })
+    }
+}
+
+/// Keep the UHD shared library loaded for the whole process lifetime: the
+/// WinUSB RAW_IO hook patches uhd.dll's IAT once, and unloading/reloading the
+/// library between opens would leave it pointing at unmapped code.
+fn shared_uhd_library(path: &Path) -> Result<Arc<UhdNativeLib>, String> {
+    static CACHE: Mutex<Option<(PathBuf, Arc<UhdNativeLib>)>> = Mutex::new(None);
+    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((cached_path, lib)) = guard.as_ref() {
+        if cached_path == path {
+            return Ok(lib.clone());
+        }
+    }
+    let lib = Arc::new(load_uhd_library(path)?);
+    *guard = Some((path.to_path_buf(), lib.clone()));
+    Ok(lib)
+}
+
+fn uhd_library_names() -> &'static [&'static str] {
+    #[cfg(windows)]
+    {
+        &["sdrscan-uhd.dll"]
+    }
+    #[cfg(not(windows))]
+    {
+        &["sdrscan-uhd.so", "libsdrscan-uhd.so"]
+    }
+}
+
+/// Locate the in-process UHD shared library.  Returns None when the user
+/// explicitly forces the old bridge process via SDRSCAN_UHD_BRIDGE or
+/// SDRSCAN_UHD_NATIVE=0, or when the library is not installed (fallback).
+pub fn find_uhd_library() -> Option<PathBuf> {
+    if let Ok(force) = std::env::var("SDRSCAN_UHD_BRIDGE") {
+        if !force.trim().is_empty() {
+            return None;
+        }
+    }
+    if let Ok(off) = std::env::var("SDRSCAN_UHD_NATIVE") {
+        if matches!(off.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no") {
+            return None;
+        }
+    }
+    if let Ok(raw) = std::env::var("SDRSCAN_UHD_LIBRARY") {
+        let text = raw.trim().trim_matches('"');
+        if !text.is_empty() {
+            let path = PathBuf::from(text);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let mut cur = Some(dir);
+            for _ in 0..5 {
+                if let Some(d) = cur {
+                    roots.push(d.to_path_buf());
+                    cur = d.parent();
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd.clone());
+        roots.push(cwd.join("native").join("uhd-bridge").join("build"));
+        roots.push(cwd.join("native").join("uhd-bridge").join("build").join("Release"));
+        if let Some(parent) = cwd.parent() {
+            roots.push(parent.to_path_buf());
+            roots.push(parent.join("vendor").join("windows-uhd"));
+        }
+    }
+    let subs = [
+        PathBuf::new(),
+        PathBuf::from("bin"),
+        PathBuf::from("vendor").join("windows-uhd"),
+    ];
+    for root in &roots {
+        for sub in &subs {
+            for name in uhd_library_names() {
+                let candidate = root.join(sub).join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    if let Ok(paths) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            for name in uhd_library_names() {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn big_stack<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    std::thread::Builder::new()
+        .name("sdrscan-uhd-call".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(f)
+        .map_err(|e| format!("cannot start UHD call thread: {e}"))?
+        .join()
+        .map_err(|_| "UHD call thread panicked".to_string())
+}
+
+fn native_control(api: UhdNativeApi, handle: usize, line: &str) -> Result<String, String> {
+    let c_line = CString::new(line).map_err(|_| "invalid UHD control command".to_string())?;
+    let mut buf = [0i8; 1024];
+    let rc = unsafe {
+        (api.control)(
+            handle as *mut c_void,
+            c_line.as_ptr(),
+            buf.as_mut_ptr(),
+            buf.len() as c_int,
+        )
+    };
+    let text = unsafe { CStr::from_ptr(buf.as_ptr()) }
+        .to_string_lossy()
+        .trim()
+        .to_string();
+    if rc == 0 {
+        Ok(text)
+    } else {
+        Err(format!("UHD: {text}"))
+    }
 }
 
 async fn b200_ctrl_request(conn: &mut B200Conn, line: &str) -> Result<String, String> {
-    let payload = format!("{line}\n");
-    tokio::time::timeout(Duration::from_secs(3), conn.ctrl.write_all(payload.as_bytes()))
-        .await
-        .map_err(|_| "UHD bridge command timeout".to_string())?
-        .map_err(|e| e.to_string())?;
-    let _ = tokio::time::timeout(Duration::from_secs(3), conn.ctrl.flush()).await;
-    b200_read_reply(&mut conn.ctrl, &mut conn.ctrl_buf, 3000).await
+    match &mut conn.backend {
+        B200Backend::Bridge { ctrl, ctrl_buf, .. } => {
+            let payload = format!("{line}\n");
+            tokio::time::timeout(Duration::from_secs(3), ctrl.write_all(payload.as_bytes()))
+                .await
+                .map_err(|_| "UHD bridge command timeout".to_string())?
+                .map_err(|e| e.to_string())?;
+            let _ = tokio::time::timeout(Duration::from_secs(3), ctrl.flush()).await;
+            b200_read_reply(ctrl, ctrl_buf, 3000).await
+        }
+        B200Backend::Native { api, handle, .. } => {
+            let api = *api;
+            let handle = *handle;
+            let line = line.to_string();
+            tokio::task::spawn_blocking(move || {
+                match big_stack(move || native_control(api, handle, &line)) {
+                    Ok(res) => res,
+                    Err(e) => Err(e),
+                }
+            })
+            .await
+            .map_err(|e| format!("UHD control task failed: {e}"))?
+        }
+    }
 }
 
-pub async fn list_b200_devices() -> Vec<B200DeviceInfo> {
-    let Some(bridge) = find_uhd_bridge() else {
-        if !B200_BRIDGE_MISSING_LOGGED.swap(true, Ordering::Relaxed) {
-            eprintln!("[discovery] UHD bridge not installed; USRP B200 support is unavailable");
-        }
-        return Vec::new();
-    };
-    let mut cmd = b200_command(&bridge);
-    cmd.arg("--list");
-    let output = match tokio::time::timeout(Duration::from_secs(8), cmd.output()).await {
-        Ok(Ok(out)) if out.status.success() => out,
-        _ => return Vec::new(),
-    };
-    let stdout = String::from_utf8_lossy(&output.stdout);
+fn parse_b200_list(stdout: &str) -> Vec<B200DeviceInfo> {
     let mut items: Vec<B200DeviceInfo> = Vec::new();
     for line in stdout.lines() {
         if line.trim().is_empty() {
@@ -1907,6 +2136,52 @@ pub async fn list_b200_devices() -> Vec<B200DeviceInfo> {
     items
 }
 
+pub async fn list_b200_devices() -> Vec<B200DeviceInfo> {
+    if let Some(lib_path) = find_uhd_library() {
+        if NATIVE_UHD_SESSIONS.load(Ordering::SeqCst) > 0 {
+            let cached = LAST_B200_LIST
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            return parse_b200_list(&cached);
+        }
+        if let Ok(lib) = shared_uhd_library(&lib_path) {
+            let list_res = tokio::task::spawn_blocking(move || {
+                let _guard = NATIVE_UHD_LIST_LOCK
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let mut buf = vec![0i8; 65536];
+                let rc = unsafe { (lib.list)(buf.as_mut_ptr(), buf.len() as c_int) };
+                if rc != 0 {
+                    return String::new();
+                }
+                unsafe { CStr::from_ptr(buf.as_ptr()) }
+                    .to_string_lossy()
+                    .to_string()
+            })
+            .await;
+            if let Ok(text) = list_res {
+                *LAST_B200_LIST.lock().unwrap_or_else(|e| e.into_inner()) = text.clone();
+                return parse_b200_list(&text);
+            }
+        }
+    }
+    let Some(bridge) = find_uhd_bridge() else {
+        if !B200_BRIDGE_MISSING_LOGGED.swap(true, Ordering::Relaxed) {
+            eprintln!("[discovery] UHD library/bridge not installed; USRP B200 support is unavailable");
+        }
+        return Vec::new();
+    };
+    let mut cmd = b200_command(&bridge);
+    cmd.arg("--list");
+    let output = match tokio::time::timeout(Duration::from_secs(8), cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => out,
+        _ => return Vec::new(),
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_b200_list(&stdout)
+}
+
 pub struct B200Device {
     info: Mutex<SdrInfo>,
     serial: Mutex<String>,
@@ -1926,6 +2201,7 @@ pub struct B200Device {
     reader: Mutex<Option<tokio::task::JoinHandle<()>>>,
     opened: AtomicBool,
     wideband_iq: AtomicBool,
+    want_iq_cu8: AtomicBool,
     last_error: Mutex<String>,
     sr_atomic: AtomicU64,
 }
@@ -1989,6 +2265,7 @@ impl B200Device {
             reader: Mutex::new(None),
             opened: AtomicBool::new(false),
             wideband_iq: AtomicBool::new(false),
+            want_iq_cu8: AtomicBool::new(false),
             last_error: Mutex::new(String::new()),
             sr_atomic: AtomicU64::new(rate as u64),
         }
@@ -2003,6 +2280,179 @@ impl B200Device {
         msg
     }
 
+    fn apply_b200_hello(&self, hello: &str) {
+        let kv = parse_kv(hello);
+        if let Some(v) = kv.get("rate").and_then(|s| s.parse::<f64>().ok()) {
+            if v.is_finite() && v > 0.0 {
+                let actual = (v.round() as u32).clamp(1_000_000, b200_max_rate());
+                self.sr_atomic.store(actual as u64, Ordering::Relaxed);
+                let mut dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
+                dsp.sample_rate = actual;
+                dsp.reset_tails();
+                dsp.reset_filters();
+                dsp.fast_key = None;
+                dsp.fast_stages.clear();
+            }
+        }
+        if let Some(v) = kv.get("freq").and_then(|s| s.parse::<f64>().ok()) {
+            if v.is_finite() && v > 0.0 {
+                self.dsp.lock().unwrap_or_else(|e| e.into_inner()).freq = v.round() as u64;
+            }
+        }
+        if let Some(v) = kv.get("gain").and_then(|s| s.parse::<f64>().ok()) {
+            if v.is_finite() {
+                *self.gain_db.lock().unwrap_or_else(|e| e.into_inner()) = v;
+            }
+        }
+        if let Some(v) = kv.get("antenna") {
+            *self.antenna.lock().unwrap_or_else(|e| e.into_inner()) = v.clone();
+        }
+        if let Some(v) = kv.get("serial") {
+            if !v.is_empty() {
+                *self.serial.lock().unwrap_or_else(|e| e.into_inner()) = v.clone();
+            }
+        }
+        let product = kv.get("product").cloned().unwrap_or_default();
+        {
+            let mut info = self.info.lock().unwrap_or_else(|e| e.into_inner());
+            info.connected = true;
+            info.sample_rate = self.sr_atomic.load(Ordering::Relaxed);
+            info.gain_db = Some((*self.gain_db.lock().unwrap_or_else(|e| e.into_inner()) * 10.0).round() / 10.0);
+            if !product.is_empty() {
+                info.name = if product.to_uppercase().starts_with("USRP") {
+                    product.clone()
+                } else {
+                    format!("USRP {product}")
+                };
+                info.tuner = product;
+            }
+        }
+    }
+
+    async fn open_native(
+        &self,
+        lib_path: &Path,
+        rate: u32,
+        freq: u64,
+        gain: f64,
+        serial: &str,
+        antenna: &str,
+        filter: Option<u32>,
+        effective_args: &str,
+    ) -> Result<(), String> {
+        let lib = shared_uhd_library(lib_path)?;
+        let c_serial = CString::new(serial).map_err(|_| "invalid UHD serial".to_string())?;
+        let c_args = CString::new(effective_args).map_err(|_| "invalid UHD args".to_string())?;
+        let c_antenna = CString::new(antenna).map_err(|_| "invalid UHD antenna".to_string())?;
+        let joined = tokio::task::spawn_blocking(move || {
+            big_stack(move || {
+                let mut err = [0i8; 1024];
+                let handle_ptr = unsafe {
+                    (lib.open)(
+                        c_serial.as_ptr(),
+                        c_args.as_ptr(),
+                        rate as f64,
+                        freq as f64,
+                        gain,
+                        c_antenna.as_ptr(),
+                        filter.unwrap_or(0) as f64,
+                        err.as_mut_ptr(),
+                        err.len() as c_int,
+                    )
+                };
+                let res = if handle_ptr.is_null() {
+                    let text = unsafe { CStr::from_ptr(err.as_ptr()) }
+                        .to_string_lossy()
+                        .trim()
+                        .to_string();
+                    Err(if text.is_empty() { "UHD open failed".to_string() } else { text })
+                } else {
+                    Ok(handle_ptr as usize)
+                };
+                (lib, res)
+            })
+        })
+        .await
+        .map_err(|e| format!("UHD open task failed: {e}"))?;
+        let (lib, open_res) = joined.map_err(|e| format!("UHD open thread failed: {e}"))?;
+        let handle_addr = open_res?;
+        let api = lib.api;
+        let hello = match tokio::task::spawn_blocking(move || {
+            match big_stack(move || native_control(api, handle_addr, "HELLO")) {
+                Ok(res) => res,
+                Err(e) => Err(e),
+            }
+        })
+        .await
+        {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => {
+                unsafe { (lib.api.close)(handle_addr as *mut c_void) };
+                return Err(e);
+            }
+            Err(e) => {
+                unsafe { (lib.api.close)(handle_addr as *mut c_void) };
+                return Err(format!("UHD hello task failed: {e}"));
+            }
+        };
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<(Vec<u8>, u32), String>>(32);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = stop.clone();
+        let max_samples = ((rate as f64 * 0.016) as usize).clamp(1024, 262144);
+        let recv_fn = api.recv;
+        let thread_res = std::thread::Builder::new()
+            .name("sdrscan-uhd-recv".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                let mut buf: Vec<i16> = vec![0i16; max_samples * 2];
+                while !stop_thread.load(Ordering::Relaxed) {
+                    let mut flags: u32 = 0;
+                    let n = unsafe {
+                        (recv_fn)(
+                            handle_addr as *mut c_void,
+                            buf.as_mut_ptr() as *mut c_void,
+                            max_samples,
+                            &mut flags,
+                            50,
+                        )
+                    };
+                    if n < 0 || (flags & 2) != 0 {
+                        let _ = tx.blocking_send(Err("UHD native stream error".to_string()));
+                        break;
+                    }
+                    if n > 0 {
+                        let bytes = unsafe {
+                            std::slice::from_raw_parts(buf.as_ptr() as *const u8, n as usize * 4)
+                        }
+                        .to_vec();
+                        if tx.blocking_send(Ok((bytes, flags))).is_err() {
+                            break;
+                        }
+                    }
+                }
+            });
+        let thread = match thread_res {
+            Ok(t) => t,
+            Err(e) => {
+                unsafe { (api.close)(handle_addr as *mut c_void) };
+                return Err(format!("cannot start UHD receiver thread: {e}"));
+            }
+        };
+        self.apply_b200_hello(&hello);
+        *self.frames.lock().await = Some(rx);
+        NATIVE_UHD_SESSIONS.fetch_add(1, Ordering::SeqCst);
+        *self.conn.lock().await = Some(B200Conn {
+            backend: B200Backend::Native {
+                api,
+                handle: handle_addr,
+                stop,
+                thread: Some(thread),
+                _lib: lib,
+            },
+        });
+        Ok(())
+    }
+
     async fn close_impl(&self) -> Result<(), String> {
         let reader_handle = self
             .reader
@@ -2015,15 +2465,30 @@ impl B200Device {
         }
         *self.frames.lock().await = None;
         let conn = self.conn.lock().await.take();
-        if let Some(mut conn) = conn {
-            let _ = tokio::time::timeout(
-                Duration::from_millis(800),
-                conn.ctrl.write_all(b"QUIT\n"),
-            )
-            .await;
-            let _ = tokio::time::timeout(Duration::from_secs(2), conn.child.wait()).await;
-            let _ = conn.child.kill().await;
-            let _ = conn.child.wait().await;
+        if let Some(conn) = conn {
+            match conn.backend {
+                B200Backend::Bridge { mut child, mut ctrl, .. } => {
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(800),
+                        ctrl.write_all(b"QUIT\n"),
+                    )
+                    .await;
+                    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                }
+                B200Backend::Native { api, handle, stop, thread, _lib } => {
+                    stop.store(true, Ordering::SeqCst);
+                    if let Some(t) = thread {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = t.join();
+                        })
+                        .await;
+                    }
+                    unsafe { (api.close)(handle as *mut c_void) };
+                    NATIVE_UHD_SESSIONS.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
         }
         self.opened.store(false, Ordering::SeqCst);
         {
@@ -2157,7 +2622,10 @@ impl SdrDevice for B200Device {
     fn set_wideband_iq_enabled(&self, enabled: bool) {
         self.wideband_iq.store(enabled, Ordering::Relaxed);
     }
-    fn set_iq_recording_enabled(&self, _enabled: bool) {}
+    fn set_iq_recording_enabled(&self, enabled: bool) {
+        // Only build the cu8 tap while an IQ recording / UVD actually needs it.
+        self.want_iq_cu8.store(enabled, Ordering::SeqCst);
+    }
     fn gain_max_db(&self) -> f64 {
         76.0
     }
@@ -2167,9 +2635,6 @@ impl SdrDevice for B200Device {
             return Ok(());
         }
         let res: Result<(), String> = async {
-            let Some(bridge) = find_uhd_bridge() else {
-                return Err("USRP B200mini requires UHD and sdrscan-uhd-bridge next to the server".to_string());
-            };
             let rate = self.sample_rate();
             let freq = {
                 let dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
@@ -2182,6 +2647,24 @@ impl SdrDevice for B200Device {
                 .baseband_filter_hz
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            let effective_args = self.effective_uhd_args();
+            if let Some(lib_path) = find_uhd_library() {
+                self.open_native(
+                    &lib_path,
+                    rate,
+                    freq,
+                    gain,
+                    &serial,
+                    &antenna,
+                    filter,
+                    &effective_args,
+                )
+                .await?;
+                return Ok(());
+            }
+            let Some(bridge) = find_uhd_bridge() else {
+                return Err("USRP B200mini requires UHD and sdrscan-uhd library/bridge next to the server".to_string());
+            };
             let mut cmd = b200_command(&bridge);
             cmd.arg("--rate").arg(rate.to_string())
                 .arg("--freq").arg(freq.to_string())
@@ -2195,7 +2678,6 @@ impl SdrDevice for B200Device {
             if let Some(hz) = filter {
                 cmd.arg("--bandwidth").arg(hz.to_string());
             }
-            let effective_args = self.effective_uhd_args();
             if !effective_args.is_empty() {
                 cmd.arg("--args").arg(&effective_args);
             }
@@ -2250,7 +2732,7 @@ impl SdrDevice for B200Device {
             }
             let ctrl_port: u16 = parts[1].parse().map_err(|_| "invalid UHD control port".to_string())?;
             let data_port: u16 = parts[2].parse().map_err(|_| "invalid UHD data port".to_string())?;
-            let ctrl = tokio::time::timeout(
+            let mut ctrl = tokio::time::timeout(
                 Duration::from_secs(10),
                 TcpStream::connect(("127.0.0.1", ctrl_port)),
             )
@@ -2335,62 +2817,19 @@ impl SdrDevice for B200Device {
             });
             *self.reader.lock().unwrap_or_else(|e| e.into_inner()) = Some(reader_handle);
             *self.frames.lock().await = Some(rx);
-            let mut conn = B200Conn { child, ctrl, ctrl_buf: Vec::new() };
-            let hello = match b200_read_reply(&mut conn.ctrl, &mut conn.ctrl_buf, 10000).await {
+            let mut ctrl_buf = Vec::new();
+            let hello = match b200_read_reply(&mut ctrl, &mut ctrl_buf, 10000).await {
                 Ok(v) => v,
                 Err(e) => {
-                    let _ = conn.child.kill().await;
-                    let _ = conn.child.wait().await;
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
                     return Err(e);
                 }
             };
-            let kv = parse_kv(&hello);
-            if let Some(v) = kv.get("rate").and_then(|s| s.parse::<f64>().ok()) {
-                if v.is_finite() && v > 0.0 {
-                    let actual = (v.round() as u32).clamp(1_000_000, b200_max_rate());
-                    self.sr_atomic.store(actual as u64, Ordering::Relaxed);
-                    let mut dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
-                    dsp.sample_rate = actual;
-                    dsp.reset_tails();
-                    dsp.reset_filters();
-                    dsp.fast_key = None;
-                    dsp.fast_stages.clear();
-                }
-            }
-            if let Some(v) = kv.get("freq").and_then(|s| s.parse::<f64>().ok()) {
-                if v.is_finite() && v > 0.0 {
-                    self.dsp.lock().unwrap_or_else(|e| e.into_inner()).freq = v.round() as u64;
-                }
-            }
-            if let Some(v) = kv.get("gain").and_then(|s| s.parse::<f64>().ok()) {
-                if v.is_finite() {
-                    *self.gain_db.lock().unwrap_or_else(|e| e.into_inner()) = v;
-                }
-            }
-            if let Some(v) = kv.get("antenna") {
-                *self.antenna.lock().unwrap_or_else(|e| e.into_inner()) = v.clone();
-            }
-            if let Some(v) = kv.get("serial") {
-                if !v.is_empty() {
-                    *self.serial.lock().unwrap_or_else(|e| e.into_inner()) = v.clone();
-                }
-            }
-            let product = kv.get("product").cloned().unwrap_or_default();
-            {
-                let mut info = self.info.lock().unwrap_or_else(|e| e.into_inner());
-                info.connected = true;
-                info.sample_rate = self.sr_atomic.load(Ordering::Relaxed);
-                info.gain_db = Some((*self.gain_db.lock().unwrap_or_else(|e| e.into_inner()) * 10.0).round() / 10.0);
-                if !product.is_empty() {
-                    info.name = if product.to_uppercase().starts_with("USRP") {
-                        product.clone()
-                    } else {
-                        format!("USRP {product}")
-                    };
-                    info.tuner = product;
-                }
-            }
-            *self.conn.lock().await = Some(conn);
+            self.apply_b200_hello(&hello);
+            *self.conn.lock().await = Some(B200Conn {
+                backend: B200Backend::Bridge { child, ctrl, ctrl_buf },
+            });
             Ok(())
         }
         .await;
@@ -2926,6 +3365,7 @@ impl SdrDevice for B200Device {
             }
         };
         let wideband = self.wideband_iq.load(Ordering::Relaxed);
+        let want_cu8 = self.want_iq_cu8.load(Ordering::Relaxed);
         let dsp = self.dsp.clone();
         tokio::task::spawn_blocking(move || {
             let samples = payload.len() / 4;
@@ -2947,21 +3387,30 @@ impl SdrDevice for B200Device {
             // Record the same DC-free IQ the live spectrum/demodulator uses,
             // otherwise the saved cu8 gets a centre LO spike the panorama
             // never shows (wrong signal vs what is seen on screen).
-            let mut cu8 = Vec::with_capacity(samples * 2);
+            let mut cu8 = if want_cu8 {
+                Vec::with_capacity(samples * 2)
+            } else {
+                Vec::new()
+            };
             for c in iq.iter_mut() {
                 c.re -= mr;
                 c.im -= mi;
-                // Round (not truncate): truncation shifts the whole file by
-                // -0.5 LSB, which the IQ viewer shows as a +25 dB centre spike.
-                cu8.push((c.re * 127.5 + 127.5).round().clamp(0.0, 255.0) as u8);
-                cu8.push((c.im * 127.5 + 127.5).round().clamp(0.0, 255.0) as u8);
+                if want_cu8 {
+                    // Round-to-nearest without f32::round(): add 0.5 before the
+                    // truncating cast (truncation alone shifts the file by
+                    // -0.5 LSB, which shows as a +25 dB centre spike in IQ view).
+                    cu8.push((c.re * 127.5 + 128.0).clamp(0.0, 255.0) as u8);
+                    cu8.push((c.im * 127.5 + 128.0).clamp(0.0, 255.0) as u8);
+                }
             }
             let mut guard = dsp.lock().unwrap_or_else(|e| e.into_inner());
             let mut out = guard.demod_iq(&iq, true, wideband);
             if out.spectrum.is_some() {
                 out.spectrum_bins = guard.bins;
             }
-            out.iq_cu8 = Some(cu8);
+            if want_cu8 {
+                out.iq_cu8 = Some(cu8);
+            }
             if wideband {
                 out.raw_iq = Some(Arc::new(iq));
                 out.raw_iq_scale = 1.0;

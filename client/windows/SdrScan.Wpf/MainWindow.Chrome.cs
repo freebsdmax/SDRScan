@@ -37,6 +37,8 @@ public partial class MainWindow
         TabUvd.IsChecked = MainTabs.SelectedIndex == 3;
         TabAnalysis.IsChecked = MainTabs.SelectedIndex == 5;
         TabServer.IsChecked = MainTabs.SelectedIndex == 4;
+        // Pause live spectrum frames while the Spectrum tab is not visible.
+        UpdateSpectrumSubscription();
     }
 
     private void WindowMinimize_Click(object sender, RoutedEventArgs e) =>

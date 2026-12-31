@@ -837,7 +837,7 @@ async fn ws_connection(socket: WebSocket, st: AppState, addr: SocketAddr) {
             Message::Text(text) => {
                 sysmon::add_rx(text.as_str().len());
                 if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text.as_str()) {
-                    handle_ws(&st, &engine, &cfg, &hub, Value::Object(map)).await;
+                    handle_ws(&st, &engine, &cfg, &hub, &client, Value::Object(map)).await;
                 }
             }
             Message::Binary(bin) => {
@@ -861,11 +861,20 @@ async fn broadcast_record_filter(hub: &Hub, cfg: &config::Config) {
     }));
 }
 
-async fn handle_ws(st: &AppState, engine: &Arc<Engine>, cfg: &Arc<config::Config>, hub: &Arc<Hub>, msg: Value) {
+async fn handle_ws(st: &AppState, engine: &Arc<Engine>, cfg: &Arc<config::Config>, hub: &Arc<Hub>, client: &hub::Client, msg: Value) {
     let Some(obj) = msg.as_object() else { return };
     let kind = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
     let publish_state = || async { engine.emit_state().await };
     match kind {
+        "spectrum_subscribe" => {
+            // Per-client pause/resume of live spectrum frames (inactive tab).
+            let on = obj
+                .get("on")
+                .or_else(|| obj.get("enabled"))
+                .map(json_bool)
+                .unwrap_or(true);
+            hub.set_client_spectrum(client.id, on);
+        }
         "start" => engine.start(true).await,
         "stop" => engine.stop().await,
         "stop_scan" => {

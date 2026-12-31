@@ -167,6 +167,16 @@ fun App(initialHost: String, initialPort: Int) {
     var port by remember { mutableStateOf(initialPort.toString()) }
     var tab by remember { mutableStateOf(0) }
 
+    // Live spectrum frames only while the Spectrum tab is visible; the server
+    // pauses them for this client otherwise (saves Wi-Fi/mobile traffic).
+    LaunchedEffect(tab, connected) {
+        if (connected) {
+            SdrService.send(context, SdrService.ACTION_SPECTRUM_SUBSCRIBE) {
+                putExtra(SdrService.EXTRA_ON, tab == 1)
+            }
+        }
+    }
+
     Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 10.dp, vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("SDR", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color(0xFFE6EDF3))

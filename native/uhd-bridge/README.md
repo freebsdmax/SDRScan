@@ -29,10 +29,15 @@ cmake -S native/uhd-bridge -B native/uhd-bridge/build -DCMAKE_BUILD_TYPE=Release
 cmake --build native/uhd-bridge/build -j
 ```
 
-The resulting binary is named `sdrscan-uhd-bridge.exe` on Windows and
-`sdrscan-uhd-bridge` on Linux. Both server cores look for it next to the
+The build produces two artifacts: the legacy helper process
+`sdrscan-uhd-bridge.exe` / `sdrscan-uhd-bridge` and the in-process shared
+library `sdrscan-uhd.dll` / `sdrscan-uhd.so` (the Rust core prefers the
+library: no bridge process, no loopback TCP, UHD writes directly into the
+server's buffers; SDR++ `usrp_source`-style). Both are searched next to the
 executable, in `vendor/windows-uhd`, in `bin`, in `native/uhd-bridge/build`,
-or via `SDRSCAN_UHD_BRIDGE`.
+or via `SDRSCAN_UHD_LIBRARY` / `SDRSCAN_UHD_BRIDGE`. Set
+`SDRSCAN_UHD_NATIVE=0` (or `SDRSCAN_UHD_BRIDGE=<path>`) to force the old
+bridge process.
 
-If the bridge is missing, B200 discovery silently reports no devices and the
-rest of the server keeps working normally.
+If both artifacts are missing, B200 discovery silently reports no devices and
+the rest of the server keeps working normally.

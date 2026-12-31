@@ -2675,6 +2675,11 @@ impl Engine {
     }
 
     async fn publish_panorama_frame(&self) -> bool {
+        // Nobody is looking at the Spectrum tab right now — skip snapshot,
+        // base64 and JSON work entirely.
+        if !self.hub.any_wants_spectrum() {
+            return false;
+        }
         let Some(frame) = self.device.panorama_frame() else {
             return false;
         };
@@ -2759,6 +2764,9 @@ impl Engine {
 
     pub(crate) async fn emit_spectrum(&self, chunk: &AudioChunk) {
         if self.inner.lock().await.worker {
+            return;
+        }
+        if !self.hub.any_wants_spectrum() {
             return;
         }
         if self.device.spectrum_source_separate() {

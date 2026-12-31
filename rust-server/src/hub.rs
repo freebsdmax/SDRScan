@@ -22,6 +22,9 @@ pub struct Client {
     queue: Mutex<VecDeque<Out>>,
     closed: AtomicBool,
     watch_tx: watch::Sender<u64>,
+    /// Live spectrum frames can be paused per client (inactive Spectrum tab):
+    /// the server then skips them for this client, saving traffic and CPU.
+    wants_spectrum: AtomicBool,
 }
 
 impl Client {
@@ -34,11 +37,20 @@ impl Client {
             queue: Mutex::new(VecDeque::with_capacity(QUEUE_MAX)),
             closed: AtomicBool::new(false),
             watch_tx,
+            wants_spectrum: AtomicBool::new(true),
         })
     }
 
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.watch_tx.subscribe()
+    }
+
+    pub fn set_wants_spectrum(&self, on: bool) {
+        self.wants_spectrum.store(on, Ordering::Relaxed);
+    }
+
+    pub fn wants_spectrum(&self) -> bool {
+        self.wants_spectrum.load(Ordering::Relaxed)
     }
 
     fn push(&self, item: Out) {
@@ -131,9 +143,34 @@ impl Hub {
             .collect()
     }
 
-    pub fn publish_json(&self, v: &Value) {
-        let text = Arc::new(compact_json(v));
+    pub fn set_client_spectrum(&self, id: u64, on: bool) {
         for c in self.snapshot() {
+            if c.id == id {
+                c.set_wants_spectrum(on);
+            }
+        }
+    }
+
+    /// True while at least one connected client is showing its Spectrum tab.
+    pub fn any_wants_spectrum(&self) -> bool {
+        self.clients
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.wants_spectrum())
+    }
+
+    pub fn publish_json(&self, v: &Value) {
+        let clients = self.snapshot();
+        let is_spectrum = v.get("type").and_then(|t| t.as_str()) == Some("spectrum");
+        if is_spectrum && !clients.iter().any(|c| c.wants_spectrum()) {
+            return;
+        }
+        let text = Arc::new(compact_json(v));
+        for c in clients {
+            if is_spectrum && !c.wants_spectrum() {
+                continue;
+            }
             c.push(Out::Text(text.clone()));
         }
     }

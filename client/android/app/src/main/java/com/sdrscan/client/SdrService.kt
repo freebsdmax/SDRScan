@@ -57,6 +57,7 @@ class SdrService : Service(), SdrClient.Listener {
         const val ACTION_IQ_STOP = "com.sdrscan.IQ_STOP"
         const val ACTION_IQ_REFRESH = "com.sdrscan.IQ_REFRESH"
         const val ACTION_IQ_DELETE = "com.sdrscan.IQ_DELETE"
+        const val ACTION_SPECTRUM_SUBSCRIBE = "com.sdrscan.SPECTRUM_SUBSCRIBE"
 
         const val EXTRA_URL = "url"
         const val EXTRA_FREQ = "freq"
@@ -72,6 +73,7 @@ class SdrService : Service(), SdrClient.Listener {
         const val EXTRA_PERCENT = "percent"
         const val EXTRA_IDS = "ids"
         const val EXTRA_PAYLOAD = "payload"
+        const val EXTRA_ON = "on"
 
         const val DEFAULT_PORT = 47391
 
@@ -225,6 +227,10 @@ class SdrService : Service(), SdrClient.Listener {
                 val payload = JSONObject().put("type", "gain")
                 if (dbValue.isNaN()) payload.put("db", "auto") else payload.put("db", dbValue)
                 client.send(payload)
+            }
+            ACTION_SPECTRUM_SUBSCRIBE -> {
+                val on = intent.getBooleanExtra(EXTRA_ON, true)
+                client.send(JSONObject().put("type", "spectrum_subscribe").put("on", on))
             }
             ACTION_SPECTRUM_CONFIG -> {
                 val payload = JSONObject().put("type", "spectrum_config")

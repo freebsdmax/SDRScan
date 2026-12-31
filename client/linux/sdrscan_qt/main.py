@@ -851,6 +851,15 @@ class MainWindow(QMainWindow):
                 btn.setChecked(i == index)
             if hasattr(self.titlebar, "server_tab_btn"):
                 self.titlebar.server_tab_btn.setChecked(index == 5)
+            self._send_spectrum_subscription()
+
+    def _send_spectrum_subscription(self, on: bool | None = None) -> None:
+        # Pause live spectrum frames on the server while another tab is shown.
+        if not getattr(self, "connected", False):
+            return
+        if on is None:
+            on = self.stack.currentIndex() == 1
+        self.send({"type": "spectrum_subscribe", "on": bool(on)})
 
     # ------------------------------------------------------------- status
     def _on_status_signal(self, text: str) -> None:
@@ -962,6 +971,7 @@ class MainWindow(QMainWindow):
             self.set_status("підключено")
             threading.Thread(target=self._fetch_recordings_bg, daemon=True).start()
             self.spec_panel.send_all_settings()
+            self._send_spectrum_subscription()
             self.sync_iq_record_status()
         elif kind == "state":
             self._apply_state(message)

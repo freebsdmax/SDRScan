@@ -55,3 +55,11 @@ $outDir = Join-Path $root "dist\windows\build"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 Copy-Item $exe.FullName (Join-Path $outDir "sdrscan-uhd-bridge.exe") -Force
 Write-Host "sdrscan-uhd-bridge.exe -> $outDir"
+$dll = Get-ChildItem $BuildDir -Recurse -Filter "sdrscan-uhd.dll" -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+if ($dll) {
+    Copy-Item $dll.FullName (Join-Path $outDir "sdrscan-uhd.dll") -Force
+    Write-Host "sdrscan-uhd.dll -> $outDir"
+} else {
+    Write-Host "warning: sdrscan-uhd.dll not produced (Rust will use the bridge process)"
+}
