@@ -29,6 +29,7 @@ internal sealed class IqManageDialog : Window
     private readonly TextBlock _countText;
     private readonly Border _confirmOverlay;
     private readonly TextBlock _confirmTitle;
+    private readonly TextBlock _confirmMessage;
     private List<string> _pendingIds = new();
     private IqManageAction _pendingAction = IqManageAction.Cancel;
     private bool _syncingChecks;
@@ -318,14 +319,15 @@ internal sealed class IqManageDialog : Window
             TextWrapping = TextWrapping.Wrap,
         };
         confirmPanel.Children.Add(_confirmTitle);
-        confirmPanel.Children.Add(new TextBlock
+        _confirmMessage = new TextBlock
         {
-            Text = "Файли буде стерто з диска без можливості відновлення.",
+            Text = "",
             Foreground = muted,
             FontSize = 11,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 6, 0, 14),
-        });
+        };
+        confirmPanel.Children.Add(_confirmMessage);
         var confirmButtons = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -346,7 +348,7 @@ internal sealed class IqManageDialog : Window
         };
         var confirmDelete = new Button
         {
-            Content = "Видалити",
+            Content = "Так, видалити",
             Foreground = danger,
             BorderBrush = dangerLine,
             Background = dangerBg,
@@ -468,9 +470,23 @@ internal sealed class IqManageDialog : Window
         _pendingAction = action;
         _pendingIds = rows.Select(r => r.Rec.Id).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (_pendingIds.Count == 0) return;
-        _confirmTitle.Text = action == IqManageAction.DeleteServerSelected
-            ? $"Видалити з сервера IQ-записи ({_pendingIds.Count})?"
-            : $"Видалити з клієнта IQ-записи ({_pendingIds.Count})?";
+        var n = _pendingIds.Count;
+        if (action == IqManageAction.DeleteServerSelected)
+        {
+            _confirmTitle.Text = $"Видалення файлів із СЕРВЕРА ({n})";
+            _confirmMessage.Text =
+                $"Ви видаляєте {n} IQ-запис(ів) із сервера.\n" +
+                "Файли буде стерто з диска сервера без можливості відновлення.\n" +
+                "Ви точно впевнені, що це потрібно?";
+        }
+        else
+        {
+            _confirmTitle.Text = $"Видалення файлів з клієнта ({n})";
+            _confirmMessage.Text =
+                $"Ви видаляєте {n} локальних IQ-запис(ів) з цього комп'ютера.\n" +
+                "Локальні файли буде стерто без можливості відновлення.\n" +
+                "Ви точно впевнені, що це потрібно?";
+        }
         _confirmOverlay.Visibility = Visibility.Visible;
     }
 }
