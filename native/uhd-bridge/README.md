@@ -41,3 +41,15 @@ bridge process.
 
 If both artifacts are missing, B200 discovery silently reports no devices and
 the rest of the server keeps working normally.
+
+## USB disconnect / reconnect
+
+The Rust core keeps running when the B200 is unplugged: the slot stays in the
+"disconnected, retrying" state and reopens the same serial once the receiver
+appears again. The in-process library marks a session as abandoned on USB
+loss and intentionally leaks its libuhd objects instead of running their
+destructors against a dead WinUSB handle (which can fail-fast the whole
+process with `0xC0000409`); a fresh session is created after replug. Long
+`recv()` stalls with no samples for >2 s are treated as device loss too,
+because libuhd's USB task loop may exit silently after an unplug and then only
+return `TIMEOUT`.

@@ -1886,6 +1886,7 @@ struct UhdNativeApi {
     control: unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_char, c_int) -> c_int,
     recv: unsafe extern "C" fn(*mut c_void, *mut c_void, usize, *mut u32, c_int) -> c_long,
     close: unsafe extern "C" fn(*mut c_void),
+    abandon: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
 struct UhdNativeLib {
@@ -1921,6 +1922,7 @@ type UhdControlFn =
 type UhdRecvFn =
     unsafe extern "C" fn(*mut c_void, *mut c_void, usize, *mut u32, c_int) -> c_long;
 type UhdCloseFn = unsafe extern "C" fn(*mut c_void);
+type UhdAbandonFn = unsafe extern "C" fn(*mut c_void);
 type UhdListFn = unsafe extern "C" fn(*mut c_char, c_int) -> c_int;
 
 fn load_uhd_library(path: &Path) -> Result<UhdNativeLib, String> {
@@ -1939,12 +1941,16 @@ fn load_uhd_library(path: &Path) -> Result<UhdNativeLib, String> {
         let close = *lib
             .get::<UhdCloseFn>(b"sdrscan_uhd_close\0")
             .map_err(|e| format!("sdrscan_uhd_close: {e}"))?;
+        let abandon = lib
+            .get::<UhdAbandonFn>(b"sdrscan_uhd_abandon\0")
+            .ok()
+            .map(|s| *s);
         let list = *lib
             .get::<UhdListFn>(b"sdrscan_uhd_list\0")
             .map_err(|e| format!("sdrscan_uhd_list: {e}"))?;
         Ok(UhdNativeLib {
             _lib: lib,
-            api: UhdNativeApi { control, recv, close },
+            api: UhdNativeApi { control, recv, close, abandon },
             open,
             list,
         })
@@ -2086,6 +2092,13 @@ fn native_control(api: UhdNativeApi, handle: usize, line: &str) -> Result<String
     }
 }
 
+fn native_abandon_and_close(api: UhdNativeApi, handle: usize) {
+    if let Some(abandon) = api.abandon {
+        unsafe { abandon(handle as *mut c_void) };
+    }
+    unsafe { (api.close)(handle as *mut c_void) };
+}
+
 async fn b200_ctrl_request(conn: &mut B200Conn, line: &str) -> Result<String, String> {
     match &mut conn.backend {
         B200Backend::Bridge { ctrl, ctrl_buf, .. } => {
@@ -2200,6 +2213,9 @@ pub struct B200Device {
     frames: tokio::sync::Mutex<Option<tokio::sync::mpsc::Receiver<Result<(Vec<u8>, u32), String>>>>,
     reader: Mutex<Option<tokio::task::JoinHandle<()>>>,
     opened: AtomicBool,
+    /// Set after a native UHD read/control failure so close() abandons the
+    /// session instead of running libuhd destructors on a dead USB device.
+    faulted: AtomicBool,
     wideband_iq: AtomicBool,
     want_iq_cu8: AtomicBool,
     last_error: Mutex<String>,
@@ -2264,6 +2280,7 @@ impl B200Device {
             frames: tokio::sync::Mutex::new(None),
             reader: Mutex::new(None),
             opened: AtomicBool::new(false),
+            faulted: AtomicBool::new(false),
             wideband_iq: AtomicBool::new(false),
             want_iq_cu8: AtomicBool::new(false),
             last_error: Mutex::new(String::new()),
@@ -2387,11 +2404,11 @@ impl B200Device {
         {
             Ok(Ok(v)) => v,
             Ok(Err(e)) => {
-                unsafe { (lib.api.close)(handle_addr as *mut c_void) };
+                native_abandon_and_close(lib.api, handle_addr);
                 return Err(e);
             }
             Err(e) => {
-                unsafe { (lib.api.close)(handle_addr as *mut c_void) };
+                native_abandon_and_close(lib.api, handle_addr);
                 return Err(format!("UHD hello task failed: {e}"));
             }
         };
@@ -2434,7 +2451,7 @@ impl B200Device {
         let thread = match thread_res {
             Ok(t) => t,
             Err(e) => {
-                unsafe { (api.close)(handle_addr as *mut c_void) };
+                native_abandon_and_close(api, handle_addr);
                 return Err(format!("cannot start UHD receiver thread: {e}"));
             }
         };
@@ -2479,17 +2496,32 @@ impl B200Device {
                 }
                 B200Backend::Native { api, handle, stop, thread, _lib } => {
                     stop.store(true, Ordering::SeqCst);
+                    let mut joined = true;
                     if let Some(t) = thread {
-                        let _ = tokio::task::spawn_blocking(move || {
+                        let wait = tokio::task::spawn_blocking(move || {
                             let _ = t.join();
-                        })
-                        .await;
+                        });
+                        joined = tokio::time::timeout(Duration::from_secs(3), wait)
+                            .await
+                            .is_ok();
                     }
-                    unsafe { (api.close)(handle as *mut c_void) };
+                    let faulted = self.faulted.swap(false, Ordering::SeqCst) || !joined;
+                    if faulted {
+                        if let Some(abandon) = api.abandon {
+                            unsafe { abandon(handle as *mut c_void) };
+                        }
+                    }
+                    if joined {
+                        unsafe { (api.close)(handle as *mut c_void) };
+                    }
+                    // When the receiver thread is still stuck inside a UHD
+                    // call we deliberately leak the abandoned session rather
+                    // than delete objects it is still using.
                     NATIVE_UHD_SESSIONS.fetch_sub(1, Ordering::SeqCst);
                 }
             }
         }
+        self.faulted.store(false, Ordering::SeqCst);
         self.opened.store(false, Ordering::SeqCst);
         {
             let mut dsp = self.dsp.lock().unwrap_or_else(|e| e.into_inner());
@@ -2577,16 +2609,22 @@ impl B200Device {
     }
 
     async fn read_frame(&self) -> Result<(Vec<u8>, u32), String> {
-        let mut guard = self.frames.lock().await;
-        let rx = guard
-            .as_mut()
-            .ok_or_else(|| "B200 device is not open".to_string())?;
-        match tokio::time::timeout(Duration::from_secs(3), rx.recv()).await {
-            Err(_) => Err("B200 stream timeout".to_string()),
-            Ok(Some(Ok(frame))) => Ok(frame),
-            Ok(Some(Err(e))) => Err(e),
-            Ok(None) => Err("UHD bridge data stream closed".to_string()),
+        let res = {
+            let mut guard = self.frames.lock().await;
+            let Some(rx) = guard.as_mut() else {
+                return Err("B200 device is not open".to_string());
+            };
+            match tokio::time::timeout(Duration::from_secs(3), rx.recv()).await {
+                Err(_) => Err("B200 stream timeout".to_string()),
+                Ok(Some(Ok(frame))) => Ok(frame),
+                Ok(Some(Err(e))) => Err(e),
+                Ok(None) => Err("UHD bridge data stream closed".to_string()),
+            }
+        };
+        if res.is_err() {
+            self.faulted.store(true, Ordering::SeqCst);
         }
+        res
     }
 }
 
@@ -2886,7 +2924,13 @@ impl SdrDevice for B200Device {
         if hw_change {
             let mut guard = self.conn.lock().await;
             if let Some(conn) = guard.as_mut() {
-                let reply = b200_ctrl_request(conn, &format!("TUNE {freq}")).await?;
+                let reply = match b200_ctrl_request(conn, &format!("TUNE {freq}")).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.faulted.store(true, Ordering::SeqCst);
+                        return Err(e);
+                    }
+                };
                 if let Some(actual) = reply
                     .split_whitespace()
                     .next()
@@ -3012,6 +3056,7 @@ impl SdrDevice for B200Device {
                     }
                 }
                 Err(e) => {
+                    self.faulted.store(true, Ordering::SeqCst);
                     self.set_error(e);
                     return false;
                 }
@@ -3110,6 +3155,7 @@ impl SdrDevice for B200Device {
                         *self.antenna.lock().unwrap_or_else(|e| e.into_inner()) = actual;
                     }
                     Err(e) => {
+                        self.faulted.store(true, Ordering::SeqCst);
                         self.set_error(e);
                         return false;
                     }
@@ -3157,6 +3203,7 @@ impl SdrDevice for B200Device {
                     None => "BANDWIDTH auto".to_string(),
                 };
                 if let Err(e) = b200_ctrl_request(conn, &command).await {
+                    self.faulted.store(true, Ordering::SeqCst);
                     *self
                         .baseband_filter_hz
                         .lock()
@@ -3336,6 +3383,7 @@ impl SdrDevice for B200Device {
                     }
                 }
                 Err(e) => {
+                    self.faulted.store(true, Ordering::SeqCst);
                     self.set_error(e);
                     return false;
                 }

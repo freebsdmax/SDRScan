@@ -1443,8 +1443,9 @@ impl AutoDiscovery {
             .filter(is_b200_driver)
             .collect();
         if usb_count == 0 {
-            let stale = self.stale_ids("b200", &HashSet::new());
-            self.remove_stale(stale).await;
+            // Keep disconnected B200 slots so the slot pump reopens the same
+            // serial when it is plugged back in (no UHD re-enumeration while a
+            // session is alive/abandoned, and the core just waits for USB).
             return;
         }
         if slots.iter().any(|i| is_placeholder(&i.id))

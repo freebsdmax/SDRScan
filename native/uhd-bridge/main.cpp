@@ -45,6 +45,7 @@ static constexpr socket_t kInvalidSocket = -1;
 #include <uhd/version.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -873,6 +874,7 @@ struct UhdLibSession {
     uhd::usrp::multi_usrp::sptr usrp;
     uhd::rx_streamer::sptr rx_stream;
     bool bandwidth_auto = true;
+    std::atomic<bool> fatal{false};
     double bandwidth_hz = 0.0;
     double actual_rate = 0.0;
     double actual_freq = 0.0;
@@ -880,6 +882,10 @@ struct UhdLibSession {
     std::string actual_antenna;
     std::string serial;
     std::string product;
+    std::chrono::steady_clock::time_point last_sample =
+        std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point opened_at =
+        std::chrono::steady_clock::now();
     std::mutex mtx;
 
     void apply_bandwidth(bool auto_mode, double requested) {
@@ -925,6 +931,47 @@ std::string lib_trim(const std::string& in) {
     return in.substr(a, b - a + 1);
 }
 
+// Sessions whose USB device disappeared are deliberately leaked instead of
+// being destroyed: libuhd's destructors / pending WinUSB transfers can
+// fail-fast the whole server process when the device is already gone
+// (STATUS_STACK_BUFFER_OVERRUN), whereas a leaked session keeps the core
+// alive and lets a fresh session open the receiver after it is replugged.
+std::mutex g_abandoned_mutex;
+std::vector<UhdLibSession*> g_abandoned;
+
+void abandon_session(UhdLibSession* s) {
+    if (!s) return;
+    {
+        std::lock_guard<std::mutex> lk(g_abandoned_mutex);
+        g_abandoned.push_back(s);
+    }
+    std::cerr << "[uhd-bridge] session abandoned after device loss; "
+                 "keeping core alive and waiting for reconnect\n";
+}
+
+bool looks_like_transport_error(const std::string& msg) {
+    std::string low = msg;
+    for (auto& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    static const char* needles[] = {
+        "usb", "libusb", "no_device", "no device", "disconnect",
+        "ioerror", "input/output", "broken pipe", "transfer", "timed out",
+        "timeout", "not responding",
+    };
+    for (const char* n : needles) {
+        if (low.find(n) != std::string::npos) return true;
+    }
+    return false;
+}
+
+long long sim_fault_after_ms() {
+    static const long long ms = [] {
+        const char* v = std::getenv("SDRSCAN_UHD_SIMULATE_FAULT_MS");
+        if (!v || !*v) return 0LL;
+        try { return std::stoll(v); } catch (...) { return 0LL; }
+    }();
+    return ms > 0 ? ms : 0;
+}
+
 } // namespace
 
 extern "C" {
@@ -939,6 +986,7 @@ SDRSCAN_UHD_API void* sdrscan_uhd_open(
     double bandwidth,
     char* err,
     int err_len) {
+    std::unique_ptr<UhdLibSession> session;
     try {
         configure_images_dir();
 #ifdef _WIN32
@@ -973,7 +1021,7 @@ SDRSCAN_UHD_API void* sdrscan_uhd_open(
         for (auto& s : owned) argv.push_back(const_cast<char*>(s.c_str()));
         Options opt = parse_options(static_cast<int>(argv.size()), argv.data());
 
-        auto session = std::make_unique<UhdLibSession>();
+        session = std::make_unique<UhdLibSession>();
         session->opt = opt;
         uhd::device_addr_t addr(make_device_args(opt));
         session->usrp = uhd::usrp::multi_usrp::make(addr);
@@ -1027,11 +1075,21 @@ SDRSCAN_UHD_API void* sdrscan_uhd_open(
         uhd::stream_cmd_t stream_cmd(uhd::stream_cmd_t::STREAM_MODE_START_CONTINUOUS);
         stream_cmd.stream_now = true;
         session->rx_stream->issue_stream_cmd(stream_cmd);
+        session->opened_at = std::chrono::steady_clock::now();
+        session->last_sample = session->opened_at;
         return static_cast<void*>(session.release());
     } catch (const std::exception& e) {
+        if (session && (session->usrp || session->rx_stream)) {
+            // Device vanished mid-open after UHD objects were created; never
+            // run their destructors on a dead USB handle.
+            abandon_session(session.release());
+        }
         lib_set_err(err, err_len, e.what());
         return nullptr;
     } catch (...) {
+        if (session && (session->usrp || session->rx_stream)) {
+            abandon_session(session.release());
+        }
         lib_set_err(err, err_len, "unknown UHD open error");
         return nullptr;
     }
@@ -1042,6 +1100,10 @@ SDRSCAN_UHD_API int sdrscan_uhd_control(
     if (!handle || !line) return -1;
     auto* s = static_cast<UhdLibSession*>(handle);
     std::lock_guard<std::mutex> lock(s->mtx);
+    if (s->fatal) {
+        lib_set_err(reply, reply_len, "USRP device disconnected");
+        return -1;
+    }
     try {
         std::istringstream is(line);
         std::string cmd;
@@ -1107,9 +1169,12 @@ SDRSCAN_UHD_API int sdrscan_uhd_control(
         }
         return 0;
     } catch (const std::exception& e) {
-        lib_set_err(reply, reply_len, e.what());
+        const std::string msg = e.what();
+        if (looks_like_transport_error(msg)) s->fatal = true;
+        lib_set_err(reply, reply_len, msg);
         return -1;
     } catch (...) {
+        s->fatal = true;
         lib_set_err(reply, reply_len, "unknown UHD control error");
         return -1;
     }
@@ -1125,7 +1190,21 @@ SDRSCAN_UHD_API long sdrscan_uhd_recv(
     if (!handle || !out_sc16) return -1;
     auto* s = static_cast<UhdLibSession*>(handle);
     std::lock_guard<std::mutex> lock(s->mtx);
+    if (s->fatal) {
+        if (flags_out) *flags_out = 2;
+        return -1;
+    }
     try {
+        const auto sim_ms = sim_fault_after_ms();
+        if (sim_ms > 0
+            && std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - s->opened_at)
+                   .count()
+                >= sim_ms) {
+            s->fatal = true;
+            if (flags_out) *flags_out = 2;
+            return -1;
+        }
         uhd::rx_metadata_t md;
         double timeout = timeout_ms > 0 ? static_cast<double>(timeout_ms) / 1000.0 : 0.0;
         size_t n = s->rx_stream->recv(
@@ -1137,25 +1216,61 @@ SDRSCAN_UHD_API long sdrscan_uhd_recv(
                    md.error_code != uhd::rx_metadata_t::ERROR_CODE_TIMEOUT) {
             flags |= 2;
         }
+        if (n > 0) {
+            s->last_sample = std::chrono::steady_clock::now();
+        } else if (flags == 0
+                   && std::chrono::steady_clock::now() - s->last_sample
+                          > std::chrono::milliseconds(2000)) {
+            // libuhd's USB task loop can die silently after an unplug and
+            // recv() then only returns TIMEOUT forever.  Treat a long
+            // no-sample stall as device loss so the core retries/reconnects.
+            flags |= 2;
+        }
+        if (flags & 2) s->fatal = true;
         if (flags_out) *flags_out = flags;
+        if (flags & 2) return -1;
         return static_cast<long>(n);
     } catch (...) {
+        s->fatal = true;
         if (flags_out) *flags_out = 2;
         return -1;
     }
 }
 
+SDRSCAN_UHD_API void sdrscan_uhd_abandon(void* handle) {
+    if (!handle) return;
+    auto* s = static_cast<UhdLibSession*>(handle);
+    // Lock-free: the receiver thread may be blocked inside a UHD call holding
+    // s->mtx when USB disappears; abandoning must still be possible.
+    s->fatal.store(true, std::memory_order_release);
+}
+
 SDRSCAN_UHD_API void sdrscan_uhd_close(void* handle) {
     if (!handle) return;
     auto* s = static_cast<UhdLibSession*>(handle);
+    bool fatal = false;
     {
         std::lock_guard<std::mutex> lock(s->mtx);
-        try {
-            uhd::stream_cmd_t stop_cmd(uhd::stream_cmd_t::STREAM_MODE_STOP_CONTINUOUS);
-            stop_cmd.stream_now = true;
-            if (s->rx_stream) s->rx_stream->issue_stream_cmd(stop_cmd);
-        } catch (const std::exception&) {
+        fatal = s->fatal;
+        if (!fatal) {
+            try {
+                uhd::stream_cmd_t stop_cmd(uhd::stream_cmd_t::STREAM_MODE_STOP_CONTINUOUS);
+                stop_cmd.stream_now = true;
+                if (s->rx_stream) s->rx_stream->issue_stream_cmd(stop_cmd);
+            } catch (const std::exception& e) {
+                if (looks_like_transport_error(e.what())) {
+                    s->fatal = true;
+                    fatal = true;
+                }
+            } catch (...) {
+                s->fatal = true;
+                fatal = true;
+            }
         }
+    }
+    if (fatal) {
+        abandon_session(s);
+        return;
     }
     delete s;
 }

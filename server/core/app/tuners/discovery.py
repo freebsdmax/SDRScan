@@ -1096,7 +1096,8 @@ class AutoDiscovery:
 
         slots = slots_of()
         if int(usb_count) == 0:
-            await self._prune_stale("b200", set())
+            # Keep disconnected B200 slots: the slot pump retries the same
+            # serial and the core waits for the receiver to be plugged back in.
             return
         if any(is_wait(str(s.device.info.id)) for s in slots) and any(
             not is_wait(str(s.device.info.id)) for s in slots
