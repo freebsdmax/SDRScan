@@ -837,6 +837,48 @@ pub struct AutoDiscovery {
     scan_tick: AtomicUsize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum B200ScanAction {
+    /// Keep current slots untouched (pump is opening/reconnecting or nothing changed).
+    LeaveAsIs,
+    /// No B200 slots yet: enumerate UHD, or create one stable placeholder.
+    DiscoverInitial,
+    /// A connected placeholder is already streaming; keep its id stable.
+    KeepConnectedPlaceholder,
+    /// All slots connected, real + duplicate placeholder: remove placeholder(s).
+    RemoveConnectedPlaceholders,
+    /// All real slots connected but USB count is higher: look only for new real serials.
+    EnumerateForNewReal,
+}
+
+/// Decide what the B200 hot-plug watcher may do on this scan.  Kept pure so
+/// replug scenarios (PnP over-count, placeholder + real slot) are unit-tested.
+fn b200_scan_action(usb_count: usize, slots: &[(bool, bool)]) -> B200ScanAction {
+    if usb_count == 0 {
+        return B200ScanAction::LeaveAsIs;
+    }
+    if slots.is_empty() {
+        return B200ScanAction::DiscoverInitial;
+    }
+    // A slot is only "connected" after open+tune finished; while a worker is
+    // opening (firmware/FPGA load) never remove or recreate anything.
+    if slots.iter().any(|&(_, connected)| !connected) {
+        return B200ScanAction::LeaveAsIs;
+    }
+    let real_count = slots.iter().filter(|&&(wait, _)| !wait).count();
+    if real_count == 0 {
+        return B200ScanAction::KeepConnectedPlaceholder;
+    }
+    if slots.iter().any(|&(wait, _)| wait) {
+        return B200ScanAction::RemoveConnectedPlaceholders;
+    }
+    if usb_count <= real_count {
+        B200ScanAction::LeaveAsIs
+    } else {
+        B200ScanAction::EnumerateForNewReal
+    }
+}
+
 impl AutoDiscovery {
     pub fn new(device: Arc<MultiDevice>, manager: Arc<RtlProcessManager>) -> Arc<Self> {
         let rtl_indices = manager.entry_indices();
@@ -1436,123 +1478,123 @@ impl AutoDiscovery {
         let cfg = config::global();
         let is_b200_driver = |i: &crate::models::SdrInfo| i.driver.eq_ignore_ascii_case("b200");
         let is_placeholder = |id: &str| id.starts_with("b200-wait");
-        let mut slots: Vec<crate::models::SdrInfo> = self
+        let slots: Vec<crate::models::SdrInfo> = self
             .device
             .slot_infos()
             .into_iter()
             .filter(is_b200_driver)
             .collect();
-        if usb_count == 0 {
-            // Keep disconnected B200 slots so the slot pump reopens the same
-            // serial when it is plugged back in (no UHD re-enumeration while a
-            // session is alive/abandoned, and the core just waits for USB).
-            return;
-        }
-        if slots.iter().any(|i| is_placeholder(&i.id))
-            && slots.iter().any(|i| !is_placeholder(&i.id))
-        {
-            self.remove_placeholders("b200", &["b200-wait"]).await;
-            slots = self
-                .device
-                .slot_infos()
-                .into_iter()
-                .filter(is_b200_driver)
-                .collect();
-        }
-        let any_wait = slots.iter().any(|i| is_placeholder(&i.id));
-        let any_down = slots.iter().any(|i| !i.connected);
-        let count_changed = slots.len() != usb_count;
-        if !any_wait && !any_down && !count_changed {
-            let keep: HashSet<String> = slots.iter().map(|i| i.id.clone()).collect();
-            self.missing
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .retain(|k, _| !keep.contains(k));
-            return;
-        }
-        if any_down {
-            // The slot pump is already opening the UHD module (FPGA firmware
-            // load can take 5-10 s).  A concurrent bridge --list fights for
-            // the USB device and makes the real open time out.
-            return;
-        }
-        let items = rtltcp::list_b200_devices().await;
-        let mut keep: HashSet<String> = HashSet::new();
-        if !items.is_empty() {
-            self.remove_placeholders("b200", &["b200-wait"]).await;
-            let mut existing: HashSet<String> = self
-                .device
-                .slot_infos()
-                .into_iter()
-                .filter(|i| is_b200_driver(i) && !is_placeholder(&i.id))
-                .map(|i| i.id)
-                .collect();
-            for item in &items {
-                let serial = item.serial.trim().to_string();
-                let dev_id = if !serial.is_empty() {
-                    format!("b200-{serial}")
-                } else {
-                    format!("b200-{}", item.index)
-                };
-                keep.insert(dev_id.clone());
-                if existing.contains(&dev_id) {
-                    if !self.maybe_recreate(&dev_id).await {
+        let live: HashMap<String, bool> = self
+            .device
+            .slot_connected_states()
+            .into_iter()
+            .collect();
+        let states: Vec<(bool, bool)> = slots
+            .iter()
+            .map(|i| {
+                (
+                    is_placeholder(&i.id),
+                    live.get(&i.id).copied().unwrap_or(i.connected),
+                )
+            })
+            .collect();
+        match b200_scan_action(usb_count, &states) {
+            B200ScanAction::LeaveAsIs => {
+                if slots.iter().all(|i| !is_placeholder(&i.id)) {
+                    let mut missing = self.missing.lock().unwrap_or_else(|e| e.into_inner());
+                    for info in &slots {
+                        missing.remove(&info.id);
+                    }
+                }
+                return;
+            }
+            B200ScanAction::KeepConnectedPlaceholder => return,
+            B200ScanAction::RemoveConnectedPlaceholders => {
+                self.remove_placeholders("b200", &["b200-wait"]).await;
+                return;
+            }
+            B200ScanAction::DiscoverInitial => {
+                // No B200 slot yet.  UHD enumeration is authoritative; one
+                // stable placeholder is used only while UHD cannot see the
+                // receiver (firmware/FPGA load) or enumeration returns none.
+                let items = rtltcp::list_b200_devices().await;
+                let mut seen: HashSet<String> = HashSet::new();
+                let mut added_any = false;
+                for item in &items {
+                    let serial = item.serial.trim().to_string();
+                    let dev_id = if !serial.is_empty() {
+                        format!("b200-{serial}")
+                    } else {
+                        format!("b200-{}", item.index)
+                    };
+                    if !seen.insert(dev_id.clone()) {
                         continue;
                     }
-                    existing.remove(&dev_id);
+                    let dev = rtltcp::B200Device::with_options(
+                        &serial,
+                        cfg.b200_sample_rate,
+                        &dev_id,
+                        cfg.rtl_gain,
+                        &cfg.b200_antenna,
+                        &config::b200_effective_args(cfg),
+                    );
+                    if self.device.add_device(Arc::new(dev)).await {
+                        added_any = true;
+                        eprintln!("[discovery] hot-added USRP B200mini");
+                    }
                 }
-                let dev = rtltcp::B200Device::with_options(
-                    &serial,
-                    cfg.b200_sample_rate,
-                    &dev_id,
-                    cfg.rtl_gain,
-                    &cfg.b200_antenna,
-                    &config::b200_effective_args(cfg),
-                );
-                if self.device.add_device(Arc::new(dev)).await {
-                    existing.insert(dev_id);
-                    eprintln!("[discovery] hot-added USRP B200mini");
+                if !added_any && items.is_empty() {
+                    let dev_id = self.fresh_wait_id("b200-wait", &self.extra_b200, &mut seen);
+                    let dev = rtltcp::B200Device::with_options(
+                        "",
+                        cfg.b200_sample_rate,
+                        &dev_id,
+                        cfg.rtl_gain,
+                        &cfg.b200_antenna,
+                        &config::b200_effective_args(cfg),
+                    );
+                    if self.device.add_device(Arc::new(dev)).await {
+                        eprintln!("[discovery] hot-added USRP B200mini (waiting for UHD access)");
+                    }
                 }
+                return;
             }
-        } else {
-            keep.extend(slots.iter().map(|i| i.id.clone()));
-            let down: Vec<String> = slots
-                .iter()
-                .filter(|i| !is_placeholder(&i.id) && !i.connected)
-                .map(|i| i.id.clone())
-                .collect();
-            for id in down {
-                if self.maybe_recreate(&id).await {
-                    keep.remove(&id);
+            B200ScanAction::EnumerateForNewReal => {
+                // All real slots connected, USB count is higher (Windows PnP
+                // may over-count after replug).  Only add serials UHD actually
+                // reports as new; never create a competing placeholder.
+                let mut seen: HashSet<String> = slots
+                    .iter()
+                    .filter(|i| !is_placeholder(&i.id))
+                    .map(|i| i.id.clone())
+                    .collect();
+                let items = rtltcp::list_b200_devices().await;
+                for item in &items {
+                    let serial = item.serial.trim().to_string();
+                    let dev_id = if !serial.is_empty() {
+                        format!("b200-{serial}")
+                    } else {
+                        format!("b200-{}", item.index)
+                    };
+                    if !seen.insert(dev_id.clone()) {
+                        continue;
+                    }
+                    let dev = rtltcp::B200Device::with_options(
+                        &serial,
+                        cfg.b200_sample_rate,
+                        &dev_id,
+                        cfg.rtl_gain,
+                        &cfg.b200_antenna,
+                        &config::b200_effective_args(cfg),
+                    );
+                    if self.device.add_device(Arc::new(dev)).await {
+                        eprintln!("[discovery] hot-added USRP B200mini");
+                    }
                 }
             }
         }
-        let mut ids: HashSet<String> = self
-            .device
-            .slot_infos()
-            .into_iter()
-            .filter(is_b200_driver)
-            .map(|i| i.id)
-            .collect();
-        let deficit = usb_count.saturating_sub(ids.len()).min(8);
-        for _ in 0..deficit {
-            let dev_id = self.fresh_wait_id("b200-wait", &self.extra_b200, &mut ids);
-            let dev = rtltcp::B200Device::with_options(
-                "",
-                cfg.b200_sample_rate,
-                &dev_id,
-                cfg.rtl_gain,
-                &cfg.b200_antenna,
-                &config::b200_effective_args(cfg),
-            );
-            if self.device.add_device(Arc::new(dev)).await {
-                keep.insert(dev_id);
-                eprintln!("[discovery] hot-added USRP B200mini (waiting for UHD access)");
-            }
-        }
-        let stale = self.stale_ids("b200", &keep);
-        self.remove_stale(stale).await;
     }
+
 }
 
 // ---------------------------------------------------------------------------
@@ -1932,6 +1974,7 @@ async fn build_auto() -> (Arc<dyn SdrDevice>, Option<Arc<DiscoveryHandle>>) {
 
     // Ettus/NI USRP B200mini via the in-process UHD module.
     let b200_items = rtltcp::list_b200_devices().await;
+    let mut b200_seen: HashSet<String> = HashSet::new();
     for item in &b200_items {
         let serial = item.serial.trim().to_string();
         let dev_id = if !serial.is_empty() {
@@ -1939,6 +1982,9 @@ async fn build_auto() -> (Arc<dyn SdrDevice>, Option<Arc<DiscoveryHandle>>) {
         } else {
             format!("b200-{}", item.index)
         };
+        if !b200_seen.insert(dev_id.clone()) {
+            continue;
+        }
         let dev = rtltcp::B200Device::with_options(
             &serial,
             cfg.b200_sample_rate,
@@ -1952,21 +1998,22 @@ async fn build_auto() -> (Arc<dyn SdrDevice>, Option<Arc<DiscoveryHandle>>) {
     let b200_usb = tokio::task::spawn_blocking(enumerate_b200_count)
         .await
         .unwrap_or(0);
-    let missing_b200 = b200_usb.saturating_sub(b200_items.len());
-    for i in 0..missing_b200.min(8) {
+    // Only use a placeholder when UHD sees no real B200 at all.  Windows PnP
+    // can report an extra/stale entry right after a replug; adding a
+    // placeholder next to a real slot makes both handles fight for the same
+    // USB receiver (connect/drop loop).
+    if b200_items.is_empty() && b200_usb > 0 {
         let dev = rtltcp::B200Device::with_options(
             "",
             cfg.b200_sample_rate,
-            &format!("b200-wait{i}"),
+            "b200-wait0",
             cfg.rtl_gain,
             &cfg.b200_antenna,
             &config::b200_effective_args(cfg),
         );
         candidates.push(Arc::new(dev));
-    }
-    if missing_b200 > 0 {
         eprintln!(
-            "[discovery] auto: detected {b200_usb} USRP B200-family ({missing_b200} unavailable in UHD, will keep retrying)"
+            "[discovery] auto: detected {b200_usb} USRP B200-family (not enumerated by UHD, will keep retrying)"
         );
     }
 
@@ -2100,5 +2147,62 @@ pub async fn create_devices(
             let driver = device.info().driver;
             (device, driver, handle)
         }
+    }
+}
+
+#[cfg(test)]
+mod b200_scan_tests {
+    use super::{b200_scan_action, B200ScanAction};
+
+    #[test]
+    fn replug_pnp_overcount_never_adds_placeholder_next_to_real_slot() {
+        // One real, connected B200; Windows PnP can briefly report 2 devices.
+        assert_eq!(
+            b200_scan_action(2, &[(false, true)]),
+            B200ScanAction::EnumerateForNewReal
+        );
+        assert_eq!(
+            b200_scan_action(1, &[(false, true)]),
+            B200ScanAction::LeaveAsIs
+        );
+    }
+
+    #[test]
+    fn opening_or_reconnecting_slot_is_never_touched() {
+        // Waiting slot still loading firmware/FPGA: do not delete/recreate it.
+        assert_eq!(
+            b200_scan_action(2, &[(true, false)]),
+            B200ScanAction::LeaveAsIs
+        );
+        // Real slot reconnecting while phantom placeholder exists: leave both.
+        assert_eq!(
+            b200_scan_action(2, &[(false, false), (true, true)]),
+            B200ScanAction::LeaveAsIs
+        );
+    }
+
+    #[test]
+    fn connected_placeholder_is_stable_and_duplicate_is_removed() {
+        assert_eq!(
+            b200_scan_action(1, &[(true, true)]),
+            B200ScanAction::KeepConnectedPlaceholder
+        );
+        assert_eq!(
+            b200_scan_action(2, &[(false, true), (true, true)]),
+            B200ScanAction::RemoveConnectedPlaceholders
+        );
+    }
+
+    #[test]
+    fn no_slots_and_no_usb_do_nothing_or_initial_discovery() {
+        assert_eq!(b200_scan_action(0, &[]), B200ScanAction::LeaveAsIs);
+        assert_eq!(
+            b200_scan_action(1, &[]),
+            B200ScanAction::DiscoverInitial
+        );
+        assert_eq!(
+            b200_scan_action(0, &[(false, true)]),
+            B200ScanAction::LeaveAsIs
+        );
     }
 }

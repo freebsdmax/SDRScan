@@ -3809,6 +3809,17 @@ impl MultiDevice {
             .collect()
     }
 
+    /// (device id, slot pump connected state).  Unlike `info.connected` this
+    /// stays false until the worker has finished open *and* tune, so discovery
+    /// can avoid touching slots that are still opening/reconnecting.
+    pub fn slot_connected_states(&self) -> Vec<(String, bool)> {
+        self.core
+            .slot_snapshot()
+            .iter()
+            .map(|s| (s.device.info().id, s.connected()))
+            .collect()
+    }
+
     /// (device_id, "host:port") for rtl_tcp network receivers.
     pub fn slot_rtl_endpoints(&self) -> Vec<(String, String)> {
         self.core

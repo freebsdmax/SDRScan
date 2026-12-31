@@ -460,6 +460,44 @@ class DevicePreferenceTests(unittest.TestCase):
                 asyncio.run(watcher2._scan_once())
             self.assertEqual([s.device.info.id for s in device2.slots], ["hackrf-S1"])
 
+    def test_b200_replug_overcount_does_not_churn_placeholders(self) -> None:
+        from app.tuners import discovery
+
+        saved = self._saved()
+        manager = type("Manager", (), {"entries": []})()
+        with mock.patch.object(multi.config, "receiver_settings", side_effect=lambda: saved):
+            # Windows PnP may report 2 B200 entries for one physical receiver
+            # right after a replug.  A connected real slot must stay alone.
+            live = _FakeSdr("b200-S1", "USRP B200mini", "b200", 56_000_000)
+            live.info.connected = True
+            device = multi.MultiDevice([live])
+            device.slots[0].connected = True
+            watcher = discovery.AutoDiscovery(device, manager)
+            with mock.patch.object(
+                discovery, "_enumerate_usb_counts", return_value=(0, 0, 0, 0, 2)
+            ), mock.patch.object(
+                discovery,
+                "list_b200_devices",
+                return_value=[{"index": 0, "serial": "S1"}],
+            ):
+                asyncio.run(watcher._scan_once())
+                asyncio.run(watcher._scan_once())
+            self.assertEqual([s.device.info.id for s in device.slots], ["b200-S1"])
+
+            # A placeholder that is still opening (not connected yet) must not
+            # be removed/recreated on every scan.
+            wait = _FakeSdr("b200-wait1", "USRP B200mini", "b200", 56_000_000)
+            device2 = multi.MultiDevice([wait])
+            watcher2 = discovery.AutoDiscovery(device2, manager)
+            with mock.patch.object(
+                discovery, "_enumerate_usb_counts", return_value=(0, 0, 0, 0, 2)
+            ), mock.patch.object(discovery, "list_b200_devices", return_value=[]):
+                asyncio.run(watcher2._scan_once())
+                asyncio.run(watcher2._scan_once())
+            self.assertEqual(
+                [s.device.info.id for s in device2.slots], ["b200-wait1"]
+            )
+
     def test_separate_gain_profiles_for_hackrf_and_fobos(self) -> None:
         from app.tuners.fobos import FobosDevice
         from app.tuners.hackrf import HackrfDevice

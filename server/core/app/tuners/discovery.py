@@ -1099,60 +1099,70 @@ class AutoDiscovery:
             # Keep disconnected B200 slots: the slot pump retries the same
             # serial and the core waits for the receiver to be plugged back in.
             return
-        if any(is_wait(str(s.device.info.id)) for s in slots) and any(
-            not is_wait(str(s.device.info.id)) for s in slots
-        ):
-            await self._remove_placeholders("b200", ("b200-wait",))
-            slots = slots_of()
-        any_wait = any(is_wait(str(s.device.info.id)) for s in slots)
-        any_down = any(not bool(getattr(s, "connected", False)) for s in slots)
-        count_changed = len(slots) != int(usb_count)
-        if not any_wait and not any_down and not count_changed:
-            for s in slots:
-                self._missing.pop(str(s.device.info.id), None)
-            return
-        if any_down:
-            # The slot pump is already opening the UHD module (FPGA firmware
-            # load can take 5-10 s).  Starting a second UHD enumeration here
-            # fights for the USB device and makes the real open time out.
-            return
-        items = await asyncio.to_thread(list_b200_devices)
-        keep: set[str] = set()
-        if items:
-            await self._remove_placeholders("b200", ("b200-wait",))
-            existing_ids = {
-                str(s.device.info.id)
-                for s in slots_of()
-                if not is_wait(str(s.device.info.id))
-            }
+        if not slots:
+            # UHD enumeration is authoritative for a first B200.  A single
+            # stable placeholder is used only when UHD cannot see it yet
+            # (firmware/FPGA load) or enumeration returns no devices at all.
+            items = await asyncio.to_thread(list_b200_devices)
+            seen: set[str] = set()
+            added_any = False
             for item in items:
                 serial = str(item.get("serial") or "").strip()
-                dev_id = f"b200-{serial}" if serial else f"b200-{item.get('index', 0)}"
-                keep.add(dev_id)
-                if dev_id in existing_ids:
-                    if not await self._maybe_recreate_disconnected(dev_id):
-                        continue
-                    existing_ids.discard(dev_id)
+                index = item.get("index", len(seen))
+                dev_id = f"b200-{serial}" if serial else f"b200-{index}"
+                if dev_id in seen:
+                    continue
+                seen.add(dev_id)
                 dev = _make_b200(serial=serial, dev_id=dev_id)
                 if await self.device.add_device(dev):
-                    existing_ids.add(dev_id)
+                    added_any = True
                     log.info("auto: hot-added %s", dev.info.name)
-        else:
-            keep.update(str(s.device.info.id) for s in slots)
-            for slot in list(slots):
-                dev_id = str(slot.device.info.id)
-                if not is_wait(dev_id) and not bool(getattr(slot, "connected", False)):
-                    if await self._maybe_recreate_disconnected(dev_id):
-                        keep.discard(dev_id)
-        ids = {str(s.device.info.id) for s in slots_of()}
-        deficit = max(0, min(int(usb_count) - len(ids), 8))
-        for _ in range(deficit):
-            dev_id = self._fresh_wait_id("b200-wait", "_extra_b200", ids)
-            dev = _make_b200(serial="", dev_id=dev_id)
+            if not added_any and not items:
+                dev_id = self._fresh_wait_id("b200-wait", "_extra_b200", seen)
+                dev = _make_b200(serial="", dev_id=dev_id)
+                if await self.device.add_device(dev):
+                    log.info("auto: hot-added %s (waiting for UHD access)", dev.info.name)
+            return
+
+        # Never touch a B200 slot while its pump is opening / tuning /
+        # reconnecting: UHD firmware+FPGA load takes seconds, and cancelling
+        # the worker mid-open leaves another UHD stream fighting for the same
+        # USB receiver.
+        if any(not bool(getattr(s, "connected", False)) for s in slots):
+            return
+
+        real_slots = [s for s in slots if not is_wait(str(s.device.info.id))]
+        real_ids = {str(s.device.info.id) for s in real_slots}
+        if not real_ids:
+            # A connected placeholder is already streaming; keep its id stable.
+            return
+
+        # All real slots are connected.  Remove a leftover connected duplicate
+        # placeholder (safe: it is not mid-open); never recreate a new one.
+        if any(is_wait(str(s.device.info.id)) for s in slots):
+            await self._remove_placeholders("b200", ("b200-wait",))
+            return
+
+        for s in real_slots:
+            self._missing.pop(str(s.device.info.id), None)
+        if int(usb_count) <= len(real_ids):
+            return
+
+        # Windows PnP can report an extra/stale B200 right after a replug.
+        # Only add slots for serials UHD actually reports as new; never create
+        # a placeholder next to an already connected real slot.
+        items = await asyncio.to_thread(list_b200_devices)
+        seen = set(real_ids)
+        for item in items:
+            serial = str(item.get("serial") or "").strip()
+            index = item.get("index", len(seen))
+            dev_id = f"b200-{serial}" if serial else f"b200-{index}"
+            if dev_id in seen:
+                continue
+            seen.add(dev_id)
+            dev = _make_b200(serial=serial, dev_id=dev_id)
             if await self.device.add_device(dev):
-                keep.add(dev_id)
-                log.info("auto: hot-added %s (waiting for UHD access)", dev.info.name)
-        await self._prune_stale("b200", keep)
+                log.info("auto: hot-added %s", dev.info.name)
 
 # ---------------------------------------------------------------------------
 # Android: fixed endpoint list updated by the Kotlin USB layer
@@ -1419,22 +1429,28 @@ async def _build_auto() -> tuple[SdrDevice, AutoDiscovery | None]:
         )
 
     b200_items = await asyncio.to_thread(list_b200_devices)
+    b200_seen: set[str] = set()
     for item in b200_items:
         serial = str(item.get("serial") or "").strip()
         index = item.get("index", len(candidates))
         dev_id = f"b200-{serial}" if serial else f"b200-{index}"
+        if dev_id in b200_seen:
+            continue
+        b200_seen.add(dev_id)
         candidates.append(_make_b200(serial=serial, dev_id=dev_id))
     try:
         b200_usb = await asyncio.to_thread(_enumerate_b200_count)
     except Exception:  # noqa: BLE001
         b200_usb = 0
-    missing_b200 = max(0, int(b200_usb) - len(b200_items))
-    for i in range(min(missing_b200, 8)):
-        candidates.append(_make_b200(serial="", dev_id=f"b200-wait{i}"))
-    if missing_b200:
+    # Only use a placeholder when UHD sees no real B200 at all.  Windows PnP
+    # can report an extra/stale entry right after a replug; adding a
+    # placeholder next to a real slot makes both handles fight for the same
+    # USB receiver (connect/drop loop).
+    if not b200_items and int(b200_usb) > 0:
+        candidates.append(_make_b200(serial="", dev_id="b200-wait0"))
         log.info(
-            "auto: detected %d USRP B200-family (%d unavailable in UHD, will keep retrying)",
-            int(b200_usb), missing_b200,
+            "auto: detected %d USRP B200-family (not enumerated by UHD, will keep retrying)",
+            int(b200_usb),
         )
 
     if not candidates:
