@@ -106,9 +106,8 @@ if (-not $SkipServer) {
         Write-Host "warning: sdr_dsp.dll not built; NumPy DSP fallback will be used"
     }
 
-    Write-Host "== UHD module + helper (optional, B200mini) =="
+    Write-Host "== UHD module (optional, B200mini) =="
     $uhdModOut = Join-Path $serverOut "sdrscan-uhd.dll"
-    $uhdBridgeOut = Join-Path $serverOut "sdrscan-uhd-bridge.exe"
     $uhdSdk = $env:UHD_DIR
     if (-not $uhdSdk) {
         foreach ($candidate in @(
@@ -122,7 +121,6 @@ if (-not $SkipServer) {
         }
     }
     $uhdDllFresh = $false
-    $uhdBridgeFresh = $false
     $boostRoot = $env:BOOST_ROOT
     $boostOk = $boostRoot -and (Test-Path (Join-Path $boostRoot "boost\core\noncopyable.hpp"))
     if ($uhdSdk -and (Test-Path (Join-Path $uhdSdk "include\uhd\version.hpp")) -and $boostOk) {
@@ -136,13 +134,6 @@ if (-not $SkipServer) {
                 Write-Host "sdrscan-uhd.dll -> $serverOut"
                 $uhdDllFresh = $true
             }
-            $freshBridge = Join-Path $root "dist\windows\build\sdrscan-uhd-bridge.exe"
-            if (Test-Path $freshBridge) {
-                Copy-Item $freshBridge (Join-Path $root "vendor\windows-uhd\sdrscan-uhd-bridge.exe") -Force
-                Copy-Item $freshBridge $uhdBridgeOut -Force
-                Write-Host "sdrscan-uhd-bridge.exe -> $serverOut"
-                $uhdBridgeFresh = $true
-            }
         } catch {
             Write-Host "warning: UHD module build failed: $_"
         }
@@ -154,15 +145,6 @@ if (-not $SkipServer) {
             Write-Host "using prebuilt vendor\\windows-uhd\\sdrscan-uhd.dll"
         } else {
             Write-Host "warning: UHD module unavailable; B200mini support disabled"
-        }
-    }
-    if (-not $uhdBridgeFresh) {
-        $prebuiltBridge = Join-Path $root "vendor\windows-uhd\sdrscan-uhd-bridge.exe"
-        if (Test-Path $prebuiltBridge) {
-            Copy-Item $prebuiltBridge $uhdBridgeOut -Force
-            Write-Host "using prebuilt vendor\\windows-uhd\\sdrscan-uhd-bridge.exe"
-        } else {
-            Write-Host "warning: UHD helper exe unavailable; B200 hot-replug recovery limited"
         }
     }
 

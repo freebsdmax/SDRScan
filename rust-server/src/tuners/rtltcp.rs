@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 //! RTL-SDR backend speaking the rtl_tcp protocol (port of tuners/rtltcp.py).
 //! Raw cu8 IQ arrives over TCP; decimation, channel/audio filtering, demodulation
 //! and the Welch panorama are implemented in pure Rust.
@@ -18,10 +18,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::process::{Child, Command};
 
 const OUT_SR: f64 = 16_000.0;
 const DEMOD_SR: f64 = 240_000.0;
@@ -1584,7 +1582,7 @@ impl SdrDevice for RtltcpDevice {
 }
 
 // ---------------------------------------------------------------------------
-// Ettus/NI USRP B200mini backend via sdrscan-uhd-bridge
+// Ettus/NI USRP B200mini backend via the sdrscan-uhd shared library
 // ---------------------------------------------------------------------------
 fn b200_max_rate() -> u32 {
     // Default to the full B200mini range.  On weak USB 3.0 links UHD can
@@ -1607,7 +1605,7 @@ const B200_FILTER_CHOICES: [u32; 14] = [
 const B200_WIRE_FORMATS: [&str; 3] = ["sc16", "sc12", "sc8"];
 const B200_NUM_RECV_FRAMES_OPTIONS: [u32; 7] = [16, 32, 64, 128, 256, 512, 1024];
 const B200_DEFAULT_WIRE_FORMAT: &str = "sc12";
-// The Windows bridge enables WinUSB RAW_IO and rounds receive transfers to
+// The Windows shared library enables WinUSB RAW_IO and rounds transfers to
 // a 1024-byte boundary.  12280 -> 12288 B is the largest raw transfer that
 // works reliably on B200mini here; 64 queued frames sustain 50 MS/s sc12.
 #[cfg(windows)]
@@ -1713,108 +1711,13 @@ pub struct B200DeviceInfo {
     pub index: usize,
 }
 
-static B200_BRIDGE_MISSING_LOGGED: AtomicBool = AtomicBool::new(false);
+static B200_LIB_MISSING_LOGGED: AtomicBool = AtomicBool::new(false);
 /// libuhd's device enumeration is not safe while a device session is active in
 /// the same process (it re-opens WinUSB and crashes).  While at least one
 /// in-process B200 session is open, discovery serves the cached scan result.
 static NATIVE_UHD_SESSIONS: AtomicUsize = AtomicUsize::new(0);
 static NATIVE_UHD_LIST_LOCK: Mutex<()> = Mutex::new(());
 static LAST_B200_LIST: Mutex<String> = Mutex::new(String::new());
-
-fn uhd_bridge_names() -> &'static [&'static str] {
-    #[cfg(windows)]
-    {
-        &["sdrscan-uhd-bridge.exe"]
-    }
-    #[cfg(not(windows))]
-    {
-        &["sdrscan-uhd-bridge"]
-    }
-}
-
-pub fn find_uhd_bridge() -> Option<PathBuf> {
-    if let Ok(raw) = std::env::var("SDRSCAN_UHD_BRIDGE") {
-        let text = raw.trim().trim_matches('"');
-        if !text.is_empty() {
-            let path = PathBuf::from(text);
-            if path.is_file() {
-                return Some(path);
-            }
-        }
-    }
-    let mut roots: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let mut cur = Some(dir);
-            for _ in 0..5 {
-                if let Some(d) = cur {
-                    roots.push(d.to_path_buf());
-                    cur = d.parent();
-                } else {
-                    break;
-                }
-            }
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        roots.push(cwd.clone());
-        roots.push(cwd.join("native").join("uhd-bridge").join("build"));
-        roots.push(cwd.join("native").join("uhd-bridge").join("build").join("Release"));
-        if let Some(parent) = cwd.parent() {
-            roots.push(parent.to_path_buf());
-            roots.push(parent.join("vendor").join("windows-uhd"));
-        }
-    }
-    let subs = [
-        PathBuf::new(),
-        PathBuf::from("bin"),
-        PathBuf::from("vendor").join("windows-uhd"),
-    ];
-    for root in &roots {
-        for sub in &subs {
-            for name in uhd_bridge_names() {
-                let candidate = root.join(sub).join(name);
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-        }
-    }
-    if let Ok(paths) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&paths) {
-            for name in uhd_bridge_names() {
-                let candidate = dir.join(name);
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn b200_command(program: &Path) -> Command {
-    let mut cmd = Command::new(program);
-    // If an outer open timeout cancels the future, do not leave the bridge
-    // process holding the B200 USB device while the next retry starts.
-    cmd.kill_on_drop(true);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    // A stale system UHD_IMAGES_DIR (system UHD without the B200 images)
-    // must not hide the uhd-images folder shipped next to the bridge/server.
-    if let Some(dir) = program.parent() {
-        let images = dir.join("uhd-images");
-        if images.join("usrp_b200_fw.hex").is_file() {
-            cmd.env("UHD_IMAGES_DIR", &images);
-        }
-    }
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(0x0800_0000);
-    }
-    cmd
-}
 
 fn parse_kv(text: &str) -> HashMap<String, String> {
     let mut out = HashMap::new();
@@ -1826,59 +1729,12 @@ fn parse_kv(text: &str) -> HashMap<String, String> {
     out
 }
 
-async fn b200_read_reply(
-    ctrl: &mut TcpStream,
-    buf: &mut Vec<u8>,
-    timeout_ms: u64,
-) -> Result<String, String> {
-    let wait = Duration::from_millis(timeout_ms);
-    loop {
-        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-            let mut line: Vec<u8> = buf.drain(..=pos).collect();
-            if line.last() == Some(&b'\n') {
-                line.pop();
-            }
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            let text = String::from_utf8_lossy(&line).trim().to_string();
-            if let Some(rest) = text.strip_prefix("OK") {
-                return Ok(rest.trim().to_string());
-            }
-            if let Some(rest) = text.strip_prefix("ERR") {
-                return Err(format!("UHD bridge: {}", rest.trim()));
-            }
-            return Err(format!("UHD bridge returned unexpected reply: {text}"));
-        }
-        let mut tmp = [0u8; 512];
-        let n = tokio::time::timeout(wait, ctrl.read(&mut tmp))
-            .await
-            .map_err(|_| "UHD bridge reply timeout".to_string())?
-            .map_err(|e| e.to_string())?;
-        if n == 0 {
-            return Err("UHD bridge closed control channel".to_string());
-        }
-        buf.extend_from_slice(&tmp[..n]);
-    }
-}
-
 struct B200Conn {
-    backend: B200Backend,
-}
-
-enum B200Backend {
-    Bridge {
-        child: Child,
-        ctrl: TcpStream,
-        ctrl_buf: Vec<u8>,
-    },
-    Native {
-        api: UhdNativeApi,
-        handle: usize,
-        stop: Arc<AtomicBool>,
-        thread: Option<std::thread::JoinHandle<()>>,
-        _lib: Arc<UhdNativeLib>,
-    },
+    api: UhdNativeApi,
+    handle: usize,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    _lib: Arc<UhdNativeLib>,
 }
 
 #[derive(Clone, Copy)]
@@ -1984,20 +1840,9 @@ fn uhd_library_names() -> &'static [&'static str] {
     }
 }
 
-/// Locate the in-process UHD shared library.  Returns None when the user
-/// explicitly forces the old bridge process via SDRSCAN_UHD_BRIDGE or
-/// SDRSCAN_UHD_NATIVE=0, or when the library is not installed (fallback).
+/// Locate the in-process UHD shared library (sdrscan-uhd.dll/.so).  Returns
+/// None when the library is not installed; B200 support is then unavailable.
 pub fn find_uhd_library() -> Option<PathBuf> {
-    if let Ok(force) = std::env::var("SDRSCAN_UHD_BRIDGE") {
-        if !force.trim().is_empty() {
-            return None;
-        }
-    }
-    if let Ok(off) = std::env::var("SDRSCAN_UHD_NATIVE") {
-        if matches!(off.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no") {
-            return None;
-        }
-    }
     if let Ok(raw) = std::env::var("SDRSCAN_UHD_LIBRARY") {
         let text = raw.trim().trim_matches('"');
         if !text.is_empty() {
@@ -2100,30 +1945,17 @@ fn native_abandon_and_close(api: UhdNativeApi, handle: usize) {
 }
 
 async fn b200_ctrl_request(conn: &mut B200Conn, line: &str) -> Result<String, String> {
-    match &mut conn.backend {
-        B200Backend::Bridge { ctrl, ctrl_buf, .. } => {
-            let payload = format!("{line}\n");
-            tokio::time::timeout(Duration::from_secs(3), ctrl.write_all(payload.as_bytes()))
-                .await
-                .map_err(|_| "UHD bridge command timeout".to_string())?
-                .map_err(|e| e.to_string())?;
-            let _ = tokio::time::timeout(Duration::from_secs(3), ctrl.flush()).await;
-            b200_read_reply(ctrl, ctrl_buf, 3000).await
+    let api = conn.api;
+    let handle = conn.handle;
+    let line = line.to_string();
+    tokio::task::spawn_blocking(move || {
+        match big_stack(move || native_control(api, handle, &line)) {
+            Ok(res) => res,
+            Err(e) => Err(e),
         }
-        B200Backend::Native { api, handle, .. } => {
-            let api = *api;
-            let handle = *handle;
-            let line = line.to_string();
-            tokio::task::spawn_blocking(move || {
-                match big_stack(move || native_control(api, handle, &line)) {
-                    Ok(res) => res,
-                    Err(e) => Err(e),
-                }
-            })
-            .await
-            .map_err(|e| format!("UHD control task failed: {e}"))?
-        }
-    }
+    })
+    .await
+    .map_err(|e| format!("UHD control task failed: {e}"))?
 }
 
 fn parse_b200_list(stdout: &str) -> Vec<B200DeviceInfo> {
@@ -2149,25 +1981,12 @@ fn parse_b200_list(stdout: &str) -> Vec<B200DeviceInfo> {
     items
 }
 
-async fn list_b200_devices_bridge(bridge: &Path) -> Vec<B200DeviceInfo> {
-    let mut cmd = b200_command(bridge);
-    cmd.arg("--list");
-    let output = match tokio::time::timeout(Duration::from_secs(8), cmd.output()).await {
-        Ok(Ok(out)) if out.status.success() => out,
-        _ => return Vec::new(),
-    };
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_b200_list(&stdout)
-}
-
 pub async fn list_b200_devices() -> Vec<B200DeviceInfo> {
-    // On Windows use the helper process even when the in-process DLL is
-    // present: libuhd's global libusb session in a long-lived server process
-    // goes stale after a USB replug, which makes the next B200 open loop on
-    // firmware loading.  A fresh helper process starts with clean UHD state.
-    #[cfg(windows)]
-    if let Some(bridge) = find_uhd_bridge() {
-        return list_b200_devices_bridge(&bridge).await;
+    if find_uhd_library().is_none() {
+        if !B200_LIB_MISSING_LOGGED.swap(true, Ordering::Relaxed) {
+            eprintln!("[discovery] UHD shared library not installed; USRP B200 support is unavailable");
+        }
+        return Vec::new();
     }
     if let Some(lib_path) = find_uhd_library() {
         if NATIVE_UHD_SESSIONS.load(Ordering::SeqCst) > 0 {
@@ -2198,13 +2017,7 @@ pub async fn list_b200_devices() -> Vec<B200DeviceInfo> {
             }
         }
     }
-    let Some(bridge) = find_uhd_bridge() else {
-        if !B200_BRIDGE_MISSING_LOGGED.swap(true, Ordering::Relaxed) {
-            eprintln!("[discovery] UHD library/bridge not installed; USRP B200 support is unavailable");
-        }
-        return Vec::new();
-    };
-    list_b200_devices_bridge(&bridge).await
+    Vec::new()
 }
 
 pub struct B200Device {
@@ -2471,13 +2284,11 @@ impl B200Device {
         *self.frames.lock().await = Some(rx);
         NATIVE_UHD_SESSIONS.fetch_add(1, Ordering::SeqCst);
         *self.conn.lock().await = Some(B200Conn {
-            backend: B200Backend::Native {
-                api,
-                handle: handle_addr,
-                stop,
-                thread: Some(thread),
-                _lib: lib,
-            },
+            api,
+            handle: handle_addr,
+            stop,
+            thread: Some(thread),
+            _lib: lib,
         });
         Ok(())
     }
@@ -2495,43 +2306,30 @@ impl B200Device {
         *self.frames.lock().await = None;
         let conn = self.conn.lock().await.take();
         if let Some(conn) = conn {
-            match conn.backend {
-                B200Backend::Bridge { mut child, mut ctrl, .. } => {
-                    let _ = tokio::time::timeout(
-                        Duration::from_millis(800),
-                        ctrl.write_all(b"QUIT\n"),
-                    )
-                    .await;
-                    let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                }
-                B200Backend::Native { api, handle, stop, thread, _lib } => {
-                    stop.store(true, Ordering::SeqCst);
-                    let mut joined = true;
-                    if let Some(t) = thread {
-                        let wait = tokio::task::spawn_blocking(move || {
-                            let _ = t.join();
-                        });
-                        joined = tokio::time::timeout(Duration::from_secs(3), wait)
-                            .await
-                            .is_ok();
-                    }
-                    let faulted = self.faulted.swap(false, Ordering::SeqCst) || !joined;
-                    if faulted {
-                        if let Some(abandon) = api.abandon {
-                            unsafe { abandon(handle as *mut c_void) };
-                        }
-                    }
-                    if joined {
-                        unsafe { (api.close)(handle as *mut c_void) };
-                    }
-                    // When the receiver thread is still stuck inside a UHD
-                    // call we deliberately leak the abandoned session rather
-                    // than delete objects it is still using.
-                    NATIVE_UHD_SESSIONS.fetch_sub(1, Ordering::SeqCst);
+            let B200Conn { api, handle, stop, thread, _lib } = conn;
+            stop.store(true, Ordering::SeqCst);
+            let mut joined = true;
+            if let Some(t) = thread {
+                let wait = tokio::task::spawn_blocking(move || {
+                    let _ = t.join();
+                });
+                joined = tokio::time::timeout(Duration::from_secs(3), wait)
+                    .await
+                    .is_ok();
+            }
+            let faulted = self.faulted.swap(false, Ordering::SeqCst) || !joined;
+            if faulted {
+                if let Some(abandon) = api.abandon {
+                    unsafe { abandon(handle as *mut c_void) };
                 }
             }
+            if joined {
+                unsafe { (api.close)(handle as *mut c_void) };
+            }
+            // When the receiver thread is still stuck inside a UHD call we
+            // deliberately leak the abandoned session rather than delete
+            // objects it is still using.
+            NATIVE_UHD_SESSIONS.fetch_sub(1, Ordering::SeqCst);
         }
         self.faulted.store(false, Ordering::SeqCst);
         self.opened.store(false, Ordering::SeqCst);
@@ -2630,7 +2428,7 @@ impl B200Device {
                 Err(_) => Err("B200 stream timeout".to_string()),
                 Ok(Some(Ok(frame))) => Ok(frame),
                 Ok(Some(Err(e))) => Err(e),
-                Ok(None) => Err("UHD bridge data stream closed".to_string()),
+                Ok(None) => Err("UHD native data stream closed".to_string()),
             }
         };
         if res.is_err() {
@@ -2698,197 +2496,22 @@ impl SdrDevice for B200Device {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let effective_args = self.effective_uhd_args();
-            // On Windows prefer a fresh helper process per session.  The
-            // in-process UHD library keeps a global libusb session alive across
-            // abandoned sessions; after a replug it sees a stale bootloader
-            // handle and firmware loading loops forever.  The helper process is
-            // killed/recreated on every reconnect, so UHD state is always clean.
-            let prefer_bridge = cfg!(windows) && find_uhd_bridge().is_some();
-            if !prefer_bridge {
-                if let Some(lib_path) = find_uhd_library() {
-                    self.open_native(
-                        &lib_path,
-                        rate,
-                        freq,
-                        gain,
-                        &serial,
-                        &antenna,
-                        filter,
-                        &effective_args,
-                    )
-                    .await?;
-                    return Ok(());
-                }
-            }
-            let Some(bridge) = find_uhd_bridge() else {
-                return Err("USRP B200mini requires UHD and sdrscan-uhd library/bridge next to the server".to_string());
-            };
-            let mut cmd = b200_command(&bridge);
-            cmd.arg("--rate").arg(rate.to_string())
-                .arg("--freq").arg(freq.to_string())
-                .arg("--gain").arg(format!("{gain:.3}"));
-            if !serial.is_empty() {
-                cmd.arg("--serial").arg(&serial);
-            }
-            if !antenna.is_empty() {
-                cmd.arg("--antenna").arg(&antenna);
-            }
-            if let Some(hz) = filter {
-                cmd.arg("--bandwidth").arg(hz.to_string());
-            }
-            if !effective_args.is_empty() {
-                cmd.arg("--args").arg(&effective_args);
-            }
-            let mut child = cmd.spawn().map_err(|e| format!("cannot start UHD bridge: {e}"))?;
-            if let Some(stderr) = child.stderr.take() {
-                tokio::spawn(async move {
-                    let mut lines = BufReader::new(stderr).lines();
-                    while let Ok(Some(line)) = lines.next_line().await {
-                        let line = line.trim();
-                        if line.is_empty() {
-                            continue;
-                        }
-                        // UHD prints one 'O' per overflow; collapse long bursts.
-                        let stripped = line.trim_start();
-                        if stripped.starts_with('O') && stripped.len() > 64 {
-                            let marks = stripped.chars().take_while(|&c| c == 'O').count();
-                            if marks >= 32 {
-                                let tail = stripped[marks..].trim();
-                                if tail.is_empty() {
-                                    eprintln!("[uhd] overflow burst: O x{marks}");
-                                } else {
-                                    eprintln!("[uhd] overflow burst: O x{marks} {tail}");
-                                }
-                                continue;
-                            }
-                        }
-                        eprintln!("[uhd] {line}");
-                    }
-                });
-            }
-            let stdout = child
-                .stdout
-                .take()
-                .ok_or_else(|| "UHD bridge stdout unavailable".to_string())?;
-            let mut out = BufReader::new(stdout);
-            let mut ready_line = String::new();
-            let read_res = tokio::time::timeout(
-                Duration::from_secs(25),
-                out.read_line(&mut ready_line),
+            let lib_path = find_uhd_library().ok_or_else(|| {
+                "USRP B200mini requires the sdrscan-uhd shared library next to the server"
+                    .to_string()
+            })?;
+            self.open_native(
+                &lib_path,
+                rate,
+                freq,
+                gain,
+                &serial,
+                &antenna,
+                filter,
+                &effective_args,
             )
-            .await;
-            if !matches!(read_res, Ok(Ok(n)) if n > 0) {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                return Err("UHD bridge failed to start (check UHD/FPGA images)".to_string());
-            }
-            let parts: Vec<&str> = ready_line.split_whitespace().collect();
-            if parts.len() < 3 || parts[0] != "READY" {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                return Err(format!("UHD bridge failed: {}", ready_line.trim()));
-            }
-            let ctrl_port: u16 = parts[1].parse().map_err(|_| "invalid UHD control port".to_string())?;
-            let data_port: u16 = parts[2].parse().map_err(|_| "invalid UHD data port".to_string())?;
-            let mut ctrl = tokio::time::timeout(
-                Duration::from_secs(10),
-                TcpStream::connect(("127.0.0.1", ctrl_port)),
-            )
-            .await
-            .map_err(|_| "UHD bridge control connect timeout".to_string())?
-            .map_err(|e| e.to_string())?;
-            let data = tokio::time::timeout(
-                Duration::from_secs(10),
-                TcpStream::connect(("127.0.0.1", data_port)),
-            )
-            .await
-            .map_err(|_| "UHD bridge data connect timeout".to_string())?
-            .map_err(|e| e.to_string())?;
-            let _ = data.set_nodelay(true);
-            let (mut data_read, _data_write) = data.into_split();
-            let (tx, rx) = tokio::sync::mpsc::channel::<Result<(Vec<u8>, u32), String>>(32);
-            let reader_handle = tokio::spawn(async move {
-                let _keep_write = _data_write;
-                loop {
-                    let mut header = [0u8; 16];
-                    match tokio::time::timeout(
-                        Duration::from_secs(3),
-                        data_read.read_exact(&mut header),
-                    )
-                    .await
-                    {
-                        Err(_) => {
-                            let _ = tx.send(Err("B200 stream timeout".to_string())).await;
-                            break;
-                        }
-                        Ok(Err(e)) => {
-                            let _ = tx
-                                .send(Err(format!("UHD bridge closed data stream: {e}")))
-                                .await;
-                            break;
-                        }
-                        Ok(Ok(_)) => {}
-                    }
-                    if &header[0..4] != b"UHDB" {
-                        let _ = tx
-                            .send(Err("UHD bridge sent an invalid frame".to_string()))
-                            .await;
-                        break;
-                    }
-                    let samples = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
-                    let flags = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
-                    if samples > 4_000_000 {
-                        let _ = tx.send(Err("UHD bridge frame too large".to_string())).await;
-                        break;
-                    }
-                    let mut payload = vec![0u8; samples as usize * 4];
-                    if samples > 0 {
-                        match tokio::time::timeout(
-                            Duration::from_secs(2),
-                            data_read.read_exact(&mut payload),
-                        )
-                        .await
-                        {
-                            Err(_) => {
-                                let _ = tx
-                                    .send(Err("B200 stream payload timeout".to_string()))
-                                    .await;
-                                break;
-                            }
-                            Ok(Err(e)) => {
-                                let _ = tx
-                                    .send(Err(format!("UHD bridge closed data stream: {e}")))
-                                    .await;
-                                break;
-                            }
-                            Ok(Ok(_)) => {}
-                        }
-                    }
-                    if flags & 2 != 0 {
-                        let _ = tx.send(Err("UHD stream error".to_string())).await;
-                        break;
-                    }
-                    if tx.send(Ok((payload, flags))).await.is_err() {
-                        break;
-                    }
-                }
-            });
-            *self.reader.lock().unwrap_or_else(|e| e.into_inner()) = Some(reader_handle);
-            *self.frames.lock().await = Some(rx);
-            let mut ctrl_buf = Vec::new();
-            let hello = match b200_read_reply(&mut ctrl, &mut ctrl_buf, 10000).await {
-                Ok(v) => v,
-                Err(e) => {
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                    return Err(e);
-                }
-            };
-            self.apply_b200_hello(&hello);
-            *self.conn.lock().await = Some(B200Conn {
-                backend: B200Backend::Bridge { child, ctrl, ctrl_buf },
-            });
-            Ok(())
+            .await?;
+            return Ok(());
         }
         .await;
         if let Err(e) = res {
