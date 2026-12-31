@@ -2796,6 +2796,19 @@ impl Engine {
         let Some(spec) = chunk.spectrum.as_ref().filter(|s| !s.is_empty() && bins > 0) else {
             return;
         };
+        // Throttle to the configured spectrum FPS (auto ≈ 15): at 50 MS/s a
+        // chunk can arrive every ~2 ms, and emitting a 1024-bin panorama for
+        // each one floods the LAN (~10 Mbit/s instead of <1 Mbit/s).
+        {
+            let mut inner = self.inner.lock().await;
+            let interval = Duration::from_secs_f64(Self::panorama_interval_for(&inner.spectrum_fps));
+            if let Some(t) = inner.last_pano_emit {
+                if t.elapsed() < interval {
+                    return;
+                }
+            }
+            inner.last_pano_emit = Some(Instant::now());
+        }
         let (lo_freq, current_freq, offset_hz, mode, squelch) = {
             let inner = self.inner.lock().await;
             (

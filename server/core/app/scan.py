@@ -2770,6 +2770,12 @@ class ScanEngine:
             return
         if not chunk.spectrum or chunk.spectrum_bins <= 0:
             return
+        # Throttle to the configured spectrum FPS (auto ~= 15): at high sample
+        # rates chunks arrive every few ms and per-chunk panoramas flood the LAN.
+        now = time.monotonic()
+        if now - self._last_pano_emit < self._panorama_interval():
+            return
+        self._last_pano_emit = now
         await self.publish_json(
             {
                 "type": "spectrum",
