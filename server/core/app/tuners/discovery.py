@@ -1112,8 +1112,8 @@ class AutoDiscovery:
                 self._missing.pop(str(s.device.info.id), None)
             return
         if any_down:
-            # The slot pump is already opening the UHD bridge (FPGA firmware
-            # load can take 5-10 s).  Starting a second bridge --list here
+            # The slot pump is already opening the UHD module (FPGA firmware
+            # load can take 5-10 s).  Starting a second UHD enumeration here
             # fights for the USB device and makes the real open time out.
             return
         items = await asyncio.to_thread(list_b200_devices)

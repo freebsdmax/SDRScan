@@ -12,8 +12,8 @@ install-uhd-drivers.cmd runs `pnputil /add-driver <inf> /install` elevated,
 which puts the signed driver into the machine driver store for all users.
 The device binds automatically when plugged into USB 3.0.
 
-sdrscan-uhd-bridge.exe is built from native/uhd-bridge (C++17, links uhd.lib)
-and exposes the local control + sc16 IQ stream for server/core/app/tuners/b200.py.
+sdrscan-uhd.dll is built from native/uhd-bridge (C++17, links uhd.lib) and is
+loaded in-process by both the Rust and Python server cores (B200mini backend).
 UHD is licensed under GPL-3.0-or-later; see LICENSE-UHD.txt and
 LICENSE-LIBUSB.txt. MSVC runtime DLLs are redistributed under the Visual
 Studio redistributable terms.

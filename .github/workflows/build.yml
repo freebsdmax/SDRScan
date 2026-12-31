@@ -156,8 +156,6 @@ jobs:
           cmake -S native/uhd-bridge -B native/uhd-bridge/build -DCMAKE_BUILD_TYPE=Release
           cmake --build native/uhd-bridge/build -j
           mkdir -p dist/linux/uhd
-          cp native/uhd-bridge/build/sdrscan-uhd-bridge dist/linux/uhd/sdrscan-uhd-bridge
-          chmod +x dist/linux/uhd/sdrscan-uhd-bridge
           cp native/uhd-bridge/build/sdrscan-uhd.so dist/linux/uhd/sdrscan-uhd.so
           chmod +x dist/linux/uhd/sdrscan-uhd.so
 
@@ -168,7 +166,6 @@ jobs:
         run: |
           tar -tzf dist/linux/sdrscan-server-linux.tar.gz | head -n 20
           tar -tzf dist/linux/sdrscan-server-linux.tar.gz | grep -q 'sdrscan-server-rust'
-          tar -tzf dist/linux/sdrscan-server-linux.tar.gz | grep -q 'bin/sdrscan-uhd-bridge'
           tar -tzf dist/linux/sdrscan-server-linux.tar.gz | grep -q 'bin/sdrscan-uhd.so'
           tar -tzf dist/linux/sdrscan-client-linux.tar.gz
           tar -tzf dist/linux/sdrscan-client-linux-qt.tar.gz | grep -q 'sdrscan_qt/qt_update.py'

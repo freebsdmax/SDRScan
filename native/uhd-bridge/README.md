@@ -1,6 +1,6 @@
-# sdrscan-uhd-bridge
+# sdrscan-uhd module
 
-Small C++ helper around Ettus/NI UHD for USRP B200mini receivers.
+Small C++ shared module around Ettus/NI UHD for USRP B200mini receivers.
 
 ## Requirements
 
@@ -8,11 +8,11 @@ Small C++ helper around Ettus/NI UHD for USRP B200mini receivers.
   UHD 4.11 installer puts headers + `lib/uhd.lib` in `C:\Program Files\UHD`;
   compile also needs Boost headers (set `BOOST_ROOT`).
 - UHD FPGA images for the B200mini (`usrp_b200mini_fpga.bin` + `usrp_b200_fw.hex`).
-  Put them in `uhd-images` next to the bridge executable (the bridge sets
+  Put them in `uhd-images` next to the server/module (the module sets
   `UHD_IMAGES_DIR` when that folder exists) or install them system-wide.
 - Windows: WinUSB/libusb driver bound to the USRP. The SDR Scan Windows installer
   already bundles the UHD runtime, images, signed INF driver and a prebuilt
-  `sdrscan-uhd-bridge.exe`.
+  `sdrscan-uhd.dll`.
 - Linux: `uhd-host`/`libuhd-dev`, `libboost-dev` and the UHD udev rules.
 
 ## Build
@@ -29,22 +29,20 @@ cmake -S native/uhd-bridge -B native/uhd-bridge/build -DCMAKE_BUILD_TYPE=Release
 cmake --build native/uhd-bridge/build -j
 ```
 
-The build produces two artifacts: the legacy helper process
-`sdrscan-uhd-bridge.exe` / `sdrscan-uhd-bridge` and the in-process shared
-library `sdrscan-uhd.dll` / `sdrscan-uhd.so` (the Rust core prefers the
-library: no bridge process, no loopback TCP, UHD writes directly into the
-server's buffers; SDR++ `usrp_source`-style). Both are searched next to the
+The build produces the in-process shared library `sdrscan-uhd.dll` /
+`sdrscan-uhd.so`, loaded via `libloading` (Rust core) or `ctypes` (Python
+core): no helper process, no loopback TCP, UHD writes directly into the
+server's buffers (SDR++ `usrp_source`-style). It is searched next to the
 executable, in `vendor/windows-uhd`, in `bin`, in `native/uhd-bridge/build`,
-or via `SDRSCAN_UHD_LIBRARY` / `SDRSCAN_UHD_BRIDGE`. Set
-`SDRSCAN_UHD_NATIVE=0` (or `SDRSCAN_UHD_BRIDGE=<path>`) to force the old
-bridge process.
+or via `SDRSCAN_UHD_LIBRARY`.
 
-If both artifacts are missing, B200 discovery silently reports no devices and
-the rest of the server keeps working normally.
+If the library is missing, B200 discovery silently reports no devices and the
+rest of the server keeps working normally.
 
 ## USB disconnect / reconnect
 
-The Rust core keeps running when the B200 is unplugged: the slot stays in the
+Both the Rust and Python server cores keep running when the B200 is unplugged:
+the slot stays in the
 "disconnected, retrying" state and reopens the same serial once the receiver
 appears again. The in-process library marks a session as abandoned on USB
 loss and intentionally leaks its libuhd objects instead of running their

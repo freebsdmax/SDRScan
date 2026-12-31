@@ -260,7 +260,7 @@ pub fn allocate_scan_shards(
 
 /// Live IQ recorder with a dedicated disk-writer thread. The async pump only
 /// pushes copied chunks into a bounded queue, so disk stalls never block the
-/// receiver loop / B200 UHD bridge (which would cause UHD overflow drops).
+/// receiver loop / B200 UHD module (which would cause UHD overflow drops).
 struct IqSink {
     rec: Arc<StdMutex<IqRecorder>>,
     tx: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,

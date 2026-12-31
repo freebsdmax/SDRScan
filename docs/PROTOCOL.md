@@ -350,7 +350,7 @@ Backend сервера (`config.json` → `backend`): `auto` (типово: ус
 (явно лише native SDRplay API 3.x: `sdrplay_serial`, `sdrplay_sample_rate` 2.0–3.2 MS/s,
 `sdrplay_ppm`), `fobos` (явно Fobos SDR: `fobos_serial`, `fobos_sample_rate`),
 `hackrf` (явно HackRF One: `hackrf_serial`, `hackrf_sample_rate` 2–20 MS/s),
-`b200` (явно USRP B200mini через UHD-міст: `b200_serial`, `b200_sample_rate` 1–56 MS/s
+`b200` (явно USRP B200mini через in-process UHD-модуль `sdrscan-uhd.dll/.so`: `b200_serial`, `b200_sample_rate` 1–56 MS/s
 (можна обмежити `SDRSCAN_B200_MAX_RATE`), `b200_antenna`, `b200_args`,
 `b200_wire_format` = `sc16`/`sc12`/`sc8` (або `otw_format=` у `b200_args`);
 Python і Rust ядра; у картці пристрою — підсилення RX 0–76 дБ, антена `TX/RX`/`RX2`,

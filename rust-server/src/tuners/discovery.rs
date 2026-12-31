@@ -1471,7 +1471,7 @@ impl AutoDiscovery {
             return;
         }
         if any_down {
-            // The slot pump is already opening the UHD bridge (FPGA firmware
+            // The slot pump is already opening the UHD module (FPGA firmware
             // load can take 5-10 s).  A concurrent bridge --list fights for
             // the USB device and makes the real open time out.
             return;
@@ -1930,7 +1930,7 @@ async fn build_auto() -> (Arc<dyn SdrDevice>, Option<Arc<DiscoveryHandle>>) {
         );
     }
 
-    // Ettus/NI USRP B200mini via the UHD bridge.
+    // Ettus/NI USRP B200mini via the in-process UHD module.
     let b200_items = rtltcp::list_b200_devices().await;
     for item in &b200_items {
         let serial = item.serial.trim().to_string();

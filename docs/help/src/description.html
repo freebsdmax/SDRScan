@@ -118,7 +118,7 @@ Windows-версії; Linux Qt має ті самі вікна, вкладки, 
       <code>libsdrplay_api.so</code>), RSP1/RSP1A/RSP1B/RSP2/RSPduo (single tuner)/RSPdx/RSPdxR2.</li>
   <li><b>RigExpert Fobos SDR:</b> libusb, agile-прошивка; на USB 2.x — Fs до 20 MS/s.</li>
   <li><b>HackRF One:</b> libhackrf, 1–6000 МГц, 2–20 MS/s.</li>
-  <li><b>Ettus/NI USRP B200mini:</b> UHD 4.11 (через <code>sdrscan-uhd-bridge</code>),
+  <li><b>Ettus/NI USRP B200mini:</b> UHD 4.11 (через in-process модуль <code>sdrscan-uhd.dll</code>/<code>.so</code>),
       70 МГц–6 ГГц, 1–56 MS/s, sc16 IQ; обидва ядра — Python і Rust.
       У картці пристрою налаштовуються підсилення RX 0–76 дБ, антена
       (<code>TX/RX</code>/<code>RX2</code>) та апаратний фільтр 0.2–56 МГц або авто.

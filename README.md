@@ -152,10 +152,10 @@ Linux і Android слухають ефір, керують сервером, а�
   (`usrp_b200mini_fpga.bin`, `usrp_b200_fw.hex`), підписаний USB-драйвер
   (`erllc_uhd_b200mini.inf` + каталог) і тихо ставить його в машинне сховище драйверів
   через `pnputil /add-driver ... /install` (для всіх користувачів), а також утиліти
-  `uhd_find_devices`, `uhd_usrp_probe`, `uhd_config_info` і зібраний
-  `sdrscan-uhd-bridge.exe` (`native/uhd-bridge`). Після встановлення доступні ярлики
+  `uhd_find_devices`, `uhd_usrp_probe`, `uhd_config_info` і in-process модуль
+  `sdrscan-uhd.dll` (`native/uhd-bridge`). Після встановлення доступні ярлики
   «UHD — знайти USRP» і «UHD — діагностика USRP». На Linux потрібні `uhd-host` +
-  `libuhd-dev`/udev-правила; офіційні tarball-збірки містять `bin/sdrscan-uhd-bridge`
+  `libuhd-dev`/udev-правила; офіційні tarball-збірки містять `bin/sdrscan-uhd.so`
   (динамічно лінкується з системною `libuhd`). `config.json`: `b200_serial`,
   `b200_sample_rate` (1–56 МГц, типово 8), `b200_antenna` (`TX/RX` або `RX2`, порожньо —
   типово UHD), `b200_args`; явний режим `"backend": "b200"` або автоматичне виявлення.
@@ -163,7 +163,7 @@ Linux і Android слухають ефір, керують сервером, а�
   (`tuners/rtltcp.rs::B200Device`), на Windows і Linux. У картці пристрою
   налаштовуються підсилення RX 0–76 дБ, антена (`TX/RX`/`RX2`) та апаратний
   смуговий фільтр (Авто або 0.2–56 МГц); значення зберігаються в `device_gain_profiles`
-  і `device_options`. Якщо bridge/UHD відсутні, сервер працює як раніше без B200.
+  і `device_options`. Якщо модуль/UHD відсутні, сервер працює як раніше без B200.
 - **RTL-SDR напряму через `librtlsdr`:** Windows-інсталятор містить `librtlsdr.dll`
   (плюс `libusb-1.0.dll` і `libwinpthread-1.dll`), Linux використовує `librtlsdr.so`
   (пакет `librtlsdr0`). Сервер відкриває донгли напряму, без допоміжного `rtl_tcp.exe`;

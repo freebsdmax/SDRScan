@@ -106,8 +106,8 @@ if (-not $SkipServer) {
         Write-Host "warning: sdr_dsp.dll not built; NumPy DSP fallback will be used"
     }
 
-    Write-Host "== UHD bridge (optional, B200mini) =="
-    $uhdBridgeOut = Join-Path $serverOut "sdrscan-uhd-bridge.exe"
+    Write-Host "== UHD module (optional, B200mini) =="
+    $uhdModOut = Join-Path $serverOut "sdrscan-uhd.dll"
     $uhdSdk = $env:UHD_DIR
     if (-not $uhdSdk) {
         foreach ($candidate in @(
@@ -120,38 +120,31 @@ if (-not $SkipServer) {
             }
         }
     }
-    $uhdBridgeBuilt = $false
+    $uhdDllFresh = $false
     $boostRoot = $env:BOOST_ROOT
     $boostOk = $boostRoot -and (Test-Path (Join-Path $boostRoot "boost\core\noncopyable.hpp"))
     if ($uhdSdk -and (Test-Path (Join-Path $uhdSdk "include\uhd\version.hpp")) -and $boostOk) {
         try {
             & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root "tools\build_uhd_bridge.ps1") -UhdDir $uhdSdk -BoostDir $boostRoot
-            if ($LASTEXITCODE -ne 0) { throw "UHD bridge build exited $LASTEXITCODE" }
-            $freshBridge = Join-Path $root "dist\windows\build\sdrscan-uhd-bridge.exe"
-            if (Test-Path $freshBridge) {
-                Copy-Item $freshBridge (Join-Path $root "vendor\windows-uhd\sdrscan-uhd-bridge.exe") -Force
-                $uhdBridgeBuilt = $true
-            }
+            if ($LASTEXITCODE -ne 0) { throw "UHD module build exited $LASTEXITCODE" }
             $freshDll = Join-Path $root "dist\windows\build\sdrscan-uhd.dll"
             if (Test-Path $freshDll) {
                 Copy-Item $freshDll (Join-Path $root "vendor\windows-uhd\sdrscan-uhd.dll") -Force
+                Copy-Item $freshDll $uhdModOut -Force
+                Write-Host "sdrscan-uhd.dll -> $serverOut"
+                $uhdDllFresh = $true
             }
         } catch {
-            Write-Host "warning: UHD bridge build failed: $_"
+            Write-Host "warning: UHD module build failed: $_"
         }
     }
-    if (-not $uhdBridgeBuilt) {
-        $prebuiltBridge = Join-Path $root "vendor\windows-uhd\sdrscan-uhd-bridge.exe"
-        if (Test-Path $prebuiltBridge) {
-            Copy-Item $prebuiltBridge $uhdBridgeOut -Force
-            Write-Host "using prebuilt vendor\\windows-uhd\\sdrscan-uhd-bridge.exe"
-        } else {
-            Write-Host "warning: UHD bridge unavailable; B200mini support disabled"
-        }
+    if (-not $uhdDllFresh) {
         $prebuiltDll = Join-Path $root "vendor\windows-uhd\sdrscan-uhd.dll"
         if (Test-Path $prebuiltDll) {
-            Copy-Item $prebuiltDll (Join-Path $serverOut "sdrscan-uhd.dll") -Force
+            Copy-Item $prebuiltDll $uhdModOut -Force
             Write-Host "using prebuilt vendor\\windows-uhd\\sdrscan-uhd.dll"
+        } else {
+            Write-Host "warning: UHD module unavailable; B200mini support disabled"
         }
     }
 

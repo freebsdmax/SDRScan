@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Ettus/NI USRP B200mini backend through the sdrscan-uhd-bridge helper.
+"""Ettus/NI USRP B200mini backend through the sdrscan-uhd shared library.
 
 UHD is a C++ library and B200mini streaming requires its multi_usrp /
-rx_streamer API, so the native helper process owns the UHD device and exposes
-a small local control channel plus a framed little-endian sc16 IQ stream.
-The same bridge can be reused by the Rust core later; this module only speaks
-the documented line/TCP protocol.
+rx_streamer API.  The in-process shared module (sdrscan-uhd.dll on Windows,
+sdrscan-uhd.so on Linux) owns the UHD device and exposes the same C ABI the
+Rust core uses: open/control/recv/close/abandon/list over ctypes.
 """
 from __future__ import annotations
 
@@ -15,16 +14,12 @@ import ctypes
 import logging
 import math
 import os
-import queue
-import shutil
-import socket
-import struct
-import subprocess
 import sys
 import threading
 import time
 from collections import deque
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -72,23 +67,25 @@ _CHUNK_SECONDS = 0.016
 _ADC_SCALE = 32768.0
 _SPECTRUM_EVERY = 1
 _SPECTRUM_MIN_INTERVAL = 0.056
-# The bridge sends ordered frames from its own thread; keep several hundred
+# The native receiver thread feeds short frames; keep several hundred
 # milliseconds at 40-56 MS/s so a short DSP/GC stall does not drop audio.
 _RX_QUEUE_LIMIT = 64 * 1024 * 1024
-_FRAME_HEADER = struct.Struct("<4sIII")
-_FRAME_MAGIC = b"UHDB"
 _FRAME_FLAG_OVERFLOW = 1
 _FRAME_FLAG_FATAL = 2
 
-_bridge_missing_logged = False
+_uhd_missing_logged = False
+_uhd_lib_cache: dict[str, "_UhdNative"] = {}
+_uhd_lib_lock = threading.Lock()
+# Tests inject a fake module object here (or False to simulate a missing lib).
+_UHD_TEST_LIB: Any = None
 B200_WIRE_FORMATS = ("sc16", "sc12", "sc8")
 B200_NUM_RECV_FRAMES_OPTIONS = [16, 32, 64, 128, 256, 512, 1024]
 B200_DEFAULT_WIRE_FORMAT = "sc12"
 if os.name == "nt":
-    # The bridge enables WinUSB RAW_IO and rounds receive transfers to a
-    # 1024-byte packet boundary.  12280 -> 12288 B is the largest raw transfer
-    # that works reliably on B200mini here (16360 -> 16384 gives one 4k packet
-    # plus overflow).  64 queued frames sustain 50 MS/s sc12.
+    # The shared library enables WinUSB RAW_IO and rounds receive transfers to
+    # a 1024-byte packet boundary.  12280 -> 12288 B is the largest raw
+    # transfer that works reliably on B200mini here (16360 -> 16384 gives one
+    # 4k packet plus overflow).  64 queued frames sustain 50 MS/s sc12.
     B200_WINDOWS_MAX_RECV_FRAME_SIZE = 12280
     B200_RECV_FRAME_SIZE_OPTIONS = [8176, 12280]
     B200_DEFAULT_NUM_RECV_FRAMES = 64
@@ -158,78 +155,93 @@ def _parse_b200_args(
     return wire, frames, frame_size, master_clock, clock_source, time_source, ",".join(extra)
 
 
-def find_uhd_bridge() -> Path | None:
-    """Locate sdrscan-uhd-bridge beside the server, in vendor tree or PATH."""
-    names = ("sdrscan-uhd-bridge.exe",) if os.name == "nt" else ("sdrscan-uhd-bridge",)
-    candidates: list[Path] = []
-    raw = str(os.environ.get("SDRSCAN_UHD_BRIDGE", "") or "").strip().strip('"')
-    if raw:
-        p = Path(raw).expanduser()
-        if p.is_absolute():
-            candidates.append(p)
-        else:
-            candidates.append(Path(shutil.which(raw) or raw))
+def _uhd_library_names() -> tuple[str, ...]:
+    if os.name == "nt":
+        return ("sdrscan-uhd.dll",)
+    return ("sdrscan-uhd.so", "libsdrscan-uhd.so")
 
-    roots = [
-        Path(sys.executable).resolve().parent,
-        config.PROJECT_DIR,
-        config.SERVER_DIR,
-    ]
-    if getattr(sys, "frozen", False):
-        roots.insert(0, Path(sys.executable).resolve().parent)
-    for root in roots:
-        for sub in (
-            Path("."),
-            Path("vendor") / "windows-uhd",
-            Path("windows-uhd"),
-            Path("native") / "uhd-bridge" / "build",
-            Path("native") / "uhd-bridge" / "build" / "Release",
-            Path("native") / "uhd-bridge",
-            Path("server") / "bin",
-            Path("bin"),
-        ):
-            for name in names:
-                candidates.append(root / sub / name)
-    for candidate in candidates:
+
+def find_uhd_library() -> Path | None:
+    """Locate the in-process UHD shared library next to the server or in vendor."""
+    env = str(os.environ.get("SDRSCAN_UHD_LIBRARY", "") or "").strip().strip('"')
+    if env:
+        path = Path(env).expanduser()
+        return path if path.is_file() else None
+    roots: list[Path] = []
+    for raw_root in (Path(sys.executable).resolve().parent, config.PROJECT_DIR, config.SERVER_DIR):
         try:
-            if candidate.is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
-                return candidate
-        except OSError:
+            roots.append(Path(raw_root))
+        except (TypeError, ValueError):
             continue
-    for name in names:
-        found = shutil.which(name)
-        if found:
-            return Path(found)
+    try:
+        here = Path(__file__).resolve()
+        for parent in list(here.parents)[:8]:
+            roots.append(parent)
+    except OSError:
+        pass
+    subs = (
+        Path("."),
+        Path("vendor") / "windows-uhd",
+        Path("windows-uhd"),
+        Path("native") / "uhd-bridge" / "build",
+        Path("native") / "uhd-bridge" / "build" / "Release",
+        Path("native") / "uhd-bridge",
+        Path("server") / "bin",
+        Path("bin"),
+    )
+    seen: set[str] = set()
+    for root in roots:
+        for sub in subs:
+            for name in _uhd_library_names():
+                candidate = root / sub / name
+                key = str(candidate).lower() if os.name == "nt" else str(candidate)
+                if key in seen:
+                    continue
+                seen.add(key)
+                try:
+                    if candidate.is_file():
+                        return candidate
+                except OSError:
+                    continue
+    path_var = os.environ.get("PATH", "")
+    for part in path_var.split(os.pathsep):
+        if not part:
+            continue
+        for name in _uhd_library_names():
+            candidate = Path(part.strip('"')) / name
+            try:
+                if candidate.is_file():
+                    return candidate
+            except OSError:
+                continue
     return None
 
 
-def _bridge_env(bridge_cmd: list[str]) -> dict[str, str]:
-    """Prefer the UHD images bundled next to the bridge over a stale global env.
-
-    A machine-level UHD_IMAGES_DIR (for example from a system UHD install
-    without the B200 images) otherwise makes every bridge call fail with
-    "Could not find usrp_b200_fw.hex" even though the server ships its own
-    uhd-images directory.
-    """
-    env = os.environ.copy()
-    bridge_path = Path(bridge_cmd[0]) if bridge_cmd else None
+def _prepare_uhd_env() -> None:
+    """Prefer the UHD images bundled next to the server over a stale global env."""
     bases: list[Path] = []
-    if bridge_path is not None:
-        bases.append(bridge_path.parent)
-    for base in (config.SERVER_DIR, config.PROJECT_DIR):
-        try:
-            bases.append(Path(base))
-        except (TypeError, ValueError):
-            continue
-    bases.extend([
+    for raw_base in (
+        config.SERVER_DIR,
+        config.PROJECT_DIR,
         Path(sys.executable).resolve().parent,
-        Path(__file__).resolve().parents[4] / "vendor" / "windows-uhd",
-    ])
+        Path(__file__).resolve().parents[4] if len(Path(__file__).resolve().parents) > 4 else None,
+    ):
+        if not raw_base:
+            continue
+        try:
+            base = Path(raw_base)
+            bases.append(base)
+            bases.extend(list(base.parents)[:4])
+        except (TypeError, ValueError, OSError):
+            continue
     seen: set[str] = set()
     for base in bases:
-        for candidate in (base / "uhd-images", base / "windows-uhd" / "uhd-images",
-                          base / "vendor" / "windows-uhd" / "uhd-images"):
-            key = str(candidate).lower()
+        for candidate in (
+            base / "uhd-images",
+            base / "windows-uhd" / "uhd-images",
+            base / "vendor" / "windows-uhd" / "uhd-images",
+        ):
+            key = str(candidate).lower() if os.name == "nt" else str(candidate)
             if key in seen:
                 continue
             seen.add(key)
@@ -238,39 +250,122 @@ def _bridge_env(bridge_cmd: list[str]) -> dict[str, str]:
                     (candidate / "usrp_b200mini_fpga.bin").is_file()
                     or (candidate / "usrp_b200mini_fpga.rpt").is_file()
                 ):
-                    env["UHD_IMAGES_DIR"] = str(candidate)
-                    return env
+                    os.environ["UHD_IMAGES_DIR"] = str(candidate)
+                    return
             except OSError:
                 continue
-    return env
 
 
-def _run_bridge_list(bridge_cmd: list[str]) -> list[dict]:
-    try:
-        kwargs: dict = {
-            "capture_output": True,
-            "text": True,
-            "timeout": 8,
-            "env": _bridge_env(bridge_cmd),
-        }
-        if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        res = subprocess.run(bridge_cmd + ["--list"], **kwargs)
-    except Exception as exc:  # noqa: BLE001
-        log.debug("B200 UHD bridge enumeration failed: %s", exc)
-        return []
-    if res.returncode != 0:
-        err = str(res.stderr or "").strip().splitlines()
-        if err:
-            log.debug("B200 UHD bridge --list failed: %s", err[-1])
-        return []
+class _UhdNative:
+    """ctypes binding for the sdrscan-uhd shared library C ABI."""
+
+    def __init__(self, path: Path) -> None:
+        lib = ctypes.CDLL(str(path))
+        vp = ctypes.c_void_p
+        lib.sdrscan_uhd_open.argtypes = [
+            ctypes.c_char_p, ctypes.c_char_p, ctypes.c_double, ctypes.c_double,
+            ctypes.c_double, ctypes.c_char_p, ctypes.c_double, vp, ctypes.c_int,
+        ]
+        lib.sdrscan_uhd_open.restype = vp
+        lib.sdrscan_uhd_control.argtypes = [vp, ctypes.c_char_p, vp, ctypes.c_int]
+        lib.sdrscan_uhd_control.restype = ctypes.c_int
+        lib.sdrscan_uhd_recv.argtypes = [
+            vp, vp, ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint32), ctypes.c_int,
+        ]
+        lib.sdrscan_uhd_recv.restype = ctypes.c_long
+        lib.sdrscan_uhd_close.argtypes = [vp]
+        lib.sdrscan_uhd_close.restype = None
+        lib.sdrscan_uhd_list.argtypes = [vp, ctypes.c_int]
+        lib.sdrscan_uhd_list.restype = ctypes.c_int
+        abandon = getattr(lib, "sdrscan_uhd_abandon", None)
+        if abandon is not None:
+            abandon.argtypes = [vp]
+            abandon.restype = None
+        self._lib = lib
+        self._abandon = abandon
+        self.path = path
+
+    def list(self) -> str:
+        buf = ctypes.create_string_buffer(65536)
+        rc = self._lib.sdrscan_uhd_list(
+            ctypes.cast(buf, ctypes.c_void_p), len(buf)
+        )
+        if rc != 0:
+            return ""
+        return buf.value.decode("utf-8", "replace")
+
+    def open(
+        self, serial: str, args: str, rate: float, freq: float, gain: float,
+        antenna: str, bandwidth: float,
+    ) -> tuple[int | None, str]:
+        err = ctypes.create_string_buffer(1024)
+        handle = self._lib.sdrscan_uhd_open(
+            serial.encode("utf-8"), args.encode("utf-8"),
+            float(rate), float(freq), float(gain), antenna.encode("utf-8"),
+            float(bandwidth), ctypes.cast(err, ctypes.c_void_p), len(err),
+        )
+        if not handle:
+            return None, err.value.decode("utf-8", "replace").strip()
+        return int(handle), ""
+
+    def control(self, handle: int, line: str) -> tuple[int, str]:
+        reply = ctypes.create_string_buffer(1024)
+        rc = self._lib.sdrscan_uhd_control(
+            ctypes.c_void_p(handle), line.encode("utf-8"),
+            ctypes.cast(reply, ctypes.c_void_p), len(reply),
+        )
+        return int(rc), reply.value.decode("utf-8", "replace").strip()
+
+    def recv(
+        self, handle: int, buf: ctypes.Array, max_samples: int, timeout_ms: int,
+    ) -> tuple[int, int]:
+        flags = ctypes.c_uint32(0)
+        n = self._lib.sdrscan_uhd_recv(
+            ctypes.c_void_p(handle), ctypes.cast(buf, ctypes.c_void_p),
+            int(max_samples), ctypes.byref(flags), int(timeout_ms),
+        )
+        return int(n), int(flags.value)
+
+    def abandon(self, handle: int) -> None:
+        if self._abandon is not None:
+            self._abandon(ctypes.c_void_p(handle))
+
+    def close(self, handle: int) -> None:
+        self._lib.sdrscan_uhd_close(ctypes.c_void_p(handle))
+
+
+def _get_uhd_lib() -> Any:
+    global _uhd_missing_logged
+    if _UHD_TEST_LIB is not None:
+        return None if _UHD_TEST_LIB is False else _UHD_TEST_LIB
+    path = find_uhd_library()
+    if path is None:
+        if not _uhd_missing_logged:
+            log.info("UHD shared library not installed; USRP B200 support is unavailable")
+            _uhd_missing_logged = True
+        return None
+    key = str(path)
+    with _uhd_lib_lock:
+        cached = _uhd_lib_cache.get(key)
+        if cached is not None:
+            return cached
+        try:
+            native = _UhdNative(path)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("cannot load UHD shared library %s: %s", path, exc)
+            return None
+        _uhd_lib_cache[key] = native
+        return native
+
+
+def _parse_b200_list(text: str) -> list[dict]:
     items: list[dict] = []
-    for raw in str(res.stdout or "").splitlines():
+    for raw in str(text or "").splitlines():
         parts = [part.strip() for part in raw.split("\t")]
         if len(parts) < 2 or not any(parts):
             continue
         serial = parts[0]
-        product = parts[1] if len(parts) > 1 else ""
+        product = parts[1]
         name = parts[2] if len(parts) > 2 and parts[2] else product
         items.append({
             "index": len(items),
@@ -281,29 +376,19 @@ def _run_bridge_list(bridge_cmd: list[str]) -> list[dict]:
     return items
 
 
-def list_b200_devices(bridge_cmd: list[str] | None = None) -> list[dict]:
-    """Return USRP B200-family devices known to the UHD bridge."""
-    global _bridge_missing_logged
-    if bridge_cmd:
-        return _run_bridge_list(list(bridge_cmd))
-    bridge = find_uhd_bridge()
-    if bridge is None:
-        if not _bridge_missing_logged:
-            log.info("UHD bridge not installed; USRP B200 support is unavailable")
-            _bridge_missing_logged = True
+def list_b200_devices() -> list[dict]:
+    """Return USRP B200-family devices known to the in-process UHD module."""
+    lib = _get_uhd_lib()
+    if lib is None:
         return []
-    return _run_bridge_list([str(bridge)])
-
-
-def _readline_with_timeout(stream, timeout: float) -> bytes:
-    """Read one binary line from a pipe without hanging forever."""
-    result: queue.Queue[bytes] = queue.Queue(maxsize=1)
-    waiter = threading.Thread(target=lambda: result.put(stream.readline()), daemon=True)
-    waiter.start()
     try:
-        return result.get(timeout=timeout)
-    except queue.Empty as exc:
-        raise TimeoutError("UHD bridge did not respond in time") from exc
+        _prepare_uhd_env()
+        text = lib.list()
+    except Exception as exc:  # noqa: BLE001
+        log.debug("B200 UHD enumeration failed: %s", exc)
+        return []
+    return _parse_b200_list(text)
+
 
 
 def _parse_state(text: str) -> dict[str, str]:
@@ -315,8 +400,17 @@ def _parse_state(text: str) -> dict[str, str]:
     return out
 
 
+def _looks_like_transport_error(message: str) -> bool:
+    low = str(message or "").lower()
+    return any(word in low for word in (
+        "usb", "libusb", "no_device", "no device", "disconnect",
+        "ioerror", "input/output", "broken pipe", "transfer",
+        "timed out", "timeout", "not responding",
+    ))
+
+
 class B200Device(RtltcpDevice):
-    """USRP B200mini receiver via sdrscan-uhd-bridge (sc16 IQ)."""
+    """USRP B200mini receiver via the in-process sdrscan-uhd shared library."""
 
     def __init__(
         self,
@@ -326,7 +420,6 @@ class B200Device(RtltcpDevice):
         serial: str = "",
         antenna: str = "",
         args: str = "",
-        bridge_cmd: list[str] | None = None,
     ) -> None:
         rate = max(B200_MIN_RATE, min(B200_MAX_RATE, int(sample_rate or B200_DEFAULT_RATE)))
         super().__init__("b200", 0, dev_id=dev_id, sample_rate=rate, gain=None)
@@ -353,7 +446,6 @@ class B200Device(RtltcpDevice):
             self._time_source,
             self._uhd_args,
         ) = _parse_b200_args(str(args or "").strip())
-        self._bridge_cmd = list(bridge_cmd) if bridge_cmd else None
         try:
             self._gain_db = float(gain) if gain is not None else B200_DEFAULT_GAIN
         except (TypeError, ValueError):
@@ -361,9 +453,9 @@ class B200Device(RtltcpDevice):
         if not math.isfinite(self._gain_db):
             self._gain_db = B200_DEFAULT_GAIN
         self._gain_db = max(B200_MIN_GAIN, min(B200_MAX_GAIN, self._gain_db))
-        self._proc: subprocess.Popen | None = None
-        self._ctrl_sock: socket.socket | None = None
-        self._data_sock: socket.socket | None = None
+        self._lib: Any = None
+        self._handle: int | None = None
+        self._faulted = False
         self._ctrl_lock = threading.Lock()
         self._rx_lock = threading.Lock()
         self._rx_frames: deque[tuple[bytes, int]] = deque()
@@ -374,8 +466,6 @@ class B200Device(RtltcpDevice):
         self._stream_event: asyncio.Event | None = None
         self._stream_loop: asyncio.AbstractEventLoop | None = None
         self._reader: threading.Thread | None = None
-        self._stderr_lines: deque[str] = deque(maxlen=80)
-        self._stderr_thread: threading.Thread | None = None
         self._closing = False
         self._opened = False
         self._overflow_count = 0
@@ -544,7 +634,7 @@ class B200Device(RtltcpDevice):
         }
 
     async def _reopen_with_options(self) -> bool:
-        """Reopen the UHD bridge so stream/USB options take effect."""
+        """Reopen the UHD session so stream/USB options take effect."""
         if not self._opened:
             return True
         saved_freq = int(self._freq or 100_000_000)
@@ -734,68 +824,17 @@ class B200Device(RtltcpDevice):
             self._stream_fail = message
         self._notify_stream()
 
-    # -- bridge process / sockets ---------------------------------------
-    @staticmethod
-    def _recv_exact(sock: socket.socket, count: int) -> bytes:
-        chunks: list[bytes] = []
-        got = 0
-        while got < count:
-            part = sock.recv(count - got)
-            if not part:
-                raise ConnectionError("UHD bridge closed the data stream")
-            chunks.append(part)
-            got += len(part)
-        return b"".join(chunks)
-
-    @staticmethod
-    def _recv_line(sock: socket.socket, timeout: float) -> str:
-        sock.settimeout(timeout)
-        buf = bytearray()
-        while len(buf) < 65536:
-            byte = sock.recv(1)
-            if not byte:
-                raise ConnectionError("UHD bridge closed the control channel")
-            if byte == b"\n":
-                break
-            buf.extend(byte)
-        return buf.decode("utf-8", "replace").strip()
-
-    def _drain_stderr(self, stream) -> None:
-        try:
-            for raw in iter(stream.readline, b""):
-                line = raw.decode("utf-8", "replace").strip()
-                if not line:
-                    continue
-                # UHD prints one 'O' per overflow on a single line.  Collapse
-                # long bursts so they do not flood the server log.
-                stripped = line.lstrip()
-                if stripped.startswith("O") and len(stripped) > 64:
-                    marks = len(stripped) - len(stripped.lstrip("O"))
-                    if marks >= 32:
-                        tail = stripped[marks:].strip()
-                        line = f"[UHD] overflow burst: O x{marks}" + (
-                            f" {tail}" if tail else ""
-                        )
-                self._stderr_lines.append(line)
-                low = line.lower()
-                if any(word in low for word in ("error", "fail", "exception", "no device", "overflow")):
-                    log.warning("UHD: %s", line)
-                elif "raw_io" in low:
-                    log.info("UHD: %s", line)
-                else:
-                    log.debug("UHD: %s", line)
-        except Exception:  # noqa: BLE001
-            pass
-
-    def _reader_loop(self, sock: socket.socket) -> None:
+    # -- native module transport -----------------------------------------
+    def _reader_loop(self, lib: Any, handle: int) -> None:
+        max_samples = max(1024, min(262144, int(self.sample_rate * 0.016)))
+        buf = ctypes.create_string_buffer(max_samples * 4)
         try:
             while not self._closing:
-                header = self._recv_exact(sock, _FRAME_HEADER.size)
-                magic, samples, flags, _seq = _FRAME_HEADER.unpack(header)
-                if magic != _FRAME_MAGIC:
-                    raise ConnectionError("UHD bridge sent an invalid frame")
-                payload = self._recv_exact(sock, samples * 4) if samples else b""
-                if flags & _FRAME_FLAG_FATAL:
+                n, flags = lib.recv(handle, buf, max_samples, 50)
+                if self._closing:
+                    return
+                if n < 0 or (flags & _FRAME_FLAG_FATAL):
+                    self._faulted = True
                     self._set_stream_failure("UHD stream error")
                     return
                 if flags & _FRAME_FLAG_OVERFLOW:
@@ -809,6 +848,9 @@ class B200Device(RtltcpDevice):
                             "B200 UHD overflow (%d total); host/USB backpressure",
                             overflow_total,
                         )
+                if n <= 0:
+                    continue
+                payload = buf.raw[: n * 4]
                 if not payload:
                     continue
                 dropped_now = 0
@@ -832,125 +874,77 @@ class B200Device(RtltcpDevice):
                 self._notify_stream()
         except Exception as exc:  # noqa: BLE001
             if not self._closing:
+                self._faulted = True
                 self._set_stream_failure(f"UHD stream failed: {exc}")
 
-    def _bridge_error_text(self) -> str:
-        lines = [line for line in self._stderr_lines if line.strip()]
-        return lines[-1] if lines else ""
-
     def _ctrl_request(self, line: str, timeout: float = 3.0) -> str:
-        sock = self._ctrl_sock
-        if sock is None:
-            raise ConnectionError("UHD bridge control channel is closed")
+        del timeout
+        lib, handle = self._lib, self._handle
+        if lib is None or handle is None:
+            raise ConnectionError("UHD device is not open")
         with self._ctrl_lock:
-            sock.sendall((line + "\n").encode("utf-8"))
-            reply = self._recv_line(sock, timeout)
-        if reply.startswith("OK"):
-            return reply[2:].strip()
-        if reply.startswith("ERR"):
-            raise RuntimeError(f"UHD bridge: {reply[3:].strip() or 'error'}")
-        raise RuntimeError(f"UHD bridge returned unexpected reply: {reply[:120]}")
+            try:
+                rc, text = lib.control(handle, line)
+            except Exception as exc:  # noqa: BLE001
+                self._faulted = True
+                raise RuntimeError(f"UHD control failed: {exc}") from exc
+        if rc == 0:
+            return text
+        if _looks_like_transport_error(text):
+            self._faulted = True
+        raise RuntimeError(f"UHD: {text or 'error'}")
 
     def _close_transport_sync(self) -> None:
-        ctrl, data, proc = self._ctrl_sock, self._data_sock, self._proc
-        if ctrl is not None:
-            with contextlib.suppress(Exception):
-                ctrl.sendall(b"QUIT\n")
-        self._ctrl_sock = None
-        self._data_sock = None
-        self._proc = None
-        for sock in (data, ctrl):
-            if sock is not None:
-                with contextlib.suppress(Exception):
-                    sock.close()
-        if proc is not None:
-            try:
-                proc.wait(timeout=2.0)
-            except Exception:  # noqa: BLE001
-                with contextlib.suppress(Exception):
-                    proc.terminate()
-                try:
-                    proc.wait(timeout=2.0)
-                except Exception:  # noqa: BLE001
-                    with contextlib.suppress(Exception):
-                        proc.kill()
-                    with contextlib.suppress(Exception):
-                        proc.wait(timeout=1.0)
-            for stream in (proc.stdout, proc.stderr):
-                if stream is not None:
-                    with contextlib.suppress(Exception):
-                        stream.close()
+        lib, handle, reader = self._lib, self._handle, self._reader
+        self._closing = True
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(timeout=2.5)
+        joined = reader is None or not reader.is_alive()
+        self._handle = None
+        self._lib = None
         self._reader = None
-        self._stderr_thread = None
+        if lib is not None and handle is not None:
+            try:
+                if self._faulted or not joined:
+                    # Abandon a dead/blocked session instead of letting
+                    # libuhd destructors abort the whole core process.
+                    with contextlib.suppress(Exception):
+                        lib.abandon(handle)
+                if joined:
+                    with contextlib.suppress(Exception):
+                        lib.close(handle)
+            except Exception:  # noqa: BLE001
+                pass
+        self._faulted = False
 
     def _open_sync(self) -> None:
-        bridge_cmd = list(self._bridge_cmd) if self._bridge_cmd else []
-        if not bridge_cmd:
-            bridge = find_uhd_bridge()
-            if bridge is None:
-                raise RuntimeError(
-                    "USRP B200mini requires UHD and sdrscan-uhd-bridge next to the server"
-                )
-            bridge_cmd = [str(bridge)]
-        cmd = bridge_cmd + [
-            "--rate", str(self.sample_rate),
-            "--freq", str(int(self._freq or 100_000_000)),
-            "--gain", f"{self._gain_db:.3f}",
-        ]
-        if self._serial:
-            cmd += ["--serial", self._serial]
-        if self._antenna:
-            cmd += ["--antenna", self._antenna]
-        if self._baseband_filter_hz is not None:
-            cmd += ["--bandwidth", str(int(self._baseband_filter_hz))]
-        effective_args = self._effective_uhd_args()
-        if effective_args:
-            cmd += ["--args", effective_args]
-
-        kwargs: dict = {
-            "stdin": subprocess.DEVNULL,
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.PIPE,
-            "env": _bridge_env(cmd),
-        }
-        if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
-            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        try:
-            proc = subprocess.Popen(cmd, **kwargs)
-        except OSError as exc:
-            raise RuntimeError(f"cannot start UHD bridge: {exc}") from exc
-        self._proc = proc
-        self._stderr_lines.clear()
+        lib = _get_uhd_lib()
+        if lib is None:
+            raise RuntimeError(
+                "USRP B200mini requires the sdrscan-uhd shared library next to the server"
+            )
+        _prepare_uhd_env()
+        self._faulted = False
         self._rx_dropped = 0
         self._last_drop_log = 0.0
-        self._stderr_thread = threading.Thread(
-            target=self._drain_stderr, args=(proc.stderr,), daemon=True
+        handle, err = lib.open(
+            self._serial,
+            self._effective_uhd_args(),
+            float(self.sample_rate),
+            float(int(self._freq or 100_000_000)),
+            float(self._gain_db),
+            self._antenna,
+            float(self._baseband_filter_hz or 0),
         )
-        self._stderr_thread.start()
+        if not handle:
+            raise RuntimeError(f"UHD open failed: {err or 'no device'}")
+        self._lib = lib
+        self._handle = int(handle)
         try:
-            ready = _readline_with_timeout(proc.stdout, 25.0).decode("utf-8", "replace").strip()
-            parts = ready.split()
-            if len(parts) < 3 or parts[0] != "READY":
-                raise RuntimeError(
-                    f"UHD bridge failed to start: {ready or self._bridge_error_text() or 'no output'}"
-                )
-            ctrl_port, data_port = int(parts[1]), int(parts[2])
-            ctrl = socket.create_connection(("127.0.0.1", ctrl_port), timeout=10.0)
-            try:
-                data = socket.create_connection(("127.0.0.1", data_port), timeout=10.0)
-            except Exception:
-                ctrl.close()
-                raise
-            self._ctrl_sock = ctrl
-            self._data_sock = data
-            with contextlib.suppress(OSError):
-                data.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            with contextlib.suppress(OSError):
-                data.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16 * 1024 * 1024)
-            hello = self._recv_line(ctrl, 10.0)
-            if not hello.startswith("OK"):
-                raise RuntimeError(f"UHD bridge rejected the device: {hello}")
-            state = _parse_state(hello[2:])
+            rc, hello = lib.control(self._handle, "HELLO")
+            if rc != 0:
+                raise RuntimeError(f"UHD rejected the device: {hello or 'error'}")
+            state = _parse_state(hello)
             if "rate" in state:
                 self._apply_rate_metadata(int(round(float(state["rate"]))))
             if "freq" in state:
@@ -968,8 +962,9 @@ class B200Device(RtltcpDevice):
             if product:
                 self.info.name = product if product.upper().startswith("USRP") else f"USRP {product}"
                 self.info.tuner = product
+            self._closing = False
             self._reader = threading.Thread(
-                target=self._reader_loop, args=(data,), daemon=True
+                target=self._reader_loop, args=(lib, self._handle), daemon=True
             )
             self._reader.start()
             self._opened = True
@@ -980,6 +975,7 @@ class B200Device(RtltcpDevice):
                 self._gain_db, self._antenna or "default",
             )
         except BaseException:
+            self._faulted = True
             self._close_transport_sync()
             self._opened = False
             self.info.connected = False
@@ -996,7 +992,7 @@ class B200Device(RtltcpDevice):
 
     # -- lifecycle ------------------------------------------------------
     async def open(self) -> None:
-        if self._opened and self._proc is not None:
+        if self._opened and self._handle is not None:
             return
         self._closing = False
         self._stream_fail = None
@@ -1008,7 +1004,7 @@ class B200Device(RtltcpDevice):
             await asyncio.to_thread(self._open_sync)
         except BaseException:
             # Includes asyncio.CancelledError from an outer wait_for timeout:
-            # kill the bridge so the next retry does not race it for the B200.
+            # abandon the session so the next retry does not race it for USB.
             await asyncio.to_thread(self._close_sync)
             self.info.connected = False
             self._stream_event = None
@@ -1016,7 +1012,7 @@ class B200Device(RtltcpDevice):
             raise
 
     async def close(self) -> None:
-        if self._closing and self._proc is None:
+        if self._closing and self._handle is None:
             return
         self._closing = True
         self.info.connected = False
@@ -1168,9 +1164,8 @@ class B200Device(RtltcpDevice):
     async def read(self):
         if not self._opened:
             raise RuntimeError("B200 device is not open")
-        # The bridge sends short (~2 ms) chunks so UHD's RAW_IO receive ring
-        # never waits on a large localhost send.  Reassemble one 16 ms DSP
-        # frame here without a Python per-sample loop.
+        # The native receiver thread feeds short chunks; reassemble one 16 ms
+        # DSP frame here without a Python per-sample loop.
         target = max(1, int(self._chunk_bytes))
         raw = None
         flags = 0

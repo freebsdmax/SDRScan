@@ -82,7 +82,7 @@ Copyright (C) 2026 freebsdmax (SDR Scan).
   `uhd_find_devices.exe`, `uhd_usrp_probe.exe`, `uhd_config_info.exe`,
   `uhd_image_loader.exe`, образи `uhd-images/usrp_b200mini_fpga.bin` і
   `uhd-images/usrp_b200_fw.hex`, USB-драйвер `uhd-usbdriver/*` (INF + каталог
-  Ettus Research), а також `sdrscan-uhd-bridge.exe` (зібраний із
+  Ettus Research), а також `sdrscan-uhd.dll` (in-process модуль, зібраний із
   `native/uhd-bridge`).
 - `vendor/windows-uhd/LICENSE-LIBUSB.txt` — ліцензія libusb (LGPL-2.1-or-later).
 - MSVC runtime DLL (`msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`)
