@@ -14,9 +14,15 @@ Python core only if the binary is missing. Use `./run-python.sh` (or
 ```bash
 sudo apt install rtl-sdr libusb-1.0-0 libhackrf0 python3-venv python3-pip
 cd /path/to/sdrscan/server/linux
-chmod +x install.sh run.sh run-python.sh run-rust.sh run-mock.sh run-rtl.sh run-sdrplay.sh run-fobos.sh run-hackrf.sh
+chmod +x install.sh run.sh run-python.sh run-rust.sh run-mock.sh run-rtl.sh run-sdrplay.sh run-fobos.sh run-hackrf.sh run-b200.sh
 ./install.sh
 ```
+
+USRP B200mini on Linux needs the system UHD runtime (`libuhd`, e.g. `uhd-host` /
+`libuhd-dev` on Ubuntu/Debian) and the bundled in-process module
+`bin/sdrscan-uhd.so`; USB access is granted by UHD's udev rules
+(`/usr/lib/udev/rules.d/52-uhd.rules` from `uhd-host`). No separate bridge
+process is used — both Rust and Python cores load the module directly.
 
 RTL-SDR receivers are served through local `rtl_tcp` processes; SDRplay RSP
 receivers are supported through the native SDRplay API 3.x
@@ -32,7 +38,8 @@ sudo cp 99-fobos-sdr.rules 99-hackrf.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
-The automatic `auto` mode discovers RTL-SDR, SDRplay, Fobos and HackRF receivers.
+The automatic `auto` mode discovers RTL-SDR, SDRplay, Fobos, HackRF and USRP
+B200mini receivers.
 
 ## Run with real SDR hardware (automatic, default)
 
@@ -82,8 +89,14 @@ stock firmware is reported as waiting with an explanatory error.
 
 HackRF One only: `./run-hackrf.sh` (or `SDRSCAN_BACKEND=hackrf`). Optional
 `hackrf_serial` (default first receiver) and `hackrf_sample_rate` (default
-8 MS/s; 2–20 MS/s: 2, 4, 8, 10, 12.5, 16, 20). Environment overrides:
+8 MS/s; 2-20 MS/s: 2, 4, 8, 10, 12.5, 16, 20). Environment overrides:
 `SDRSCAN_HACKRF_SERIAL`, `SDRSCAN_HACKRF_SAMPLE_RATE`, `SDRSCAN_HACKRF_LIB`.
+
+USRP B200mini only: `./run-b200.sh` (or `SDRSCAN_BACKEND=b200`). Optional
+`b200_serial` (default first receiver), `b200_sample_rate` (1-56 MS/s, default
+8 MS/s), `b200_antenna` (`TX/RX` or `RX2`), `b200_args` / `b200_wire_format`
+(`sc16`, `sc12`, `sc8`). If the receiver is unplugged the server core stays
+running and reopens the same serial after reconnect.
 
 ## Run with the demo generator
 

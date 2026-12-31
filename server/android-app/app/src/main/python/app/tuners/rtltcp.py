@@ -192,6 +192,12 @@ def _fast_dsp() -> ctypes.CDLL | None:
                     vp, ctypes.c_int, ctypes.c_double, ctypes.POINTER(ctypes.c_double),
                 ]
                 lib.sdr_mix_residual_cf32.restype = None
+                lib.sdr_i16_to_cf32.argtypes = [vp, ctypes.c_int, ctypes.c_float, vp]
+                lib.sdr_i16_to_cf32.restype = None
+                lib.sdr_i16_to_cf32_dc.argtypes = [vp, ctypes.c_int, ctypes.c_float, vp]
+                lib.sdr_i16_to_cf32_dc.restype = None
+                lib.sdr_dc_block_cf32.argtypes = [vp, ctypes.c_int]
+                lib.sdr_dc_block_cf32.restype = None
             except AttributeError:
                 pass  # older native library: NumPy fast stages remain
             _FAST_DSP = lib

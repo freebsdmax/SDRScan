@@ -27,6 +27,11 @@ DEFAULT_CONFIG: dict = {
     "fobos_sample_rate": 8000000,
     "hackrf_serial": "",
     "hackrf_sample_rate": 8000000,
+    "b200_serial": "",
+    "b200_sample_rate": 8000000,
+    "b200_antenna": "",
+    "b200_args": "",
+    "b200_wire_format": "",
     "noise_gate": True,
     "data_dir": "",
     "iq_recordings_dir": "",
@@ -143,6 +148,16 @@ def build_config(current: dict, form: dict) -> tuple[dict, list[str]]:
     if hackrf_rate < 2_000_000 or hackrf_rate > 20_000_000:
         hackrf_rate = 8000000
     config["hackrf_sample_rate"] = hackrf_rate
+    config["b200_serial"] = str(form.get("b200_serial", config.get("b200_serial", "")) or "").strip()
+    b200_rate = _parse_int(form.get("b200_sample_rate", config.get("b200_sample_rate", 8000000)), 8000000)
+    if b200_rate < 1_000_000 or b200_rate > 56_000_000:
+        b200_rate = 8000000
+    config["b200_sample_rate"] = b200_rate
+    b200_antenna = str(form.get("b200_antenna", config.get("b200_antenna", "")) or "").strip()
+    config["b200_antenna"] = b200_antenna if b200_antenna in ("", "TX/RX", "RX2") else ""
+    config["b200_args"] = str(form.get("b200_args", config.get("b200_args", "")) or "").strip()
+    b200_wire = str(form.get("b200_wire_format", config.get("b200_wire_format", "")) or "").strip().lower()
+    config["b200_wire_format"] = b200_wire if b200_wire in ("", "sc16", "sc12", "sc8") else ""
     return config, errors
 
 

@@ -490,6 +490,7 @@ class HackrfDevice(RtltcpDevice):
             "vga_min": 0.0,
             "vga_max": 62.0,
             "vga_step": 2.0,
+            "vga_supported": True,
             "amp_supported": True,
         }
 

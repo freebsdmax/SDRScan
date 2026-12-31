@@ -132,8 +132,12 @@ RECORD_FILTER_DEFAULTS: dict = {
     "tone_purity": TONE_PURITY,
     "tone_flatness": TONE_FLATNESS,
     "confirm_percent": 33,             # share of blocks needed to confirm
+    "trim_lead": True,                 # cut leading silence from confirmed clips
+    "auto_weak": True,                 # SNR/mode-aware relaxation (weak <= 14 dB)
 }
-_RECORD_FILTER_BOOLS = ("voice_enabled", "weak_enabled", "tone_enabled")
+_RECORD_FILTER_BOOLS = (
+    "voice_enabled", "weak_enabled", "tone_enabled", "trim_lead", "auto_weak",
+)
 _RECORD_FILTER_RANGES: dict[str, tuple[float, float]] = {
     "voice_std_db": (0.5, 12.0),
     "voice_jitter_db": (0.2, 10.0),
@@ -189,9 +193,59 @@ def normalize_record_filter(data: object, base: dict | None = None) -> dict:
     return out
 
 
+def effective_record_filter(base: dict, mode: str, snr_db: float) -> dict:
+    """Return a copy of the record filter relaxed for weak narrow-band voice.
+
+    This only relaxes filters that already enable the weak-voice detector and
+    voice detection (so the "strict" preset stays strict).  WFM/music and
+    strong signals (>14 dB) keep the configured thresholds unchanged.
+    """
+    if not isinstance(base, dict) or not base.get("weak_enabled", True):
+        return base
+    if not base.get("auto_weak", True):
+        return base
+    if not base.get("voice_enabled", True):
+        return base
+    if str(mode or "").strip().lower() not in ("am", "nfm", "usb", "lsb"):
+        return base
+    try:
+        snr = float(snr_db)
+    except (TypeError, ValueError):
+        return base
+    if not math.isfinite(snr) or snr >= 14.0:
+        return base
+    out = dict(base)
+    out["voice_std_db"] = min(
+        float(out.get("voice_std_db", ENV_STD_DB)), 2.2
+    )
+    out["voice_jitter_db"] = min(
+        float(out.get("voice_jitter_db", ENV_JITTER_DB)), 1.2
+    )
+    out["weak_min_corr"] = min(
+        float(out.get("weak_min_corr", COMD_MIN_CORR)), 0.06
+    )
+    out["weak_min_share"] = min(
+        float(out.get("weak_min_share", COMD_MIN_PAIR_SHARE)), 0.30
+    )
+    out["weak_min_std_db"] = min(
+        float(out.get("weak_min_std_db", COMD_MIN_STD_DB)), 0.8
+    )
+    return out
+
+
 def builtin_record_filters() -> dict[str, dict]:
     """Shipped presets; clients show localised labels for these keys."""
     return {
+        "weak_am": normalize_record_filter({
+            "confirm_percent": 15,
+            "voice_std_db": 2.2,
+            "voice_jitter_db": 1.2,
+            "weak_min_corr": 0.06,
+            "weak_min_share": 0.30,
+            "weak_min_std_db": 0.8,
+            "weak_wait_ms": 1800.0,
+            "tone_enabled": True,
+        }),
         "sensitive": normalize_record_filter({
             "voice_std_db": 2.8,
             "voice_jitter_db": 1.5,

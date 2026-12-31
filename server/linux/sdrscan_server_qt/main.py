@@ -800,7 +800,8 @@ class ServerWindow(QMainWindow):
             _make_label(
                 "Автоматично виявляються RTL-SDR (через локальний rtl_tcp), SDRplay RSP "
                 "(через native API), Fobos SDR rev 2.x/3.x/4.x (напряму через libusb, "
-                "потрібна agile-прошивка) і HackRF One (через libhackrf/libusb). Запис/сканування працюють лише за наявності "
+                "потрібна agile-прошивка), HackRF One (через libhackrf/libusb) і USRP B200mini "
+                "(in-process UHD-модуль). Запис/сканування працюють лише за наявності "
                 "підключеного SDR; демо-режим вмикається тільки вручну.",
                 hint=True,
                 wrap=True,
@@ -999,15 +1000,17 @@ class ServerWindow(QMainWindow):
         cl.addSpacing(5)
         cl.addWidget(tiny(
             "Автоматичне виявлення SDR працює завжди: RTL-SDR (локальний rtl_tcp), SDRplay RSP "
-            "(native API), RigExpert Fobos SDR (libusb) і HackRF One (libhackrf). Якщо реальний "
+            "(native API), RigExpert Fobos SDR (libusb), HackRF One (libhackrf) і USRP B200mini "
+            "(in-process UHD-модуль sdrscan-uhd.so). Якщо реальний "
             "приймач підключено, але недоступний, сервер не перемикається на демо-режим. "
             "Увімкніть цю галочку, лише щоб примусово працювати без SDR."
         ))
         cl.addSpacing(5)
         cl.addWidget(tiny(
-            "У Linux потрібні libusb-1.0-0 (Fobos SDR) та libhackrf0 (HackRF One) і udev-правила "
+            "У Linux потрібні libusb-1.0-0 (Fobos SDR), libhackrf0 (HackRF One) і udev-правила "
             "99-fobos-sdr.rules / 99-hackrf.rules; SDRplay RSP працює через встановлену SDRplay "
-            "API 3.15, RTL-SDR — через пакет rtl-sdr."
+            "API 3.15, RTL-SDR — через пакет rtl-sdr, USRP B200mini — через системний libuhd "
+            "і модуль bin/sdrscan-uhd.so."
         ))
         add_separator(cl)
         cl.addWidget(field_label("Ядро сервера"))
@@ -1068,6 +1071,49 @@ class ServerWindow(QMainWindow):
             "auto — автоматичне підсилення; інакше число, наприклад 28.0. Кожен знайдений RTL-SDR "
             "отримує власний rtl_tcp на вільному локальному порту (базовий + індекс); якщо процес "
             "завершився — він перезапускається."
+        ))
+        left_col.addWidget(card)
+
+        # USRP B200mini (in-process UHD module)
+        card = make_card("USRP B200MINI (UHD)")
+        cl = card.layout()
+        r = QHBoxLayout()
+        r.setContentsMargins(0, 0, 0, 0)
+        r.setSpacing(12)
+        c1 = QVBoxLayout()
+        c1.setContentsMargins(0, 0, 0, 0)
+        c1.setSpacing(0)
+        self.b200_serial_entry = entry(cfg.get("b200_serial", ""))
+        labelled(c1, "Серійний номер", self.b200_serial_entry)
+        r.addLayout(c1, 1)
+        c2 = QVBoxLayout()
+        c2.setContentsMargins(0, 0, 0, 0)
+        c2.setSpacing(0)
+        self.b200_rate_entry = entry(cfg.get("b200_sample_rate", 8000000), 130)
+        labelled(c2, "Fs, Гц", self.b200_rate_entry)
+        r.addLayout(c2, 0)
+        cl.addLayout(r)
+        cl.addSpacing(8)
+        r = QHBoxLayout()
+        r.setContentsMargins(0, 0, 0, 0)
+        r.setSpacing(12)
+        c1 = QVBoxLayout()
+        c1.setContentsMargins(0, 0, 0, 0)
+        c1.setSpacing(0)
+        self.b200_antenna_entry = entry(cfg.get("b200_antenna", ""), 130)
+        labelled(c1, "Антена", self.b200_antenna_entry)
+        r.addLayout(c1, 0)
+        c2 = QVBoxLayout()
+        c2.setContentsMargins(0, 0, 0, 0)
+        c2.setSpacing(0)
+        self.b200_args_entry = entry(cfg.get("b200_args", ""))
+        labelled(c2, "UHD-аргументи", self.b200_args_entry)
+        r.addLayout(c2, 1)
+        cl.addLayout(r)
+        cl.addSpacing(5)
+        cl.addWidget(tiny(
+            "USRP B200mini: 1–56 MS/s, 0–76 дБ; антена порожньо (UHD), TX/RX або RX2. "
+            "Потрібні системний libuhd (uhd-host/libuhd-dev) і bin/sdrscan-uhd.so."
         ))
         left_col.addWidget(card)
 
@@ -1208,6 +1254,10 @@ class ServerWindow(QMainWindow):
             "max_record_seconds": self.max_record_entry.text(),
             "data_dir": self.data_dir_entry.text(),
             "iq_recordings_dir": self.iq_dir_entry.text(),
+            "b200_serial": self.b200_serial_entry.text(),
+            "b200_sample_rate": self.b200_rate_entry.text(),
+            "b200_antenna": self.b200_antenna_entry.text(),
+            "b200_args": self.b200_args_entry.text(),
         }
 
     def _save_config(self, show_errors: bool = True) -> bool:

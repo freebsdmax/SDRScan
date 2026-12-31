@@ -581,7 +581,8 @@ class Window(Gtk.ApplicationWindow):
             label=(
                 "Автоматично виявляються RTL-SDR (через локальний rtl_tcp), SDRplay RSP "
                 "(через native API), Fobos SDR rev 2.x/3.x/4.x (напряму через libusb, "
-                "потрібна agile-прошивка) і HackRF One (через libhackrf/libusb). Запис/сканування працюють лише за наявності "
+                "потрібна agile-прошивка), HackRF One (через libhackrf/libusb) і USRP B200mini "
+                "(in-process UHD-модуль). Запис/сканування працюють лише за наявності "
                 "підключеного SDR; демо-режим вмикається тільки вручну."
             ),
             xalign=0,
@@ -693,7 +694,7 @@ class Window(Gtk.ApplicationWindow):
         card.append(self.demo_check)
         hint(
             card,
-            "Автовиявлення реальних SDR завжди увімкнене (RTL-SDR, SDRplay RSP, Fobos SDR, HackRF One). "
+            "Автовиявлення реальних SDR завжди увімкнене (RTL-SDR, SDRplay RSP, Fobos SDR, HackRF One, USRP B200mini). "
             "Якщо приймач підключено, але недоступний, сервер не перемикається на демо-режим. "
             "Увімкніть цей режим лише для перевірки без SDR.",
         )
@@ -761,6 +762,31 @@ class Window(Gtk.ApplicationWindow):
             "HackRF One (USB 1d50:6089): 1–6000 МГц, 2–20 MS/s (2, 4, 8, 10, 12.5, 16, 20 MS/s); "
             "у Linux потрібен пакет libhackrf0 і udev-правило 99-hackrf.rules, "
             "у Windows — WinUSB-драйвер (Zadig) і libhackrf.dll із комплекту сервера.",
+        )
+
+        # USRP B200mini (in-process UHD module)
+        card = make_card("USRP B200MINI (UHD)")
+        grid = Gtk.Grid(column_spacing=12, row_spacing=8)
+        grid.attach(Gtk.Label(label="Серійний номер (порожньо = перший)", xalign=0), 0, 0, 1, 1)
+        self.b200_serial_entry = entry(cfg.get("b200_serial", ""))
+        grid.attach(self.b200_serial_entry, 1, 0, 1, 1)
+        grid.attach(Gtk.Label(label="Частота дискретизації, Гц", xalign=0), 0, 1, 1, 1)
+        self.b200_rate_entry = entry(cfg.get("b200_sample_rate", 8000000))
+        self.b200_rate_entry.set_width_chars(10)
+        self.b200_rate_entry.set_hexpand(False)
+        grid.attach(self.b200_rate_entry, 1, 1, 1, 1)
+        grid.attach(Gtk.Label(label="Антена (порожньо = UHD, TX/RX, RX2)", xalign=0), 0, 2, 1, 1)
+        self.b200_antenna_entry = entry(cfg.get("b200_antenna", ""))
+        grid.attach(self.b200_antenna_entry, 1, 2, 1, 1)
+        grid.attach(Gtk.Label(label="Додаткові UHD-аргументи", xalign=0), 0, 3, 1, 1)
+        self.b200_args_entry = entry(cfg.get("b200_args", ""))
+        grid.attach(self.b200_args_entry, 1, 3, 1, 1)
+        card.append(grid)
+        hint(
+            card,
+            "USRP B200mini: 1–56 MS/s, gain 0–76 дБ. У Linux потрібні libuhd "
+            "(пакет uhd-host/libuhd-dev або системний libuhd) та in-process модуль "
+            "bin/sdrscan-uhd.so із комплекту сервера; USB-доступ — через udev-правила UHD.",
         )
 
         # Recordings
@@ -884,6 +910,10 @@ class Window(Gtk.ApplicationWindow):
             "fobos_sample_rate": self.fobos_rate_entry.get_text(),
             "hackrf_serial": self.hackrf_serial_entry.get_text(),
             "hackrf_sample_rate": self.hackrf_rate_entry.get_text(),
+            "b200_serial": self.b200_serial_entry.get_text(),
+            "b200_sample_rate": self.b200_rate_entry.get_text(),
+            "b200_antenna": self.b200_antenna_entry.get_text(),
+            "b200_args": self.b200_args_entry.get_text(),
         }
 
     def _save_config(self, show_errors: bool = True) -> bool:
