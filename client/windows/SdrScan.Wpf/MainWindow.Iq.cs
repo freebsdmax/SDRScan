@@ -377,18 +377,17 @@ public partial class MainWindow
         var dialog = new IqManageDialog(rows, serverDir, ClientIqDirectory()) { Owner = this };
         dialog.Resources[typeof(Button)] = FindResource(typeof(Button));
         if (dialog.ShowDialog() != true) return;
-        var ids = dialog.Action == IqManageAction.DeleteAll
-            ? rows.Select(r => r.Rec.Id).ToList()
-            : dialog.SelectedIds.ToList();
+        var ids = dialog.SelectedIds.ToList();
         if (ids.Count == 0) return;
         if (dialog.Action == IqManageAction.SyncSelected)
         {
             await SyncIqRowsAsync(rows, ids);
             return;
         }
+        var deleteServer = dialog.Action == IqManageAction.DeleteServerSelected;
+        var deleteClient = dialog.Action == IqManageAction.DeleteClientSelected;
+        if (!deleteServer && !deleteClient) return;
         var byId = rows.GroupBy(r => r.Rec.Id).ToDictionary(g => g.Key, g => g.First());
-        if (_iqSourceRecordingId != null && ids.Contains(_iqSourceRecordingId))
-            IqCloseActive();
         var baseUrl = _client.BaseUrl?.TrimEnd('/') ?? "";
         var removed = 0;
         var failed = 0;
@@ -396,36 +395,42 @@ public partial class MainWindow
         foreach (var id in ids)
         {
             if (!byId.TryGetValue(id, out var row)) continue;
-            var ok = true;
-            if (row.OnServer)
+            if (deleteServer)
             {
+                if (!row.OnServer) continue;
                 try
                 {
                     using var resp = await IqHttp.DeleteAsync(
                         $"{baseUrl}/api/iq/recordings/{Uri.EscapeDataString(id)}");
                     if (resp.IsSuccessStatusCode) removed++;
-                    else ok = false;
+                    else failed++;
                 }
-                catch { ok = false; }
+                catch { failed++; }
             }
-            if (row.OnClient)
+            else if (deleteClient)
             {
+                if (!row.OnClient) continue;
                 try
                 {
+                    if (_iqIsLocal && string.Equals(_iqLocalFile?.Path, row.LocalPath,
+                            StringComparison.OrdinalIgnoreCase))
+                        IqCloseActive();
                     if (File.Exists(row.LocalPath)) File.Delete(row.LocalPath);
                     var sidecar = IqSidecarPath(clientDir, row.Rec,
                         Path.GetFileName(row.LocalPath));
                     if (File.Exists(sidecar)) File.Delete(sidecar);
-                    if (!row.OnServer) removed++;
+                    removed++;
                 }
-                catch { ok = false; }
+                catch { failed++; }
             }
-            if (!ok) failed++;
         }
+        if (deleteServer && _iqSourceRecordingId != null && ids.Contains(_iqSourceRecordingId))
+            IqCloseActive();
         await RefreshIqRecordingsAsync();
+        var scope = deleteServer ? "із сервера" : "з клієнта";
         SetStatus(failed > 0
-            ? $"Видалено IQ-записів: {removed}; не вдалося: {failed}"
-            : $"Видалено IQ-записів: {removed}");
+            ? $"Видалено IQ-записів {scope}: {removed}; не вдалося: {failed}"
+            : $"Видалено IQ-записів {scope}: {removed}");
     }
 
     private static string DefaultClientIqDirectory()

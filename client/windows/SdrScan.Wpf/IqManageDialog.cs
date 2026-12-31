@@ -11,8 +11,8 @@ internal enum IqManageAction
 {
     Cancel,
     SyncSelected,
-    DeleteSelected,
-    DeleteAll,
+    DeleteServerSelected,
+    DeleteClientSelected,
 }
 
 /// <summary>Dark dialog for deleting selected (or all) saved IQ recordings.</summary>
@@ -24,7 +24,8 @@ internal sealed class IqManageDialog : Window
     private readonly IReadOnlyList<IqRecordingRow> _items;
     private readonly List<CheckBox> _checks = new();
     private readonly Button _syncSelected;
-    private readonly Button _deleteSelected;
+    private readonly Button _deleteServerSelected;
+    private readonly Button _deleteClientSelected;
     private readonly TextBlock _countText;
     private readonly Border _confirmOverlay;
     private readonly TextBlock _confirmTitle;
@@ -38,9 +39,9 @@ internal sealed class IqManageDialog : Window
         _items = items;
 
         Title = "Керування IQ-записами";
-        Width = 680;
-        Height = 500;
-        MinWidth = 560;
+        Width = 820;
+        Height = 520;
+        MinWidth = 700;
         MinHeight = 380;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         WindowStyle = WindowStyle.None;
@@ -240,9 +241,9 @@ internal sealed class IqManageDialog : Window
         AutomationProperties.SetAutomationId(_syncSelected, "IqManageSyncSelected");
         _syncSelected.Click += (_, _) => BeginAction(IqManageAction.SyncSelected);
         actionButtons.Children.Add(_syncSelected);
-        _deleteSelected = new Button
+        _deleteServerSelected = new Button
         {
-            Content = "Видалити вибрані",
+            Content = "Видалити із сервера",
             Foreground = danger,
             BorderBrush = dangerLine,
             Background = dangerBg,
@@ -251,12 +252,14 @@ internal sealed class IqManageDialog : Window
             Padding = new Thickness(10, 3, 10, 3),
             Margin = new Thickness(6, 0, 0, 0),
             IsEnabled = false,
+            ToolTip = "Видалити вибрані записи лише з сервера (локальні копії залишаться)",
         };
-        AutomationProperties.SetAutomationId(_deleteSelected, "IqManageDeleteSelected");
-        _deleteSelected.Click += (_, _) => BeginDelete(IqManageAction.DeleteSelected);
-        var deleteAll = new Button
+        AutomationProperties.SetAutomationId(_deleteServerSelected, "IqManageDeleteServerSelected");
+        _deleteServerSelected.Click += (_, _) => BeginDelete(IqManageAction.DeleteServerSelected);
+        actionButtons.Children.Add(_deleteServerSelected);
+        _deleteClientSelected = new Button
         {
-            Content = "Видалити всі",
+            Content = "Видалити з клієнта",
             Foreground = danger,
             BorderBrush = dangerLine,
             Background = dangerBg,
@@ -264,10 +267,12 @@ internal sealed class IqManageDialog : Window
             Height = 30,
             Padding = new Thickness(10, 3, 10, 3),
             Margin = new Thickness(6, 0, 0, 0),
-            IsEnabled = _items.Count > 0,
+            IsEnabled = false,
+            ToolTip = "Видалити вибрані локальні копії на цьому комп'ютері (серверні записи залишаться)",
         };
-        AutomationProperties.SetAutomationId(deleteAll, "IqManageDeleteAll");
-        deleteAll.Click += (_, _) => BeginDelete(IqManageAction.DeleteAll);
+        AutomationProperties.SetAutomationId(_deleteClientSelected, "IqManageDeleteClientSelected");
+        _deleteClientSelected.Click += (_, _) => BeginDelete(IqManageAction.DeleteClientSelected);
+        actionButtons.Children.Add(_deleteClientSelected);
         var close = new Button
         {
             Content = "Закрити",
@@ -278,8 +283,6 @@ internal sealed class IqManageDialog : Window
         };
         AutomationProperties.SetAutomationId(close, "IqManageClose");
         close.Click += (_, _) => Close();
-        actionButtons.Children.Add(_deleteSelected);
-        actionButtons.Children.Add(deleteAll);
         actionButtons.Children.Add(close);
         Grid.SetColumn(actionButtons, 1);
         bottom.Children.Add(actionButtons);
@@ -401,12 +404,24 @@ internal sealed class IqManageDialog : Window
         UpdateSelectionState();
     }
 
+    private List<IqRecordingRow> SelectedRows()
+    {
+        var ids = _checks
+            .Where(cb => cb.IsChecked == true)
+            .Select(cb => (string)cb.Tag)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return _items.Where(r => ids.Contains(r.Rec.Id)).ToList();
+    }
+
     private void UpdateSelectionState()
     {
         if (_syncingChecks) return;
-        var count = _checks.Count(cb => cb.IsChecked == true);
+        var rows = SelectedRows();
+        var count = rows.Count;
+        var serverCount = rows.Count(r => r.OnServer);
+        var clientCount = rows.Count(r => r.OnClient);
         if (_countText != null)
-            _countText.Text = $"Вибрано: {count} з {_items.Count}";
+            _countText.Text = $"Вибрано: {count} з {_items.Count} (сервер: {serverCount}, клієнт: {clientCount})";
         if (_syncSelected != null)
         {
             _syncSelected.IsEnabled = count > 0;
@@ -414,7 +429,20 @@ internal sealed class IqManageDialog : Window
                 ? $"Синхронізувати вибрані ({count})"
                 : "Синхронізувати вибрані";
         }
-        if (_deleteSelected != null) _deleteSelected.IsEnabled = count > 0;
+        if (_deleteServerSelected != null)
+        {
+            _deleteServerSelected.IsEnabled = serverCount > 0;
+            _deleteServerSelected.Content = serverCount > 0
+                ? $"Видалити із сервера ({serverCount})"
+                : "Видалити із сервера";
+        }
+        if (_deleteClientSelected != null)
+        {
+            _deleteClientSelected.IsEnabled = clientCount > 0;
+            _deleteClientSelected.Content = clientCount > 0
+                ? $"Видалити з клієнта ({clientCount})"
+                : "Видалити з клієнта";
+        }
     }
 
     private void BeginAction(IqManageAction action)
@@ -432,14 +460,17 @@ internal sealed class IqManageDialog : Window
 
     private void BeginDelete(IqManageAction action)
     {
+        var rows = SelectedRows();
+        if (action == IqManageAction.DeleteServerSelected)
+            rows = rows.Where(r => r.OnServer).ToList();
+        else if (action == IqManageAction.DeleteClientSelected)
+            rows = rows.Where(r => r.OnClient).ToList();
         _pendingAction = action;
-        _pendingIds = action == IqManageAction.DeleteAll
-            ? _items.Select(r => r.Rec.Id).ToList()
-            : _checks.Where(cb => cb.IsChecked == true).Select(cb => (string)cb.Tag).ToList();
+        _pendingIds = rows.Select(r => r.Rec.Id).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (_pendingIds.Count == 0) return;
-        _confirmTitle.Text = action == IqManageAction.DeleteAll
-            ? $"Видалити ВСІ IQ-записи ({_pendingIds.Count})?"
-            : $"Видалити вибрані IQ-записи ({_pendingIds.Count})?";
+        _confirmTitle.Text = action == IqManageAction.DeleteServerSelected
+            ? $"Видалити з сервера IQ-записи ({_pendingIds.Count})?"
+            : $"Видалити з клієнта IQ-записи ({_pendingIds.Count})?";
         _confirmOverlay.Visibility = Visibility.Visible;
     }
 }
