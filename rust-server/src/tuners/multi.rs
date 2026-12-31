@@ -3376,13 +3376,21 @@ impl Core {
 // Pump task
 // ---------------------------------------------------------------------------
 async fn pump(core: Arc<Core>, slot: Arc<Slot>) {
+    let is_b200 = slot.device.info().driver.eq_ignore_ascii_case("b200");
+    let mut consecutive_failures: u32 = 0;
     loop {
         if core.closed() {
             break;
         }
         let msg = match pump_once(&core, &slot).await {
-            Ok(()) => continue,
-            Err(msg) => msg,
+            Ok(()) => {
+                consecutive_failures = 0;
+                continue;
+            }
+            Err(msg) => {
+                consecutive_failures = consecutive_failures.saturating_add(1);
+                msg
+            }
         };
         if core.closed() {
             break;
@@ -3432,7 +3440,20 @@ async fn pump(core: Arc<Core>, slot: Arc<Slot>) {
             } else {
                 // still unavailable
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            // UHD B200 firmware/FPGA reload after a physical replug needs
+            // several seconds to re-enumerate.  Retrying every second while
+            // the FX3 is still in firmware-load mode makes UHD fail with
+            // "ihex_reader::read(): record handler returned failure code".
+            let retry_secs = if is_b200 {
+                match consecutive_failures {
+                    0 | 1 => 3,
+                    2 => 6,
+                    _ => 8,
+                }
+            } else {
+                1
+            };
+            tokio::time::sleep(Duration::from_secs(retry_secs)).await;
         }
     }
 }

@@ -1272,6 +1272,8 @@ class MultiDevice(SdrDevice):
         self._update_info()
 
     async def _pump(self, slot: _Slot) -> None:
+        is_b200 = str(getattr(slot.device.info, "driver", "") or "").lower() == "b200"
+        consecutive_failures = 0
         while not self._closed:
             try:
                 if not slot.connected:
@@ -1311,6 +1313,7 @@ class MultiDevice(SdrDevice):
                     slot.connected = True
                     slot.error = ""
                     slot.psd_db = None
+                    consecutive_failures = 0
                     log.info("multi: %s connected", slot.name)
                     # Recompute panorama width (grow when a receiver returns)
                     # and retune all connected receivers to the new slices.
@@ -1429,6 +1432,8 @@ class MultiDevice(SdrDevice):
                 raise
             except Exception as exc:  # noqa: BLE001
                 error_text = str(exc)
+                if is_b200:
+                    consecutive_failures += 1
                 was_connected = slot.connected
                 was_active = slot is self._active or (
                     self._scanning
@@ -1471,7 +1476,16 @@ class MultiDevice(SdrDevice):
                             self._enqueue(slot.queue, exc)
                     else:
                         log.debug("multi: %s still unavailable: %s", slot.name, exc)
-                    await asyncio.sleep(1.0)
+                    # UHD B200 firmware/FPGA reload after a physical replug
+                    # needs time to re-enumerate; retrying every second makes
+                    # UHD fail with ihex_reader record handler errors.
+                    if is_b200:
+                        retry_s = 3.0 if consecutive_failures <= 1 else (
+                            6.0 if consecutive_failures == 2 else 8.0
+                        )
+                    else:
+                        retry_s = 1.0
+                    await asyncio.sleep(retry_s)
 
     @staticmethod
     def _enqueue(queue: asyncio.Queue, item: Any) -> None:
