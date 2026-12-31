@@ -265,7 +265,7 @@ class IqRecorder:
     def __init__(self, base_dir: Path, sample_rate: float, center_freq: float,
                  mode: str = "nfm", *, offset_hz: float = 0.0,
                  bandwidth_hz: float = 0.0, fft: int = 1024, avg: int = 8,
-                 flatten: bool = True, directory: str | Path | None = None) -> None:
+                 flatten: bool = False, directory: str | Path | None = None) -> None:
         if sample_rate <= 0:
             raise ValueError("некоректна частота дискретизації для запису IQ")
         self.base_dir = Path(base_dir)
@@ -573,7 +573,7 @@ def _welch_psd(sess: IqFile, start: int, n: int, segments: int,
 
 
 def spectrum_frame(sess: IqFile, time_s: float, fft: int = 1024,
-                   avg: int = DEFAULT_WATERFALL_AVG, flatten: bool = True) -> dict:
+                   avg: int = DEFAULT_WATERFALL_AVG, flatten: bool = False) -> dict:
     n = _power_of_two(fft)
     sr, block_samples, segments = _live_block_params(sess, n)
     window = _hann(n)
@@ -619,7 +619,7 @@ def spectrum_frame(sess: IqFile, time_s: float, fft: int = 1024,
 
 
 def waterfall_frame(sess: IqFile, rows: int = 256, fft: int = 1024,
-                    avg: int = DEFAULT_WATERFALL_AVG, flatten: bool = True) -> dict:
+                    avg: int = DEFAULT_WATERFALL_AVG, flatten: bool = False) -> dict:
     """Whole-file time/frequency overview processed like the live waterfall."""
     rows = max(16, min(256, int(rows)))
     n = _power_of_two(fft, low=256, high=2048)

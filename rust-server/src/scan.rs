@@ -1210,6 +1210,7 @@ impl Engine {
                 inner.spectrum_flatten = value;
                 changed = true;
                 patch.insert("spectrum_flatten".into(), json!(value));
+                patch.insert("spectrum_flatten_ver".into(), json!(2));
             }
         }
         if changed {
@@ -1427,6 +1428,10 @@ impl Engine {
     }
 
     pub async fn set_gain(self: &Arc<Self>, db: Value) -> bool {
+        // Clamp to the receiver's real ceiling (B200mini 76 dB, others 50 dB;
+        // multi-SDR reports the smallest connected maximum).
+        let raw_limit = self.device.gain_max_db();
+        let limit = if raw_limit.is_finite() && raw_limit > 0.0 { raw_limit } else { 50.0 };
         let value: Option<f64> = if db.is_null() {
             None
         } else if let Some(s) = db.as_str() {
@@ -1435,7 +1440,7 @@ impl Engine {
                 None
             } else {
                 match t.replace(',', ".").parse::<f64>() {
-                    Ok(v) if v.is_finite() => Some(v.clamp(0.0, 50.0)),
+                    Ok(v) if v.is_finite() => Some(v.clamp(0.0, limit)),
                     _ => return false,
                 }
             }
@@ -1443,7 +1448,7 @@ impl Engine {
             if !v.is_finite() {
                 return false;
             }
-            Some(v.clamp(0.0, 50.0))
+            Some(v.clamp(0.0, limit))
         } else {
             return false;
         };

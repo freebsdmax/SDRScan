@@ -157,7 +157,7 @@ class SpectrumPanel(QWidget):
         settings = B.load_client_settings()
         self.fft = int(settings.get("spectrum_fft", 1024)) if settings.get("spectrum_fft") in B.FFT_OPTIONS else 1024
         self.avg = int(settings.get("waterfall_avg", 8)) if settings.get("waterfall_avg") in B.AVG_OPTIONS else 8
-        self.flatten = bool(settings.get("waterfall_flatten", True))
+        self.flatten = bool(settings.get("waterfall_flatten", False))
         self.fps = B.normalize_spectrum_fps(settings.get("spectrum_fps", "auto"))
         self.filter_window = B.normalize_filter_window(settings.get("channel_filter_window", "blackman-harris-4"))
         self.filter_order = B.normalize_filter_order(settings.get("channel_filter_order", 0))

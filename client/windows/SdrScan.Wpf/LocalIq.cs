@@ -391,7 +391,7 @@ internal sealed class LocalIqFile : IDisposable
     }
 
     public LocalSpectrumResult SpectrumFrame(double timeS, int fft,
-        int avg = DefaultWaterfallAvg, bool flatten = true)
+        int avg = DefaultWaterfallAvg, bool flatten = false)
     {
         var n = PowerOfTwoClamped(fft, 128, 8192);
         LiveBlockParams(n, out var sr, out var blockSamples, out var segments);
@@ -437,7 +437,7 @@ internal sealed class LocalIqFile : IDisposable
     }
 
     public byte[] WaterfallRows(int rows = 256, int fft = 1024,
-        int avg = DefaultWaterfallAvg, bool flatten = true)
+        int avg = DefaultWaterfallAvg, bool flatten = false)
     {
         rows = Math.Clamp(rows, 16, 256);
         var n = PowerOfTwoClamped(fft, 256, 2048);

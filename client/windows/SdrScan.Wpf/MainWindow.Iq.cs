@@ -32,7 +32,7 @@ public sealed class IqRecordingInfo
     public double BandwidthHz { get; set; }
     public int Fft { get; set; }
     public int Avg { get; set; }
-    public bool Flatten { get; set; } = true;
+    public bool Flatten { get; set; } = false;
     public long Samples { get; set; }
     public double DurationS { get; set; }
     public long SizeBytes { get; set; }
@@ -160,7 +160,7 @@ public partial class MainWindow
     private byte[]? _iqPanoramaPixels;
     private int _iqWfValidRows;
     private int _iqWfAvg = 8;
-    private bool _iqWfFlatten = true;
+    private bool _iqWfFlatten = false;
     private bool _syncingIqWf;
     private string? _iqSourceRecordingId;
     private bool _iqSpectrumBusy;

@@ -1007,7 +1007,7 @@ class Window(Gtk.ApplicationWindow):
         self._fft = 1024
         self._span = 2400000
         self._avg = 8
-        self._flatten = True
+        self._flatten = False
         try:
             self._contrast = max(0.5, min(4.0, float(settings.get("display_contrast", 2.3428571428571434))))
         except (TypeError, ValueError):

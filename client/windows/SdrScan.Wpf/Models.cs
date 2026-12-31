@@ -450,7 +450,7 @@ public sealed class Settings
     public int? AnalysisIqAvg { get; set; }
     public bool? AnalysisIqFlatten { get; set; }
     public int WaterfallAvg { get; set; } = 8;
-    public bool WaterfallFlatten { get; set; } = true;
+    public bool WaterfallFlatten { get; set; } = false;
     public string SpectrumFps { get; set; } = "auto";
     public string ChannelFilterWindow { get; set; } = "blackman-harris-4";
     public int ChannelFilterOrder { get; set; }

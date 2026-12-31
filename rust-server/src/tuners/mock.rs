@@ -790,7 +790,7 @@ impl MockDevice {
             bandwidth: Mutex::new(None),
             offset: Mutex::new(0),
             waterfall_avg: Mutex::new(2),
-            waterfall_flatten: Mutex::new(true),
+            waterfall_flatten: Mutex::new(false),
         });
         inner.apply_settings(settings);
         Self { inner }

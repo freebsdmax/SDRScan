@@ -286,7 +286,7 @@ def stitch_psd(
     half_span: float,
     out_bins: int,
     *,
-    flatten: bool = True,
+    flatten: bool = False,
 ) -> bytes:
     """Combine placed raw PSD slices into one mapped panorama (uint8 bytes).
 
@@ -444,7 +444,7 @@ class MultiDevice(SdrDevice):
 
         self.spectrum_bins = int(saved.get("fft") or 1024)
         self.spectrum_avg = int(saved.get("avg") or 8)
-        self.spectrum_flatten = bool(saved.get("flatten", True))
+        self.spectrum_flatten = bool(saved.get("flatten", False))
         self.waterfall_avg = self.spectrum_avg
         self.waterfall_flatten = self.spectrum_flatten
         self.bandwidth_hz: int | None = None

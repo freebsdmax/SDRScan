@@ -1292,7 +1292,7 @@ impl Dsp {
             bandwidth: None,
             bins: SPECTRUM_BINS,
             wf_avg: 2,
-            wf_flatten: true,
+            wf_flatten: false,
             filter_window: "blackman-harris-4".into(),
             filter_order: 0,
             filter_audio: true,

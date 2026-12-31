@@ -4046,7 +4046,8 @@ mod tests {
         p.insert("sample_rate".into(), json!(2_400_000));
         p.insert("spectrum_fft".into(), json!(1024));
         p.insert("spectrum_avg".into(), json!(8));
-        p.insert("spectrum_flatten".into(), json!(true));
+        p.insert("spectrum_flatten".into(), json!(false));
+        p.insert("spectrum_flatten_ver".into(), json!(2));
         p.insert("spectrum_fps".into(), json!("auto"));
         p.insert("channel_filter_window".into(), json!("blackman-harris-4"));
         p.insert("channel_filter_order".into(), json!(0));

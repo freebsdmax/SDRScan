@@ -230,7 +230,7 @@ class SdrService : Service(), SdrClient.Listener {
                 val payload = JSONObject().put("type", "spectrum_config")
                 if (intent.hasExtra(EXTRA_FFT)) payload.put("fft", intent.getIntExtra(EXTRA_FFT, 1024))
                 if (intent.hasExtra(EXTRA_AVG)) payload.put("avg", intent.getIntExtra(EXTRA_AVG, 8))
-                if (intent.hasExtra(EXTRA_FLATTEN)) payload.put("flatten", intent.getBooleanExtra(EXTRA_FLATTEN, true))
+                if (intent.hasExtra(EXTRA_FLATTEN)) payload.put("flatten", intent.getBooleanExtra(EXTRA_FLATTEN, false))
                 client.send(payload)
             }
             ACTION_SAMPLE_RATE -> client.send(

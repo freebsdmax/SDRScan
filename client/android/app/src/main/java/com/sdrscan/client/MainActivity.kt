@@ -917,7 +917,7 @@ fun SpectrumTab(status: Status, profile: Profile) {
     var overlapPercent by remember { mutableStateOf(status.multiOverlapPercent ?: 25.0) }
     var spanMenuExpanded by remember { mutableStateOf(false) }
     var avg by remember { mutableStateOf(status.spectrumAvg ?: 8) }
-    var flatten by remember { mutableStateOf(status.spectrumFlatten ?: true) }
+    var flatten by remember { mutableStateOf(status.spectrumFlatten ?: false) }
     var contrast by remember { mutableStateOf(2.342857f) }
     var offset by remember { mutableStateOf(0.285714f) }
     var zoom by remember { mutableStateOf(1f) }

@@ -518,7 +518,7 @@ data class Status(
                 bandwidthByMode = bws,
                 sampleRate = if (json.has("sample_rate")) json.optInt("sample_rate", 240000) else null,
                 spectrumAvg = if (json.has("spectrum_avg")) json.optInt("spectrum_avg", 8) else null,
-                spectrumFlatten = if (json.has("spectrum_flatten")) json.optBoolean("spectrum_flatten", true) else null,
+                spectrumFlatten = if (json.has("spectrum_flatten")) json.optBoolean("spectrum_flatten", false) else null,
                 squelchDb = if (json.has("squelch_db") && !json.isNull("squelch_db")) json.optDouble("squelch_db") else null,
                 noiseGate = if (json.has("noise_gate")) json.optBoolean("noise_gate", true) else null,
                 multi = if (json.has("multi") && !json.isNull("multi")) json.optBoolean("multi", false) else null,

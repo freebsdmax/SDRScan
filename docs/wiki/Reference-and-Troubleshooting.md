@@ -96,7 +96,7 @@
 | `spectrum_fft` | `1024` | FFT панорами |
 | `sample_rate` | `2400000` | Ширина огляду одного приймача (у мульти-SDR — бажана частота кожного; сумарна ширина обчислюється автоматично) |
 | `bandwidth_by_mode` | `{wfm:200000, dmr:12500, nxdn:8000, nxdn96:12500}` | Смуги за режимами (Гц); решта — типові |
-| `spectrum_avg`, `spectrum_flatten` | `8`, `true` | Усереднення й «Рівний шум» |
+| `spectrum_avg`, `spectrum_flatten` | `8`, `false` | Усереднення й «Рівний шум» (типово вимкнено: панорама показує сирий PSD, як в IQ-запису) |
 | `dsd_trunking`, `dsd_channel_map`, `dsd_group_list` | `true`, `""`, `""` | DSD-FME транкинг |
 
 Змінні середовища (мають вищий пріоритет): `SDRSCAN_HOST`, `SDRSCAN_PORT`,

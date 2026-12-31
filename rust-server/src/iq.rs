@@ -305,7 +305,24 @@ impl IqFile {
         data.insert("size_bytes".into(), json!(self.size_bytes));
         data.insert("modes".into(), json!(ANALOG_MODES.to_vec()));
         if let Some(Value::Object(meta)) = &self.meta {
+            // Older sidecars stored the old default `flatten: true`; only
+            // honour the saved flag when the v2 marker is present, otherwise
+            // show the recording as raw PSD like the live panorama.
+            let flatten_v2 = meta
+                .get("flatten_ver")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                >= 2;
             for key in ["mode", "offset_hz", "bandwidth_hz", "fft", "avg", "flatten"] {
+                if key == "flatten" {
+                    let value = if flatten_v2 {
+                        meta.get("flatten").and_then(|v| v.as_bool()).unwrap_or(false)
+                    } else {
+                        false
+                    };
+                    data.insert("flatten".into(), json!(value));
+                    continue;
+                }
                 if let Some(v) = meta.get(key) {
                     if !v.is_null() {
                         data.insert(key.to_string(), v.clone());
@@ -614,7 +631,7 @@ impl Default for IqRecorderOptions<'_> {
             bandwidth_hz: 0.0,
             fft: 1024,
             avg: DEFAULT_WATERFALL_AVG,
-            flatten: true,
+            flatten: false,
             directory: None,
             device_id: None,
             device_name: None,
@@ -760,6 +777,7 @@ impl IqRecorder {
             "fft": self.fft,
             "avg": self.avg,
             "flatten": self.flatten,
+            "flatten_ver": 2,
             "samples": self.samples,
             "duration_s": self.duration_s(),
             "size_bytes": self.bytes_written,

@@ -46,7 +46,7 @@ class MockDevice(SdrDevice):
         self.bandwidth_hz: int | None = None
         self._offset_hz = 0.0
         self.waterfall_avg = 2
-        self.waterfall_flatten = True
+        self.waterfall_flatten = False
 
     def set_offset(self, hz: float) -> bool:
         try:

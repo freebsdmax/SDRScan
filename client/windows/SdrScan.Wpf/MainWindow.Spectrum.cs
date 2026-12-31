@@ -77,7 +77,7 @@ public partial class MainWindow
     private int _spectrumBins;
     private double _squelchDb = 8.5;
     private int _waterfallAvg = DefaultWaterfallAvg;
-    private bool _waterfallFlatten = true;
+    private bool _waterfallFlatten = false;
     private bool _syncingWaterfall;
     private bool _applyingServerSettings;
 
@@ -1817,7 +1817,7 @@ public partial class MainWindow
             try
             {
                 _waterfallAvg = Math.Clamp(state.SpectrumAvg is int avg && avg > 0 ? avg : 2, 1, 12);
-                _waterfallFlatten = state.SpectrumFlatten ?? true;
+                _waterfallFlatten = state.SpectrumFlatten ?? false;
                 SetSpecAvgChoices(_waterfallAvg);
                 if (SpecFlattenCheck != null)
                     SpecFlattenCheck.IsChecked = _waterfallFlatten;

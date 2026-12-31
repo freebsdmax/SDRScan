@@ -606,7 +606,7 @@ class ScanEngine:
             if value != self.spectrum_flatten:
                 self.spectrum_flatten = value
                 changed = True
-                config.save_receiver_settings({"spectrum_flatten": value})
+                config.save_receiver_settings({"spectrum_flatten": value, "spectrum_flatten_ver": 2})
         if changed:
             setter = getattr(self.device, "set_waterfall_config", None)
             if callable(setter):
@@ -888,7 +888,18 @@ class ScanEngine:
                 return False
             if not math.isfinite(value):
                 return False
-            value = max(0.0, min(50.0, value))
+            # Clamp to the receiver's real ceiling (B200mini 76 dB, others
+            # 50 dB; multi-SDR exposes the smallest connected maximum).
+            limit = 50.0
+            get_limit = getattr(self.device, "gain_max_db", None)
+            if callable(get_limit):
+                try:
+                    raw_limit = float(get_limit())
+                    if math.isfinite(raw_limit) and raw_limit > 0.0:
+                        limit = raw_limit
+                except (TypeError, ValueError):
+                    pass
+            value = max(0.0, min(limit, value))
         setter = getattr(self.device, "set_gain", None)
         if not callable(setter):
             return False

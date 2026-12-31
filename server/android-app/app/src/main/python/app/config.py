@@ -85,7 +85,7 @@ DEFAULTS: dict = {
     "sample_rate": 2400000,
     "bandwidth_by_mode": {"wfm": 200000, "dmr": 12500, "nxdn": 8000, "nxdn96": 12500},
     "spectrum_avg": 8,
-    "spectrum_flatten": True,
+    "spectrum_flatten": False,
     "spectrum_fps": "auto",
     "channel_filter_window": "blackman-harris-4",
     "channel_filter_order": 0,
@@ -385,7 +385,10 @@ def receiver_settings() -> dict:
                 bandwidths[key.strip().lower()] = hz
     avg = _as_int(_config.get("spectrum_avg"), 2)
     avg = max(1, min(12, avg))
-    flatten = _parse_bool(_config.get("spectrum_flatten", True), True)
+    # v2 default is the raw PSD (flatten off) so the live panorama matches
+    # saved IQ recordings; legacy configs without the marker are migrated.
+    flatten_ver = _as_int(_config.get("spectrum_flatten_ver"), 0)
+    flatten = flatten_ver >= 2 and _parse_bool(_config.get("spectrum_flatten", False), False)
     spectrum_fps = normalize_spectrum_fps(_config.get("spectrum_fps", "auto"))
     filter_window = normalize_filter_window(_config.get("channel_filter_window", "blackman-harris-4"))
     filter_order = normalize_filter_order(_config.get("channel_filter_order", 0))

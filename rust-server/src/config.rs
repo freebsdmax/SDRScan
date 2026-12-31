@@ -72,7 +72,7 @@ pub fn defaults() -> Map<String, Value> {
         "sample_rate": 2400000,
         "bandwidth_by_mode": {"wfm": 200000, "dmr": 12500, "nxdn": 8000, "nxdn96": 12500},
         "spectrum_avg": 8,
-        "spectrum_flatten": true,
+        "spectrum_flatten": false,
         "spectrum_fps": "auto",
         "channel_filter_window": "blackman-harris-4",
         "channel_filter_order": 0,
@@ -574,7 +574,13 @@ impl Config {
             }
         }
         let avg = parse_u32(&get("spectrum_avg"), 2).clamp(1, 12) as i64;
-        let flatten = parse_bool(&val_str(&get("spectrum_flatten")), true);
+        // v2 default is the raw PSD (flatten off) so the live panorama matches
+        // saved IQ recordings; a legacy config without the marker may hold the
+        // old default `true` and is migrated to raw once.  Explicit toggles
+        // save the marker together with the value.
+        let flatten_ver = parse_u32(&get("spectrum_flatten_ver"), 0);
+        let flatten = flatten_ver >= 2
+            && parse_bool(&val_str(&get("spectrum_flatten")), false);
         let spectrum_fps = normalize_spectrum_fps(Some(&get("spectrum_fps")));
         let filter_window = normalize_filter_window(&val_str(&get("channel_filter_window")));
         let filter_order = normalize_filter_order(Some(&get("channel_filter_order")));

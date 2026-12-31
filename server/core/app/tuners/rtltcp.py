@@ -597,7 +597,7 @@ class RtltcpDevice(SdrDevice):
         self._mix_out: np.ndarray | None = None
         # Waterfall processing (shared, saved settings via the scan engine).
         self.waterfall_avg = 2
-        self.waterfall_flatten = True
+        self.waterfall_flatten = False
         self._noise_profile: np.ndarray | None = None
         self._avg_psd: np.ndarray | None = None
         # Set by automatic discovery: restarts this receiver's rtl_tcp process

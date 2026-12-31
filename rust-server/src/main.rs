@@ -628,7 +628,7 @@ async fn iq_spectrum(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let flatten = match iq_query_bool(&q, "flatten", true) {
+    let flatten = match iq_query_bool(&q, "flatten", false) {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -657,7 +657,7 @@ async fn iq_waterfall(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let flatten = match iq_query_bool(&q, "flatten", true) {
+    let flatten = match iq_query_bool(&q, "flatten", false) {
         Ok(v) => v,
         Err(r) => return r,
     };

@@ -1208,13 +1208,21 @@ class B200Device(RtltcpDevice):
             cu8 = None
             if self.want_iq_cu8:
                 f = np.multiply(arr[:count], np.float32(1.0 / _ADC_SCALE), dtype=np.float32)
-                cu8 = np.clip(f * 127.5 + 127.5, 0.0, 255.0).astype(np.uint8).tobytes()
                 iq = f.view(np.complex64)
                 if lib is not None and hasattr(lib, "sdr_dc_block_cf32"):
                     lib.sdr_dc_block_cf32(
                         iq.ctypes.data_as(ctypes.c_void_p), count // 2)
                 else:
                     iq -= iq.mean()
+                # Record the same DC-free IQ the live spectrum/demodulator uses,
+                # otherwise the saved cu8 gets a centre LO spike absent from the
+                # panorama (recorded signal differs from what is seen).
+                flat = iq.reshape(-1).view(np.float32) if iq.flags.c_contiguous else iq.view(np.float32)
+                # Round (not truncate) to keep a zero-mean cu8 file: truncation
+                # biases it by -0.5 LSB and shows up as a +25 dB centre spike.
+                cu8 = np.rint(np.clip(
+                    flat * np.float32(127.5) + np.float32(127.5), 0.0, 255.0
+                )).astype(np.uint8).tobytes()
             else:
                 iq = np.empty(count // 2, dtype=np.complex64)
                 if lib is not None and hasattr(lib, "sdr_i16_to_cf32_dc"):

@@ -203,7 +203,7 @@ class MockDevice(SdrDevice):
         self.spectrum_span = float(DEFAULT_RATE)
         self.bandwidth_hz: int | None = None
         self.waterfall_avg = 2
-        self.waterfall_flatten = True
+        self.waterfall_flatten = False
         self._opened = False
         self.apply_mock_settings()
 

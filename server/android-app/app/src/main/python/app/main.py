@@ -622,7 +622,7 @@ async def iq_spectrum(
     time: float = 0.0,
     fft: int = 1024,
     avg: int = iq_engine.DEFAULT_WATERFALL_AVG,
-    flatten: bool = True,
+    flatten: bool = False,
 ) -> dict:
     sess = _iq_session_or_404(iq_id)
     try:
@@ -639,7 +639,7 @@ async def iq_waterfall(
     rows: int = 256,
     fft: int = 1024,
     avg: int = iq_engine.DEFAULT_WATERFALL_AVG,
-    flatten: bool = True,
+    flatten: bool = False,
 ) -> dict:
     sess = _iq_session_or_404(iq_id)
     try:

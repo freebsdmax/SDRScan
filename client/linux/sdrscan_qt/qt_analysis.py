@@ -771,7 +771,7 @@ class AnalysisPanel(QWidget):
         self.volume = 1.0
         self.analysis_fft = 512
         self.iq_avg = 8
-        self.iq_flatten = True
+        self.iq_flatten = False
 
         # timers
         self._tick_timer = QTimer(self)
@@ -1140,7 +1140,7 @@ class AnalysisPanel(QWidget):
         panel.addWidget(self.avg_combo, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self.flatten_check = QCheckBox("Рівний шум")
-        self.flatten_check.setChecked(True)
+        self.flatten_check.setChecked(False)
         self.flatten_check.setToolTip("Вирівнювати шумову доріжку IQ-водоспаду по кожному біну")
         self.flatten_check.toggled.connect(self._iq_wf_opt_changed)
         panel.addWidget(self.flatten_check, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -2489,7 +2489,7 @@ class AnalysisPanel(QWidget):
         except (TypeError, ValueError):
             avg = 8
         self.iq_avg = max(1, min(12, avg))
-        self.iq_flatten = bool(self.iq_info.get("flatten", True))
+        self.iq_flatten = bool(self.iq_info.get("flatten", False))
         meta_fft = self.iq_info.get("fft")
         if isinstance(meta_fft, (int, float)) and int(meta_fft) in ANALYSIS_FFTS:
             self.analysis_fft = int(meta_fft)

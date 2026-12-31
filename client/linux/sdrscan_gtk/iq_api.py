@@ -270,7 +270,7 @@ class IqApi:
         time_s: float = 0.0,
         fft: int = 1024,
         avg: int = 8,
-        flatten: bool = True,
+        flatten: bool = False,
         timeout: float = 30.0,
     ) -> dict:
         data = self._json(
@@ -292,7 +292,7 @@ class IqApi:
         rows: int = 192,
         fft: int = 1024,
         avg: int = 8,
-        flatten: bool = True,
+        flatten: bool = False,
         timeout: float = 60.0,
     ) -> dict:
         data = self._json(

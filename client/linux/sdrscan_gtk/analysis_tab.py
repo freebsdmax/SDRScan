@@ -431,7 +431,7 @@ class AnalysisPanel:
         self.volume = 1.0
         self.analysis_fft = 512
         self.iq_avg = 8
-        self.iq_flatten = True
+        self.iq_flatten = False
         self._syncing = False
         self._combo_busy = False
         self._hover: tuple[float, float] | None = None
@@ -708,7 +708,7 @@ class AnalysisPanel:
         self.avg_dd.connect("notify::selected", self._iq_wf_opt_changed)
         panel.append(self.avg_dd)
         self.flatten_check = Gtk.CheckButton(label="Рівний шум")
-        self.flatten_check.set_active(True)
+        self.flatten_check.set_active(False)
         self.flatten_check.set_halign(Gtk.Align.CENTER)
         self.flatten_check.set_margin_top(4)
         self.flatten_check.set_tooltip_text("Вирівнювати шумову доріжку IQ-водоспаду по кожному біну")
@@ -2125,7 +2125,7 @@ class AnalysisPanel:
         except (TypeError, ValueError):
             avg = 8
         self.iq_avg = max(1, min(12, avg))
-        self.iq_flatten = bool(self.iq_info.get("flatten", True))
+        self.iq_flatten = bool(self.iq_info.get("flatten", False))
         meta_fft = self.iq_info.get("fft")
         if isinstance(meta_fft, (int, float)) and int(meta_fft) in ANALYSIS_FFTS:
             self.analysis_fft = int(meta_fft)

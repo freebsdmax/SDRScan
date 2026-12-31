@@ -77,8 +77,16 @@ class IqFile:
             "modes": list(ANALOG_MODES),
         }
         if self.meta:
+            # Older sidecars stored the old default `flatten: true`; only
+            # honour the saved flag when the v2 marker is present.
+            try:
+                flatten_v2 = int(self.meta.get("flatten_ver") or 0) >= 2
+            except (TypeError, ValueError):
+                flatten_v2 = False
             for key in ("mode", "offset_hz", "bandwidth_hz", "fft", "avg", "flatten"):
-                if self.meta.get(key) is not None:
+                if key == "flatten":
+                    data["flatten"] = bool(self.meta.get(key)) if flatten_v2 else False
+                elif self.meta.get(key) is not None:
                     data[key] = self.meta[key]
         return data
 
@@ -281,7 +289,7 @@ class IqRecorder:
     def __init__(self, base_dir: Path, sample_rate: float, center_freq: float,
                  mode: str = "nfm", *, offset_hz: float = 0.0,
                  bandwidth_hz: float = 0.0, fft: int = 1024, avg: int = 8,
-                 flatten: bool = True, directory: str | Path | None = None,
+                 flatten: bool = False, directory: str | Path | None = None,
                  device_id: str | None = None,
                  device_name: str | None = None) -> None:
         if sample_rate <= 0:
@@ -340,6 +348,7 @@ class IqRecorder:
             "fft": self.fft,
             "avg": self.avg,
             "flatten": self.flatten,
+            "flatten_ver": 2,
             "samples": self.samples,
             "duration_s": self.duration_s,
             "size_bytes": self.bytes_written,
@@ -599,7 +608,7 @@ def _welch_psd(sess: IqFile, start: int, n: int, segments: int,
 
 
 def spectrum_frame(sess: IqFile, time_s: float, fft: int = 1024,
-                   avg: int = DEFAULT_WATERFALL_AVG, flatten: bool = True) -> dict:
+                   avg: int = DEFAULT_WATERFALL_AVG, flatten: bool = False) -> dict:
     n = _power_of_two(fft)
     sr, block_samples, segments = _live_block_params(sess, n)
     window = _hann(n)
@@ -645,7 +654,7 @@ def spectrum_frame(sess: IqFile, time_s: float, fft: int = 1024,
 
 
 def waterfall_frame(sess: IqFile, rows: int = 256, fft: int = 1024,
-                    avg: int = DEFAULT_WATERFALL_AVG, flatten: bool = True) -> dict:
+                    avg: int = DEFAULT_WATERFALL_AVG, flatten: bool = False) -> dict:
     """Whole-file time/frequency overview processed like the live waterfall."""
     rows = max(16, min(256, int(rows)))
     n = _power_of_two(fft, low=256, high=2048)

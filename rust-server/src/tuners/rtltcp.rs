@@ -437,7 +437,7 @@ impl Dsp {
             bandwidth: None,
             bins: 1024,
             wf_avg: 2,
-            wf_flatten: true,
+            wf_flatten: false,
             filter_window: "blackman-harris-4".into(),
             filter_order: 0,
             filter_audio: true,
@@ -2933,7 +2933,6 @@ impl SdrDevice for B200Device {
                 return Err("B200 stream empty".to_string());
             }
             let mut iq = Vec::with_capacity(samples);
-            let mut cu8 = Vec::with_capacity(samples * 2);
             let mut sum_re = 0.0f64;
             let mut sum_im = 0.0f64;
             for chunk in payload.chunks_exact(4) {
@@ -2942,14 +2941,20 @@ impl SdrDevice for B200Device {
                 sum_re += i as f64;
                 sum_im += q as f64;
                 iq.push(Complex32::new(i, q));
-                cu8.push((i * 127.5 + 127.5).clamp(0.0, 255.0) as u8);
-                cu8.push((q * 127.5 + 127.5).clamp(0.0, 255.0) as u8);
             }
             let mr = (sum_re / samples as f64) as f32;
             let mi = (sum_im / samples as f64) as f32;
+            // Record the same DC-free IQ the live spectrum/demodulator uses,
+            // otherwise the saved cu8 gets a centre LO spike the panorama
+            // never shows (wrong signal vs what is seen on screen).
+            let mut cu8 = Vec::with_capacity(samples * 2);
             for c in iq.iter_mut() {
                 c.re -= mr;
                 c.im -= mi;
+                // Round (not truncate): truncation shifts the whole file by
+                // -0.5 LSB, which the IQ viewer shows as a +25 dB centre spike.
+                cu8.push((c.re * 127.5 + 127.5).round().clamp(0.0, 255.0) as u8);
+                cu8.push((c.im * 127.5 + 127.5).round().clamp(0.0, 255.0) as u8);
             }
             let mut guard = dsp.lock().unwrap_or_else(|e| e.into_inner());
             let mut out = guard.demod_iq(&iq, true, wideband);
