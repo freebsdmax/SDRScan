@@ -234,6 +234,201 @@ done:
     return rc;
 }
 
+/* ------------------------------------------------ B200 / UHD glibc bridge */
+
+static char **build_uhd_env(const char *images_dir) {
+    size_t count = 0;
+    while (environ && environ[count])
+        count++;
+    char **envp = (char **)calloc(count + 6, sizeof(char *));
+    if (!envp)
+        return NULL;
+    size_t out = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (strncmp(environ[i], "TERMUX_USB_FD=", 14) == 0 ||
+            strncmp(environ[i], "GLIBC_TUNABLES=", 15) == 0 ||
+            strncmp(environ[i], "LD_PRELOAD=", 11) == 0 ||
+            strncmp(environ[i], "UHD_IMAGES_DIR=", 15) == 0)
+            continue;
+        envp[out++] = environ[i];
+    }
+    char *items[3] = {
+        make_env_item("TERMUX_USB_FD", "198"),
+        make_env_item("GLIBC_TUNABLES", "glibc.pthread.rseq=0"),
+        make_env_item("UHD_IMAGES_DIR", images_dir ? images_dir : ""),
+    };
+    for (int k = 0; k < 3; k++) {
+        if (items[k])
+            envp[out++] = items[k];
+    }
+    envp[out] = NULL;
+    return envp;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_sdrscan_server_NativeUsb_b200Start(JNIEnv *env, jclass clazz, jint usb_fd,
+                                            jstring loader_path, jstring helper_path,
+                                            jstring lib_dir, jint ctrl_port, jint data_port,
+                                            jstring images_dir, jstring log_path) {
+    (void)clazz;
+    const char *loader = (*env)->GetStringUTFChars(env, loader_path, NULL);
+    const char *helper = (*env)->GetStringUTFChars(env, helper_path, NULL);
+    const char *libdir = (*env)->GetStringUTFChars(env, lib_dir, NULL);
+    const char *images = (*env)->GetStringUTFChars(env, images_dir, NULL);
+    const char *log = (*env)->GetStringUTFChars(env, log_path, NULL);
+    int rc = -1;
+    if (!loader || !helper || !libdir || !images || !log) {
+        set_error("out of memory");
+        goto done;
+    }
+    char resolved[PATH_MAX];
+    int check = resolve_usbfs((int)usb_fd, resolved, sizeof(resolved));
+    if (check != 0) {
+        char msg[192];
+        snprintf(msg, sizeof(msg), "fd %d is not a USB device (%s)", (int)usb_fd,
+                 check == -1 ? "readlink failed" : resolved);
+        set_error(msg);
+        rc = -2;
+        goto done;
+    }
+    char ctrl_text[16];
+    char data_text[16];
+    snprintf(ctrl_text, sizeof(ctrl_text), "%d", (int)ctrl_port);
+    snprintf(data_text, sizeof(data_text), "%d", (int)data_port);
+    char *argv[] = {
+        (char *)loader, "--library-path", (char *)libdir, (char *)helper,
+        "--ctrl-port", ctrl_text, "--data-port", data_text, NULL,
+    };
+    char **envp = build_uhd_env(images);
+    if (!envp) {
+        set_error("cannot build environment");
+        rc = -1;
+        goto done;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        int err = errno;
+        char msg[96];
+        snprintf(msg, sizeof(msg), "fork failed (errno %d)", err);
+        set_error(msg);
+        free(envp);
+        rc = -err;
+        goto done;
+    }
+    if (pid == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() == 1)
+            _exit(1);
+        int log_fd = open(log, O_WRONLY | O_CREAT | O_APPEND, 0600);
+        if (log_fd >= 0) {
+            dup2(log_fd, STDOUT_FILENO);
+            dup2(log_fd, STDERR_FILENO);
+            if (log_fd > 2)
+                close(log_fd);
+        }
+        int devnull = open("/dev/null", O_RDONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            if (devnull > 2)
+                close(devnull);
+        }
+        fcntl((int)usb_fd, F_SETFD, 0);
+        if (dup2((int)usb_fd, 198) >= 0)
+            fcntl(198, F_SETFD, 0);
+        execve(loader, argv, envp);
+        _exit(127);
+    }
+    free(envp);
+    usleep(80000);
+    int status = 0;
+    pid_t reaped = waitpid(pid, &status, WNOHANG);
+    if (reaped == pid) {
+        char msg[192];
+        if (WIFEXITED(status))
+            snprintf(msg, sizeof(msg), "B200 bridge exited immediately (code %d)",
+                     WEXITSTATUS(status));
+        else
+            snprintf(msg, sizeof(msg), "B200 bridge was killed (signal %d)",
+                     WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+        set_error(msg);
+        rc = -3;
+        goto done;
+    }
+    set_error("");
+    rc = (jint)pid;
+done:
+    if (loader) (*env)->ReleaseStringUTFChars(env, loader_path, loader);
+    if (helper) (*env)->ReleaseStringUTFChars(env, helper_path, helper);
+    if (libdir) (*env)->ReleaseStringUTFChars(env, lib_dir, libdir);
+    if (images) (*env)->ReleaseStringUTFChars(env, images_dir, images);
+    if (log) (*env)->ReleaseStringUTFChars(env, log_path, log);
+    return rc;
+}
+
+/* ------------------------------------------- long-running native daemon */
+
+JNIEXPORT jint JNICALL
+Java_com_sdrscan_server_NativeUsb_daemonStart(JNIEnv *env, jclass clazz,
+                                              jstring exec_path, jstring log_path) {
+    (void)clazz;
+    const char *path = (*env)->GetStringUTFChars(env, exec_path, NULL);
+    const char *log = (*env)->GetStringUTFChars(env, log_path, NULL);
+    if (!path || !log) {
+        set_error("out of memory");
+        if (path) (*env)->ReleaseStringUTFChars(env, exec_path, path);
+        if (log) (*env)->ReleaseStringUTFChars(env, log_path, log);
+        return -1;
+    }
+    char *argv[] = {(char *)path, NULL};
+    pid_t pid = fork();
+    if (pid < 0) {
+        set_error("fork failed");
+        (*env)->ReleaseStringUTFChars(env, exec_path, path);
+        (*env)->ReleaseStringUTFChars(env, log_path, log);
+        return -1;
+    }
+    if (pid == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() == 1)
+            _exit(1);
+        int log_fd = open(log, O_WRONLY | O_CREAT | O_APPEND, 0600);
+        if (log_fd >= 0) {
+            dup2(log_fd, STDOUT_FILENO);
+            dup2(log_fd, STDERR_FILENO);
+            if (log_fd > 2)
+                close(log_fd);
+        }
+        int devnull = open("/dev/null", O_RDONLY);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            if (devnull > 2)
+                close(devnull);
+        }
+        execv(path, argv);
+        _exit(127);
+    }
+    usleep(80000);
+    int status = 0;
+    pid_t reaped = waitpid(pid, &status, WNOHANG);
+    if (reaped == pid) {
+        char msg[192];
+        if (WIFEXITED(status))
+            snprintf(msg, sizeof(msg), "daemon exited immediately (code %d)",
+                     WEXITSTATUS(status));
+        else
+            snprintf(msg, sizeof(msg), "daemon was killed (signal %d)",
+                     WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+        set_error(msg);
+        (*env)->ReleaseStringUTFChars(env, exec_path, path);
+        (*env)->ReleaseStringUTFChars(env, log_path, log);
+        return -3;
+    }
+    set_error("");
+    (*env)->ReleaseStringUTFChars(env, exec_path, path);
+    (*env)->ReleaseStringUTFChars(env, log_path, log);
+    return (jint)pid;
+}
+
 /* --------------------------------------------------------------- variant A */
 
 JNIEXPORT jint JNICALL

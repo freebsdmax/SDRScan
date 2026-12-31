@@ -1730,11 +1730,57 @@ fn parse_kv(text: &str) -> HashMap<String, String> {
 }
 
 struct B200Conn {
-    api: UhdNativeApi,
-    handle: usize,
-    stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    _lib: Arc<UhdNativeLib>,
+    backend: B200Backend,
+}
+
+enum B200Backend {
+    Bridge {
+        ctrl: TcpStream,
+        ctrl_buf: Vec<u8>,
+    },
+    Native {
+        api: UhdNativeApi,
+        handle: usize,
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+        _lib: Arc<UhdNativeLib>,
+    },
+}
+
+async fn b200_read_reply(
+    ctrl: &mut TcpStream,
+    buf: &mut Vec<u8>,
+    timeout_ms: u64,
+) -> Result<String, String> {
+    let wait = Duration::from_millis(timeout_ms);
+    loop {
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let mut line: Vec<u8> = buf.drain(..=pos).collect();
+            if line.last() == Some(&b'\n') {
+                line.pop();
+            }
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            let text = String::from_utf8_lossy(&line).trim().to_string();
+            if let Some(rest) = text.strip_prefix("OK") {
+                return Ok(rest.trim().to_string());
+            }
+            if let Some(rest) = text.strip_prefix("ERR") {
+                return Err(format!("UHD bridge: {}", rest.trim()));
+            }
+            return Err(format!("UHD bridge returned unexpected reply: {text}"));
+        }
+        let mut tmp = [0u8; 512];
+        let n = tokio::time::timeout(wait, ctrl.read(&mut tmp))
+            .await
+            .map_err(|_| "UHD bridge reply timeout".to_string())?
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Err("UHD bridge closed control channel".to_string());
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2087,7 +2133,7 @@ fn big_stack<T: Send + 'static>(
 
 fn native_control(api: UhdNativeApi, handle: usize, line: &str) -> Result<String, String> {
     let c_line = CString::new(line).map_err(|_| "invalid UHD control command".to_string())?;
-    let mut buf = [0i8; 1024];
+    let mut buf = [0 as c_char; 1024];
     let rc = unsafe {
         (api.control)(
             handle as *mut c_void,
@@ -2115,17 +2161,30 @@ fn native_abandon_and_close(api: UhdNativeApi, handle: usize) {
 }
 
 async fn b200_ctrl_request(conn: &mut B200Conn, line: &str) -> Result<String, String> {
-    let api = conn.api;
-    let handle = conn.handle;
-    let line = line.to_string();
-    tokio::task::spawn_blocking(move || {
-        match big_stack(move || native_control(api, handle, &line)) {
-            Ok(res) => res,
-            Err(e) => Err(e),
+    match &mut conn.backend {
+        B200Backend::Bridge { ctrl, ctrl_buf } => {
+            let payload = format!("{line}\n");
+            tokio::time::timeout(Duration::from_secs(3), ctrl.write_all(payload.as_bytes()))
+                .await
+                .map_err(|_| "UHD bridge command timeout".to_string())?
+                .map_err(|e| e.to_string())?;
+            let _ = tokio::time::timeout(Duration::from_secs(3), ctrl.flush()).await;
+            b200_read_reply(ctrl, ctrl_buf, 3000).await
         }
-    })
-    .await
-    .map_err(|e| format!("UHD control task failed: {e}"))?
+        B200Backend::Native { api, handle, .. } => {
+            let api = *api;
+            let handle = *handle;
+            let line = line.to_string();
+            tokio::task::spawn_blocking(move || {
+                match big_stack(move || native_control(api, handle, &line)) {
+                    Ok(res) => res,
+                    Err(e) => Err(e),
+                }
+            })
+            .await
+            .map_err(|e| format!("UHD control task failed: {e}"))?
+        }
+    }
 }
 
 fn parse_b200_list(stdout: &str) -> Vec<B200DeviceInfo> {
@@ -2171,7 +2230,7 @@ pub async fn list_b200_devices() -> Vec<B200DeviceInfo> {
                 let _guard = NATIVE_UHD_LIST_LOCK
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                let mut buf = vec![0i8; 65536];
+                let mut buf = vec![0 as c_char; 65536];
                 let rc = unsafe { (lib.list)(buf.as_mut_ptr(), buf.len() as c_int) };
                 if rc != 0 {
                     return String::new();
@@ -2213,7 +2272,7 @@ pub async fn reset_windows_b200_ports_for_startup() {
         return;
     };
     let result = tokio::task::spawn_blocking(move || {
-        let mut err = [0i8; 512];
+        let mut err = [0 as c_char; 512];
         let n = unsafe { reset(std::ptr::null(), err.as_mut_ptr(), err.len() as c_int) };
         let msg = unsafe { CStr::from_ptr(err.as_ptr()) }
             .to_string_lossy()
@@ -2290,11 +2349,27 @@ pub struct B200Device {
     want_iq_cu8: AtomicBool,
     last_error: Mutex<String>,
     sr_atomic: AtomicU64,
+    /// Android: external glibc UHD helper (control port; data port = +1).
+    bridge: Option<(String, u16)>,
 }
 
 impl B200Device {
     pub fn new(serial: &str, sample_rate: u32) -> Self {
         Self::with_options(serial, sample_rate, "b2000", None, "", "")
+    }
+
+    pub fn with_bridge(
+        host: &str,
+        port: u16,
+        dev_id: &str,
+        sample_rate: u32,
+        gain: Option<f64>,
+        antenna: &str,
+        args: &str,
+    ) -> Self {
+        let mut dev = Self::with_options("", sample_rate, dev_id, gain, antenna, args);
+        dev.bridge = Some((host.to_string(), port));
+        dev
     }
 
     pub fn with_options(
@@ -2355,6 +2430,7 @@ impl B200Device {
             want_iq_cu8: AtomicBool::new(false),
             last_error: Mutex::new(String::new()),
             sr_atomic: AtomicU64::new(rate as u64),
+            bridge: None,
         }
     }
 
@@ -2435,7 +2511,7 @@ impl B200Device {
         let lib_for_open = lib.clone();
         let joined = tokio::task::spawn_blocking(move || {
             big_stack(move || {
-                let mut err = [0i8; 1024];
+                let mut err = [0 as c_char; 1024];
                 let handle_ptr = unsafe {
                     (lib_for_open.open)(
                         c_serial.as_ptr(),
@@ -2557,12 +2633,147 @@ impl B200Device {
         *self.frames.lock().await = Some(rx);
         NATIVE_UHD_SESSIONS.fetch_add(1, Ordering::SeqCst);
         *self.conn.lock().await = Some(B200Conn {
-            api,
-            handle: handle_addr,
-            stop,
-            thread: Some(thread),
-            _lib: lib,
+            backend: B200Backend::Native {
+                api,
+                handle: handle_addr,
+                stop,
+                thread: Some(thread),
+                _lib: lib,
+            },
         });
+        Ok(())
+    }
+
+    async fn open_bridge_external(
+        &self,
+        host: &str,
+        port: u16,
+        rate: u32,
+        freq: u64,
+        gain: f64,
+        antenna: &str,
+        filter: Option<u32>,
+    ) -> Result<(), String> {
+        let mut ctrl = tokio::time::timeout(
+            Duration::from_secs(5),
+            TcpStream::connect((host, port)),
+        )
+        .await
+        .map_err(|_| "B200 bridge control connect timeout".to_string())?
+        .map_err(|e| format!("B200 bridge control connect: {e}"))?;
+        let data = tokio::time::timeout(
+            Duration::from_secs(5),
+            TcpStream::connect((host, port.saturating_add(1))),
+        )
+        .await
+        .map_err(|_| "B200 bridge data connect timeout".to_string())?
+        .map_err(|e| format!("B200 bridge data connect: {e}"))?;
+        let _ = data.set_nodelay(true);
+        let (mut data_read, _data_write) = data.into_split();
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<(Vec<u8>, u32), String>>(64);
+        let reader_handle = tokio::spawn(async move {
+            let _keep_write = _data_write;
+            loop {
+                let mut header = [0u8; 16];
+                match tokio::time::timeout(
+                    Duration::from_secs(3),
+                    data_read.read_exact(&mut header),
+                )
+                .await
+                {
+                    Err(_) => {
+                        let _ = tx.send(Err("B200 stream timeout".to_string())).await;
+                        break;
+                    }
+                    Ok(Err(e)) => {
+                        let _ = tx
+                            .send(Err(format!("B200 bridge closed data stream: {e}")))
+                            .await;
+                        break;
+                    }
+                    Ok(Ok(_)) => {}
+                }
+                if &header[0..4] != b"UHDB" {
+                    let _ = tx
+                        .send(Err("B200 bridge sent an invalid frame".to_string()))
+                        .await;
+                    break;
+                }
+                let samples = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+                let flags = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
+                if samples > 4_000_000 {
+                    let _ = tx.send(Err("B200 bridge frame too large".to_string())).await;
+                    break;
+                }
+                let mut payload = vec![0u8; samples as usize * 4];
+                if samples > 0 {
+                    match tokio::time::timeout(
+                        Duration::from_secs(2),
+                        data_read.read_exact(&mut payload),
+                    )
+                    .await
+                    {
+                        Err(_) => {
+                            let _ = tx
+                                .send(Err("B200 stream payload timeout".to_string()))
+                                .await;
+                            break;
+                        }
+                        Ok(Err(e)) => {
+                            let _ = tx
+                                .send(Err(format!("B200 bridge closed data stream: {e}")))
+                                .await;
+                            break;
+                        }
+                        Ok(Ok(_)) => {}
+                    }
+                }
+                if flags & 2 != 0 {
+                    let _ = tx.send(Err("UHD stream error".to_string())).await;
+                    break;
+                }
+                if tx.send(Ok((payload, flags))).await.is_err() {
+                    break;
+                }
+            }
+        });
+        *self.reader.lock().unwrap_or_else(|e| e.into_inner()) = Some(reader_handle);
+        *self.frames.lock().await = Some(rx);
+        let mut ctrl_buf = Vec::new();
+        let hello = match b200_read_reply(&mut ctrl, &mut ctrl_buf, 10000).await {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        self.apply_b200_hello(&hello);
+        let mut conn = B200Conn {
+            backend: B200Backend::Bridge {
+                ctrl,
+                ctrl_buf,
+            },
+        };
+        let rate_reply = b200_ctrl_request(&mut conn, &format!("RATE {rate}")).await?;
+        let freq_reply = b200_ctrl_request(&mut conn, &format!("TUNE {freq}")).await?;
+        let gain_reply = b200_ctrl_request(&mut conn, &format!("GAIN {gain:.3}")).await?;
+        if !antenna.trim().is_empty() {
+            let _ = b200_ctrl_request(&mut conn, &format!("ANTENNA {}", antenna.trim())).await;
+        }
+        if let Some(hz) = filter {
+            let _ = b200_ctrl_request(&mut conn, &format!("BANDWIDTH {hz}")).await;
+        }
+        let first_num = |s: &str| -> Option<String> {
+            s.split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+                .map(|v| format!("{v:.3}"))
+        };
+        let actual_rate = first_num(&rate_reply).unwrap_or_else(|| rate.to_string());
+        let actual_freq = first_num(&freq_reply).unwrap_or_else(|| freq.to_string());
+        let actual_gain = first_num(&gain_reply).unwrap_or_else(|| format!("{gain:.3}"));
+        self.apply_b200_hello(&format!(
+            "rate={actual_rate} freq={actual_freq} gain={actual_gain}"
+        ));
+        *self.conn.lock().await = Some(conn);
         Ok(())
     }
 
@@ -2579,34 +2790,44 @@ impl B200Device {
         *self.frames.lock().await = None;
         let conn = self.conn.lock().await.take();
         if let Some(conn) = conn {
-            let B200Conn { api, handle, stop, thread, _lib: lib } = conn;
-            let abandoned_before = lib.abandoned_sessions();
-            stop.store(true, Ordering::SeqCst);
-            let mut joined = true;
-            if let Some(t) = thread {
-                let wait = tokio::task::spawn_blocking(move || {
-                    let _ = t.join();
-                });
-                joined = tokio::time::timeout(Duration::from_secs(3), wait)
-                    .await
-                    .is_ok();
-            }
-            let faulted = self.faulted.swap(false, Ordering::SeqCst) || !joined;
-            if faulted {
-                if let Some(abandon) = api.abandon {
-                    unsafe { abandon(handle as *mut c_void) };
+            match conn.backend {
+                B200Backend::Bridge { mut ctrl, .. } => {
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(600),
+                        ctrl.write_all(b"QUIT\n"),
+                    )
+                    .await;
+                }
+                B200Backend::Native { api, handle, stop, thread, _lib: lib } => {
+                    let abandoned_before = lib.abandoned_sessions();
+                    stop.store(true, Ordering::SeqCst);
+                    let mut joined = true;
+                    if let Some(t) = thread {
+                        let wait = tokio::task::spawn_blocking(move || {
+                            let _ = t.join();
+                        });
+                        joined = tokio::time::timeout(Duration::from_secs(3), wait)
+                            .await
+                            .is_ok();
+                    }
+                    let faulted = self.faulted.swap(false, Ordering::SeqCst) || !joined;
+                    if faulted {
+                        if let Some(abandon) = api.abandon {
+                            unsafe { abandon(handle as *mut c_void) };
+                        }
+                    }
+                    if joined {
+                        unsafe { (api.close)(handle as *mut c_void) };
+                    }
+                    // When the receiver thread is still stuck inside a UHD call we
+                    // deliberately leak the abandoned session rather than delete
+                    // objects it is still using.  A library that abandoned a session
+                    // is never reused or unloaded; a clean one goes back to the pool.
+                    let contaminated = faulted || lib.abandoned_sessions() > abandoned_before;
+                    release_uhd_library(lib, contaminated);
+                    NATIVE_UHD_SESSIONS.fetch_sub(1, Ordering::SeqCst);
                 }
             }
-            if joined {
-                unsafe { (api.close)(handle as *mut c_void) };
-            }
-            // When the receiver thread is still stuck inside a UHD call we
-            // deliberately leak the abandoned session rather than delete
-            // objects it is still using.  A library that abandoned a session
-            // is never reused or unloaded; a clean one goes back to the pool.
-            let contaminated = faulted || lib.abandoned_sessions() > abandoned_before;
-            release_uhd_library(lib, contaminated);
-            NATIVE_UHD_SESSIONS.fetch_sub(1, Ordering::SeqCst);
         }
         self.faulted.store(false, Ordering::SeqCst);
         self.opened.store(false, Ordering::SeqCst);
@@ -2773,6 +2994,12 @@ impl SdrDevice for B200Device {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let effective_args = self.effective_uhd_args();
+            if let Some((host, port)) = self.bridge.clone() {
+                let _ = serial;
+                self.open_bridge_external(&host, port, rate, freq, gain, &antenna, filter)
+                    .await?;
+                return Ok(());
+            }
             let lib_path = find_uhd_library().ok_or_else(|| {
                 "USRP B200mini requires the sdrscan-uhd shared library next to the server"
                     .to_string()
@@ -3024,6 +3251,7 @@ impl SdrDevice for B200Device {
             .baseband_filter_hz
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let bridge = self.bridge.is_some();
         Some(json!({
             "antenna": *self.antenna.lock().unwrap_or_else(|e| e.into_inner()),
             "antenna_supported": true,
@@ -3032,24 +3260,24 @@ impl SdrDevice for B200Device {
             "baseband_filter_supported": true,
             "baseband_filter_choices": B200_FILTER_CHOICES,
             "wire_format": *self.wire_format.lock().unwrap_or_else(|e| e.into_inner()),
-            "wire_format_supported": true,
+            "wire_format_supported": !bridge,
             "wire_format_options": B200_WIRE_FORMATS,
             "num_recv_frames": *self.num_recv_frames.lock().unwrap_or_else(|e| e.into_inner()),
-            "num_recv_frames_supported": true,
+            "num_recv_frames_supported": !bridge,
             "num_recv_frames_options": B200_NUM_RECV_FRAMES_OPTIONS,
             "recv_frame_size": *self.recv_frame_size.lock().unwrap_or_else(|e| e.into_inner()),
-            "recv_frame_size_supported": true,
+            "recv_frame_size_supported": !bridge,
             "recv_frame_size_options": B200_RECV_FRAME_SIZE_OPTIONS,
             "master_clock_rate": *self.master_clock_rate.lock().unwrap_or_else(|e| e.into_inner()),
-            "master_clock_rate_supported": true,
+            "master_clock_rate_supported": !bridge,
             "master_clock_rate_min": B200_MASTER_CLOCK_MIN,
             "master_clock_rate_max": B200_MASTER_CLOCK_MAX,
             "master_clock_rate_choices": B200_MASTER_CLOCK_CHOICES,
             "clock_source": *self.clock_source.lock().unwrap_or_else(|e| e.into_inner()),
-            "clock_source_supported": true,
+            "clock_source_supported": !bridge,
             "clock_source_options": B200_CLOCK_SOURCES,
             "time_source": *self.time_source.lock().unwrap_or_else(|e| e.into_inner()),
-            "time_source_supported": true,
+            "time_source_supported": !bridge,
             "time_source_options": B200_TIME_SOURCES,
             "serial": *self.serial.lock().unwrap_or_else(|e| e.into_inner()),
             "max_sample_rate": b200_max_rate() as u64,
@@ -3057,6 +3285,21 @@ impl SdrDevice for B200Device {
     }
     async fn set_hardware_option(&self, key: &str, value: &Value) -> bool {
         let name = key.trim().to_ascii_lowercase();
+        if self.bridge.is_some()
+            && matches!(
+                name.as_str(),
+                "wire_format"
+                    | "otw_format"
+                    | "usb_format"
+                    | "num_recv_frames"
+                    | "recv_frame_size"
+                    | "master_clock_rate"
+                    | "clock_source"
+                    | "time_source"
+            )
+        {
+            return false;
+        }
         if matches!(name.as_str(), "antenna" | "rx_antenna") {
             let Some(text) = value.as_str().map(|s| s.trim()) else {
                 return false;

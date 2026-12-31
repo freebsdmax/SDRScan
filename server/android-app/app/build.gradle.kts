@@ -45,8 +45,10 @@ android {
     }
 
     // Two server builds:
-    //  - sdrplay: arm64-v8a + x86_64, includes the SDRplay RSP API bridge;
-    //  - nosdrplay: armeabi-v7a (32-bit ARM), no SDRplay RSP (its API is arm64-only).
+    //  - sdrplay: arm64-v8a + x86_64, includes the SDRplay RSP API bridge
+    //    (src/sdrplay/jniLibs) and the ARM64 USRP B200 UHD bridge;
+    //  - nosdrplay: arm64-v8a + x86_64 + armeabi-v7a, no SDRplay RSP API
+    //    libraries (B200 UHD bridge is available on arm64-v8a only).
     flavorDimensions += "sdrplay"
     productFlavors {
         create("sdrplay") {
@@ -64,7 +66,7 @@ android {
             manifestPlaceholders["appLabel"] = "SDR Scan Server (без SDRplay RSP)"
             buildConfigField("boolean", "SDRPLAY_SUPPORTED", "false")
             ndk {
-                abiFilters += listOf("armeabi-v7a")
+                abiFilters += listOf("x86_64", "arm64-v8a", "armeabi-v7a")
             }
         }
     }

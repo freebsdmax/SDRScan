@@ -76,6 +76,8 @@ object UsbSdr {
     const val HACKRF_VENDOR = 0x1D50
     private val HACKRF_PRODUCTS = setOf(0x6089, 0x604B, 0xCC15)
     private const val HACKRF_FD_ENV = "HACKRF_USB_FD"
+    const val B200_VENDOR = 0x2500
+    private val B200_PRODUCTS = setOf(0x0020, 0x0021)
     private const val ACTION_PERMISSION = "com.sdrscan.server.USB_PERMISSION"
     private const val MAX_LOG = 12_000
     private const val ENDPOINT_FILE = "rtl_endpoints.txt"
@@ -87,12 +89,12 @@ object UsbSdr {
     val sdrplaySupported: Boolean get() = BuildConfig.SDRPLAY_SUPPORTED
 
     private val receiverList: String
-        get() = if (BuildConfig.SDRPLAY_SUPPORTED) "RTL-SDR, SDRplay, Fobos або HackRF"
-        else "RTL-SDR, Fobos або HackRF"
+        get() = if (BuildConfig.SDRPLAY_SUPPORTED) "RTL-SDR, SDRplay, B200, Fobos або HackRF"
+        else "RTL-SDR, B200, Fobos або HackRF"
 
     private val receiverStatus: String
-        get() = if (BuildConfig.SDRPLAY_SUPPORTED) "RTL-SDR / SDRplay / Fobos / HackRF"
-        else "RTL-SDR / Fobos / HackRF"
+        get() = if (BuildConfig.SDRPLAY_SUPPORTED) "RTL-SDR / SDRplay / B200 / Fobos / HackRF"
+        else "RTL-SDR / B200 / Fobos / HackRF"
 
     val devices = MutableStateFlow<List<UsbDeviceInfo>>(emptyList())
     val streams = MutableStateFlow<List<UsbStreamInfo>>(emptyList())
@@ -162,6 +164,7 @@ object UsbSdr {
                     kind = when {
                         isFobos(dev) -> "fobos"
                         isHackrf(dev) -> "hackrf"
+                        isB200(dev) -> "b200"
                         isSdrplay(dev) -> if (BuildConfig.SDRPLAY_SUPPORTED) "sdrplay" else "usb"
                         isRtl(dev) -> "rtl"
                         else -> "usb"
@@ -176,6 +179,7 @@ object UsbSdr {
         val fallback = when {
             isFobos(dev) -> "Fobos SDR"
             isHackrf(dev) -> "HackRF One"
+            isB200(dev) -> "USRP B200"
             isSdrplay(dev) -> "SDRplay RSP"
             else -> "USB $vendor:$product"
         }
@@ -197,6 +201,9 @@ object UsbSdr {
 
     private fun isHackrf(dev: UsbDevice): Boolean =
         dev.vendorId == HACKRF_VENDOR && dev.productId in HACKRF_PRODUCTS
+
+    private fun isB200(dev: UsbDevice): Boolean =
+        dev.vendorId == B200_VENDOR && dev.productId in B200_PRODUCTS
 
     private fun rtlDevices(manager: UsbManager): List<UsbDevice> =
         manager.deviceList.values
@@ -224,9 +231,14 @@ object UsbSdr {
             .filter { isHackrf(it) }
             .sortedWith(compareBy<UsbDevice> { it.deviceId })
 
+    private fun b200Devices(manager: UsbManager): List<UsbDevice> =
+        manager.deviceList.values
+            .filter { isB200(it) }
+            .sortedWith(compareBy<UsbDevice> { it.deviceId })
+
     private fun attachedSdrDevices(manager: UsbManager): List<UsbDevice> =
-        (rtlDevices(manager) + sdrplayDevices(manager) + fobosDevices(manager) +
-            hackrfDevices(manager))
+        (rtlDevices(manager) + sdrplayDevices(manager) + b200Devices(manager) +
+            fobosDevices(manager) + hackrfDevices(manager))
             .sortedBy { it.deviceId }
 
     // -------------------------------------------------------------- endpoints
@@ -240,6 +252,7 @@ object UsbSdr {
                 "sdrplay" -> "sdrplay"
                 "fobos" -> "fobos"
                 "hackrf" -> "hackrf"
+                "b200" -> "b200"
                 else -> "rtl"
             }
             "$kind $host:${stream.port}"
@@ -346,18 +359,18 @@ object UsbSdr {
 
         val attachedRtl = rtlDevices(manager)
         val attachedSdrplay = sdrplayDevices(manager)
+        val attachedB200 = b200Devices(manager)
         val attachedFobos = fobosDevices(manager)
         val attachedHackrf = hackrfDevices(manager)
         val unsupportedSdrplay = if (BuildConfig.SDRPLAY_SUPPORTED) emptyList()
         else rawSdrplayDevices(manager)
         if (unsupportedSdrplay.isNotEmpty()) {
             appendLog(
-                "SDRplay RSP знайдено (${unsupportedSdrplay.size}), але ця збірка armeabi-v7a " +
-                    "без підтримки SDRplay RSP"
+                "SDRplay RSP знайдено (${unsupportedSdrplay.size}), але ця збірка без підтримки SDRplay RSP"
             )
         }
-        if (attachedRtl.isEmpty() && attachedSdrplay.isEmpty() && attachedFobos.isEmpty() &&
-            attachedHackrf.isEmpty()
+        if (attachedRtl.isEmpty() && attachedSdrplay.isEmpty() && attachedB200.isEmpty() &&
+            attachedFobos.isEmpty() && attachedHackrf.isEmpty()
         ) {
             status.value = "$receiverStatus не знайдено"
             appendLog("$receiverList не знайдено. Підключіть приймач через OTG.")
@@ -373,6 +386,9 @@ object UsbSdr {
         if (attachedSdrplay.isNotEmpty()) {
             appendLog("знайдено SDRplay: ${attachedSdrplay.size} — ${attachedSdrplay.joinToString { describe(it) }}")
         }
+        if (attachedB200.isNotEmpty()) {
+            appendLog("B200 detected: ${attachedB200.size} -> ${attachedB200.joinToString { describe(it) }}")
+        }
 
         if (attachedFobos.isNotEmpty()) {
             appendLog("Fobos detected: ${attachedFobos.size} -> ${attachedFobos.joinToString { describe(it) }}")
@@ -381,7 +397,7 @@ object UsbSdr {
             appendLog("HackRF detected: ${attachedHackrf.size} -> ${attachedHackrf.joinToString { describe(it) }}")
         }
 
-        val attached = attachedRtl + attachedSdrplay + attachedFobos + attachedHackrf
+        val attached = attachedRtl + attachedSdrplay + attachedB200 + attachedFobos + attachedHackrf
         val candidates = mutableListOf<UsbDevice>()
         var waitingUnlock = false
         for (dev in attached) {
@@ -414,7 +430,9 @@ object UsbSdr {
         progress.value = "Запуск приймачів…"
 
         val exe = File(ctx.applicationInfo.nativeLibraryDir, "libsdr_rtl_tcp.so")
-        val rtlCandidates = candidates.filter { !isSdrplay(it) && !isFobos(it) && !isHackrf(it) }
+        val rtlCandidates = candidates.filter {
+            !isSdrplay(it) && !isB200(it) && !isFobos(it) && !isHackrf(it)
+        }
         val useJniForSingle = mode == MODE_B && rtlCandidates.size == 1
         if (rtlCandidates.size > 1 && mode == MODE_B) {
             appendLog("режим B: для ${rtlCandidates.size} RTL-SDR запускаю окремі rtl_tcp процеси")
@@ -426,10 +444,20 @@ object UsbSdr {
         val usedPorts = mutableSetOf<Int>()
         val started = mutableListOf<ActiveStream>()
         for (dev in candidates) {
-            val port = findFreePort(targetPort, usedPorts)
+            val port = if (isB200(dev)) {
+                findFreePortPair(targetPort, usedPorts)
+            } else {
+                findFreePort(targetPort, usedPorts)
+            }
             usedPorts.add(port)
             if (isSdrplay(dev)) {
                 val stream = startSdrplayStream(ctx, manager, dev, port, askPermission)
+                if (stream != null) started.add(stream)
+                continue
+            }
+            if (isB200(dev)) {
+                usedPorts.add(port + 1)
+                val stream = startB200Stream(ctx, manager, dev, port)
                 if (stream != null) started.add(stream)
                 continue
             }
@@ -665,6 +693,112 @@ object UsbSdr {
         }
     }
 
+    // ------------------------------------------------------------- B200 UHD
+
+    private fun startB200Stream(
+        ctx: Context,
+        manager: UsbManager,
+        dev: UsbDevice,
+        ctrlPort: Int,
+    ): ActiveStream? {
+        progress.value = "USRP B200 (${describe(dev)})..."
+        val nativeDir = File(ctx.applicationInfo.nativeLibraryDir)
+        val helper = File(nativeDir, "libsdrscan_uhd_bridge_glibc.so")
+        val loader = File(nativeDir, "libld_glibc.so")
+        if (!helper.isFile || !loader.isFile) {
+            appendLog(
+                "B200: ця збірка/архітектура не містить UHD-містка " +
+                    "(${android.os.Build.SUPPORTED_ABIS.joinToString()}); потрібен arm64-v8a"
+            )
+            return null
+        }
+        val connection = try {
+            manager.openDevice(dev)
+        } catch (error: Exception) {
+            appendLog("openDevice(${describe(dev)}): ${error.message}")
+            null
+        }
+        if (connection == null) {
+            appendLog("B200: cannot open USB device ${describe(dev)}")
+            return null
+        }
+        val fd = connection.fileDescriptor
+        val target = NativeUsb.fdTarget(fd)
+        val dataPort = ctrlPort + 1
+        appendLog("${describe(dev)}: fd=$fd -> ${target.ifBlank { "?" }}, UHD ports $ctrlPort/$dataPort")
+        if (fd < 0 || !NativeUsb.fdIsUsbDevice(fd)) {
+            appendLog("B200: fd $fd is not a USB device ($target)")
+            connection.close()
+            return null
+        }
+        val logFile = UhdBridge.logFile(ctx, ctrlPort)
+        val logOffset = logFile.length()
+        val child = UhdBridge.start(ctx, fd, ctrlPort, dataPort)
+        if (child <= 0) {
+            appendLog("B200 bridge failed for ${describe(dev)}")
+            connection.close()
+            return null
+        }
+        if (!waitForB200Ready(ctrlPort, dataPort, 45000, child, logFile, logOffset)) {
+            appendLog("B200 bridge did not report READY for ports $ctrlPort/$dataPort")
+            UhdBridge.stop(child)
+            appendLogTail(logFile, logOffset, ctrlPort, "b200")
+            connection.close()
+            return null
+        }
+        appendLog("B200 bridge: ${describe(dev)} -> 127.0.0.1:$ctrlPort (data $dataPort, pid=$child)")
+        return ActiveStream(
+            dev.deviceId, describe(dev), ctrlPort, MODE_B, "b200",
+            connection, dev, child, logFile, logOffset
+        )
+    }
+
+    /**
+     * Wait for the helper's `READY <ctrl> <data>` line in its log instead of
+     * connecting to the control port: the helper accepts exactly one real
+     * client on that port, and a readiness probe would consume the accept.
+     */
+    private fun waitForB200Ready(
+        ctrlPort: Int,
+        dataPort: Int,
+        timeoutMs: Int,
+        pid: Int,
+        logFile: File,
+        logOffset: Long,
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        val marker = "READY $ctrlPort $dataPort"
+        while (System.currentTimeMillis() < deadline) {
+            val fresh = readLogSince(logFile, logOffset)
+            if (fresh.lineSequence().any { it.trim().startsWith(marker) }) return true
+            if (pid > 0 && !NativeUsb.rtlTcpAlive(pid)) {
+                return readLogSince(logFile, logOffset)
+                    .lineSequence()
+                    .any { it.trim().startsWith(marker) }
+            }
+            Thread.sleep(120)
+        }
+        return false
+    }
+
+    private fun readLogSince(file: File, offset: Long): String {
+        if (!file.exists()) return ""
+        return try {
+            if (file.length() <= offset) return ""
+            file.inputStream().use { input ->
+                var skipped = 0L
+                while (skipped < offset) {
+                    val step = input.skip(offset - skipped)
+                    if (step <= 0L) break
+                    skipped += step
+                }
+                input.readBytes().toString(Charsets.UTF_8)
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     // ------------------------------------------------------------- SDRplay
 
     /**
@@ -805,7 +939,7 @@ object UsbSdr {
         return null
     }
 
-    private fun appendLogTail(file: File, startOffset: Long, port: Int) {
+    private fun appendLogTail(file: File, startOffset: Long, port: Int, tag: String = "sdrplay") {
         try {
             if (!file.exists()) return
             val from = if (file.length() < startOffset) 0L else startOffset
@@ -815,10 +949,10 @@ object UsbSdr {
                 val fresh = input.readBytes().toString(Charsets.UTF_8)
                 fresh.lineSequence().filter { it.isNotBlank() }.toList()
                     .takeLast(25)
-                    .forEach { appendLog("sdrplay[$port]: $it") }
+                    .forEach { appendLog("$tag[$port]: $it") }
             }
         } catch (error: Exception) {
-            appendLog("лог sdrplay[$port]: ${error.message}")
+            appendLog("лог $tag[$port]: ${error.message}")
         }
     }
 
@@ -833,6 +967,7 @@ object UsbSdr {
             return when (one.transport) {
                 "jni" -> "працює: JNI (librtlsdr) на 127.0.0.1:${one.port}"
                 "sdrplay" -> "працює: SDRplay RSP (bridge) на 127.0.0.1:${one.port}"
+                "b200" -> "працює: USRP B200 (UHD bridge) на 127.0.0.1:${one.port}"
                 "fobos" -> "працює: Fobos SDR (libusb) на 127.0.0.1:${one.port}"
                 "hackrf" -> "працює: HackRF One (libusb) на 127.0.0.1:${one.port}"
                 else -> "працює: rtl_tcp (процес) на 127.0.0.1:${one.port}"
@@ -969,7 +1104,9 @@ object UsbSdr {
                 "hackrf" -> hackrfStreamAlive(stream)
                 else -> stream.pid > 9 && NativeUsb.rtlTcpAlive(stream.pid)
             }
-            if (stream.transport == "rtl_tcp" || stream.transport == "sdrplay") {
+            if (stream.transport == "rtl_tcp" || stream.transport == "sdrplay" ||
+                stream.transport == "b200"
+            ) {
                 readChildLog(stream)
             }
             if (isAlive) {
@@ -1021,6 +1158,19 @@ object UsbSdr {
         }
         // Fall back to a used port only if every candidate was busy; the start
         // probe below will report the error cleanly.
+        return port
+    }
+
+    private fun findFreePortPair(start: Int, used: MutableSet<Int>): Int {
+        var port = if (start in 1024..65534) start else DEFAULT_PORT
+        repeat(200) {
+            if (port in 1024..65534 && port !in used && (port + 1) !in used &&
+                isPortFree(port) && isPortFree(port + 1)
+            ) {
+                return port
+            }
+            port = if (port >= 65534) DEFAULT_PORT else port + 1
+        }
         return port
     }
 

@@ -312,6 +312,9 @@ fun AppScreen() {
     var backend by remember {
         mutableStateOf(prefs.getString("backend", UsbSdr.MODE_B) ?: UsbSdr.MODE_B)
     }
+    var engine by remember {
+        mutableStateOf(prefs.getString("engine", "auto") ?: "auto")
+    }
     var portText by remember { mutableStateOf(prefs.getInt("port", 47391).toString()) }
     var rtlPortText by remember {
         mutableStateOf(prefs.getInt("rtlport", UsbSdr.DEFAULT_PORT).toString())
@@ -368,6 +371,12 @@ fun AppScreen() {
         uiMessage = ""
     }
 
+    fun setEngine(selected: String) {
+        engine = selected
+        prefs.edit().putString("engine", selected).apply()
+        uiMessage = ""
+    }
+
     fun changePort(value: String) {
         val filtered = value.filter { it.isDigit() }.take(5)
         portText = filtered
@@ -418,6 +427,7 @@ fun AppScreen() {
                     .putExtra(ServerService.EXTRA_PORT, port)
                     .putExtra(ServerService.EXTRA_BACKEND, effective)
                     .putExtra(ServerService.EXTRA_RTL_PORT, targetRtl)
+                    .putExtra(ServerService.EXTRA_ENGINE, engine)
                 ContextCompat.startForegroundService(context, intent)
             } catch (error: Exception) {
                 ServerState.starting.value = false
@@ -621,6 +631,7 @@ fun AppScreen() {
                 else -> SettingsTab(
                     portText = portText,
                     backend = backend,
+                    engine = engine,
                     running = running,
                     versionName = versionName,
                     autostart = autostart,
@@ -629,6 +640,7 @@ fun AppScreen() {
                     restrictedOk = restrictedOk,
                     bootLog = bootLog,
                     onPortChange = ::changePort,
+                    onEngineChange = ::setEngine,
                     onDemoChange = { checked ->
                         setBackend(if (checked) UsbSdr.MODE_MOCK else UsbSdr.MODE_B)
                     },
@@ -949,7 +961,7 @@ private fun ServerTab(
                         Text(
                             when {
                                 running -> "Сервер працює"
-                                starting -> "Запуск Python-сервера…"
+                                starting -> "Запуск сервера…"
                                 else -> "Сервер зупинено"
                             },
                             color = TextMain,
@@ -997,7 +1009,7 @@ private fun ServerTab(
                 } else if (starting) {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Імпорт Python-ядра (numpy/FastAPI) може зайняти кілька секунд…",
+                        "Запуск Rust-ядра — швидкий; Python-ядро (numpy/FastAPI) може зайняти кілька секунд…",
                         color = Warn,
                         fontSize = 11.sp,
                     )
@@ -1670,6 +1682,7 @@ private fun ModeOption(
 private fun SettingsTab(
     portText: String,
     backend: String,
+    engine: String,
     running: Boolean,
     versionName: String,
     autostart: Boolean,
@@ -1678,6 +1691,7 @@ private fun SettingsTab(
     restrictedOk: Boolean,
     bootLog: String,
     onPortChange: (String) -> Unit,
+    onEngineChange: (String) -> Unit,
     onDemoChange: (Boolean) -> Unit,
     onAutostartChange: (Boolean) -> Unit,
     onUsbAutoChange: (Boolean) -> Unit,
@@ -1792,6 +1806,41 @@ private fun SettingsTab(
                     color = Muted,
                     fontSize = 10.sp,
                     lineHeight = 14.sp,
+                )
+            }
+        }
+
+        item {
+            SectionCard(title = "Ядро сервера") {
+                ModeOption(
+                    title = "Авто (рекомендовано)",
+                    subtitle = "Rust для RTL-SDR, B200, Fobos, HackRF і демо; Python — для SDRplay RSP або якщо Rust-бінарник відсутній.",
+                    selected = engine == "auto",
+                    enabled = !running,
+                    onClick = { onEngineChange("auto") },
+                )
+                Spacer(Modifier.height(6.dp))
+                ModeOption(
+                    title = "Rust (нативне ARM-ядро)",
+                    subtitle = "Швидкий старт, RTL-SDR / B200 / Fobos / HackRF / демо. SDRplay RSP не обслуговує.",
+                    selected = engine == "rust",
+                    enabled = !running,
+                    onClick = { onEngineChange("rust") },
+                )
+                Spacer(Modifier.height(6.dp))
+                ModeOption(
+                    title = "Python (Chaquopy + FastAPI)",
+                    subtitle = "Повна сумісність, зокрема SDRplay RSP через glibc-місток.",
+                    selected = engine == "python",
+                    enabled = !running,
+                    onClick = { onEngineChange("python") },
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (running) "Зупиніть сервер, щоб змінити ядро."
+                    else "Ядро застосовується під час наступного запуску сервера.",
+                    color = Muted,
+                    fontSize = 10.sp,
                 )
             }
         }
@@ -2107,7 +2156,8 @@ private fun SettingsTab(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Android-сервер: Python-ядро, librtlsdr, rtl_tcp і DSD-FME. " +
+                    "Android-сервер: нативне Rust-ядро (ARM/ARM64/x86_64) і Python-ядро (Chaquopy + FastAPI), " +
+                        "librtlsdr, rtl_tcp, DSD-FME та UHD-місток для USRP B200. " +
                         "Налаштування зберігаються локально й застосовуються після перезапуску.",
                     color = Muted,
                     fontSize = 10.sp,
@@ -2117,8 +2167,17 @@ private fun SettingsTab(
                 Text(
                     "SDRplay RSP: " +
                         if (BuildConfig.SDRPLAY_SUPPORTED) "підтримується (arm64-v8a / x86_64)"
-                        else "не підтримується (32-бітна збірка armeabi-v7a)",
+                        else "не підтримується (збірка без SDRplay RSP: arm64-v8a / x86_64 / armeabi-v7a)",
                     color = if (BuildConfig.SDRPLAY_SUPPORTED) Accent else Warn,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "USRP B200 (UHD): " +
+                        if (BuildConfig.SDRPLAY_SUPPORTED) "arm64-v8a"
+                        else "arm64-v8a (UHD-місток); x86_64/armeabi-v7a — емулятор і USB-приймачі",
+                    color = Muted,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                 )

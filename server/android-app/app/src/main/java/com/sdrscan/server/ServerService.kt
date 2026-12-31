@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Handler
@@ -21,6 +22,7 @@ class ServerService : Service() {
         const val EXTRA_PORT = "port"
         const val EXTRA_BACKEND = "backend"
         const val EXTRA_RTL_PORT = "rtl_port"
+        const val EXTRA_ENGINE = "engine"
 
         private const val CHANNEL_ID = "sdrscan-server"
         private const val NOTIFICATION_ID = 1
@@ -48,27 +50,37 @@ class ServerService : Service() {
                 val port = intent.getIntExtra(EXTRA_PORT, 47391)
                 val backend = intent.getStringExtra(EXTRA_BACKEND) ?: "mock"
                 val rtlPort = intent.getIntExtra(EXTRA_RTL_PORT, UsbSdr.DEFAULT_PORT)
+                val prefs = getSharedPreferences("sdrscan", Context.MODE_PRIVATE)
+                val engine = intent.getStringExtra(EXTRA_ENGINE)
+                    ?: prefs.getString("engine", "auto")
+                    ?: "auto"
                 val source = if (backend == "rtltcp") "USB SDR" else "емулятор"
 
-                // Python startup and shutdown can take a few seconds; never run
+                // Core startup and shutdown can take a few seconds; never run
                 // them on the main thread or Android kills the FGS/process.
                 Thread {
                     if (ServerState.running.value && liveBackend != backend) {
                         UsbSdr.appendLog("перемикаю сервер: $liveBackend → $backend")
                         ServerBridge.stop()
                     }
-                    val ok = ServerBridge.start(this, port, backend, "127.0.0.1", rtlPort)
+                    val ok = ServerBridge.start(this, port, backend, "127.0.0.1", rtlPort, engine)
                     if (ok) {
                         liveBackend = backend
                     } else {
                         ServerState.lastError.value = ServerState.lastError.value
-                            .ifBlank { "Python-сервер не запустився — див. журнал" }
+                            .ifBlank { "Сервер не запустився — див. журнал" }
                     }
+                    val core = ServerBridge.currentEngine().ifBlank { engine }
                     main.post {
                         updateNotification(
-                            if (ok) "Сервер працює: порт $port ($source)"
+                            if (ok) "Сервер працює: порт $port ($source, $core)"
                             else "Сервер не запустився — див. журнал"
                         )
+                    }
+                    if (!ok) {
+                        // A previous core may still be marked running after a
+                        // partial start attempt; make the UI reflect reality.
+                        ServerState.running.value = false
                     }
                 }.start()
             }

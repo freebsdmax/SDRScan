@@ -318,17 +318,39 @@ rtl_tcp -a 127.0.0.1 -p 1234 &
 
 ## Android
 
-APK `Сервер\Android\SdrScan-Server.apk` (~49 МБ, «SDR Scan Server (SDRplay RSP)») —
-arm64-v8a/x86_64, містить Python-сервер, `librtlsdr`, вбудовану підтримку RTL-SDR
-(локальні потоки, сумісні з `rtl_tcp`, без зовнішнього `rtl_tcp.exe`), вбудований **libusb
-1.0.27** для Fobos SDR і **DSD-FME**; **з підтримкою SDRplay RSP** (офіційний Linux ARM64
-API SDRplay 3.15 через glibc-місток). Termux і root не потрібні.
+APK `Сервер\Android\SdrScan-Server.apk` («SDR Scan Server (SDRplay RSP)») —
+arm64-v8a/x86_64, містить **нативне Rust-ядро** (ARM64/ARMv7/x86_64) і Python-сервер
+(Chaquopy + FastAPI), `librtlsdr`, вбудовану підтримку RTL-SDR (локальні потоки, сумісні з
+`rtl_tcp`, без зовнішнього `rtl_tcp.exe`), вбудований **libusb 1.0.27** для Fobos SDR і
+**DSD-FME**; **з підтримкою SDRplay RSP** (офіційний Linux ARM64 API SDRplay 3.15 через
+glibc-місток) і **USRP B200/B200mini на arm64-v8a** (UHD 4.1 через окремий glibc-міст).
+Termux і root не потрібні.
 
-Для 32-бітних ARM (`armeabi-v7a`) призначений окремий APK
-`Сервер\Android\SdrScan-Server-no-sdrplay.apk` (~29 МБ, «SDR Scan Server (без SDRplay
-RSP)», пакет `com.sdrscan.server.nosdrplay`, версія `-nosdrplay`) — **без підтримки
-SDRplay RSP**; містить ті самі Python-сервер, `librtlsdr`, вбудовану підтримку RTL-SDR,
-Fobos/HackRF libusb і DSD-FME. SDRplay RSP у ньому не запускається (його API існує лише для arm64).
+У «Налаштування → Ядро сервера» можна вибрати **Авто** (типово: Rust для RTL-SDR, B200,
+Fobos, HackRF і демо; Python — для SDRplay RSP або якщо Rust-бінарника немає), **Rust**
+або **Python**. Обидва ядра мають однаковий API, мульти-SDR, IQ-запис і демо-емулятор.
+
+Окремий APK `Сервер\Android\SdrScan-Server-no-sdrplay.apk` («SDR Scan Server (без
+SDRplay RSP)», пакет `com.sdrscan.server.nosdrplay`, версія `-nosdrplay`) збирається для
+**arm64-v8a, x86_64 і armeabi-v7a** і **не містить бібліотек SDRplay RSP**; водночас він
+містить Rust/Python-ядра, `librtlsdr`, підтримку RTL-SDR, Fobos/HackRF libusb, DSD-FME і
+UHD-міст для B200 на arm64-v8a. SDRplay RSP у ньому не запускається (його API існує лише
+для arm64).
+
+### USRP B200 / B200mini на Android
+
+- Підтримка B200 є на **arm64-v8a** в обох APK (SDRplay і no-SDRplay). APK містить
+  Ubuntu ARM64 `libuhd` 4.1.0.5, Boost 1.74, glibc-рантайм, образи прошивки/FPGA
+  4.1 (`usrp_b200_fw.hex`, `usrp_b200_fpga.bin`, `usrp_b200mini_fpga.bin`) і невеликий
+  glibc-міст `libsdrscan_uhd_bridge_glibc.so`.
+- Застосунок відкриває USB-пристрій (VID `2500`, PID `0020`/`0021`), передає fd через
+  glibc-loader і чекає локальний контрольний порт (до 45 с на перше завантаження FPGA).
+  У список endpoint'ів пишеться `b200 127.0.0.1:<порт>`; дані йдуть на `<порт>+1`.
+- У клієнті доступні частота, RF gain 0…76 дБ, антена `TX/RX`/`RX2`, смуга фільтра та
+  IQ-запис. Формат USB `sc16/sc12/sc8` і параметри USB-буферів/master clock на Android
+  фіксуються під час створення UHD-сесії; для їх зміни перепідключіть B200.
+- На x86_64-емуляторі та armeabi-v7a B200 не запускається (немає ARM64 UHD-бібліотек);
+  решта приймачів і демо-режим працюють.
 
 ### Підключення донглів і мульти-SDR
 

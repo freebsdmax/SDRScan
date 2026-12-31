@@ -31,6 +31,7 @@ from .fobos import FobosDevice, list_fobos_devices
 from .hackrf import HackrfDevice, list_hackrf_devices
 from .sdrplay import SdrplayDevice, list_sdrplay_devices
 from .sdrplay_bridge import SdrplayBridgeDevice
+from .b200_bridge import B200BridgeDevice
 
 log = logging.getLogger(__name__)
 
@@ -300,6 +301,9 @@ _ANDROID_ENDPOINT_KINDS = {
     "fobos_sdr": "fobos",
     "hackrf": "hackrf",
     "hackrf_one": "hackrf",
+    "b200": "b200",
+    "uhd": "b200",
+    "usrp": "b200",
 }
 
 
@@ -849,6 +853,18 @@ def _make_sdrplay_bridge_device(host: str, port: int, dev_id: str = "") -> Sdrpl
     )
 
 
+def _make_b200_bridge_device(host: str, port: int, dev_id: str = "") -> B200BridgeDevice:
+    return B200BridgeDevice(
+        host,
+        port,
+        dev_id=dev_id or f"b200-{port}",
+        sample_rate=config.B200_SAMPLE_RATE,
+        gain=config.RTL_GAIN,
+        antenna=config.B200_ANTENNA,
+        args=config.b200_effective_args(),
+    )
+
+
 def _make_android_endpoint_device(ep: AndroidEndpoint) -> SdrDevice:
     if ep.kind == "fobos":
         dev: SdrDevice = _make_fobos(serial="", dev_id=f"fobos-{ep.port}")
@@ -856,6 +872,8 @@ def _make_android_endpoint_device(ep: AndroidEndpoint) -> SdrDevice:
         dev = _make_hackrf(serial="", dev_id=f"hackrf-{ep.port}")
     elif ep.kind == "sdrplay":
         dev = _make_sdrplay_bridge_device(ep.host, ep.port, f"sdrplay-{ep.port}")
+    elif ep.kind == "b200":
+        dev = _make_b200_bridge_device(ep.host, ep.port, f"b200-{ep.port}")
     else:
         dev = _make_rtl_endpoint_device(ep.host, ep.port)
     dev._android_endpoint = ep.key  # type: ignore[attr-defined]

@@ -2550,6 +2550,7 @@ fn open_sync(inner: &Arc<FobosInner>) -> Result<(), String> {
     let mut chosen_speed: i32 = 0;
     let fd_env = std::env::var("SDRSCAN_FOBOS_USB_FD")
         .ok()
+        .or_else(|| std::env::var("FOBOS_USB_FD").ok())
         .and_then(|s| s.trim().parse::<i64>().ok());
     let opened_handle: Result<(), String> = (|| {
         if let Some(fd) = fd_env {

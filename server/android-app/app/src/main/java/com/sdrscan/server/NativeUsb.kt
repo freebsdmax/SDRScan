@@ -30,6 +30,21 @@ object NativeUsb {
         preloadPath: String,
     ): Int
 
+    /** USRP B200 glibc UHD bridge: loader -> helper with USB fd at 198. */
+    external fun b200Start(
+        usbFd: Int,
+        loaderPath: String,
+        helperPath: String,
+        libDir: String,
+        ctrlPort: Int,
+        dataPort: Int,
+        imagesDir: String,
+        logPath: String,
+    ): Int
+
+    /** Start a bundled native server executable (inherits the app environment). */
+    external fun daemonStart(execPath: String, logPath: String): Int
+
     external fun rtlTcpAlive(pid: Int): Boolean
 
     external fun rtlTcpStop(pid: Int)

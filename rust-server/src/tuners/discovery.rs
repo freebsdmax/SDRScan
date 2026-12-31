@@ -414,6 +414,81 @@ pub fn read_rtl_endpoints_file(path: &Path) -> Option<Vec<(String, u16)>> {
     Some(parse_rtl_endpoints(&text))
 }
 
+/// One typed receiver endpoint written by the Android USB layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AndroidEndpoint {
+    pub kind: String,
+    pub host: String,
+    pub port: u16,
+}
+
+impl AndroidEndpoint {
+    pub fn key(&self) -> String {
+        format!("{}:{}:{}", self.kind, self.host, self.port)
+    }
+}
+
+/// Parse typed Android endpoint lines: `rtl host:port`, `sdrplay host:port`,
+/// `b200 host:port`, `fobos host:port`, `hackrf host:port`.  Plain
+/// `host:port` stays RTL-SDR (rtl_tcp).
+pub fn parse_android_endpoints(raw: &str) -> Vec<AndroidEndpoint> {
+    let mut result: Vec<AndroidEndpoint> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for line in raw.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut pending: Option<&'static str> = None;
+        for token in line.split(|c: char| c == ',' || c == ';' || c.is_whitespace()) {
+            let token = token.trim();
+            if token.is_empty() {
+                continue;
+            }
+            let low = token.to_ascii_lowercase();
+            let kind = match low.as_str() {
+                "rtl" | "rtltcp" | "rtl_tcp" => Some("rtltcp"),
+                "sdrplay" | "sdrplay_bridge" | "bridge" => Some("sdrplay"),
+                "fobos" | "fobos_sdr" => Some("fobos"),
+                "hackrf" | "hackrf_one" => Some("hackrf"),
+                "b200" | "uhd" | "usrp" => Some("b200"),
+                _ => None,
+            };
+            if let Some(k) = kind {
+                pending = Some(k);
+                continue;
+            }
+            let (host, port_text) = match token.rsplit_once(':') {
+                Some((h, p)) => {
+                    let host = h.trim();
+                    (if host.is_empty() { "127.0.0.1" } else { host }, p)
+                }
+                None => ("127.0.0.1", token),
+            };
+            let Ok(port) = port_text.parse::<i64>() else {
+                continue;
+            };
+            if !(1..=65535).contains(&port) {
+                continue;
+            }
+            let ep = AndroidEndpoint {
+                kind: pending.take().unwrap_or("rtltcp").to_string(),
+                host: host.to_string(),
+                port: port as u16,
+            };
+            if seen.insert(ep.key()) {
+                result.push(ep);
+            }
+        }
+    }
+    result
+}
+
+pub fn read_android_endpoints_file(path: &Path) -> Option<Vec<AndroidEndpoint>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(parse_android_endpoints(&text))
+}
+
 fn free_port(start: u32, used: &mut HashSet<u16>) -> Option<u16> {
     let start = start.max(1024);
     let end = (start + 200).min(65535);
@@ -1614,6 +1689,14 @@ impl AndroidEndpointWatcher {
         for (dev_id, key) in device.slot_rtl_endpoints() {
             endpoints.insert(key, dev_id);
         }
+        Self::new_with_map(device, endpoint_file, endpoints)
+    }
+
+    pub fn new_with_map(
+        device: Arc<MultiDevice>,
+        endpoint_file: PathBuf,
+        endpoints: HashMap<String, String>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             device,
             path: endpoint_file,
@@ -1660,12 +1743,12 @@ impl AndroidEndpointWatcher {
     }
 
     pub async fn sync_once(&self) -> Result<(), String> {
-        let Some(endpoints) = read_rtl_endpoints_file(&self.path) else {
+        let Some(endpoints) = read_android_endpoints_file(&self.path) else {
             return Ok(());
         };
-        let wanted: HashMap<String, (String, u16)> = endpoints
+        let wanted: HashMap<String, AndroidEndpoint> = endpoints
             .into_iter()
-            .map(|(host, port)| (format!("{host}:{port}"), (host, port)))
+            .map(|ep| (ep.key(), ep))
             .collect();
         {
             let current = self.endpoints.lock().unwrap_or_else(|e| e.into_inner());
@@ -1683,28 +1766,26 @@ impl AndroidEndpointWatcher {
                 .collect()
         };
         for (key, dev_id) in removals {
+            self.endpoints
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+            if dev_id.is_empty() {
+                continue;
+            }
             let still_present = self
                 .device
                 .slot_infos()
                 .iter()
                 .any(|i| i.id == dev_id);
-            if !still_present {
-                self.endpoints
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&key);
-                continue;
+            if still_present {
+                let _ = self.device.remove_device(&dev_id).await;
+                eprintln!("[discovery] removed receiver endpoint {key}");
             }
-            self.endpoints
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&key);
-            let _ = self.device.remove_device(&dev_id).await;
-            eprintln!("[discovery] removed RTL-SDR endpoint {key}");
         }
         // Add newly attached receivers.
         let cfg = config::global();
-        for (key, (host, port)) in wanted {
+        for (key, ep) in wanted {
             let already = self
                 .endpoints
                 .lock()
@@ -1713,23 +1794,25 @@ impl AndroidEndpointWatcher {
             if already {
                 continue;
             }
-            let dev = Arc::new(rtltcp::RtltcpDevice::new(
-                &host,
-                port,
-                &format!("rtl{port}"),
-                cfg.rtl_sample_rate,
-                super::rtl_gain_tenths(cfg),
-                0,
-            ));
-            let dev_id = dev.info().id;
-            if self.device.add_device(dev.clone()).await {
-                self.endpoints
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(key.clone(), dev_id);
-                eprintln!("[discovery] hot-added RTL-SDR endpoint {key}");
-            } else {
-                let _ = dev.close().await;
+            match make_android_endpoint_device(&ep, cfg) {
+                Some(dev) => {
+                    let dev_id = dev.info().id;
+                    if self.device.add_device(dev.clone()).await {
+                        self.endpoints
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(key.clone(), dev_id);
+                        eprintln!("[discovery] hot-added {} endpoint {key}", ep.kind);
+                    } else {
+                        let _ = dev.close().await;
+                    }
+                }
+                None => {
+                    self.endpoints
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(key, String::new());
+                }
             }
         }
         Ok(())
@@ -1792,40 +1875,105 @@ fn make_rtl_device(
     rtl
 }
 
-fn build_rtl_endpoints(
-    endpoints: &[(String, u16)],
+fn make_android_endpoint_device(
+    ep: &AndroidEndpoint,
+    cfg: &config::Config,
+) -> Option<Arc<dyn SdrDevice>> {
+    match ep.kind.as_str() {
+        "fobos" => Some(Arc::new(fobos::FobosDevice::new_with_id(
+            &format!("fobos-{}", ep.port),
+            "",
+            cfg.fobos_sample_rate,
+        ))),
+        "hackrf" => Some(Arc::new(hackrf::HackrfDevice::with_options(
+            "",
+            cfg.hackrf_sample_rate,
+            &format!("hackrf-{}", ep.port),
+            cfg.rtl_gain,
+        ))),
+        "b200" => {
+            let args = config::b200_effective_args(cfg);
+            Some(Arc::new(rtltcp::B200Device::with_bridge(
+                &ep.host,
+                ep.port,
+                &format!("b200-{}", ep.port),
+                cfg.b200_sample_rate,
+                cfg.rtl_gain,
+                &cfg.b200_antenna,
+                &args,
+            )))
+        }
+        "sdrplay" => {
+            eprintln!(
+                "[discovery] SDRplay bridge endpoint {} is handled by the Python core; Rust core skips it",
+                ep.key()
+            );
+            None
+        }
+        _ => Some(Arc::new(rtltcp::RtltcpDevice::new(
+            &ep.host,
+            ep.port,
+            &format!("rtl{}", ep.port),
+            cfg.rtl_sample_rate,
+            super::rtl_gain_tenths(cfg),
+            super::rtl_ppm(),
+        ))),
+    }
+}
+
+fn build_android_endpoints(
+    endpoints: &[AndroidEndpoint],
     endpoint_file: &str,
 ) -> (Arc<dyn SdrDevice>, Option<Arc<DiscoveryHandle>>) {
     let cfg = config::global();
-    let mut eps: Vec<(String, u16)> = endpoints.to_vec();
+    let mut eps: Vec<AndroidEndpoint> = endpoints.to_vec();
     if eps.is_empty() {
-        eps.push((cfg.rtl_tcp_host.clone(), cfg.rtl_tcp_port));
+        eps.push(AndroidEndpoint {
+            kind: "rtltcp".to_string(),
+            host: cfg.rtl_tcp_host.clone(),
+            port: cfg.rtl_tcp_port,
+        });
     }
-    let devices: Vec<Arc<dyn SdrDevice>> = eps
-        .iter()
-        .map(|(host, port)| {
-            Arc::new(rtltcp::RtltcpDevice::new(
-                host,
-                *port,
-                &format!("rtl{port}"),
-                cfg.rtl_sample_rate,
-                super::rtl_gain_tenths(cfg),
-                super::rtl_ppm(),
-            )) as Arc<dyn SdrDevice>
-        })
-        .collect();
+    let mut devices: Vec<Arc<dyn SdrDevice>> = Vec::new();
+    let mut initial_map: HashMap<String, String> = HashMap::new();
+    for ep in &eps {
+        match make_android_endpoint_device(ep, cfg) {
+            Some(dev) => {
+                initial_map.insert(ep.key(), dev.info().id);
+                devices.push(dev);
+            }
+            None => {
+                initial_map.insert(ep.key(), String::new());
+            }
+        }
+    }
+    if devices.is_empty() {
+        let ep = AndroidEndpoint {
+            kind: "rtltcp".to_string(),
+            host: cfg.rtl_tcp_host.clone(),
+            port: cfg.rtl_tcp_port,
+        };
+        if let Some(dev) = make_android_endpoint_device(&ep, cfg) {
+            initial_map.insert(ep.key(), dev.info().id);
+            devices.push(dev);
+        }
+    }
     let multi = Arc::new(MultiDevice::new(devices));
     let mut android = None;
     if !endpoint_file.is_empty() {
-        let watcher = AndroidEndpointWatcher::new(multi.clone(), PathBuf::from(endpoint_file));
+        let watcher = AndroidEndpointWatcher::new_with_map(
+            multi.clone(),
+            PathBuf::from(endpoint_file),
+            initial_map,
+        );
         watcher.start();
         android = Some(watcher);
     }
     eprintln!(
-        "[discovery] using {} RTL-SDR endpoint(s): {}",
+        "[discovery] using {} Android receiver endpoint(s): {}",
         eps.len(),
         eps.iter()
-            .map(|(h, p)| format!("{h}:{p}"))
+            .map(|ep| format!("{}@{}:{}", ep.kind, ep.host, ep.port))
             .collect::<Vec<_>>()
             .join(", ")
     );
@@ -2111,36 +2259,27 @@ pub async fn create_devices(
             (Arc::new(dev), driver, None)
         }
         "rtltcp" => {
-            if !cfg.rtl_tcp_endpoints.trim().is_empty() {
-                let mut endpoints = parse_rtl_endpoints(&cfg.rtl_tcp_endpoints);
-                let endpoint_file = cfg.rtl_tcp_endpoints_file.clone();
-                if !endpoint_file.is_empty() {
-                    if let Some(file_endpoints) =
-                        read_rtl_endpoints_file(Path::new(&endpoint_file))
-                    {
-                        if !file_endpoints.is_empty() {
-                            endpoints = file_endpoints;
-                        }
-                    }
-                }
-                if endpoints.is_empty() {
-                    endpoints.push((cfg.rtl_tcp_host.clone(), cfg.rtl_tcp_port));
-                }
-                let (device, handle) = build_rtl_endpoints(&endpoints, &endpoint_file);
-                let driver = device.info().driver;
-                (device, driver, handle)
+            let endpoint_file = cfg.rtl_tcp_endpoints_file.clone();
+            let file_endpoints = if endpoint_file.is_empty() {
+                Vec::new()
             } else {
-                let dev = rtltcp::RtltcpDevice::new(
-                    &cfg.rtl_tcp_host,
-                    cfg.rtl_tcp_port,
-                    "rtl0",
-                    cfg.rtl_sample_rate,
-                    super::rtl_gain_tenths(cfg),
-                    0,
-                );
-                let driver = dev.info().driver;
-                (Arc::new(dev), driver, None)
+                read_android_endpoints_file(Path::new(&endpoint_file)).unwrap_or_default()
+            };
+            let mut endpoints = if !file_endpoints.is_empty() {
+                file_endpoints
+            } else {
+                parse_android_endpoints(&cfg.rtl_tcp_endpoints)
+            };
+            if endpoints.is_empty() {
+                endpoints.push(AndroidEndpoint {
+                    kind: "rtltcp".to_string(),
+                    host: cfg.rtl_tcp_host.clone(),
+                    port: cfg.rtl_tcp_port,
+                });
             }
+            let (device, handle) = build_android_endpoints(&endpoints, &endpoint_file);
+            let driver = device.info().driver;
+            (device, driver, handle)
         }
         _ => {
             let (device, handle) = build_auto().await;
@@ -2204,5 +2343,33 @@ mod b200_scan_tests {
             b200_scan_action(0, &[(false, true)]),
             B200ScanAction::LeaveAsIs
         );
+    }
+}
+
+#[cfg(test)]
+mod android_endpoint_tests {
+    use super::{parse_android_endpoints, AndroidEndpoint};
+
+    #[test]
+    fn parses_typed_android_endpoints() {
+        let raw = "rtl 127.0.0.1:1234\nb200 127.0.0.1:1236 # UHD\nsdrplay 127.0.0.1:1238\n1234\n";
+        let eps = parse_android_endpoints(raw);
+        assert_eq!(
+            eps,
+            vec![
+                AndroidEndpoint { kind: "rtltcp".into(), host: "127.0.0.1".into(), port: 1234 },
+                AndroidEndpoint { kind: "b200".into(), host: "127.0.0.1".into(), port: 1236 },
+                AndroidEndpoint { kind: "sdrplay".into(), host: "127.0.0.1".into(), port: 1238 },
+            ]
+        );
+    }
+
+    #[test]
+    fn deduplicates_endpoints_by_kind_and_port() {
+        let raw = "b200 127.0.0.1:1236\nuhd 127.0.0.1:1236\nrtl 127.0.0.1:1236\n";
+        let eps = parse_android_endpoints(raw);
+        assert_eq!(eps.len(), 2);
+        assert_eq!(eps[0].key(), "b200:127.0.0.1:1236");
+        assert_eq!(eps[1].key(), "rtltcp:127.0.0.1:1236");
     }
 }
