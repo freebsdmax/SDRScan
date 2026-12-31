@@ -383,7 +383,8 @@ Python і Rust ядра; у картці пристрою — підсиленн
 | POST | `/api/iq/open` | завантажити IQ-файл у тілі запиту (`name`, `format`, `sample_rate`, `center_freq`) і відкрити сесію аналізу |
 | GET | `/api/iq/{id}` | метадані IQ-сесії |
 | DELETE | `/api/iq/{id}` | закрити IQ-сесію |
-| POST | `/api/iq/recordings/{id}/open` | відкрити збережений IQ-запис як сесію аналізу |
+| POST | `/api/iq/recordings/{id}/open` | відкрити збережений IQ-запис як сесію аналізу (аналіз на сервері) |
+| GET | `/api/iq/recordings/{id}/file` | завантажити сирий файл IQ-запису на клієнт (явна синхронізація) |
 | GET | `/api/iq/{id}/spectrum` | спектр IQ-файлу |
 | GET | `/api/iq/{id}/waterfall` | водоспад IQ-файлу |
 | GET | `/api/iq/{id}/audio` | демодульоване аудіо IQ-файлу (`mode`: `am`, `nfm`, `wfm`, `usb`, `lsb`, `p25`, `dmr`, `nxdn`, `nxdn96`) |

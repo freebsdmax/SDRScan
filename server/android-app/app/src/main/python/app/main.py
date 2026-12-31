@@ -570,6 +570,19 @@ async def iq_recordings_dir_set(path: str = "") -> dict:
     return {"path": str(resolved), "custom": bool(str(path or "").strip())}
 
 
+@app.get("/api/iq/recordings/{rec_id}/file")
+async def iq_recording_file(rec_id: str) -> FileResponse:
+    try:
+        path = await asyncio.to_thread(
+            iq_engine.recording_file_path, config.DATA_DIR, rec_id, config.IQ_RECORDINGS_DIR
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return FileResponse(path, media_type="application/octet-stream", filename=path.name)
+
+
 @app.post("/api/iq/recordings/{rec_id}/open")
 async def iq_recording_open(rec_id: str) -> dict:
     try:

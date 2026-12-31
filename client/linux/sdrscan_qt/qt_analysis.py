@@ -485,6 +485,13 @@ class IqManageDialog(QDialog):
         refresh.clicked.connect(self._refresh_from_server)
         buttons.addWidget(refresh)
         buttons.addStretch(1)
+        self.sync_btn = _button("Синхронізувати вибрані")
+        self.sync_btn.setToolTip(
+            "Завантажити вибрані IQ-записи на цей комп'ютер (тека ~/.local/share/SdrScan/iq)"
+        )
+        self.sync_btn.setEnabled(False)
+        self.sync_btn.clicked.connect(self._sync_selected)
+        buttons.addWidget(self.sync_btn)
         self.delete_btn = _button("Видалити вибрані", danger=True)
         self.delete_btn.setEnabled(False)
         self.delete_btn.clicked.connect(self._confirm_delete)
@@ -557,8 +564,12 @@ class IqManageDialog(QDialog):
             return
         selected = len(self._checked_ids())
         self.delete_btn.setEnabled(selected > 0)
+        self.sync_btn.setEnabled(selected > 0)
         if self.items:
             self.delete_btn.setText(f"Видалити вибрані ({selected})")
+            self.sync_btn.setText(f"Синхронізувати вибрані ({selected})")
+        else:
+            self.sync_btn.setText("Синхронізувати вибрані")
 
     # -- background helper ----------------------------------------------
     @Slot(object, object, bool)
@@ -604,6 +615,51 @@ class IqManageDialog(QDialog):
             self._status_label.setText(f"Помилка: {exc}")
 
         self._run_bg(self.api.list_recordings, done, failed)
+
+    def _sync_selected(self) -> None:
+        ids = self._checked_ids()
+        if not ids:
+            return
+        by_id = {str(item.get("id") or ""): item for item in self.items}
+        target_dir = iq_api.default_iq_download_dir()
+        self.sync_btn.setEnabled(False)
+        self.delete_btn.setEnabled(False)
+        self._status_label.setText(f"Синхронізація IQ → {target_dir} …")
+
+        def worker():
+            saved = skipped = failed = 0
+            last_error = None
+            for rec_id in ids:
+                item = by_id.get(rec_id) or {}
+                name = Path(str(item.get("name") or item.get("file") or rec_id)).name
+                if not name:
+                    name = f"{rec_id}.cu8"
+                dest = target_dir / name
+                try:
+                    expected = int(item.get("size_bytes") or 0)
+                    if expected > 0 and dest.is_file() and dest.stat().st_size == expected:
+                        skipped += 1
+                        continue
+                    self.api.download_recording(rec_id, dest)
+                    saved += 1
+                except Exception as exc:  # noqa: BLE001
+                    failed += 1
+                    last_error = str(exc)
+            return saved, skipped, failed, last_error
+
+        def done(result) -> None:
+            saved, skipped, failed, last_error = result
+            text = f"Синхронізовано: {saved}, пропущено: {skipped} → {target_dir}"
+            if failed:
+                text += f"; помилок: {failed}" + (f" ({last_error})" if last_error else "")
+            self._status_label.setText(text)
+            self._update_delete_state()
+
+        def failed(exc) -> None:
+            self._status_label.setText(f"Помилка синхронізації: {exc}")
+            self._update_delete_state()
+
+        self._run_bg(worker, done, failed)
 
     def _confirm_delete(self) -> None:
         ids = self._checked_ids()
@@ -2411,7 +2467,9 @@ class AnalysisPanel(QWidget):
         api = self._api()
         self._save_stop_wav()
         self.iq_open_btn.setEnabled(False)
-        if api is None:
+        # A picked file is already local: analyse it locally with zero upload.
+        # Server recordings are opened from the list and analysed on the server.
+        if local_iq is not None or api is None:
             if local_iq is None:
                 self.iq_open_btn.setEnabled(True)
                 self._status(

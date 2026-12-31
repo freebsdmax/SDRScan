@@ -947,6 +947,31 @@ fn is_strictly_inside(folder: &Path, path: &Path) -> bool {
     path_res.ancestors().skip(1).any(|p| p == folder_res)
 }
 
+/// Resolve the raw IQ file path of a saved recording (for explicit download).
+pub fn recording_file_path(
+    base_dir: &Path,
+    rec_id: &str,
+    directory: Option<&Path>,
+) -> Result<PathBuf, IqError> {
+    let folder = recordings_dir(base_dir, directory);
+    let rid = safe_rec_id(rec_id)?;
+    let meta_path = folder.join(format!("{rid}.json"));
+    if !meta_path.is_file() {
+        return Err(IqError::not_found("IQ-запис не знайдено"));
+    }
+    let text = std::fs::read_to_string(&meta_path)
+        .map_err(|_| IqError::invalid("не вдалося прочитати IQ-запис"))?;
+    let Ok(Value::Object(meta)) = serde_json::from_str::<Value>(&text) else {
+        return Err(IqError::invalid("некоректний заголовок IQ-запису"));
+    };
+    let file_name = py_or_str(meta.get("file"), "");
+    let path = folder.join(&file_name);
+    if file_name.is_empty() || !is_strictly_inside(&folder, &path) || !path.is_file() {
+        return Err(IqError::not_found("файл IQ-запису відсутній"));
+    }
+    Ok(path)
+}
+
 pub fn open_recording(
     base_dir: &Path,
     rec_id: &str,

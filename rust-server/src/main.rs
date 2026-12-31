@@ -35,7 +35,7 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const VERSION: &str = "0.2.6f";
 
@@ -508,6 +508,62 @@ async fn iq_recording_open(
         Ok(sess) => Json(sess.to_json()).into_response(),
         Err(e) => iq_error_response(e),
     }
+}
+
+async fn iq_recording_file(
+    State(st): State<AppState>,
+    AxPath(rec_id): AxPath<String>,
+) -> Response {
+    let dir = st.cfg.iq_recordings_dir();
+    let path = match iq::recording_file_path(&st.cfg.data_dir, &rec_id, Some(dir.as_path())) {
+        Ok(p) => p,
+        Err(e) => return iq_error_response(e),
+    };
+    let mut file = match tokio::fs::File::open(&path).await {
+        Ok(f) => f,
+        Err(_) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"detail": "IQ recording file not found"})),
+            )
+                .into_response();
+        }
+    };
+    let meta = match file.metadata().await {
+        Ok(m) => m,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"detail": "cannot stat IQ recording"})),
+            )
+                .into_response();
+        }
+    };
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().replace(['"', '\\', '/', '\r', '\n'], "_"))
+        .unwrap_or_else(|| "recording.cu8".to_string());
+    let stream = futures_util::stream::unfold(file, |mut file| async move {
+        let mut buf = vec![0u8; 256 * 1024];
+        match file.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)), file))
+            }
+            Err(e) => Some((Err(e), file)),
+        }
+    });
+    let mut response = Response::new(axum::body::Body::from_stream(stream));
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, "application/octet-stream".parse().unwrap());
+    headers.insert(header::CONTENT_LENGTH, meta.len().to_string().parse().unwrap());
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        format!("attachment; filename=\"{name}\"").parse().unwrap_or_else(|_| "attachment".parse().unwrap()),
+    );
+    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    response
 }
 
 async fn iq_recording_delete(
@@ -1248,6 +1304,7 @@ async fn main() {
         .route("/api/iq/recordings", get(iq_recordings))
         .route("/api/iq/recordings_dir", get(iq_recordings_dir_get).post(iq_recordings_dir_set))
         .route("/api/iq/recordings/{id}", delete(iq_recording_delete))
+        .route("/api/iq/recordings/{id}/file", get(iq_recording_file))
         .route("/api/iq/recordings/{id}/open", post(iq_recording_open))
         .route("/api/iq/open", post(iq_open))
         .route("/api/iq/{id}", get(iq_info).delete(iq_close))

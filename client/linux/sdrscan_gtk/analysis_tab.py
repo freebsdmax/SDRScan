@@ -2047,7 +2047,10 @@ class AnalysisPanel:
         api = self._api()
         self._save_stop_wav()
         self.iq_open_btn.set_sensitive(False)
-        if api is None:
+        # A picked file already lives on this computer: analyse it locally
+        # (no upload / no channel load). Server recordings are opened via the
+        # IQ-recordings list and analysed on the server in place.
+        if local_iq is not None or api is None:
             if local_iq is None:
                 self.iq_open_btn.set_sensitive(True)
                 self._status(
@@ -3661,6 +3664,13 @@ class _IqManageDialog(Gtk.Window):
         refresh = Gtk.Button(label="Оновити")
         refresh.connect("clicked", lambda *_: self._refresh_from_server())
         buttons.append(refresh)
+        self.sync_btn = Gtk.Button(label="Синхронізувати вибрані")
+        self.sync_btn.set_tooltip_text(
+            "Завантажити вибрані IQ-записи на цей комп'ютер (локальна тека ~/.local/share/SdrScan/iq)"
+        )
+        self.sync_btn.set_sensitive(False)
+        self.sync_btn.connect("clicked", lambda *_: self._sync_selected())
+        buttons.append(self.sync_btn)
         self.delete_btn = Gtk.Button(label="Видалити вибрані")
         self.delete_btn.set_sensitive(False)
         self.delete_btn.connect("clicked", lambda *_: self._confirm_delete())
@@ -3710,8 +3720,12 @@ class _IqManageDialog(Gtk.Window):
     def _update_delete_state(self) -> None:
         selected = sum(1 for check, _ in self._checks if check.get_active())
         self.delete_btn.set_sensitive(selected > 0)
+        self.sync_btn.set_sensitive(selected > 0)
         if self._checks:
             self.delete_btn.set_label(f"Видалити вибрані ({selected})")
+            self.sync_btn.set_label(f"Синхронізувати вибрані ({selected})")
+        else:
+            self.sync_btn.set_label("Синхронізувати вибрані")
 
     def _refresh_from_server(self) -> None:
         self._status_label.set_text("Оновлення…")
@@ -3727,6 +3741,51 @@ class _IqManageDialog(Gtk.Window):
             self._status_label.set_text(f"Помилка: {exc}")
 
         self._run_bg(self.api.list_recordings, done, failed)
+
+    def _sync_selected(self) -> None:
+        ids = [rec_id for check, rec_id in self._checks if check.get_active() and rec_id]
+        if not ids:
+            return
+        by_id = {str(item.get("id") or ""): item for item in self.items}
+        target_dir = iq_api.default_iq_download_dir()
+        self.sync_btn.set_sensitive(False)
+        self.delete_btn.set_sensitive(False)
+        self._status_label.set_text(f"Синхронізація IQ → {target_dir} …")
+
+        def worker():
+            saved = skipped = failed = 0
+            last_error = None
+            for rec_id in ids:
+                item = by_id.get(rec_id) or {}
+                name = Path(str(item.get("name") or item.get("file") or rec_id)).name
+                if not name:
+                    name = f"{rec_id}.cu8"
+                dest = target_dir / name
+                try:
+                    expected = int(item.get("size_bytes") or 0)
+                    if expected > 0 and dest.is_file() and dest.stat().st_size == expected:
+                        skipped += 1
+                        continue
+                    self.api.download_recording(rec_id, dest)
+                    saved += 1
+                except Exception as exc:  # noqa: BLE001
+                    failed += 1
+                    last_error = str(exc)
+            return saved, skipped, failed, last_error
+
+        def done(result) -> None:
+            saved, skipped, failed, last_error = result
+            text = f"Синхронізовано: {saved}, пропущено: {skipped} → {target_dir}"
+            if failed:
+                text += f"; помилок: {failed}" + (f" ({last_error})" if last_error else "")
+            self._status_label.set_text(text)
+            self._update_delete_state()
+
+        def failed(exc) -> None:
+            self._status_label.set_text(f"Помилка синхронізації: {exc}")
+            self._update_delete_state()
+
+        self._run_bg(worker, done, failed)
 
     def _confirm_delete(self) -> None:
         ids = [rec_id for check, rec_id in self._checks if check.get_active() and rec_id]

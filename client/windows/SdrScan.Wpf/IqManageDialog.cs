@@ -10,6 +10,7 @@ namespace SdrScan.Wpf;
 internal enum IqManageAction
 {
     Cancel,
+    SyncSelected,
     DeleteSelected,
     DeleteAll,
 }
@@ -22,6 +23,7 @@ internal sealed class IqManageDialog : Window
 
     private readonly IReadOnlyList<IqRecordingInfo> _items;
     private readonly List<CheckBox> _checks = new();
+    private readonly Button _syncSelected;
     private readonly Button _deleteSelected;
     private readonly TextBlock _countText;
     private readonly Border _confirmOverlay;
@@ -221,6 +223,19 @@ internal sealed class IqManageDialog : Window
         };
         bottom.Children.Add(_countText);
         var actionButtons = new StackPanel { Orientation = Orientation.Horizontal };
+        _syncSelected = new Button
+        {
+            Content = "Синхронізувати вибрані",
+            Foreground = text,
+            FontSize = 11,
+            Height = 30,
+            Padding = new Thickness(10, 3, 10, 3),
+            IsEnabled = false,
+            ToolTip = "Завантажити вибрані IQ-записи на цей комп'ютер для локального аналізу",
+        };
+        AutomationProperties.SetAutomationId(_syncSelected, "IqManageSyncSelected");
+        _syncSelected.Click += (_, _) => BeginAction(IqManageAction.SyncSelected);
+        actionButtons.Children.Add(_syncSelected);
         _deleteSelected = new Button
         {
             Content = "Видалити вибрані",
@@ -230,6 +245,7 @@ internal sealed class IqManageDialog : Window
             FontSize = 11,
             Height = 30,
             Padding = new Thickness(10, 3, 10, 3),
+            Margin = new Thickness(6, 0, 0, 0),
             IsEnabled = false,
         };
         AutomationProperties.SetAutomationId(_deleteSelected, "IqManageDeleteSelected");
@@ -387,7 +403,27 @@ internal sealed class IqManageDialog : Window
         var count = _checks.Count(cb => cb.IsChecked == true);
         if (_countText != null)
             _countText.Text = $"Вибрано: {count} з {_items.Count}";
+        if (_syncSelected != null)
+        {
+            _syncSelected.IsEnabled = count > 0;
+            _syncSelected.Content = count > 0
+                ? $"Синхронізувати вибрані ({count})"
+                : "Синхронізувати вибрані";
+        }
         if (_deleteSelected != null) _deleteSelected.IsEnabled = count > 0;
+    }
+
+    private void BeginAction(IqManageAction action)
+    {
+        var ids = _checks
+            .Where(cb => cb.IsChecked == true)
+            .Select(cb => (string)cb.Tag)
+            .ToList();
+        if (ids.Count == 0) return;
+        SelectedIds.Clear();
+        SelectedIds.AddRange(ids);
+        Action = action;
+        DialogResult = true;
     }
 
     private void BeginDelete(IqManageAction action)

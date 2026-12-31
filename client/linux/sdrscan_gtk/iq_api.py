@@ -6,7 +6,9 @@ already exposes every endpoint (server/core/app/main.py).
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,6 +27,15 @@ def normalize_base_url(url: str) -> str:
     if text and not text.startswith(("http://", "https://")):
         text = "http://" + text
     return text.rstrip("/")
+
+
+def default_iq_download_dir() -> Path:
+    """Local client folder for explicitly synced (downloaded) IQ recordings."""
+    raw = str(os.environ.get("XDG_DATA_HOME", "") or "").strip()
+    base = Path(raw).expanduser() if raw else (Path.home() / ".local" / "share")
+    target = base / "SdrScan" / "iq"
+    target.mkdir(parents=True, exist_ok=True)
+    return target
 
 
 def _format_time(seconds: float) -> str:
@@ -218,6 +229,48 @@ class IqApi:
     def delete_recording(self, rec_id: str) -> dict:
         return self._delete(f"/api/iq/recordings/{urllib.parse.quote(rec_id, safe='')}") or {}
 
+    def download_recording(self, rec_id: str, dest_path: str | Path,
+                           timeout: float = 3600.0) -> int:
+        """Stream one server IQ recording into ``dest_path`` (atomic .part -> file)."""
+        dest = Path(dest_path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".part")
+        url = (self.base_url + "/api/iq/recordings/"
+               + urllib.parse.quote(rec_id, safe="") + "/file")
+        request = urllib.request.Request(url, method="GET")
+        total = 0
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                with tmp.open("wb") as fh:
+                    while True:
+                        chunk = response.read(256 * 1024)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        total += len(chunk)
+            tmp.replace(dest)
+            return total
+        except urllib.error.HTTPError as exc:
+            try:
+                body = exc.read()
+            except Exception:  # noqa: BLE001
+                body = b""
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+            raise IqApiError(self._error_message(body, exc.code), exc.code) from None
+        except urllib.error.URLError as exc:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+            raise IqApiError(f"немає з'єднання з сервером: {exc.reason}") from None
+        except TimeoutError:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+            raise IqApiError("сервер не відповідає вчасно") from None
+        except Exception:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+            raise
+
     def recordings_dir(self) -> dict:
         data = self._json("GET", "/api/iq/recordings_dir")
         return data if isinstance(data, dict) else {"path": "", "custom": False}
@@ -350,6 +403,7 @@ class IqApi:
 __all__ = [
     "IqApi",
     "IqApiError",
+    "default_iq_download_dir",
     "format_iq_recording",
     "format_iq_scan_signal",
     "normalize_base_url",

@@ -434,6 +434,25 @@ def list_recordings(base_dir: Path, directory: str | Path | None = None) -> list
     return items
 
 
+def recording_file_path(base_dir: Path, rec_id: str,
+                         directory: str | Path | None = None) -> Path:
+    """Resolve the raw IQ file path of a saved recording (for explicit download)."""
+    folder = recordings_dir(base_dir, directory)
+    rid = _safe_rec_id(rec_id)
+    meta_path = folder / f"{rid}.json"
+    if not meta_path.is_file():
+        raise FileNotFoundError("IQ-запис не знайдено")
+    try:
+        meta = json.loads(meta_path.read_text("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError("некоректний заголовок IQ-запису") from exc
+    file_name = str(meta.get("file") or "")
+    path = (folder / file_name).resolve()
+    if not file_name or folder.resolve() not in path.parents or not path.is_file():
+        raise FileNotFoundError("файл IQ-запису відсутній")
+    return path
+
+
 def open_recording(base_dir: Path, rec_id: str,
                    directory: str | Path | None = None) -> IqFile:
     folder = recordings_dir(base_dir, directory)
