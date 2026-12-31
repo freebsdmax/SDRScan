@@ -57,6 +57,20 @@ DEFAULTS: dict = {
     "fobos_sample_rate": 8000000,
     "hackrf_serial": "",
     "hackrf_sample_rate": 8000000,
+    "b200_serial": "",
+    "b200_sample_rate": 8000000,
+    "b200_antenna": "",
+    "b200_args": "",
+    "b200_wire_format": "",
+    # Configurable mock SDR emulator: WAV folder -> modulated stations in the
+    # currently visible span (see tuners/mock.py and /api/mock/config).
+    "mock_folder": "",
+    "mock_stations": 4,
+    "mock_modulation": "random",
+    "mock_snr_db": 22.0,
+    "mock_seed": 0,
+    "mock_subdirs": True,
+    "mock_hop": False,
     "noise_gate": True,
     "noise_flatness": 0.50,
     # Prototype wideband scanner: monitor up to N profile frequencies inside
@@ -170,6 +184,123 @@ try:
 except (TypeError, ValueError):
     HACKRF_SAMPLE_RATE = 8_000_000
 HACKRF_SAMPLE_RATE = max(2_000_000, min(20_000_000, HACKRF_SAMPLE_RATE))
+B200_SERIAL = str(_get("SDRSCAN_B200_SERIAL", "b200_serial") or "").strip()
+try:
+    B200_SAMPLE_RATE = int(_get("SDRSCAN_B200_SAMPLE_RATE", "b200_sample_rate"))
+except (TypeError, ValueError):
+    B200_SAMPLE_RATE = 8_000_000
+B200_SAMPLE_RATE = max(1_000_000, min(56_000_000, B200_SAMPLE_RATE))
+B200_ANTENNA = str(_get("SDRSCAN_B200_ANTENNA", "b200_antenna") or "").strip()
+B200_ARGS = str(_get("SDRSCAN_B200_ARGS", "b200_args") or "").strip()
+B200_WIRE_FORMAT = str(
+    _get("SDRSCAN_B200_WIRE_FORMAT", "b200_wire_format") or ""
+).strip().lower()
+if B200_WIRE_FORMAT not in ("sc16", "sc12", "sc8"):
+    B200_WIRE_FORMAT = ""
+
+
+def b200_effective_args() -> str:
+    """Merge b200_wire_format into UHD device args (otw_format=sc8/sc12)."""
+    wire = B200_WIRE_FORMAT
+    if not wire:
+        return B200_ARGS
+    parts = [
+        part.strip()
+        for part in B200_ARGS.replace(";", ",").split(",")
+        if part.strip() and not part.strip().lower().startswith("otw_format=")
+    ]
+    if wire != "sc16":
+        parts.append(f"otw_format={wire}")
+    return ",".join(parts)
+
+
+_MOCK_MODULATIONS = ("random", "am", "nfm", "wfm", "usb", "lsb")
+
+
+def mock_settings() -> dict:
+    """Normalized mock-emulator settings (live values from config.json map)."""
+    folder = str(_config.get("mock_folder", "") or "").strip()
+    try:
+        stations = int(round(float(_config.get("mock_stations", 4))))
+    except (TypeError, ValueError):
+        stations = 4
+    stations = max(1, min(12, stations))
+    modulation = str(_config.get("mock_modulation", "random") or "random").strip().lower()
+    if modulation not in _MOCK_MODULATIONS:
+        modulation = "random"
+    try:
+        snr_db = float(str(_config.get("mock_snr_db", 22.0)).replace(",", "."))
+    except (TypeError, ValueError):
+        snr_db = 22.0
+    if not (snr_db > 0) or snr_db != snr_db:
+        snr_db = 22.0
+    snr_db = max(5.0, min(50.0, snr_db))
+    try:
+        seed = int(round(float(_config.get("mock_seed", 0) or 0)))
+    except (TypeError, ValueError):
+        seed = 0
+    seed = max(0, min(999_999, seed))
+    subdirs = _parse_bool(_config.get("mock_subdirs", True), True)
+    hop = False  # stations always play simultaneously
+    return {
+        "folder": folder,
+        "stations": stations,
+        "modulation": modulation,
+        "snr_db": round(snr_db, 1),
+        "seed": seed,
+        "subdirs": bool(subdirs),
+        "hop": bool(hop),
+    }
+
+
+def save_mock_settings(patch: dict) -> dict:
+    """Validate, persist and apply a partial mock-emulator configuration."""
+    if not isinstance(patch, dict):
+        raise ValueError("mock settings object expected")
+    current = mock_settings()
+    if "folder" in patch:
+        folder = str(patch.get("folder") or "").strip()
+        if len(folder) > 1000:
+            raise ValueError("задовгий шлях до теки WAV")
+        current["folder"] = folder
+    if "stations" in patch:
+        try:
+            value = int(round(float(patch.get("stations"))))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("кількість станцій: ціле 1..12") from exc
+        current["stations"] = max(1, min(12, value))
+    if "modulation" in patch:
+        modulation = str(patch.get("modulation") or "random").strip().lower()
+        if modulation not in _MOCK_MODULATIONS:
+            raise ValueError("модуляція: random, am, nfm, wfm, usb, lsb")
+        current["modulation"] = modulation
+    if "snr_db" in patch:
+        try:
+            snr = float(str(patch.get("snr_db")).replace(",", "."))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("SNR: число 5..50 дБ") from exc
+        if not (snr > 0) or snr != snr:
+            raise ValueError("SNR: число 5..50 дБ")
+        current["snr_db"] = round(max(5.0, min(50.0, snr)), 1)
+    if "seed" in patch:
+        try:
+            seed = int(round(float(patch.get("seed") or 0)))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("seed: ціле 0..999999") from exc
+        current["seed"] = max(0, min(999_999, seed))
+    if "subdirs" in patch:
+        current["subdirs"] = _parse_bool(patch.get("subdirs"), True)
+    current["hop"] = False
+    save_receiver_settings({
+        "mock_folder": current["folder"],
+        "mock_stations": current["stations"],
+        "mock_modulation": current["modulation"],
+        "mock_snr_db": current["snr_db"],
+        "mock_seed": current["seed"],
+        "mock_subdirs": current["subdirs"],
+        "mock_hop": current["hop"],
+    })
+    return current
 
 
 def _parse_gain(raw) -> float | None:
@@ -443,7 +574,7 @@ def receiver_settings() -> dict:
                 if vga is not None:
                     vga_f = float(vga)
                     if vga_f == vga_f:
-                        entry["vga"] = max(0.0, min(76.0, vga_f))
+                        entry["vga"] = max(0.0, min(62.0, vga_f))
             except (TypeError, ValueError):
                 pass
             if amp is not None:
@@ -467,6 +598,10 @@ def receiver_settings() -> dict:
             for name in ("bias_tee", "offset_tuning", "digital_agc"):
                 if name in value:
                     entry[name] = bool(value[name])
+            if "antenna" in value:
+                antenna = str(value.get("antenna") or "").strip()
+                if antenna in ("TX/RX", "RX2"):
+                    entry["antenna"] = antenna
             if "direct_sampling" in value:
                 try:
                     ds = int(value["direct_sampling"])
@@ -488,6 +623,47 @@ def receiver_settings() -> dict:
                             entry["baseband_filter_hz"] = hz
                     except (TypeError, ValueError):
                         pass
+            if "wire_format" in value:
+                wire = str(value.get("wire_format") or "").strip().lower()
+                if wire in ("sc16", "sc12", "sc8"):
+                    entry["wire_format"] = wire
+            for name, lo, hi in (("num_recv_frames", 1, 4096), ("recv_frame_size", 512, 32768)):
+                if name in value:
+                    raw_num = value[name]
+                    if raw_num is None or (
+                        isinstance(raw_num, str)
+                        and raw_num.strip().lower() in ("", "auto", "0")
+                    ):
+                        entry[name] = None
+                    else:
+                        try:
+                            num = int(round(float(raw_num)))
+                            if lo <= num <= hi:
+                                entry[name] = num
+                        except (TypeError, ValueError):
+                            pass
+            if "master_clock_rate" in value:
+                raw_mcr = value["master_clock_rate"]
+                if raw_mcr is None or (
+                    isinstance(raw_mcr, str)
+                    and raw_mcr.strip().lower() in ("", "auto", "0")
+                ):
+                    entry["master_clock_rate"] = None
+                else:
+                    try:
+                        mcr = int(round(float(raw_mcr)))
+                        if 5_000_000 <= mcr <= 56_000_000:
+                            entry["master_clock_rate"] = mcr
+                    except (TypeError, ValueError):
+                        pass
+            for name, allowed in (
+                ("clock_source", ("internal", "external")),
+                ("time_source", ("internal", "external")),
+            ):
+                if name in value:
+                    text = str(value.get(name) or "").strip().lower()
+                    if text in allowed:
+                        entry[name] = text
             if entry:
                 options[key.strip()] = entry
     return {

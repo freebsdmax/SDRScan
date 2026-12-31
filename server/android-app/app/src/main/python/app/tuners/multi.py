@@ -44,6 +44,7 @@ _USABLE_FRACTION = {
     "rtltcp": 0.90,
     "fobos": 0.92,
     "hackrf": 0.90,
+    "b200": 0.92,
     "mock": 0.90,
 }
 _CENTER_OVERLAP_FRACTION = 0.25   # even device count: overlap of the two inner slices
@@ -85,6 +86,14 @@ def _device_rate_bounds(device: SdrDevice) -> tuple[int, int]:
         lo = int(getattr(device, "min_sample_rate", 0) or 2_000_000)
         hi = max(lo, min(20_000_000, max_rate or 20_000_000))
         return lo, hi
+    if driver == "b200":
+        lo = int(getattr(device, "min_sample_rate", 0) or 1_000_000)
+        hi = max(lo, min(56_000_000, max_rate or 56_000_000))
+        return lo, hi
+    if driver == "mock":
+        lo = 240_000
+        hi = max(lo, min(50_000_000, max_rate or 50_000_000))
+        return lo, hi
     hi = min(3_200_000, max(240_000, max_rate))
     return 240_000, hi
 
@@ -123,8 +132,13 @@ def _device_rate_choices(device: SdrDevice, current: int = 0) -> list[int]:
     elif driver == "hackrf":
         values = [2, 4, 8, 10, 12.5, 16, 20]
         values = [int(r * 1_000_000) for r in values]
+    elif driver == "b200":
+        values = [1, 2, 4, 8, 12.5, 16, 20, 25, 32, 40, 50, 56]
+        values = [int(r * 1_000_000) for r in values]
     elif driver == "mock":
-        values = [240_000, 480_000, 960_000, 1_200_000, 2_000_000, 2_400_000, 3_200_000]
+        values = [240_000, 480_000, 960_000, 1_200_000, 2_000_000, 2_400_000, 3_200_000,
+                  4_800_000, 8_000_000, 10_000_000, 16_000_000, 20_000_000, 25_000_000,
+                  32_000_000, 40_000_000, 50_000_000]
     else:
         values = [1_200_000, 2_000_000, 2_400_000, 3_200_000]
     out: list[int] = []
@@ -679,7 +693,7 @@ class MultiDevice(SdrDevice):
 
     def iq_record_devices(self) -> list[dict]:
         """Connected panorama receivers that can supply raw IQ to a file."""
-        drivers = ("rtltcp", "rtlsdr", "sdrplay", "fobos", "hackrf")
+        drivers = ("rtltcp", "rtlsdr", "sdrplay", "fobos", "hackrf", "b200")
         out: list[dict] = []
         for slot in self._pano_slots(connected=True):
             info = slot.device.info
@@ -828,10 +842,10 @@ class MultiDevice(SdrDevice):
                 target = _device_rate_target(slot.device, uvd_engine.UVD_NOMINAL_RATE)
             elif saved_rate > 0:
                 target = saved_rate
-            elif driver == "hackrf" and desired == 2_400_000 and current >= 8_000_000:
-                # The global default panorama width (2.4 MHz) predates HackRF;
-                # keep its configured 8 MS/s default unless a per-device rate
-                # or an explicit other global rate was saved.
+            elif driver in ("hackrf", "b200", "mock") and desired == 2_400_000 and current >= 8_000_000:
+                # The global default panorama width (2.4 MHz) predates wideband
+                # receivers; keep their configured 8 MS/s default unless a
+                # per-device rate or an explicit other global rate was saved.
                 target = current
             else:
                 target = desired if desired >= 240_000 else current
@@ -1000,7 +1014,7 @@ class MultiDevice(SdrDevice):
         driver = str(getattr(slot.device.info, "driver", "") or "").lower()
         if saved_rate > 0:
             target = saved_rate
-        elif driver == "hackrf" and desired == 2_400_000 and current >= 8_000_000:
+        elif driver in ("hackrf", "b200", "mock") and desired == 2_400_000 and current >= 8_000_000:
             target = current
         else:
             target = desired if desired >= 240_000 else current
@@ -1038,7 +1052,7 @@ class MultiDevice(SdrDevice):
                 try:
                     if not slot.connected:
                         await self._apply_preopen_rate(slot, self._preopen_rate(slot))
-                        await asyncio.wait_for(slot.device.open(), timeout=5.0)
+                        await asyncio.wait_for(slot.device.open(), timeout=35.0)
                     slot.connected = True
                     slot.error = ""
                     slot.device.info.connected = True
@@ -1191,7 +1205,7 @@ class MultiDevice(SdrDevice):
         return (
             len(connected) == 1
             and str(connected[0].device.info.driver or "").lower()
-            in ("rtltcp", "rtlsdr", "sdrplay", "fobos", "hackrf")
+            in ("rtltcp", "rtlsdr", "sdrplay", "fobos", "hackrf", "b200")
         )
 
     def span_choices(self, percents: tuple[float, ...] = (0.0, 10.0, 25.0, 50.0)) -> list[dict]:
@@ -1258,12 +1272,14 @@ class MultiDevice(SdrDevice):
         self._update_info()
 
     async def _pump(self, slot: _Slot) -> None:
+        is_b200 = str(getattr(slot.device.info, "driver", "") or "").lower() == "b200"
+        consecutive_failures = 0
         while not self._closed:
             try:
                 if not slot.connected:
                     async with slot.io_lock:
                         await self._apply_preopen_rate(slot)
-                        await asyncio.wait_for(slot.device.open(), timeout=5.0)
+                        await asyncio.wait_for(slot.device.open(), timeout=35.0)
                         slot.device.info.connected = True
                         if slot.desired_rate:
                             setter = getattr(slot.device, "set_sample_rate", None)
@@ -1297,6 +1313,7 @@ class MultiDevice(SdrDevice):
                     slot.connected = True
                     slot.error = ""
                     slot.psd_db = None
+                    consecutive_failures = 0
                     log.info("multi: %s connected", slot.name)
                     # Recompute panorama width (grow when a receiver returns)
                     # and retune all connected receivers to the new slices.
@@ -1415,6 +1432,8 @@ class MultiDevice(SdrDevice):
                 raise
             except Exception as exc:  # noqa: BLE001
                 error_text = str(exc)
+                if is_b200:
+                    consecutive_failures += 1
                 was_connected = slot.connected
                 was_active = slot is self._active or (
                     self._scanning
@@ -1457,7 +1476,16 @@ class MultiDevice(SdrDevice):
                             self._enqueue(slot.queue, exc)
                     else:
                         log.debug("multi: %s still unavailable: %s", slot.name, exc)
-                    await asyncio.sleep(1.0)
+                    # UHD B200 firmware/FPGA reload after a physical replug
+                    # needs time to re-enumerate; retrying every second makes
+                    # UHD fail with ihex_reader record handler errors.
+                    if is_b200:
+                        retry_s = 3.0 if consecutive_failures <= 1 else (
+                            6.0 if consecutive_failures == 2 else 8.0
+                        )
+                    else:
+                        retry_s = 1.0
+                    await asyncio.sleep(retry_s)
 
     @staticmethod
     def _enqueue(queue: asyncio.Queue, item: Any) -> None:
@@ -2355,6 +2383,8 @@ class MultiDevice(SdrDevice):
         option_keys = (
             "baseband_filter_hz", "bias_tee", "ppm",
             "offset_tuning", "direct_sampling", "digital_agc",
+            "antenna", "wire_format", "num_recv_frames", "recv_frame_size",
+            "master_clock_rate", "clock_source", "time_source",
         )
         for slot in slots:
             setter = getattr(slot.device, "set_hardware_option", None)

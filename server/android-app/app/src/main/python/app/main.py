@@ -343,6 +343,48 @@ async def sdrs() -> list[dict]:
     return state.engine.devices_snapshot().get("devices") or [state.device.info.model_dump()]
 
 
+@app.get("/api/mock/config")
+async def mock_config_get() -> dict:
+    settings = config.mock_settings()
+    status_fn = getattr(state.device, "mock_status", None)
+    status = status_fn() if callable(status_fn) else {"active": False}
+    return {"ok": True, "settings": settings, "status": status}
+
+
+@app.post("/api/mock/config")
+async def mock_config_post(request: Request) -> dict:
+    try:
+        payload = await request.json()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="invalid JSON body") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="JSON object expected")
+    try:
+        saved = await asyncio.to_thread(config.save_mock_settings, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    apply_fn = getattr(state.device, "apply_mock_settings", None)
+    status = {"active": False}
+    if callable(apply_fn):
+        status = await asyncio.to_thread(apply_fn, saved)
+    if state.engine is not None:
+        with contextlib.suppress(Exception):
+            await state.hub.publish_json({"type": "state", **state.engine.snapshot()})
+    return {"ok": True, "settings": saved, "status": status}
+
+
+@app.post("/api/mock/reshuffle")
+async def mock_reshuffle() -> dict:
+    reshape = getattr(state.device, "reshuffle", None)
+    if not callable(reshape):
+        raise HTTPException(status_code=400, detail="mock backend is not active")
+    status = await asyncio.to_thread(reshape)
+    if state.engine is not None:
+        with contextlib.suppress(Exception):
+            await state.hub.publish_json({"type": "state", **state.engine.snapshot()})
+    return {"ok": True, "status": status}
+
+
 @app.get("/api/clients")
 async def connected_clients() -> list[dict]:
     return [
@@ -847,7 +889,9 @@ async def _handle_ws(msg: dict, client: Client | None = None) -> None:
                     handled = True
         for option_key in (
             "ppm", "bias_tee", "offset_tuning", "direct_sampling",
-            "digital_agc", "baseband_filter_hz",
+            "digital_agc", "baseband_filter_hz", "antenna",
+            "wire_format", "num_recv_frames", "recv_frame_size",
+            "master_clock_rate", "clock_source", "time_source",
         ):
             if option_key not in msg:
                 continue

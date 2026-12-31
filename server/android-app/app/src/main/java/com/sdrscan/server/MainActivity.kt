@@ -189,6 +189,30 @@ private fun fetchJson(port: Int, path: String): JSONObject? {
     }
 }
 
+private fun postJson(port: Int, path: String, body: JSONObject): JSONObject? {
+    var conn: HttpURLConnection? = null
+    return try {
+        conn = (URL("http://127.0.0.1:$port$path").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 800
+            readTimeout = 1800
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
+        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+        if (text.isBlank()) null else JSONObject(text)
+    } catch (_: Exception) {
+        null
+    } finally {
+        try {
+            conn?.disconnect()
+        } catch (_: Exception) {
+        }
+    }
+}
+
 private fun parseLocalStatus(o: JSONObject?) = o?.let {
     LocalStatus(
         state = it.optString("state", "idle"),
@@ -597,6 +621,7 @@ fun AppScreen() {
                 else -> SettingsTab(
                     portText = portText,
                     backend = backend,
+                    running = running,
                     versionName = versionName,
                     autostart = autostart,
                     usbAuto = usbAuto,
@@ -1645,6 +1670,7 @@ private fun ModeOption(
 private fun SettingsTab(
     portText: String,
     backend: String,
+    running: Boolean,
     versionName: String,
     autostart: Boolean,
     usbAuto: Boolean,
@@ -1657,6 +1683,54 @@ private fun SettingsTab(
     onUsbAutoChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val port = portText.toIntOrNull() ?: 47391
+    var mockFolder by remember { mutableStateOf("") }
+    var mockStations by remember { mutableStateOf("4") }
+    var mockModulation by remember { mutableStateOf("random") }
+    var mockSnr by remember { mutableStateOf("22") }
+    var mockSeed by remember { mutableStateOf("0") }
+    var mockSubdirs by remember { mutableStateOf(true) }
+    var mockStatus by remember { mutableStateOf("") }
+    var mockBusy by remember { mutableStateOf(false) }
+
+    fun applyMockResponse(resp: JSONObject?): Boolean {
+        if (resp == null) {
+            mockStatus = "Демо-сервер недоступний (запустіть сервер у демо-режимі)"
+            return false
+        }
+        val settings = resp.optJSONObject("settings")
+        if (settings != null) {
+            mockFolder = settings.optString("folder", "")
+            mockStations = settings.optInt("stations", 4).toString()
+            mockModulation = settings.optString("modulation", "random")
+            mockSnr = settings.optDouble("snr_db", 22.0)
+                .let { if (it == it.toLong().toDouble()) it.toLong().toString() else String.format(Locale.US, "%.1f", it) }
+            mockSeed = settings.optInt("seed", 0).toString()
+            mockSubdirs = settings.optBoolean("subdirs", true)
+        }
+        val status = resp.optJSONObject("status")
+        if (status != null) {
+            val files = status.optInt("files", 0)
+            val stations = status.optJSONArray("stations")?.length() ?: 0
+            mockStatus = if (status.optBoolean("active", false)) {
+                "Файлів: $files, станцій: $stations"
+            } else {
+                "Демо-сервер не активний"
+            }
+        } else if (!resp.optBoolean("ok", false)) {
+            mockStatus = resp.optString("detail", "Помилка демо-сервера")
+        }
+        return resp.optBoolean("ok", false)
+    }
+
+    LaunchedEffect(running, portText, backend) {
+        if (running && backend == UsbSdr.MODE_MOCK) {
+            val resp = withContext(Dispatchers.IO) { fetchJson(port, "/api/mock/config") }
+            applyMockResponse(resp)
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 20.dp),
@@ -1719,6 +1793,142 @@ private fun SettingsTab(
                     fontSize = 10.sp,
                     lineHeight = 14.sp,
                 )
+            }
+        }
+
+        if (backend == UsbSdr.MODE_MOCK) {
+            item {
+                SectionCard(title = "Демо-режим (WAV)") {
+                    Text(
+                        "Сервер у демо-режимі може програвати WAV-файли як віртуальні станції. " +
+                            "Порожня тека — вбудовані синтетичні тони. Шлях — тека на пристрої " +
+                            "(наприклад /storage/emulated/0/Music/records).",
+                        color = Muted,
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    CompactField(
+                        value = mockFolder,
+                        onValueChange = { mockFolder = it },
+                        label = "Тека WAV",
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !mockBusy,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        CompactField(
+                            value = mockStations,
+                            onValueChange = { mockStations = it.filter { ch -> ch.isDigit() } },
+                            label = "Станцій 1-12",
+                            modifier = Modifier.weight(1f),
+                            enabled = !mockBusy,
+                        )
+                        CompactField(
+                            value = mockSnr,
+                            onValueChange = { mockSnr = it },
+                            label = "SNR дБ",
+                            modifier = Modifier.weight(1f),
+                            enabled = !mockBusy,
+                        )
+                        CompactField(
+                            value = mockSeed,
+                            onValueChange = { mockSeed = it.filter { ch -> ch.isDigit() } },
+                            label = "Seed",
+                            modifier = Modifier.weight(1f),
+                            enabled = !mockBusy,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    CompactField(
+                        value = mockModulation,
+                        onValueChange = { mockModulation = it },
+                        label = "Модуляція: random / am / nfm / wfm / usb / lsb",
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !mockBusy,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Підтеки", color = TextMain, fontSize = 13.sp)
+                            Text("Шукати WAV також у підтеках", color = Muted, fontSize = 10.sp)
+                        }
+                        Switch(
+                            checked = mockSubdirs,
+                            onCheckedChange = { mockSubdirs = it },
+                            enabled = !mockBusy,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SecondaryButton(
+                            text = "Зберегти",
+                            enabled = !mockBusy && running,
+                            onClick = {
+                                mockBusy = true
+                                scope.launch {
+                                    val body = JSONObject()
+                                        .put("folder", mockFolder.trim())
+                                        .put("stations", mockStations.toDoubleOrNull() ?: 4.0)
+                                        .put(
+                                            "modulation",
+                                            mockModulation.trim().lowercase(Locale.US),
+                                        )
+                                        .put(
+                                            "snr_db",
+                                            mockSnr.replace(',', '.').toDoubleOrNull() ?: 22.0,
+                                        )
+                                        .put("seed", mockSeed.toIntOrNull() ?: 0)
+                                        .put("subdirs", mockSubdirs)
+                                    val resp = withContext(Dispatchers.IO) {
+                                        postJson(port, "/api/mock/config", body)
+                                    }
+                                    if (applyMockResponse(resp)) {
+                                        mockStatus = "Збережено. $mockStatus"
+                                    }
+                                    mockBusy = false
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SecondaryButton(
+                            text = "Перемішати",
+                            enabled = !mockBusy && running,
+                            onClick = {
+                                mockBusy = true
+                                scope.launch {
+                                    val resp = withContext(Dispatchers.IO) {
+                                        postJson(port, "/api/mock/reshuffle", JSONObject())
+                                    }
+                                    applyMockResponse(resp)
+                                    mockBusy = false
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (!running) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Запустіть сервер, щоб змінити налаштування демо-режиму.",
+                            color = Muted,
+                            fontSize = 10.sp,
+                        )
+                    }
+                    if (mockStatus.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(mockStatus, color = Accent, fontSize = 10.sp)
+                    }
+                }
             }
         }
 
