@@ -44,14 +44,22 @@ if ($BoostDir) {
     $cmakeArgs += "-USDRSCAN_BOOST_INCLUDE_DIR"
 }
 & $cmake @cmakeArgs
-if ($LASTEXITCODE -ne 0) { throw "UHD module configure failed" }
+if ($LASTEXITCODE -ne 0) { throw "UHD bridge configure failed" }
 & $cmake --build $BuildDir --config Release
-if ($LASTEXITCODE -ne 0) { throw "UHD module build failed" }
+if ($LASTEXITCODE -ne 0) { throw "UHD bridge build failed" }
 
+$exe = Get-ChildItem $BuildDir -Recurse -Filter "sdrscan-uhd-bridge.exe" -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+if (-not $exe) { throw "sdrscan-uhd-bridge.exe not produced" }
 $outDir = Join-Path $root "dist\windows\build"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+Copy-Item $exe.FullName (Join-Path $outDir "sdrscan-uhd-bridge.exe") -Force
+Write-Host "sdrscan-uhd-bridge.exe -> $outDir"
 $dll = Get-ChildItem $BuildDir -Recurse -Filter "sdrscan-uhd.dll" -ErrorAction SilentlyContinue |
     Select-Object -First 1
-if (-not $dll) { throw "sdrscan-uhd.dll not produced" }
-Copy-Item $dll.FullName (Join-Path $outDir "sdrscan-uhd.dll") -Force
-Write-Host "sdrscan-uhd.dll -> $outDir"
+if ($dll) {
+    Copy-Item $dll.FullName (Join-Path $outDir "sdrscan-uhd.dll") -Force
+    Write-Host "sdrscan-uhd.dll -> $outDir"
+} else {
+    Write-Host "warning: sdrscan-uhd.dll not produced (Rust will use the bridge process)"
+}
