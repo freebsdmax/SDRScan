@@ -405,8 +405,20 @@ public partial class MainWindow
             return;
         }
         var dialog = new OpenFolderDialog { Title = "Тека для IQ-записів спектру" };
-        if (Directory.Exists(current)) dialog.InitialDirectory = current;
-        if (dialog.ShowDialog(this) != true) return;
+        // The server may return a Win32 verbatim path (\\?\C:\...).  Passing
+        // that to IFileDialog.InitialDirectory makes ShellUtil throw
+        // "Value does not fall within the expected range" and kills the app.
+        var initial = StripVerbatimPrefix(current);
+        if (initial.Length > 0 && Directory.Exists(initial)) dialog.InitialDirectory = initial;
+        try
+        {
+            if (dialog.ShowDialog(this) != true) return;
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Тека IQ: " + ex.Message);
+            return;
+        }
         var path = dialog.FolderName;
         try
         {
@@ -423,6 +435,16 @@ public partial class MainWindow
         {
             SetStatus("Тека IQ: " + ex.Message);
         }
+    }
+
+    private static string StripVerbatimPrefix(string? path)
+    {
+        var p = (path ?? "").Trim();
+        if (p.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+            return @"\\" + p.Substring(8);
+        if (p.StartsWith(@"\\?\", StringComparison.Ordinal))
+            return p.Substring(4);
+        return p;
     }
 
     private async Task SyncIqRecordStatusAsync()
