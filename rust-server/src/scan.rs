@@ -2770,15 +2770,20 @@ impl Engine {
             return;
         }
         if self.device.spectrum_source_separate() {
-            let (pano_loop, last_emit) = {
+            let (pano_loop, last_emit, fps) = {
                 let inner = self.inner.lock().await;
-                (inner.pano_loop_active, inner.last_pano_emit)
+                (
+                    inner.pano_loop_active,
+                    inner.last_pano_emit,
+                    inner.spectrum_fps.clone(),
+                )
             };
             if pano_loop {
                 return;
             }
             if let Some(t) = last_emit {
-                if t.elapsed() < Duration::from_millis(55) {
+                let interval = Duration::from_secs_f64(Self::panorama_interval_for(&fps));
+                if t.elapsed() < interval {
                     return;
                 }
             }

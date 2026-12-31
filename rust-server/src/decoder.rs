@@ -1198,6 +1198,33 @@ impl DsdFmeDecoder {
         out16
     }
 
+    /// Offline playback: wait up to `timeout` for enough decoded output to
+    /// cover `target_bytes`, then return exactly `target_bytes` (zero-padded
+    /// when the channel carried no voice). Unlike `read_pcm16` this tolerates
+    /// silent/sync-less spans without stalling the live scan loop.
+    pub async fn read_pcm16_wait(&self, target_bytes: usize, timeout: Duration) -> Vec<u8> {
+        if target_bytes == 0 {
+            return Vec::new();
+        }
+        let raw_target = if self.channels == 2 { target_bytes } else { target_bytes / 2 };
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.shared.has_output_at_least(raw_target) || !self.alive() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(3)).await;
+        }
+        self.read_pcm16(target_bytes).await
+    }
+
+    /// Drop any decoded audio buffered so far (used after an offline seek).
+    pub fn clear_output(&self) {
+        self.shared.clear_output();
+    }
+
     // -- RIGCTL commands ------------------------------------------------
     pub async fn handle_rigctl(&self, cmd: &str) -> String {
         self.ctx.handle(cmd).await

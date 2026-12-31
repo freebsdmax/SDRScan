@@ -53,6 +53,10 @@
             <sys:String>wfm</sys:String>
             <sys:String>usb</sys:String>
             <sys:String>lsb</sys:String>
+            <sys:String>p25</sys:String>
+            <sys:String>dmr</sys:String>
+            <sys:String>nxdn</sys:String>
+            <sys:String>nxdn96</sys:String>
         </x:Array>
 
         <!-- ============================ theme ============================ -->
@@ -1782,7 +1786,7 @@
                                 <Border Width="1" Height="18" Background="{StaticResource Line}" Margin="0,0,10,0"
                                         VerticalAlignment="Center"/>
                                 <TextBlock Text="Демодуляція" Style="{StaticResource Label}" VerticalAlignment="Center"/>
-                                <ComboBox x:Name="IqModeBox" Width="70" Height="28" Margin="6,0,0,0" SelectedIndex="1"
+                                <ComboBox x:Name="IqModeBox" Width="76" Height="28" Margin="6,0,0,0" SelectedIndex="1"
                                           ItemsSource="{StaticResource IqModes}"
                                           SelectionChanged="IqMode_Changed"/>
                                 <TextBlock Text="Смуга, кГц" Style="{StaticResource Label}" Margin="8,0,4,0"
@@ -1892,6 +1896,9 @@
                         <TextBlock Text="FFT" Style="{StaticResource Label}" Margin="14,0,6,0"/>
                         <ComboBox x:Name="AnalysisFftBox" Width="86" SelectedIndex="1"
                                   SelectionChanged="AnalysisFft_Changed" ItemsSource="{StaticResource FftSizes}"/>
+                        <TextBlock Text="FPS" Style="{StaticResource Label}" Margin="10,0,6,0"/>
+                        <ComboBox x:Name="AnalysisFpsBox" Width="64" SelectionChanged="AnalysisFps_Changed"
+                                  ToolTip="Частота оновлення спектра/водоспаду під час відтворення IQ-запису (5…30 кадрів/с)"/>
                         <Slider x:Name="IqSeekSlider" Width="260" Margin="14,0,0,0" Minimum="0" Maximum="1"
                                 Value="0" Visibility="Collapsed" IsSnapToTickEnabled="False"
                                 ValueChanged="IqSeek_Changed"

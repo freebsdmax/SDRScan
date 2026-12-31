@@ -661,9 +661,14 @@ async def iq_audio(
 ) -> Response:
     sess = _iq_session_or_404(iq_id)
     try:
-        pcm = await asyncio.to_thread(
-            iq_engine.demod_chunk, sess, start, duration, offset, mode, bw
-        )
+        if iq_engine.is_digital_mode(mode):
+            pcm = await iq_engine.demod_chunk_digital(
+                sess, start, duration, offset, mode, bw
+            )
+        else:
+            pcm = await asyncio.to_thread(
+                iq_engine.demod_chunk, sess, start, duration, offset, mode, bw
+            )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return Response(

@@ -1069,7 +1069,7 @@ class Window(Gtk.ApplicationWindow):
             settings.get("channel_filter_order", 0)
         )
         self._filter_audio = bool(settings.get("filter_audio", True))
-        self._spectrum_fps = _normalize_spectrum_fps(settings.get("spectrum_fps", "auto"))
+        self._spectrum_fps = _normalize_spectrum_fps(settings.get("spectrum_fps", "30"))
         self._spec_split = max(0.12, min(0.72, float(settings.get("spectrum_split", 0.28))))
         self._spec_drag_mode: str | None = None
         self._spec_drag_start: tuple[float, float] | None = None

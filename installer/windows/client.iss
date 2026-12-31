@@ -27,6 +27,7 @@ UninstallDisplayIcon={app}\{#MyAppExe}
 
 [Files]
 Source: "..\..\dist\windows\client-build\SdrScan.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\dist\windows\client-build\dsd-fme\*"; DestDir: "{app}\dsd-fme"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "client\README.txt"; DestDir: "{app}"; Flags: ignoreversion

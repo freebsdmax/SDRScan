@@ -14,6 +14,7 @@ the rest of SDR Scan's audio pipeline.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import math
@@ -21,6 +22,7 @@ import os
 import re
 import secrets
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -35,8 +37,13 @@ LIVE_BLOCK_SECONDS = 0.068
 DEFAULT_WATERFALL_AVG = 8
 OUTPUT_SR = 16000
 ANALOG_MODES = ("am", "nfm", "wfm", "usb", "lsb")
+DIGITAL_MODES = ("p25", "dmr", "nxdn", "nxdn96")
+IQ_MODES = ANALOG_MODES + DIGITAL_MODES
 RAW_FORMATS = ("cu8", "cs16", "cf32")
-DEFAULT_BW = {"am": 9000.0, "nfm": 12500.0, "wfm": 200000.0, "usb": 3000.0, "lsb": 3000.0}
+DEFAULT_BW = {
+    "am": 9000.0, "nfm": 12500.0, "wfm": 200000.0, "usb": 3000.0, "lsb": 3000.0,
+    "p25": 12500.0, "dmr": 12500.0, "nxdn": 8000.0, "nxdn96": 12500.0,
+}
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB test ceiling
 MAX_SESSIONS = 12
 
@@ -74,7 +81,7 @@ class IqFile:
             "samples": self.total_samples,
             "duration_s": self.duration_s,
             "size_bytes": self.size_bytes,
-            "modes": list(ANALOG_MODES),
+            "modes": list(IQ_MODES),
         }
         if self.meta:
             # Older sidecars stored the old default `flatten: true`; only
@@ -851,6 +858,159 @@ def demod_chunk(
         audio16 = audio16[:out_samples]
     np.clip(audio16, -1.0, 1.0, out=audio16)
     return np.rint(audio16 * 32767.0).astype("<i2").tobytes()
+
+
+# ---------------------------------------------------------------------------
+# Digital voice playback (P25 / DMR / NXDN / NXDN96 through DSD-FME)
+# ---------------------------------------------------------------------------
+def is_digital_mode(mode: str) -> bool:
+    return (mode or "").strip().lower() in DIGITAL_MODES
+
+
+_digital_sessions: dict[str, list] = {}
+_digital_lock = asyncio.Lock()
+_DIGITAL_IDLE = 20.0
+_DIGITAL_MAX = 6
+
+
+async def _digital_no_tune(_freq: int) -> bool:
+    return False
+
+
+async def _digital_idle_cleanup(key: str, dec) -> None:
+    while True:
+        await asyncio.sleep(5.0)
+        if not dec.alive:
+            return
+        async with _digital_lock:
+            entry = _digital_sessions.get(key)
+            if entry is None or entry[0] is not dec:
+                return
+            if time.monotonic() - entry[2] <= _DIGITAL_IDLE:
+                continue
+            _digital_sessions.pop(key, None)
+        await dec.stop()
+        return
+
+
+def _digital_discriminator_pcm(
+    sess: IqFile, start_s: float, duration_s: float, offset_hz: float, bw: float
+) -> bytes:
+    sr = sess.sample_rate
+    if sr <= 0 or duration_s <= 0:
+        return b""
+    start_sample = int(round(max(0.0, start_s) * sr))
+    count = min(int(round(duration_s * sr)), sess.total_samples - start_sample)
+    if count < 16:
+        return b""
+    iq = _read_iq(sess, start_sample, count)
+    if len(iq) < 16:
+        return b""
+    n_abs = np.arange(start_sample, start_sample + len(iq), dtype=np.float64)
+    mix = np.exp((-2j * np.pi * offset_hz / sr) * n_abs).astype(np.complex64)
+    z = (iq * mix).astype(np.complex64, copy=False)
+    decim = max(1, int(round(sr / 48_000.0)))
+    work_sr = sr / decim
+    z = _decimate_avg(z, decim)
+    if len(z) < 8:
+        return b""
+    cutoff = max(500.0, min(bw * 0.5, work_sr * 0.45))
+    z = _fir_lowpass(z, cutoff, work_sr, taps=65)
+    phase = z[1:] * np.conj(z[:-1])
+    inst = (np.angle(phase).astype(np.float64) * (work_sr / (2.0 * np.pi) * 1.5))
+    if len(inst) == 0:
+        return b""
+    out_n = max(1, int(round(count * 48_000.0 / sr)))
+    src = np.arange(len(inst), dtype=np.float64)
+    dst = np.arange(out_n, dtype=np.float64) * (len(inst) / out_n)
+    vals = np.interp(dst, src, inst)
+    vals = np.clip(vals, -32767.0, 32767.0)
+    return np.rint(vals).astype("<i2").tobytes()
+
+
+async def demod_chunk_digital(
+    sess: IqFile,
+    start_s: float,
+    duration_s: float,
+    offset_hz: float,
+    mode: str,
+    bw_hz: float | None = None,
+) -> bytes:
+    from .decoder import DsdFmeDecoder
+
+    mode = (mode or "").strip().lower()
+    if mode not in DIGITAL_MODES:
+        raise ValueError(f"режим {mode} не підтримується для IQ-плеєра")
+    try:
+        duration = float(duration_s)
+        start_s = float(start_s)
+        offset_hz = float(offset_hz)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("некоректні параметри демодуляції") from exc
+    duration = max(0.05, min(5.0, duration))
+    sr = sess.sample_rate
+    if abs(offset_hz) > sr * 0.5:
+        raise ValueError("VFO поза смугою IQ-файлу")
+    bw = float(bw_hz) if bw_hz else DEFAULT_BW.get(mode, 12500.0)
+    bw = max(500.0, min(bw, 250_000.0, sr * 0.95))
+    out_samples = int(round(duration * OUTPUT_SR))
+    if out_samples <= 0:
+        return b""
+    target_bytes = out_samples * 2
+    start = max(0.0, start_s)
+    key = f"{sess.id}|{mode}|{offset_hz:.1f}|{bw:.1f}"
+
+    async with _digital_lock:
+        now = time.monotonic()
+        expired = [
+            k for k, v in _digital_sessions.items()
+            if k != key and now - v[2] > _DIGITAL_IDLE
+        ]
+        for k in expired:
+            old = _digital_sessions.pop(k, None)
+            if old is not None:
+                await old[0].stop()
+        existing = _digital_sessions.get(key)
+        reuse = (
+            existing is not None
+            and existing[0].alive
+            and abs(existing[1] - start) <= 0.05
+        )
+        fresh = not reuse
+        if fresh:
+            if existing is not None:
+                await existing[0].stop()
+                _digital_sessions.pop(key, None)
+            if len(_digital_sessions) >= _DIGITAL_MAX:
+                oldest_key = min(_digital_sessions, key=lambda k: _digital_sessions[k][2])
+                oldest = _digital_sessions.pop(oldest_key)
+                await oldest[0].stop()
+            dec = DsdFmeDecoder(
+                mode, trunking=False, on_tune=_digital_no_tune, get_freq=lambda: 0
+            )
+            try:
+                await dec.start()
+            except Exception as exc:  # noqa: BLE001
+                raise ValueError(f"DSD-FME: {exc}") from exc
+            if start > 0.05:
+                pre = min(0.5, start)
+                warm = _digital_discriminator_pcm(sess, start - pre, pre, offset_hz, bw)
+                if warm:
+                    dec.feed(warm)
+                    await asyncio.sleep(0.11)
+                    dec.clear_output()
+            _digital_sessions[key] = [dec, start, time.monotonic()]
+            asyncio.create_task(_digital_idle_cleanup(key, dec))
+        dec = _digital_sessions[key][0]
+        disc = _digital_discriminator_pcm(sess, start, duration, offset_hz, bw)
+        if disc:
+            dec.feed(disc)
+        out = await dec.read_pcm16_wait(target_bytes, 0.22 if fresh else 0.14)
+        _digital_sessions[key][1] = start + duration
+        _digital_sessions[key][2] = time.monotonic()
+        if len(out) < target_bytes:
+            out += bytes(target_bytes - len(out))
+        return out[:target_bytes]
 
 
 # ---------------------------------------------------------------------------

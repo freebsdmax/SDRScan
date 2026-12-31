@@ -187,7 +187,10 @@ fn recorder_writes_cu8_and_metadata() {
     assert_eq!(sj["center_freq"], json!(145_500_000.0));
     assert_eq!(sj["samples"], json!(550));
     assert_eq!(sj["size_bytes"], json!(1100));
-    assert_eq!(sj["modes"], json!(["am", "nfm", "wfm", "usb", "lsb"]));
+    assert_eq!(
+        sj["modes"],
+        json!(["am", "nfm", "wfm", "usb", "lsb", "p25", "dmr", "nxdn", "nxdn96"])
+    );
     assert_eq!(sj["mode"], json!("nfm"));
     assert_eq!(sj["offset_hz"], json!(1200.0));
     assert_eq!(sj["bandwidth_hz"], json!(12500.0));

@@ -100,7 +100,7 @@ DEFAULTS: dict = {
     "bandwidth_by_mode": {"wfm": 200000, "dmr": 12500, "nxdn": 8000, "nxdn96": 12500},
     "spectrum_avg": 8,
     "spectrum_flatten": False,
-    "spectrum_fps": "auto",
+    "spectrum_fps": "30",
     "channel_filter_window": "blackman-harris-4",
     "channel_filter_order": 0,
     "filter_audio": True,
@@ -520,7 +520,7 @@ def receiver_settings() -> dict:
     # saved IQ recordings; legacy configs without the marker are migrated.
     flatten_ver = _as_int(_config.get("spectrum_flatten_ver"), 0)
     flatten = flatten_ver >= 2 and _parse_bool(_config.get("spectrum_flatten", False), False)
-    spectrum_fps = normalize_spectrum_fps(_config.get("spectrum_fps", "auto"))
+    spectrum_fps = normalize_spectrum_fps(_config.get("spectrum_fps", "30"))
     filter_window = normalize_filter_window(_config.get("channel_filter_window", "blackman-harris-4"))
     filter_order = normalize_filter_order(_config.get("channel_filter_order", 0))
     filter_audio = _parse_bool(_config.get("filter_audio", True), True)

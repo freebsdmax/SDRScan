@@ -14,13 +14,17 @@ the rest of SDR Scan's audio pipeline.
 """
 from __future__ import annotations
 
+import atexit
 import base64
 import json
 import math
 import os
 import re
 import secrets
+import shutil
+import subprocess
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -35,8 +39,13 @@ LIVE_BLOCK_SECONDS = 0.068
 DEFAULT_WATERFALL_AVG = 8
 OUTPUT_SR = 16000
 ANALOG_MODES = ("am", "nfm", "wfm", "usb", "lsb")
+DIGITAL_MODES = ("p25", "dmr", "nxdn", "nxdn96")
+IQ_MODES = ANALOG_MODES + DIGITAL_MODES
 RAW_FORMATS = ("cu8", "cs16", "cf32")
-DEFAULT_BW = {"am": 9000.0, "nfm": 12500.0, "wfm": 200000.0, "usb": 3000.0, "lsb": 3000.0}
+DEFAULT_BW = {
+    "am": 9000.0, "nfm": 12500.0, "wfm": 200000.0, "usb": 3000.0, "lsb": 3000.0,
+    "p25": 12500.0, "dmr": 12500.0, "nxdn": 8000.0, "nxdn96": 12500.0,
+}
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB test ceiling
 MAX_SESSIONS = 12
 
@@ -74,7 +83,7 @@ class IqFile:
             "samples": self.total_samples,
             "duration_s": self.duration_s,
             "size_bytes": self.size_bytes,
-            "modes": list(ANALOG_MODES),
+            "modes": list(IQ_MODES),
         }
         if self.meta:
             for key in ("mode", "offset_hz", "bandwidth_hz", "fft", "avg", "flatten"):
@@ -727,6 +736,8 @@ def demod_chunk(
     bw_hz: float | None = None,
 ) -> bytes:
     mode = (mode or "nfm").lower()
+    if mode in DIGITAL_MODES:
+        return _demod_chunk_digital(sess, start_s, duration_s, offset_hz, mode, bw_hz)
     if mode not in ANALOG_MODES:
         raise ValueError(f"режим {mode} не підтримується для IQ-плеєра")
     try:
@@ -816,6 +827,306 @@ def demod_chunk(
         audio16 = audio16[:out_samples]
     np.clip(audio16, -1.0, 1.0, out=audio16)
     return np.rint(audio16 * 32767.0).astype("<i2").tobytes()
+
+
+# ---------------------------------------------------------------------------
+# Digital voice playback (P25 / DMR / NXDN / NXDN96 through DSD-FME)
+# ---------------------------------------------------------------------------
+_DIGITAL_FLAGS = {"p25": "-ft", "dmr": "-fs", "nxdn": "-fi", "nxdn96": "-fn"}
+_DIGITAL_CHANNELS = {"p25": 2, "dmr": 2, "nxdn": 1, "nxdn96": 1}
+_DIGITAL_SESSIONS: dict[str, list] = {}
+_DIGITAL_LOCK = threading.Lock()
+_DIGITAL_IDLE = 20.0
+_DIGITAL_MAX = 6
+
+
+def _find_dsd_fme() -> str | None:
+    env = os.environ.get("SDRSCAN_DSD_FME", "").strip()
+    if env and os.path.isfile(env):
+        return env
+    dirs: list[Path] = []
+    try:
+        here = Path(__file__).resolve()
+        for parent in [here.parent, *list(here.parents)[:8]]:
+            dirs.extend([
+                parent,
+                parent / "dsd-fme",
+                parent / "vendor" / "dsd-fme",
+                parent / "vendor" / "linux-dsd-fme",
+                parent / "vendor" / "windows-dsd-fme",
+            ])
+    except Exception:  # noqa: BLE001
+        pass
+    for root in ("/usr/local/bin", "/usr/bin", "/opt/sdrscan", "/opt/sdrscan/dsd-fme"):
+        dirs.append(Path(root))
+    for d in dirs:
+        try:
+            cand = d / "dsd-fme"
+            if cand.is_file():
+                return str(cand)
+        except Exception:  # noqa: BLE001
+            continue
+    return shutil.which("dsd-fme")
+
+
+class _DsdFmeSync:
+    """One running DSD-FME child process used by local IQ playback."""
+
+    def __init__(self, mode: str) -> None:
+        exe = _find_dsd_fme()
+        if not exe:
+            raise ValueError(
+                "DSD-FME не знайдено (потрібен для цифрових режимів P25/DMR/NXDN)"
+            )
+        self.mode = mode
+        self.channels = _DIGITAL_CHANNELS[mode]
+        self._buf = bytearray()
+        self._lock = threading.Lock()
+        self._closed = False
+        env = dict(os.environ)
+        env.setdefault("CYGWIN", "nodosfilewarning")
+        try:
+            self._proc = subprocess.Popen(
+                [exe, _DIGITAL_FLAGS[mode], "-i", "-", "-o", "-", "-s", "48000"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=str(Path(exe).resolve().parent),
+                env=env,
+                bufsize=0,
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"не вдалося запустити DSD-FME: {exc}") from exc
+        threading.Thread(target=self._read_out, daemon=True).start()
+        threading.Thread(target=self._read_err, daemon=True).start()
+        time.sleep(0.04)
+        if self._proc.poll() is not None:
+            code = self._proc.returncode
+            self.close()
+            raise ValueError(f"DSD-FME завершився одразу (код {code})")
+
+    def _read_out(self) -> None:
+        try:
+            assert self._proc.stdout is not None
+            while True:
+                chunk = self._proc.stdout.read(4096)
+                if not chunk:
+                    break
+                with self._lock:
+                    self._buf.extend(chunk)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _read_err(self) -> None:
+        try:
+            assert self._proc.stderr is not None
+            while self._proc.stderr.read(4096):
+                pass
+        except Exception:  # noqa: BLE001
+            pass
+
+    @property
+    def alive(self) -> bool:
+        return not self._closed and self._proc.poll() is None
+
+    def feed(self, data: bytes) -> None:
+        if not data or not self.alive:
+            return
+        try:
+            assert self._proc.stdin is not None
+            self._proc.stdin.write(data)
+            self._proc.stdin.flush()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def clear_output(self) -> None:
+        with self._lock:
+            self._buf.clear()
+
+    def read_raw(self, target_bytes: int, timeout: float) -> bytes:
+        frame_bytes = self.channels * 2
+        raw_target = target_bytes if self.channels == 2 else target_bytes // 2
+        deadline = time.monotonic() + timeout
+        while True:
+            with self._lock:
+                if len(self._buf) >= raw_target:
+                    break
+            if not self.alive or time.monotonic() >= deadline:
+                break
+            time.sleep(0.003)
+        with self._lock:
+            available = len(self._buf) - (len(self._buf) % frame_bytes)
+            take = min(available, raw_target)
+            take -= take % frame_bytes
+            raw = bytes(self._buf[:take]) if take > 0 else b""
+            if take > 0:
+                del self._buf[:take]
+            return raw
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self._proc.stdin is not None:
+                self._proc.stdin.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if self._proc.poll() is None:
+                self._proc.terminate()
+                try:
+                    self._proc.wait(timeout=0.4)
+                except Exception:  # noqa: BLE001
+                    self._proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+        with self._lock:
+            self._buf.clear()
+
+
+def _close_digital_sessions() -> None:
+    with _DIGITAL_LOCK:
+        for item in list(_DIGITAL_SESSIONS.values()):
+            try:
+                item[0].close()
+            except Exception:  # noqa: BLE001
+                pass
+        _DIGITAL_SESSIONS.clear()
+
+
+atexit.register(_close_digital_sessions)
+
+
+def _digital_discriminator_pcm(
+    sess: IqFile, start_s: float, duration_s: float, offset_hz: float, bw: float
+) -> bytes:
+    sr = sess.sample_rate
+    if sr <= 0 or duration_s <= 0:
+        return b""
+    start_sample = int(round(max(0.0, start_s) * sr))
+    count = min(int(round(duration_s * sr)), sess.total_samples - start_sample)
+    if count < 16:
+        return b""
+    iq = _read_iq(sess, start_sample, count)
+    if len(iq) < 16:
+        return b""
+    n_abs = np.arange(start_sample, start_sample + len(iq), dtype=np.float64)
+    mix = np.exp((-2j * np.pi * offset_hz / sr) * n_abs).astype(np.complex64)
+    z = (iq * mix).astype(np.complex64, copy=False)
+    decim = max(1, int(round(sr / 48_000.0)))
+    work_sr = sr / decim
+    z = _decimate_avg(z, decim)
+    if len(z) < 8:
+        return b""
+    cutoff = max(500.0, min(bw * 0.5, work_sr * 0.45))
+    z = _fir_lowpass(z, cutoff, work_sr, taps=65)
+    phase = z[1:] * np.conj(z[:-1])
+    inst = np.angle(phase).astype(np.float64) * (work_sr / (2.0 * np.pi) * 1.5)
+    if len(inst) == 0:
+        return b""
+    out_n = max(1, int(round(count * 48_000.0 / sr)))
+    src = np.arange(len(inst), dtype=np.float64)
+    dst = np.arange(out_n, dtype=np.float64) * (len(inst) / out_n)
+    vals = np.clip(np.interp(dst, src, inst), -32767.0, 32767.0)
+    return np.rint(vals).astype("<i2").tobytes()
+
+
+def _raw_to_pcm16(raw: bytes, channels: int, target_bytes: int) -> bytes:
+    frame = channels * 2
+    usable = len(raw) - (len(raw) % frame)
+    if usable < frame:
+        return bytes(target_bytes)
+    arr = np.frombuffer(raw[:usable], dtype="<i2")
+    if channels == 2:
+        pairs = arr[: (len(arr) // 2) * 2].astype(np.int32).reshape(-1, 2)
+        mono = ((pairs[:, 0] + pairs[:, 1]) >> 1).astype("<i2")
+    else:
+        mono = arr
+    n = len(mono)
+    if n == 0:
+        return bytes(target_bytes)
+    up = np.empty(n * 2, dtype=np.int32)
+    up[0::2] = mono
+    if n > 1:
+        up[1:-1:2] = (mono[:-1].astype(np.int32) + mono[1:].astype(np.int32)) >> 1
+    up[-1] = mono[-1]
+    out = np.clip(up, -32768, 32767).astype("<i2").tobytes()
+    if len(out) < target_bytes:
+        out += bytes(target_bytes - len(out))
+    return out[:target_bytes]
+
+
+def _demod_chunk_digital(
+    sess: IqFile,
+    start_s: float,
+    duration_s: float,
+    offset_hz: float,
+    mode: str,
+    bw_hz: float | None = None,
+) -> bytes:
+    try:
+        duration = float(duration_s)
+        start_s = float(start_s)
+        offset_hz = float(offset_hz)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("некоректні параметри демодуляції") from exc
+    duration = max(0.05, min(5.0, duration))
+    sr = sess.sample_rate
+    if abs(offset_hz) > sr * 0.5:
+        raise ValueError("VFO поза смугою IQ-файлу")
+    bw = float(bw_hz) if bw_hz else DEFAULT_BW.get(mode, 12500.0)
+    bw = max(500.0, min(bw, 250_000.0, sr * 0.95))
+    out_samples = int(round(duration * OUTPUT_SR))
+    if out_samples <= 0:
+        return b""
+    target_bytes = out_samples * 2
+    start = max(0.0, start_s)
+    key = f"{sess.id}|{mode}|{offset_hz:.1f}|{bw:.1f}"
+    with _DIGITAL_LOCK:
+        now = time.monotonic()
+        for k in [
+            k for k, v in _DIGITAL_SESSIONS.items()
+            if k != key and now - v[2] > _DIGITAL_IDLE
+        ]:
+            old = _DIGITAL_SESSIONS.pop(k, None)
+            if old is not None:
+                old[0].close()
+        existing = _DIGITAL_SESSIONS.get(key)
+        reuse = (
+            existing is not None
+            and existing[0].alive
+            and abs(existing[1] - start) <= 0.05
+        )
+        fresh = not reuse
+        if fresh:
+            if existing is not None:
+                existing[0].close()
+                _DIGITAL_SESSIONS.pop(key, None)
+            if len(_DIGITAL_SESSIONS) >= _DIGITAL_MAX:
+                oldest_key = min(
+                    _DIGITAL_SESSIONS, key=lambda k: _DIGITAL_SESSIONS[k][2]
+                )
+                _DIGITAL_SESSIONS.pop(oldest_key)[0].close()
+            proc = _DsdFmeSync(mode)
+            if start > 0.05:
+                pre = min(0.5, start)
+                warm = _digital_discriminator_pcm(
+                    sess, start - pre, pre, offset_hz, bw
+                )
+                if warm:
+                    proc.feed(warm)
+                    time.sleep(0.11)
+                    proc.clear_output()
+            _DIGITAL_SESSIONS[key] = [proc, start, time.monotonic()]
+        proc = _DIGITAL_SESSIONS[key][0]
+        disc = _digital_discriminator_pcm(sess, start, duration, offset_hz, bw)
+        if disc:
+            proc.feed(disc)
+        raw = proc.read_raw(target_bytes, 0.22 if fresh else 0.14)
+        _DIGITAL_SESSIONS[key][1] = start + duration
+        _DIGITAL_SESSIONS[key][2] = time.monotonic()
+        return _raw_to_pcm16(raw, proc.channels, target_bytes)
 
 
 # ---------------------------------------------------------------------------

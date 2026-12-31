@@ -60,6 +60,12 @@ if (-not $SkipClient) {
     Write-Host "== dotnet publish: client =="
     Remove-Item (Join-Path $clientOut "*") -Force -Recurse -ErrorAction SilentlyContinue
     Publish-DotnetProject (Join-Path $root "client\windows\SdrScan.Wpf\SdrScan.Wpf.csproj") $clientOut "client"
+    $clientDsd = Join-Path $root "vendor\windows-dsd-fme"
+    if (Test-Path $clientDsd) {
+        $dstDsd = Join-Path $clientOut "dsd-fme"
+        New-Item -ItemType Directory -Force -Path $dstDsd | Out-Null
+        Copy-Item (Join-Path $clientDsd "*") $dstDsd -Recurse -Force
+    }
 }
 
 if (-not $SkipServer) {

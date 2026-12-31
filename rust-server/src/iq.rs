@@ -7,19 +7,23 @@
 //! LE (`cs16`) and float32 LE (`cf32`), plus stereo WAV I/Q (PCM16 or float32)
 //! whose rate is read from the WAV header.
 //!
-//! Demodulation covers the analog modes used by the native clients: AM, NFM,
-//! WFM, USB and LSB. Output audio is always 16 kHz mono PCM16.
+//! Demodulation covers the analog modes used by the native clients (AM, NFM,
+//! WFM, USB, LSB) and the digital voice modes decoded through DSD-FME (P25,
+//! DMR, NXDN, NXDN96). Output audio is always 16 kHz mono PCM16.
 use crate::analysis;
+use crate::decoder::{DsdFmeDecoder, GetFreqCallback, TuneCallback};
 use base64::Engine as _;
 use chrono::{DateTime, Local, Utc};
 use num_complex::{Complex32, Complex64};
 use rand::RngCore;
 use rustfft::FftPlanner;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 pub const SPECTRUM_LO_DB: f64 = -10.0;
 pub const SPECTRUM_HI_DB: f64 = 30.0;
@@ -28,6 +32,10 @@ pub const LIVE_BLOCK_SECONDS: f64 = 0.068;
 pub const DEFAULT_WATERFALL_AVG: i64 = 8;
 pub const OUTPUT_SR: u32 = 16000;
 pub const ANALOG_MODES: [&str; 5] = ["am", "nfm", "wfm", "usb", "lsb"];
+pub const DIGITAL_MODES: [&str; 4] = ["p25", "dmr", "nxdn", "nxdn96"];
+pub const IQ_MODES: [&str; 9] = [
+    "am", "nfm", "wfm", "usb", "lsb", "p25", "dmr", "nxdn", "nxdn96",
+];
 pub const RAW_FORMATS: [&str; 3] = ["cu8", "cs16", "cf32"];
 /// 2 GB test ceiling.
 pub const MAX_UPLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -40,8 +48,16 @@ pub fn default_bw(mode: &str) -> f64 {
         "wfm" => 200000.0,
         "usb" => 3000.0,
         "lsb" => 3000.0,
+        "p25" => 12500.0,
+        "dmr" => 12500.0,
+        "nxdn" => 8000.0,
+        "nxdn96" => 12500.0,
         _ => 12500.0,
     }
+}
+
+pub fn is_digital_mode(mode: &str) -> bool {
+    DIGITAL_MODES.contains(&mode.trim().to_lowercase().as_str())
 }
 
 /// Error raised by the IQ layer. `NotFound` maps to HTTP 404 (Python
@@ -303,7 +319,7 @@ impl IqFile {
         data.insert("samples".into(), json!(self.total_samples));
         data.insert("duration_s".into(), json!(self.duration_s()));
         data.insert("size_bytes".into(), json!(self.size_bytes));
-        data.insert("modes".into(), json!(ANALOG_MODES.to_vec()));
+        data.insert("modes".into(), json!(IQ_MODES.to_vec()));
         if let Some(Value::Object(meta)) = &self.meta {
             // Older sidecars stored the old default `flatten: true`; only
             // honour the saved flag when the v2 marker is present, otherwise
@@ -1818,6 +1834,261 @@ pub fn demod_chunk(
         out.extend_from_slice(&s);
     }
     Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Digital voice playback (P25 / DMR / NXDN / NXDN96 through DSD-FME)
+// ---------------------------------------------------------------------------
+const DIGITAL_CHUNK_SR: usize = 48_000;
+const DIGITAL_SESSION_IDLE: Duration = Duration::from_secs(20);
+const DIGITAL_MAX_SESSIONS: usize = 6;
+
+struct DigitalSession {
+    decoder: Arc<DsdFmeDecoder>,
+    next_start: f64,
+    last_used: Instant,
+}
+
+fn digital_sessions() -> &'static tokio::sync::Mutex<HashMap<String, DigitalSession>> {
+    static SESSIONS: OnceLock<tokio::sync::Mutex<HashMap<String, DigitalSession>>> = OnceLock::new();
+    SESSIONS.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+}
+
+/// Build the 48 kHz FM-discriminator PCM16 stream DSD-FME expects from a slice
+/// of the IQ recording (VFO offset applied, decimated to ~48 kHz, bandwidth
+/// filtered and frequency-discriminated, matching the live tuner pipeline).
+fn digital_discriminator_pcm(
+    sess: &IqFile,
+    start_s: f64,
+    duration_s: f64,
+    offset_hz: f64,
+    bw: f64,
+) -> Vec<u8> {
+    let sr = sess.sample_rate;
+    if !(sr > 0.0) || duration_s <= 0.0 {
+        return Vec::new();
+    }
+    let start_sample = (start_s.max(0.0) * sr).round_ties_even() as i64;
+    let total = sess.total_samples as i64;
+    let count = ((duration_s * sr).round_ties_even() as i64).min(total - start_sample);
+    if count < 16 {
+        return Vec::new();
+    }
+    let iq = read_iq(sess, start_sample, count);
+    if iq.len() < 16 {
+        return Vec::new();
+    }
+    let phase_step = -2.0 * std::f64::consts::PI * offset_hz / sr;
+    let mut mixed: Vec<Complex32> = Vec::with_capacity(iq.len());
+    for (i, s) in iq.iter().enumerate() {
+        let n_abs = (start_sample + i as i64) as f64;
+        let theta = phase_step * n_abs;
+        let mix = Complex32::new(theta.cos() as f32, theta.sin() as f32);
+        mixed.push(Complex32::new(
+            s.re * mix.re - s.im * mix.im,
+            s.re * mix.im + s.im * mix.re,
+        ));
+    }
+    let decim = ((sr / DIGITAL_CHUNK_SR as f64).round_ties_even() as i64).max(1);
+    let work_sr = sr / decim as f64;
+    let mut z = decimate_avg(&mixed, decim);
+    if z.len() < 8 {
+        return Vec::new();
+    }
+    let cutoff = (bw * 0.5).min(work_sr * 0.45).max(500.0);
+    z = match fir_lowpass_complex(&z, cutoff, work_sr, 65) {
+        FilteredComplex::F32(v) => v,
+        FilteredComplex::F64(v) => v
+            .into_iter()
+            .map(|c| Complex32::new(c.re as f32, c.im as f32))
+            .collect(),
+    };
+    let scale = work_sr / (2.0 * std::f64::consts::PI) * 1.5;
+    let mut inst: Vec<f64> = Vec::with_capacity(z.len().saturating_sub(1));
+    for i in 1..z.len() {
+        let a = z[i];
+        let b = z[i - 1];
+        let pr = a.re * b.re + a.im * b.im;
+        let pi = a.im * b.re - a.re * b.im;
+        inst.push((pi as f64).atan2(pr as f64) * scale);
+    }
+    if inst.is_empty() {
+        return Vec::new();
+    }
+    let src_n = inst.len();
+    let out_n = ((count as f64 * DIGITAL_CHUNK_SR as f64 / sr).round_ties_even() as i64).max(1) as usize;
+    let mut out = Vec::with_capacity(out_n * 2);
+    for i in 0..out_n {
+        let pos = i as f64 * src_n as f64 / out_n as f64;
+        let lo = (pos.floor() as usize).min(src_n - 1);
+        let hi = (lo + 1).min(src_n - 1);
+        let frac = pos - lo as f64;
+        let v = (inst[lo] * (1.0 - frac) + inst[hi] * frac).clamp(-32767.0, 32767.0);
+        out.extend_from_slice(&(v as i16).to_le_bytes());
+    }
+    out
+}
+
+/// Demodulate a chunk of a digital voice mode using a persistent DSD-FME
+/// process per (IQ session, mode, VFO, bandwidth). Sequential chunk requests
+/// reuse the decoder so trunk/slot sync survives across chunk boundaries; a
+/// seek (non-contiguous `start_s`) restarts it with a short warm-up pre-roll.
+pub async fn demod_chunk_digital(
+    sess: &IqFile,
+    start_s: f64,
+    duration_s: f64,
+    offset_hz: f64,
+    mode: &str,
+    bw_hz: Option<f64>,
+) -> Result<Vec<u8>, IqError> {
+    let mode_l = mode.trim().to_lowercase();
+    if !DIGITAL_MODES.contains(&mode_l.as_str()) {
+        return Err(IqError::invalid(format!(
+            "режим {mode_l} не підтримується для IQ-плеєра"
+        )));
+    }
+    let sr = sess.sample_rate;
+    if !(sr > 0.0) {
+        return Err(IqError::invalid("некоректна частота дискретизації IQ"));
+    }
+    let duration = duration_s.min(5.0).max(0.05);
+    if offset_hz.abs() > sr * 0.5 {
+        return Err(IqError::invalid("VFO поза смугою IQ-файлу"));
+    }
+    let bw_in = match bw_hz {
+        Some(v) if v != 0.0 => v,
+        _ => default_bw(&mode_l),
+    };
+    let bw = bw_in.min(250_000.0).min(sr * 0.95).max(500.0);
+    let out_samples = (duration * OUTPUT_SR as f64).round_ties_even() as i64;
+    if out_samples <= 0 {
+        return Ok(Vec::new());
+    }
+    let target_bytes = out_samples as usize * 2;
+    let start = if start_s.is_nan() { 0.0 } else { start_s.max(0.0) };
+    let key = format!("{}|{}|{:.1}|{:.1}", sess.id, mode_l, offset_hz, bw);
+
+    let mut map = digital_sessions().lock().await;
+    let expired: Vec<String> = map
+        .iter()
+        .filter(|(k, s)| *k != &key && s.last_used.elapsed() > DIGITAL_SESSION_IDLE)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in expired {
+        if let Some(old) = map.remove(&k) {
+            old.decoder.stop().await;
+        }
+    }
+
+    let reuse = map
+        .get(&key)
+        .map(|s| {
+            s.decoder.alive()
+                && (s.next_start - start).abs() <= 0.05
+        })
+        .unwrap_or(false);
+    let mut fresh = false;
+    if !reuse {
+        fresh = true;
+        if let Some(old) = map.remove(&key) {
+            old.decoder.stop().await;
+        }
+        if map.len() >= DIGITAL_MAX_SESSIONS {
+            if let Some(oldest) = map
+                .iter()
+                .min_by_key(|(_, s)| s.last_used)
+                .map(|(k, _)| k.clone())
+            {
+                if let Some(old) = map.remove(&oldest) {
+                    old.decoder.stop().await;
+                }
+            }
+        }
+        let on_tune: TuneCallback = Arc::new(|_| Box::pin(async { false }));
+        let get_freq: GetFreqCallback = Arc::new(|| 0);
+        let decoder = DsdFmeDecoder::new(&mode_l, false, on_tune, get_freq)
+            .map_err(|e| IqError::invalid(format!("DSD-FME: {e}")))?;
+        decoder
+            .start()
+            .await
+            .map_err(|e| IqError::invalid(format!("DSD-FME: {e}")))?;
+        let decoder = Arc::new(decoder);
+        if start > 0.05 {
+            let pre = 0.5f64.min(start);
+            let warm = digital_discriminator_pcm(sess, start - pre, pre, offset_hz, bw);
+            if !warm.is_empty() {
+                decoder.feed(&warm);
+                tokio::time::sleep(Duration::from_millis(110)).await;
+                decoder.clear_output();
+            }
+        }
+        let cleanup_decoder = decoder.clone();
+        map.insert(
+            key.clone(),
+            DigitalSession {
+                decoder,
+                next_start: start,
+                last_used: Instant::now(),
+            },
+        );
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                if !cleanup_decoder.alive() {
+                    break;
+                }
+                let idle = {
+                    let guard = digital_sessions().lock().await;
+                    match guard.values().find(|s| Arc::ptr_eq(&s.decoder, &cleanup_decoder)) {
+                        Some(s) => s.last_used.elapsed() > DIGITAL_SESSION_IDLE,
+                        None => true,
+                    }
+                };
+                if !idle {
+                    continue;
+                }
+                let removed = {
+                    let mut guard = digital_sessions().lock().await;
+                    let key = guard
+                        .iter()
+                        .find(|(_, s)| Arc::ptr_eq(&s.decoder, &cleanup_decoder))
+                        .map(|(k, _)| k.clone());
+                    key.and_then(|k| guard.remove(&k))
+                };
+                if let Some(old) = removed {
+                    old.decoder.stop().await;
+                } else {
+                    cleanup_decoder.stop().await;
+                }
+                break;
+            }
+        });
+    }
+    let session = map
+        .get_mut(&key)
+        .ok_or_else(|| IqError::invalid("DSD-FME session unavailable"))?;
+    let disc = digital_discriminator_pcm(sess, start, duration, offset_hz, bw);
+    if !disc.is_empty() {
+        session.decoder.feed(&disc);
+    }
+    let out = session
+        .decoder
+        .read_pcm16_wait(
+            target_bytes,
+            if fresh { Duration::from_millis(220) } else { Duration::from_millis(140) },
+        )
+        .await;
+    session.next_start = start + duration;
+    session.last_used = Instant::now();
+    if out.len() == target_bytes {
+        Ok(out)
+    } else if out.len() > target_bytes {
+        Ok(out[..target_bytes].to_vec())
+    } else {
+        let mut padded = out;
+        padded.resize(target_bytes, 0);
+        Ok(padded)
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -703,7 +703,12 @@ async fn iq_audio(
     let Some(sess) = iq::get_session(&iq_id) else {
         return iq_not_found();
     };
-    match iq::demod_chunk(&sess, start, duration, offset, &mode, bw) {
+    let result = if iq::is_digital_mode(&mode) {
+        iq::demod_chunk_digital(&sess, start, duration, offset, &mode, bw).await
+    } else {
+        iq::demod_chunk(&sess, start, duration, offset, &mode, bw)
+    };
+    match result {
         Ok(pcm) => {
             let samples = pcm.len() / 2;
             Response::builder()

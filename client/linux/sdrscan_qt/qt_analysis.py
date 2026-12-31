@@ -70,8 +70,11 @@ import qt_theme as T  # noqa: E402
 from qt_players import FilePlayer, StreamPlayer  # noqa: E402
 
 IQ_FORMATS = ["auto", "cu8", "cs16", "cf32", "wav"]
-IQ_MODES = ["am", "nfm", "wfm", "usb", "lsb"]
-DEFAULT_IQ_BW_KHZ = {"am": 9.0, "nfm": 12.5, "wfm": 200.0, "usb": 3.0, "lsb": 3.0}
+IQ_MODES = ["am", "nfm", "wfm", "usb", "lsb", "p25", "dmr", "nxdn", "nxdn96"]
+DEFAULT_IQ_BW_KHZ = {
+    "am": 9.0, "nfm": 12.5, "wfm": 200.0, "usb": 3.0, "lsb": 3.0,
+    "p25": 12.5, "dmr": 12.5, "nxdn": 8.0, "nxdn96": 12.5,
+}
 ANALYSIS_FFTS = [256, 512, 1024, 2048]
 IQ_AVG_OPTIONS = [1, 2, 3, 4, 6, 8, 10, 12]
 DEFAULT_ANALYSIS_CONTRAST = 3.218840579710143

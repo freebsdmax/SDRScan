@@ -419,7 +419,7 @@ class MultiDevice(SdrDevice):
         self._iq_cu8_recording = False
         self._iq_record_slot_ids: set[str] = set()
         self._iq_tap_queue: asyncio.Queue = asyncio.Queue(maxsize=64)
-        self.spectrum_fps = "auto"
+        self.spectrum_fps = "30"
         self.channel_filter_window = config.normalize_filter_window(
             saved.get("filter_window", "blackman-harris-4")
         )

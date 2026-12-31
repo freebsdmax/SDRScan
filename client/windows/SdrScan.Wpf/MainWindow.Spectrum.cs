@@ -109,7 +109,7 @@ public partial class MainWindow
     private double _displayOffset = DefaultDisplayOffset;
     private bool _syncingDisplay;
     private bool _syncingFps;
-    private string _spectrumFps = "auto";
+    private string _spectrumFps = "30";
     private static readonly string[] SpectrumFpsChoices = { "Авто", "5", "10", "12", "15", "20", "30" };
     private bool _syncingFilter;
     private string _channelFilterWindow = "blackman-harris-4";

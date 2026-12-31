@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 
 namespace SdrScan.Wpf;
 
@@ -35,8 +38,13 @@ internal sealed class LocalIqFile : IDisposable
     private readonly int _bytesPerIq;
     private readonly string _kind; // u8 | s16 | f32
     private readonly object _ioLock = new();
+    private readonly object _digitalLock = new();
+    private LocalDsdFme? _digital;
     private FileStream? _fs;
     private bool _disposed;
+
+    public static bool IsDigitalMode(string mode) =>
+        mode is "p25" or "dmr" or "nxdn" or "nxdn96";
 
     private LocalIqFile(string path, string format, string kind, double sampleRate,
         double centerFreq, long dataOffset, long totalSamples, int bytesPerIq, long sizeBytes)
@@ -600,13 +608,28 @@ internal sealed class LocalIqFile : IDisposable
         "wfm" => 200000.0,
         "usb" => 3000.0,
         "lsb" => 3000.0,
+        "p25" => 12500.0,
+        "dmr" => 12500.0,
+        "nxdn" => 8000.0,
+        "nxdn96" => 12500.0,
         _ => 12500.0,
     };
+
+    public void StopDigital()
+    {
+        lock (_digitalLock)
+        {
+            try { _digital?.Dispose(); } catch { /* ignore */ }
+            _digital = null;
+        }
+    }
 
     public byte[] DemodChunk(double startS, double durationS, double offsetHz,
         string mode, double bwHz)
     {
         mode = (mode ?? "nfm").ToLowerInvariant();
+        if (IsDigitalMode(mode))
+            return DemodDigitalChunk(startS, durationS, offsetHz, mode, bwHz);
         if (mode is not ("am" or "nfm" or "wfm" or "usb" or "lsb"))
             throw new InvalidOperationException($"режим {mode} не підтримується для IQ-плеєра");
         var duration = Math.Clamp(durationS, 0.05, 5.0);
@@ -830,14 +853,379 @@ internal sealed class LocalIqFile : IDisposable
         return picked;
     }
 
+    private byte[] DemodDigitalChunk(double startS, double durationS, double offsetHz,
+        string mode, double bwHz)
+    {
+        var duration = Math.Clamp(durationS, 0.05, 5.0);
+        var sr = SampleRate;
+        if (Math.Abs(offsetHz) > sr * 0.5)
+            throw new InvalidOperationException("VFO поза смугою IQ-файлу");
+        var bw = bwHz > 0 ? bwHz : DefaultBw(mode);
+        bw = Math.Clamp(bw, 500.0, Math.Min(250000.0, sr * 0.95));
+        var outSamples = (int)Math.Round(duration * 16000.0);
+        if (outSamples <= 0) return Array.Empty<byte>();
+        var targetBytes = outSamples * 2;
+        var start = double.IsNaN(startS) ? 0.0 : Math.Max(0.0, startS);
+        var key = mode + "|" + offsetHz.ToString("0.0", CultureInfo.InvariantCulture) +
+                  "|" + bw.ToString("0.0", CultureInfo.InvariantCulture);
+        lock (_digitalLock)
+        {
+            var reuse = _digital != null && _digital.Alive && _digital.Key == key &&
+                         Math.Abs(_digital.NextStart - start) <= 0.05;
+            var fresh = false;
+            if (!reuse)
+            {
+                try { _digital?.Dispose(); } catch { /* ignore */ }
+                _digital = null;
+                _digital = new LocalDsdFme(mode) { Key = key };
+                fresh = true;
+                if (start > 0.05)
+                {
+                    var pre = Math.Min(0.5, start);
+                    var warm = DigitalDiscriminator(start - pre, pre, offsetHz, bw);
+                    if (warm.Length > 0)
+                    {
+                        _digital.Feed(warm);
+                        Thread.Sleep(110);
+                        _digital.ClearOutput();
+                    }
+                }
+            }
+            var disc = DigitalDiscriminator(start, duration, offsetHz, bw);
+            if (disc.Length > 0) _digital!.Feed(disc);
+            var raw = _digital!.ReadRaw(targetBytes, fresh ? 220 : 140);
+            _digital.NextStart = start + duration;
+            return LocalDsdFme.RawToPcm16(raw, mode, targetBytes);
+        }
+    }
+
+    /// <summary>
+    /// 48 kHz FM-discriminator PCM16 stream DSD-FME expects, built from an IQ
+    /// slice with the VFO offset applied (same pipeline as the live tuner).
+    /// </summary>
+    private byte[] DigitalDiscriminator(double startS, double durationS,
+        double offsetHz, double bw)
+    {
+        var sr = SampleRate;
+        if (!(sr > 0) || durationS <= 0) return Array.Empty<byte>();
+        var startSample = (long)Math.Round(Math.Max(0.0, startS) * sr);
+        if (startSample >= TotalSamples) return Array.Empty<byte>();
+        var count = (int)Math.Min(Math.Round(durationS * sr), TotalSamples - startSample);
+        if (count < 16) return Array.Empty<byte>();
+        var got = ReadIq(startSample, count, out var re, out var im);
+        if (got < 16) return Array.Empty<byte>();
+        var w = -2.0 * Math.PI * offsetHz / sr;
+        var cw = Math.Cos(w);
+        var sw = Math.Sin(w);
+        var cosP = Math.Cos(w * startSample);
+        var sinP = Math.Sin(w * startSample);
+        for (var i = 0; i < got; i++)
+        {
+            var ri = re[i];
+            var qi = im[i];
+            re[i] = (float)(ri * cosP - qi * sinP);
+            im[i] = (float)(ri * sinP + qi * cosP);
+            var nc = cosP * cw - sinP * sw;
+            var ns = sinP * cw + cosP * sw;
+            cosP = nc;
+            sinP = ns;
+            if ((i & 4095) == 4095)
+            {
+                var ph = w * (startSample + i + 1);
+                cosP = Math.Cos(ph);
+                sinP = Math.Sin(ph);
+            }
+        }
+        var decim = Math.Max(1, (int)Math.Round(sr / 48000.0));
+        var workSr = sr / decim;
+        DecimateAvg(ref re, ref im, decim);
+        if (re.Length < 8) return Array.Empty<byte>();
+        var cutoff = Math.Max(500.0, Math.Min(bw * 0.5, workSr * 0.45));
+        FirComplex(ref re, ref im, cutoff, workSr, 65);
+        var srcN = re.Length - 1;
+        if (srcN < 1) return Array.Empty<byte>();
+        var inst = new float[srcN];
+        var scale = workSr / (2.0 * Math.PI) * 1.5;
+        for (var i = 1; i < re.Length; i++)
+        {
+            var pr = re[i] * re[i - 1] + im[i] * im[i - 1];
+            var pi = im[i] * re[i - 1] - re[i] * im[i - 1];
+            inst[i - 1] = (float)(Math.Atan2(pi, pr) * scale);
+        }
+        var outN = Math.Max(1, (int)Math.Round(got * 48000.0 / sr));
+        var pcm = new byte[outN * 2];
+        for (var i = 0; i < outN; i++)
+        {
+            var pos = i * (double)srcN / outN;
+            var lo = Math.Min(srcN - 1, (int)Math.Floor(pos));
+            var hi = Math.Min(srcN - 1, lo + 1);
+            var frac = pos - lo;
+            var v = inst[lo] * (1.0 - frac) + inst[hi] * frac;
+            var iv = (short)Math.Clamp(Math.Round(v), -32767.0, 32767.0);
+            pcm[i * 2] = (byte)(iv & 0xFF);
+            pcm[i * 2 + 1] = (byte)((iv >> 8) & 0xFF);
+        }
+        return pcm;
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        StopDigital();
         lock (_ioLock)
         {
             try { _fs?.Dispose(); } catch { /* ignore */ }
             _fs = null;
         }
+    }
+}
+
+/// <summary>
+/// One local DSD-FME child process for offline digital voice playback
+/// (P25 / DMR / NXDN / NXDN96) in the Windows client.
+/// </summary>
+internal sealed class LocalDsdFme : IDisposable
+{
+    private readonly Process _proc;
+    private readonly Stream _stdin;
+    private readonly object _lock = new();
+    private readonly Queue<byte> _out = new();
+    private readonly int _channels;
+    private bool _disposed;
+
+    public string Key { get; set; } = "";
+    public double NextStart { get; set; }
+    public bool Alive
+    {
+        get
+        {
+            try { return !_disposed && !_proc.HasExited; }
+            catch { return false; }
+        }
+    }
+
+    private static string ModeFlag(string mode) => mode switch
+    {
+        "p25" => "-ft",
+        "dmr" => "-fs",
+        "nxdn" => "-fi",
+        "nxdn96" => "-fn",
+        _ => throw new ArgumentException("unsupported digital mode: " + mode),
+    };
+
+    private static string? FindExe()
+    {
+        var env = Environment.GetEnvironmentVariable("SDRSCAN_DSD_FME");
+        if (!string.IsNullOrWhiteSpace(env) && File.Exists(env)) return env;
+        var dirs = new List<string>();
+        try
+        {
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            for (var i = 0; i < 8 && dir != null; i++, dir = dir.Parent)
+            {
+                dirs.Add(dir.FullName);
+                dirs.Add(Path.Combine(dir.FullName, "dsd-fme"));
+                dirs.Add(Path.Combine(dir.FullName, "vendor", "windows-dsd-fme"));
+            }
+        }
+        catch { /* ignore */ }
+        foreach (var root in new[]
+                 {
+                     Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                     Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                 })
+        {
+            if (string.IsNullOrWhiteSpace(root)) continue;
+            dirs.Add(Path.Combine(root, "SDR Scan Server", "dsd-fme"));
+            dirs.Add(Path.Combine(root, "SDR Scan Server"));
+        }
+        foreach (var dir in dirs)
+        {
+            try
+            {
+                var candidate = Path.Combine(dir, "dsd-fme.exe");
+                if (File.Exists(candidate)) return candidate;
+            }
+            catch { /* ignore */ }
+        }
+        var path = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (var part in path.Split(Path.PathSeparator))
+        {
+            if (string.IsNullOrWhiteSpace(part)) continue;
+            try
+            {
+                var candidate = Path.Combine(part.Trim('"'), "dsd-fme.exe");
+                if (File.Exists(candidate)) return candidate;
+            }
+            catch { /* ignore */ }
+        }
+        return null;
+    }
+
+    public LocalDsdFme(string mode)
+    {
+        var exe = FindExe() ??
+                  throw new InvalidOperationException(
+                      "DSD-FME не знайдено (потрібен для цифрових режимів P25/DMR/NXDN)");
+        _channels = mode is "p25" or "dmr" ? 2 : 1;
+        var psi = new ProcessStartInfo
+        {
+            FileName = exe,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = Path.GetDirectoryName(exe) ?? Environment.CurrentDirectory,
+        };
+        foreach (var arg in new[]
+                 {
+                     ModeFlag(mode), "-i", "-", "-o", "-", "-s", "48000",
+                 })
+            psi.ArgumentList.Add(arg);
+        try { psi.Environment["CYGWIN"] = "nodosfilewarning"; } catch { /* ignore */ }
+        _proc = new Process { StartInfo = psi };
+        if (!_proc.Start())
+            throw new InvalidOperationException("не вдалося запустити DSD-FME");
+        _stdin = _proc.StandardInput.BaseStream;
+        new Thread(ReadLoop) { IsBackground = true }.Start();
+        new Thread(ErrLoop) { IsBackground = true }.Start();
+        Thread.Sleep(40);
+        if (_proc.HasExited)
+        {
+            var code = _proc.ExitCode;
+            Dispose();
+            throw new InvalidOperationException($"DSD-FME завершився одразу (код {code})");
+        }
+    }
+
+    private void ReadLoop()
+    {
+        try
+        {
+            var stream = _proc.StandardOutput.BaseStream;
+            var buf = new byte[4096];
+            int n;
+            while ((n = stream.Read(buf, 0, buf.Length)) > 0)
+            {
+                lock (_lock)
+                {
+                    for (var i = 0; i < n; i++) _out.Enqueue(buf[i]);
+                }
+            }
+        }
+        catch { /* process closed */ }
+    }
+
+    private void ErrLoop()
+    {
+        try
+        {
+            var stream = _proc.StandardError.BaseStream;
+            var buf = new byte[4096];
+            while (stream.Read(buf, 0, buf.Length) > 0) { /* drain */ }
+        }
+        catch { /* process closed */ }
+    }
+
+    public void Feed(byte[] data)
+    {
+        if (data.Length == 0) return;
+        try
+        {
+            _stdin.Write(data, 0, data.Length);
+            _stdin.Flush();
+        }
+        catch { /* decoder exited */ }
+    }
+
+    public void ClearOutput()
+    {
+        lock (_lock) _out.Clear();
+    }
+
+    public byte[] ReadRaw(int targetBytes, int timeoutMs)
+    {
+        var frameBytes = _channels * 2;
+        var rawTarget = _channels == 2 ? targetBytes : targetBytes / 2;
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
+            lock (_lock)
+            {
+                if (_out.Count >= rawTarget) break;
+            }
+            if (!Alive || sw.ElapsedMilliseconds >= timeoutMs) break;
+            Thread.Sleep(3);
+        }
+        lock (_lock)
+        {
+            var available = _out.Count - (_out.Count % frameBytes);
+            var take = Math.Min(available, rawTarget);
+            take -= take % frameBytes;
+            var raw = new byte[Math.Max(0, take)];
+            for (var i = 0; i < take; i++) raw[i] = _out.Dequeue();
+            return raw;
+        }
+    }
+
+    public static byte[] RawToPcm16(byte[] raw, string mode, int targetBytes)
+    {
+        var channels = mode is "p25" or "dmr" ? 2 : 1;
+        var frameBytes = channels * 2;
+        var frames = raw.Length / frameBytes;
+        var outBytes = new byte[targetBytes];
+        if (frames <= 0) return outBytes;
+        var mono = new short[frames];
+        for (var i = 0; i < frames; i++)
+        {
+            var off = i * frameBytes;
+            var s0 = (short)(raw[off] | (raw[off + 1] << 8));
+            if (channels == 2)
+            {
+                var s1 = (short)(raw[off + 2] | (raw[off + 3] << 8));
+                mono[i] = (short)(((int)s0 + s1) >> 1);
+            }
+            else
+            {
+                mono[i] = s0;
+            }
+        }
+        var outSamples = targetBytes / 2;
+        for (var i = 0; i < outSamples; i++)
+        {
+            var si = i / 2;
+            short v;
+            if (si >= frames) v = 0;
+            else if ((i & 1) == 0) v = mono[si];
+            else
+            {
+                var a = mono[si];
+                var b = si + 1 < frames ? mono[si + 1] : a;
+                v = (short)(((int)a + b) >> 1);
+            }
+            outBytes[2 * i] = (byte)(v & 0xFF);
+            outBytes[2 * i + 1] = (byte)((v >> 8) & 0xFF);
+        }
+        return outBytes;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try { _stdin.Dispose(); } catch { /* ignore */ }
+        try
+        {
+            if (!_proc.HasExited)
+            {
+                _proc.Kill(true);
+                _proc.WaitForExit(400);
+            }
+        }
+        catch { /* ignore */ }
+        try { _proc.Dispose(); } catch { /* ignore */ }
+        lock (_lock) _out.Clear();
     }
 }

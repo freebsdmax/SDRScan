@@ -322,6 +322,23 @@ class DsdFmeDecoder:
             out16 = out16[:target_bytes]
         return out16
 
+    async def read_pcm16_wait(self, target_bytes: int, timeout: float = 0.15) -> bytes:
+        """Offline playback: wait up to ``timeout`` for enough decoded output
+        (zero-padded when the channel is silent / has no sync)."""
+        if target_bytes <= 0:
+            return b""
+        raw_target = target_bytes if self.channels == 2 else target_bytes // 2
+        deadline = time.monotonic() + max(0.0, timeout)
+        while self.alive and not self._has_output(raw_target):
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.003)
+        return await self.read_pcm16(target_bytes)
+
+    def clear_output(self) -> None:
+        with self._output_lock:
+            self._output.clear()
+
     def _has_output(self, needed: int) -> bool:
         with self._output_lock:
             return len(self._output) >= needed

@@ -73,7 +73,7 @@ pub fn defaults() -> Map<String, Value> {
         "bandwidth_by_mode": {"wfm": 200000, "dmr": 12500, "nxdn": 8000, "nxdn96": 12500},
         "spectrum_avg": 8,
         "spectrum_flatten": false,
-        "spectrum_fps": "auto",
+        "spectrum_fps": "30",
         "channel_filter_window": "blackman-harris-4",
         "channel_filter_order": 0,
         "filter_audio": true,

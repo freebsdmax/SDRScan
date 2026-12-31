@@ -49,7 +49,7 @@ public sealed class ServerConfig
     };
     public int SpectrumAvg { get; set; } = 8;
     public bool SpectrumFlatten { get; set; } = true;
-    public string SpectrumFps { get; set; } = "auto";
+    public string SpectrumFps { get; set; } = "30";
     public string ChannelFilterWindow { get; set; } = "blackman-harris-4";
     public int ChannelFilterOrder { get; set; }
     public bool FilterAudio { get; set; } = true;

@@ -159,7 +159,7 @@ class ScanEngine:
         self.bandwidth_by_mode: dict[str, int] = dict(saved["bandwidth_by_mode"])
         self.spectrum_avg = saved["avg"]
         self.spectrum_flatten = saved["flatten"]
-        self.spectrum_fps = config.normalize_spectrum_fps(saved.get("spectrum_fps", "auto"))
+        self.spectrum_fps = config.normalize_spectrum_fps(saved.get("spectrum_fps", "30"))
         self.filter_window = config.normalize_filter_window(
             saved.get("filter_window", "blackman-harris-4")
         )
@@ -2689,7 +2689,7 @@ class ScanEngine:
             return False
 
     def _panorama_interval(self) -> float:
-        fps_text = str(getattr(self, "spectrum_fps", "auto") or "auto").strip().lower()
+        fps_text = str(getattr(self, "spectrum_fps", "30") or "30").strip().lower()
         if fps_text in ("", "auto"):
             return 0.066
         try:
@@ -2764,7 +2764,7 @@ class ScanEngine:
             if self._pano_loop_active:
                 return
             now = time.monotonic()
-            if now - self._last_pano_emit < 0.055:
+            if now - self._last_pano_emit < self._panorama_interval():
                 return
             await self._publish_panorama_frame()
             return

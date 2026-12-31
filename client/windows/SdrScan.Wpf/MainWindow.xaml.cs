@@ -271,6 +271,9 @@ public partial class MainWindow : Window
             }
             ApplyAnalysisSettings(settings.AnalysisZoom, settings.AnalysisContrast,
                 settings.AnalysisOffset, settings.AnalysisVolume, settings.AnalysisFft);
+            _analysisFps = Math.Clamp(settings.AnalysisFps is >= 5 and <= 30 ? settings.AnalysisFps : 30, 5, 30);
+            ApplyAnalysisFps();
+            SyncAnalysisFpsBox();
             var savedFilter = settings.AudioFilter;
             _audioFilter = savedFilter != null && !savedFilter.IsLegacyDefaultFilter()
                 ? savedFilter.Sanitized()
@@ -353,6 +356,7 @@ public partial class MainWindow : Window
                     AnalysisOffset = _analysisOffset,
                     AnalysisVolume = _analysisVolume,
                     AnalysisFft = analysisFft,
+                    AnalysisFps = _analysisFps,
                     AnalysisIqAvg = _iqWfAvg,
                     AnalysisIqFlatten = _iqWfFlatten,
                     WaterfallAvg = _waterfallAvg,

@@ -386,7 +386,7 @@ Python і Rust ядра; у картці пристрою — підсиленн
 | POST | `/api/iq/recordings/{id}/open` | відкрити збережений IQ-запис як сесію аналізу |
 | GET | `/api/iq/{id}/spectrum` | спектр IQ-файлу |
 | GET | `/api/iq/{id}/waterfall` | водоспад IQ-файлу |
-| GET | `/api/iq/{id}/audio` | демодульоване аудіо IQ-файлу |
+| GET | `/api/iq/{id}/audio` | демодульоване аудіо IQ-файлу (`mode`: `am`, `nfm`, `wfm`, `usb`, `lsb`, `p25`, `dmr`, `nxdn`, `nxdn96`) |
 | GET | `/api/iq/{id}/scan` | пошук сигналів у IQ-файлі (`fft`, `threshold_db`) |
 
 Назви полів IQ-метаданих: `id`, `name`, `path`, `file`, `format`, `sample_rate`, `center_freq`, `freq_low_hz`,

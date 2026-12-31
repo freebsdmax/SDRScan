@@ -37,7 +37,10 @@ public partial class MainWindow
     private WaveOutEvent? _analysisOut;
     private RawSourceWaveStream? _analysisStream;
     private MemoryStream? _analysisMemory;
-    private readonly DispatcherTimer _analysisTimer = new() { Interval = TimeSpan.FromMilliseconds(60) };
+    private readonly DispatcherTimer _analysisTimer = new() { Interval = TimeSpan.FromMilliseconds(33) };
+    private int _analysisFps = 30;
+    private static readonly string[] AnalysisFpsChoices = { "5", "10", "15", "20", "25", "30" };
+    private bool _syncingAnalysisFps;
     private bool _analysisComboBusy;
 
     // playback filters (copies in memory only; the source file is never written)
@@ -87,6 +90,12 @@ public partial class MainWindow
         SpecImage.Source = _analysisSpecBitmap;
         AnalysisCombo.ItemsSource = _local;
         _analysisTimer.Tick += (_, _) => OnAnalysisTimer();
+        if (AnalysisFpsBox != null)
+        {
+            AnalysisFpsBox.ItemsSource = AnalysisFpsChoices;
+        }
+        SyncAnalysisFpsBox();
+        ApplyAnalysisFps();
         _analysisRenderTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
         _analysisRenderTimer.Tick += async (_, _) =>
         {
@@ -811,6 +820,41 @@ public partial class MainWindow
         if (resetCursor) _analysisPosSeconds = 0;
         AnalysisPlayBtn.Content = "▶  Відтворити";
         UpdateAnalysisCursors();
+    }
+
+    private void SyncAnalysisFpsBox()
+    {
+        if (AnalysisFpsBox == null) return;
+        var label = Math.Clamp(_analysisFps, 5, 30).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (!AnalysisFpsBox.Items.Contains(label)) return;
+        _syncingAnalysisFps = true;
+        try
+        {
+            AnalysisFpsBox.SelectedItem = label;
+        }
+        finally
+        {
+            _syncingAnalysisFps = false;
+        }
+    }
+
+    private void ApplyAnalysisFps()
+    {
+        _analysisFps = Math.Clamp(_analysisFps, 5, 30);
+        if (_analysisTimer != null)
+            _analysisTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(10.0, 1000.0 / _analysisFps));
+    }
+
+    private void AnalysisFps_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_analysisReady || _syncingAnalysisFps) return;
+        if (AnalysisFpsBox?.SelectedItem is not string text || !int.TryParse(text, out var fps)) return;
+        fps = Math.Clamp(fps, 5, 30);
+        if (fps == _analysisFps) return;
+        _analysisFps = fps;
+        ApplyAnalysisFps();
+        _iqLastPollUtc = DateTime.MinValue;
+        SaveSettings();
     }
 
     private void OnAnalysisTimer()

@@ -795,7 +795,8 @@ public partial class MainWindow
         _iqSourceRecordingId = null;
         _iqInfo = info;
         var mode = (info.Mode ?? "").Trim().ToLowerInvariant();
-        if (mode is not ("am" or "nfm" or "wfm" or "usb" or "lsb")) mode = "nfm";
+        if (mode is not ("am" or "nfm" or "wfm" or "usb" or "lsb"
+                or "p25" or "dmr" or "nxdn" or "nxdn96")) mode = "nfm";
         var offsetLimit = Math.Max(0.0, info.SampleRate * 0.48);
         var offset = Math.Clamp(double.IsFinite(info.OffsetHz) ? info.OffsetHz : 0.0,
             -offsetLimit, offsetLimit);
@@ -1003,6 +1004,8 @@ public partial class MainWindow
             "wfm" => 200.0,
             "usb" => 3.0,
             "lsb" => 3.0,
+            "nxdn" => 8.0,
+            "p25" or "dmr" or "nxdn96" => 12.5,
             _ => 12.5,
         };
         if (IqBwBox != null)
@@ -1778,6 +1781,7 @@ public partial class MainWindow
     private void StopIqPlayback(bool keepPosition)
     {
         _iqPlaying = false;
+        try { _iqLocalFile?.StopDigital(); } catch { /* ignore */ }
         var cts = _iqAudioCts;
         _iqAudioCts = null;
         if (cts != null)
@@ -1901,7 +1905,8 @@ public partial class MainWindow
         _analysisPosSeconds = Math.Clamp(pos, 0.0, _iqInfo.DurationS);
         UpdateAnalysisCursors();
         var now = DateTime.UtcNow;
-        if ((now - _iqLastPollUtc).TotalMilliseconds >= 150.0)
+        var pollMs = Math.Max(10.0, 1000.0 / Math.Max(1, _analysisFps));
+        if ((now - _iqLastPollUtc).TotalMilliseconds >= pollMs - 4.0)
         {
             _iqLastPollUtc = now;
             _ = RequestIqSpectrumAsync(_analysisPosSeconds, appendRow: true);
