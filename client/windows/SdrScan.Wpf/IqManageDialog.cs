@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -21,23 +22,31 @@ internal sealed class IqManageDialog : Window
     public IqManageAction Action { get; private set; } = IqManageAction.Cancel;
     public List<string> SelectedIds { get; } = new();
 
-    private readonly IReadOnlyList<IqRecordingRow> _items;
+    private IReadOnlyList<IqRecordingRow> _items;
     private readonly List<CheckBox> _checks = new();
+    private readonly StackPanel _listStack;
     private readonly Button _syncSelected;
     private readonly Button _deleteServerSelected;
     private readonly Button _deleteClientSelected;
     private readonly TextBlock _countText;
+    private readonly TextBlock _statusText;
     private readonly Border _confirmOverlay;
     private readonly TextBlock _confirmTitle;
     private readonly TextBlock _confirmMessage;
+    private readonly Func<IReadOnlyList<IqRecordingRow>, IReadOnlyList<string>, Action<string>,
+        Task<IReadOnlyList<IqRecordingRow>>>? _syncAction;
     private List<string> _pendingIds = new();
     private IqManageAction _pendingAction = IqManageAction.Cancel;
     private bool _syncingChecks;
+    private bool _busy;
 
     public IqManageDialog(IReadOnlyList<IqRecordingRow> items,
-        string serverDir = "", string clientDir = "")
+        string serverDir = "", string clientDir = "",
+        Func<IReadOnlyList<IqRecordingRow>, IReadOnlyList<string>, Action<string>,
+            Task<IReadOnlyList<IqRecordingRow>>>? syncAction = null)
     {
         _items = items;
+        _syncAction = syncAction;
 
         Title = "Керування IQ-записами";
         Width = 820;
@@ -168,51 +177,12 @@ internal sealed class IqManageDialog : Window
             Padding = new Thickness(8),
             Margin = new Thickness(0, 10, 0, 10),
         };
-        var listStack = new StackPanel();
-        if (_items.Count == 0)
-        {
-            listStack.Children.Add(new TextBlock
-            {
-                Text = "Збережених IQ-записів немає.",
-                Foreground = muted,
-                FontSize = 12,
-                Margin = new Thickness(10, 18, 10, 18),
-                HorizontalAlignment = HorizontalAlignment.Center,
-            });
-        }
-        else
-        {
-            for (var i = 0; i < _items.Count; i++)
-            {
-                var rec = _items[i];
-                var rowBorder = new Border
-                {
-                    Background = card2,
-                    CornerRadius = new CornerRadius(7),
-                    Padding = new Thickness(8, 6, 8, 6),
-                    Margin = new Thickness(0, 0, 0, 4),
-                };
-                var cb = new CheckBox
-                {
-                    Content = rec.Display,
-                    Foreground = text,
-                    Tag = rec.Rec.Id,
-                    ToolTip = rec.LocationDetails,
-                    VerticalAlignment = VerticalAlignment.Center,
-                };
-                AutomationProperties.SetAutomationId(cb, $"IqManageItem_{i}");
-                cb.Checked += (_, _) => UpdateSelectionState();
-                cb.Unchecked += (_, _) => UpdateSelectionState();
-                _checks.Add(cb);
-                rowBorder.Child = cb;
-                listStack.Children.Add(rowBorder);
-            }
-        }
+        _listStack = new StackPanel();
         var listScroll = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Content = listStack,
+            Content = _listStack,
         };
         listBorder.Child = listScroll;
         Grid.SetRow(listBorder, 1);
@@ -227,7 +197,17 @@ internal sealed class IqManageDialog : Window
             FontSize = 11,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        bottom.Children.Add(_countText);
+        _statusText = new TextBlock
+        {
+            Foreground = muted,
+            FontSize = 10,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var countStack = new StackPanel { Orientation = Orientation.Vertical };
+        countStack.Children.Add(_countText);
+        countStack.Children.Add(_statusText);
+        bottom.Children.Add(countStack);
         var actionButtons = new StackPanel { Orientation = Orientation.Horizontal };
         _syncSelected = new Button
         {
@@ -240,7 +220,7 @@ internal sealed class IqManageDialog : Window
             ToolTip = "Завантажити вибрані IQ-записи на цей комп'ютер для локального аналізу",
         };
         AutomationProperties.SetAutomationId(_syncSelected, "IqManageSyncSelected");
-        _syncSelected.Click += (_, _) => BeginAction(IqManageAction.SyncSelected);
+        _syncSelected.Click += async (_, _) => await SyncSelectedAsync();
         actionButtons.Children.Add(_syncSelected);
         _deleteServerSelected = new Button
         {
@@ -389,7 +369,80 @@ internal sealed class IqManageDialog : Window
             e.Handled = true;
         };
 
+        RenderRows();
         UpdateSelectionState();
+    }
+
+    private void RenderRows()
+    {
+        _listStack.Children.Clear();
+        _checks.Clear();
+        if (_items.Count == 0)
+        {
+            _listStack.Children.Add(new TextBlock
+            {
+                Text = "Збережених IQ-записів немає.",
+                Foreground = new SolidColorBrush(Color.FromRgb(0x8B, 0x98, 0xA5)),
+                FontSize = 12,
+                Margin = new Thickness(10, 18, 10, 18),
+                HorizontalAlignment = HorizontalAlignment.Center,
+            });
+            return;
+        }
+        var card2 = new SolidColorBrush(Color.FromRgb(0x1B, 0x25, 0x32));
+        var text = new SolidColorBrush(Color.FromRgb(0xE6, 0xED, 0xF3));
+        for (var i = 0; i < _items.Count; i++)
+        {
+            var rec = _items[i];
+            var rowBorder = new Border
+            {
+                Background = card2,
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(8, 6, 8, 6),
+                Margin = new Thickness(0, 0, 0, 4),
+            };
+            var cb = new CheckBox
+            {
+                Content = rec.Display,
+                Foreground = text,
+                Tag = rec.Rec.Id,
+                ToolTip = rec.LocationDetails,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            AutomationProperties.SetAutomationId(cb, $"IqManageItem_{i}");
+            cb.Checked += (_, _) => UpdateSelectionState();
+            cb.Unchecked += (_, _) => UpdateSelectionState();
+            _checks.Add(cb);
+            rowBorder.Child = cb;
+            _listStack.Children.Add(rowBorder);
+        }
+    }
+
+    private async Task SyncSelectedAsync()
+    {
+        if (_busy || _syncAction == null) return;
+        var rows = SelectedRows();
+        var ids = rows.Select(r => r.Rec.Id).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (ids.Count == 0) return;
+        _busy = true;
+        UpdateSelectionState();
+        _statusText.Text = $"Синхронізація {ids.Count} запис(ів)…";
+        try
+        {
+            var updated = await _syncAction(rows, ids, msg => _statusText.Text = msg);
+            if (updated != null) _items = updated;
+            RenderRows();
+            _statusText.Text = "Синхронізацію завершено.";
+        }
+        catch (Exception ex)
+        {
+            _statusText.Text = "Помилка синхронізації: " + ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+            UpdateSelectionState();
+        }
     }
 
     private void SetAllChecked(bool value)
@@ -426,21 +479,21 @@ internal sealed class IqManageDialog : Window
             _countText.Text = $"Вибрано: {count} з {_items.Count} (сервер: {serverCount}, клієнт: {clientCount})";
         if (_syncSelected != null)
         {
-            _syncSelected.IsEnabled = count > 0;
+            _syncSelected.IsEnabled = !_busy && count > 0;
             _syncSelected.Content = count > 0
                 ? $"Синхронізувати вибрані ({count})"
                 : "Синхронізувати вибрані";
         }
         if (_deleteServerSelected != null)
         {
-            _deleteServerSelected.IsEnabled = serverCount > 0;
+            _deleteServerSelected.IsEnabled = !_busy && serverCount > 0;
             _deleteServerSelected.Content = serverCount > 0
                 ? $"Видалити із сервера ({serverCount})"
                 : "Видалити із сервера";
         }
         if (_deleteClientSelected != null)
         {
-            _deleteClientSelected.IsEnabled = clientCount > 0;
+            _deleteClientSelected.IsEnabled = !_busy && clientCount > 0;
             _deleteClientSelected.Content = clientCount > 0
                 ? $"Видалити з клієнта ({clientCount})"
                 : "Видалити з клієнта";

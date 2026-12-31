@@ -374,16 +374,15 @@ public partial class MainWindow
             }
             catch { /* ignore */ }
         }
-        var dialog = new IqManageDialog(rows, serverDir, ClientIqDirectory()) { Owner = this };
+        var dialog = new IqManageDialog(rows, serverDir, ClientIqDirectory(),
+            (syncRows, syncIds, progress) => SyncIqRowsAsync(syncRows, syncIds, progress))
+        {
+            Owner = this,
+        };
         dialog.Resources[typeof(Button)] = FindResource(typeof(Button));
         if (dialog.ShowDialog() != true) return;
         var ids = dialog.SelectedIds.ToList();
         if (ids.Count == 0) return;
-        if (dialog.Action == IqManageAction.SyncSelected)
-        {
-            await SyncIqRowsAsync(rows, ids);
-            return;
-        }
         var deleteServer = dialog.Action == IqManageAction.DeleteServerSelected;
         var deleteClient = dialog.Action == IqManageAction.DeleteClientSelected;
         if (!deleteServer && !deleteClient) return;
@@ -676,9 +675,15 @@ public partial class MainWindow
         }
     }
 
-    private async Task SyncIqRowsAsync(
-        IReadOnlyList<IqRecordingRow> rows, IReadOnlyList<string> ids)
+    private async Task<IReadOnlyList<IqRecordingRow>> SyncIqRowsAsync(
+        IReadOnlyList<IqRecordingRow> rows, IReadOnlyList<string> ids,
+        Action<string>? progress = null)
     {
+        void Report(string text)
+        {
+            progress?.Invoke(text);
+            SetStatus(text);
+        }
         var byId = rows.GroupBy(r => r.Rec.Id).ToDictionary(g => g.Key, g => g.First());
         var dir = ClientIqDirectory();
         var online = _client.Connected && !string.IsNullOrWhiteSpace(_client.BaseUrl);
@@ -704,14 +709,14 @@ public partial class MainWindow
                     }
                     else
                     {
-                        SetStatus($"Синхронізація з сервера {i + 1}/{ids.Count}: {row.Rec.Name}");
+                        Report($"Синхронізація з сервера {i + 1}/{ids.Count}: {row.Rec.Name}");
                         await DownloadServerIqToClientAsync(row.Rec, dir);
                         downloaded++;
                     }
                 }
                 else if (row.OnServer)
                 {
-                    SetStatus($"Синхронізація з сервера {i + 1}/{ids.Count}: {row.Rec.Name}");
+                    Report($"Синхронізація з сервера {i + 1}/{ids.Count}: {row.Rec.Name}");
                     await DownloadServerIqToClientAsync(row.Rec, dir);
                     downloaded++;
                 }
@@ -719,7 +724,7 @@ public partial class MainWindow
                 {
                     if (!online)
                         throw new InvalidOperationException("немає з'єднання із сервером");
-                    SetStatus($"Синхронізація на сервер {i + 1}/{ids.Count}: {row.Rec.Name}");
+                    Report($"Синхронізація на сервер {i + 1}/{ids.Count}: {row.Rec.Name}");
                     await UploadClientIqToServerAsync(row, dir);
                     uploaded++;
                 }
@@ -731,10 +736,11 @@ public partial class MainWindow
             }
         }
         await RefreshIqRecordingsAsync();
-        SetStatus(
+        Report(
             $"IQ синхронізовано: з сервера {downloaded}, на сервер {uploaded}, пропущено {skipped}" +
             (failed > 0 ? $", помилок {failed}" + (lastError != null ? $" ({lastError})" : "") : "") +
             $" → {dir}");
+        return BuildIqRows(await FetchIqRecordingsAsync(reportErrors: false));
     }
 
     private void IqDir_Click(object sender, RoutedEventArgs e)
