@@ -11,7 +11,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Process
-import android.provider.DocumentsContract
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -45,6 +44,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +54,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -81,6 +82,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -966,26 +968,15 @@ private fun PathPickerField(
     }
 }
 
-private fun treeUriToPath(uri: Uri): String? {
-    val docId = try {
-        DocumentsContract.getTreeDocumentId(uri)
+private fun listSubdirectories(path: String): List<File> {
+    return try {
+        val dir = File(path)
+        dir.listFiles()
+            ?.filter { it.isDirectory && !it.name.startsWith(".") }
+            ?.sortedBy { it.name.lowercase(Locale.US) }
+            ?: emptyList()
     } catch (_: Exception) {
-        return null
-    }
-    val parts = docId.split(":", limit = 2)
-    val volume = parts[0]
-    val rel = parts.getOrNull(1).orEmpty().trim('/')
-    if (rel.startsWith("/")) return rel
-    return when {
-        volume.equals("primary", ignoreCase = true) -> {
-            val base = Environment.getExternalStorageDirectory()?.absolutePath ?: "/storage/emulated/0"
-            if (rel.isEmpty()) base else "$base/$rel"
-        }
-        Regex("[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}").matches(volume) -> {
-            val base = "/storage/$volume"
-            if (rel.isEmpty()) base else "$base/$rel"
-        }
-        else -> null
+        emptyList()
     }
 }
 
@@ -1846,23 +1837,36 @@ private fun SettingsTab(
     var mockSubdirs by remember { mutableStateOf(true) }
     var mockStatus by remember { mutableStateOf("") }
     var mockBusy by remember { mutableStateOf(false) }
-    val folderPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            } catch (_: Exception) {
-            }
-            val path = treeUriToPath(uri)
-            if (path != null) {
-                mockFolder = path
-                mockStatus = "Обрано теку: $path"
+    var showFolderDialog by remember { mutableStateOf(false) }
+    var pickerPath by remember { mutableStateOf("") }
+    var storageGranted by remember {
+        val permission = if (Build.VERSION.SDK_INT >= 33) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, permission) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val storagePermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        storageGranted = storageGranted || granted
+    }
+    fun openFolderPicker() {
+        val current = mockFolder.trim()
+        val root = Environment.getExternalStorageDirectory()?.absolutePath ?: "/storage/emulated/0"
+        pickerPath = if (current.isNotEmpty() && File(current).isDirectory) current else root
+        showFolderDialog = true
+        if (!storageGranted) {
+            val permission = if (Build.VERSION.SDK_INT >= 33) {
+                Manifest.permission.READ_MEDIA_AUDIO
             } else {
-                mockStatus = "Не вдалося визначити шлях для вибраної теки"
+                Manifest.permission.READ_EXTERNAL_STORAGE
             }
+            storagePermission.launch(permission)
         }
     }
 
@@ -2019,7 +2023,7 @@ private fun SettingsTab(
                         value = mockFolder,
                         label = "Тека WAV — торкніться, щоб вибрати",
                         enabled = !mockBusy,
-                        onPick = { folderPicker.launch(null) },
+                        onPick = { openFolderPicker() },
                     )
                     Spacer(Modifier.height(6.dp))
                     Row(
@@ -2340,6 +2344,86 @@ private fun SettingsTab(
                 )
             }
         }
+    }
+
+    if (showFolderDialog) {
+        val folders = remember(pickerPath, storageGranted) { listSubdirectories(pickerPath) }
+        AlertDialog(
+            onDismissRequest = { showFolderDialog = false },
+            title = { Text("Вибір теки WAV") },
+            text = {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(
+                        pickerPath.ifBlank { "/" },
+                        color = Accent,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(bottom = 2.dp),
+                    )
+                    Text("Папок: ${folders.size}", color = Muted, fontSize = 10.sp)
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val parent = File(pickerPath).parent
+                                if (!parent.isNullOrBlank()) pickerPath = parent
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) { Text("↑ Вгору", fontSize = 11.sp) }
+                        OutlinedButton(
+                            onClick = {
+                                pickerPath = Environment.getExternalStorageDirectory()?.absolutePath ?: "/"
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) { Text("/sdcard", fontSize = 11.sp) }
+                        OutlinedButton(
+                            onClick = { pickerPath = context.filesDir.absolutePath },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) { Text("Дані", fontSize = 11.sp) }
+                    }
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        folders.forEach { dir ->
+                            Text(
+                                "📁 ${dir.name}",
+                                color = TextMain,
+                                fontSize = 13.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { pickerPath = dir.absolutePath }
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                            )
+                        }
+                        if (folders.isEmpty()) {
+                            Text(
+                                "Підтек не знайдено (або немає дозволу на сховище)",
+                                color = Muted,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(8.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val chosen = pickerPath.ifBlank { "/" }
+                    mockFolder = chosen
+                    mockStatus = "Обрано теку: $chosen"
+                    showFolderDialog = false
+                }) { Text("Вибрати цю теку") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFolderDialog = false }) { Text("Скасувати") }
+            },
+        )
     }
 }
 
