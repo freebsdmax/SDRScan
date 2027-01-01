@@ -85,15 +85,47 @@ object UsbSdr {
     private const val SDRPLAY_WAIT_READY = 1
     private const val SDRPLAY_WAIT_DETACHED = 2
 
-    /** Build flavor flag: the armeabi-v7a build omits SDRplay RSP on purpose. */
-    val sdrplaySupported: Boolean get() = BuildConfig.SDRPLAY_SUPPORTED
+    /**
+     * True only when this build includes the SDRplay RSP bridge AND the
+     * device/runtime can actually load it: a 64-bit process (the bridge is
+     * ARM64 only) with the SDRplay native libs in the APK for this ABI.
+     * A universal APK therefore runs on 32-bit ARM phones/tablets without
+     * SDRplay and enables SDRplay automatically on arm64 devices.
+     */
+    val sdrplaySupported: Boolean
+        get() {
+            if (!BuildConfig.SDRPLAY_SUPPORTED) return false
+            if (sdrplayRuntimeChecked) return sdrplayRuntimeOk
+            synchronized(this) {
+                if (!sdrplayRuntimeChecked) {
+                    sdrplayRuntimeOk = try {
+                        val ctx = appContext
+                        val dir = ctx?.applicationInfo?.nativeLibraryDir
+                        android.os.Process.is64Bit() && dir != null &&
+                            File(dir, "libsdrplay_bridge_glibc.so").isFile &&
+                            File(dir, "libsdrplay_apiService.so").isFile &&
+                            File(dir, "libsdrplay_api_3.so").isFile &&
+                            File(dir, "libsdrshim.so").isFile
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    sdrplayRuntimeChecked = true
+                }
+            }
+            return sdrplayRuntimeOk
+        }
+
+    @Volatile
+    private var sdrplayRuntimeChecked = false
+    @Volatile
+    private var sdrplayRuntimeOk = false
 
     private val receiverList: String
-        get() = if (BuildConfig.SDRPLAY_SUPPORTED) "RTL-SDR, SDRplay, B200, Fobos або HackRF"
+        get() = if (sdrplaySupported) "RTL-SDR, SDRplay, B200, Fobos або HackRF"
         else "RTL-SDR, B200, Fobos або HackRF"
 
     private val receiverStatus: String
-        get() = if (BuildConfig.SDRPLAY_SUPPORTED) "RTL-SDR / SDRplay / B200 / Fobos / HackRF"
+        get() = if (sdrplaySupported) "RTL-SDR / SDRplay / B200 / Fobos / HackRF"
         else "RTL-SDR / B200 / Fobos / HackRF"
 
     val devices = MutableStateFlow<List<UsbDeviceInfo>>(emptyList())
@@ -165,7 +197,7 @@ object UsbSdr {
                         isFobos(dev) -> "fobos"
                         isHackrf(dev) -> "hackrf"
                         isB200(dev) -> "b200"
-                        isSdrplay(dev) -> if (BuildConfig.SDRPLAY_SUPPORTED) "sdrplay" else "usb"
+                        isSdrplay(dev) -> if (sdrplaySupported) "sdrplay" else "usb"
                         isRtl(dev) -> "rtl"
                         else -> "usb"
                     },
@@ -185,7 +217,7 @@ object UsbSdr {
         }
         val name = dev.productName?.takeIf { it.isNotBlank() } ?: fallback
         return "$name ($vendor:$product)" +
-            if (isSdrplay(dev) && !BuildConfig.SDRPLAY_SUPPORTED) " — SDRplay RSP не підтримується" else ""
+            if (isSdrplay(dev) && !sdrplaySupported) " — SDRplay RSP не підтримується" else ""
     }
 
     private fun isRtl(dev: UsbDevice): Boolean {
@@ -211,7 +243,7 @@ object UsbSdr {
             .sortedWith(compareBy<UsbDevice> { it.deviceId })
 
     private fun sdrplayDevices(manager: UsbManager): List<UsbDevice> =
-        if (!BuildConfig.SDRPLAY_SUPPORTED) emptyList()
+        if (!sdrplaySupported) emptyList()
         else manager.deviceList.values
             .filter { isSdrplay(it) }
             .sortedWith(compareBy<UsbDevice> { it.deviceId })
@@ -362,7 +394,7 @@ object UsbSdr {
         val attachedB200 = b200Devices(manager)
         val attachedFobos = fobosDevices(manager)
         val attachedHackrf = hackrfDevices(manager)
-        val unsupportedSdrplay = if (BuildConfig.SDRPLAY_SUPPORTED) emptyList()
+        val unsupportedSdrplay = if (sdrplaySupported) emptyList()
         else rawSdrplayDevices(manager)
         if (unsupportedSdrplay.isNotEmpty()) {
             appendLog(
@@ -816,7 +848,7 @@ object UsbSdr {
         port: Int,
         askPermission: Boolean,
     ): ActiveStream? {
-        if (!BuildConfig.SDRPLAY_SUPPORTED) {
+        if (!sdrplaySupported) {
             appendLog("SDRplay RSP не підтримується цією збіркою (без SDRplay RSP)")
             return null
         }

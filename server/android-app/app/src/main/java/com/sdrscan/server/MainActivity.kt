@@ -1912,7 +1912,7 @@ private fun DevicesTab(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    if (BuildConfig.SDRPLAY_SUPPORTED) {
+                    if (UsbSdr.sdrplaySupported) {
                         "SDRplay RSP завжди працює через власний місток SDRplay API (glibc helper) і не залежить від режиму A/B."
                     } else {
                         "Ця збірка (armeabi-v7a) — без підтримки SDRplay RSP. Доступні RTL-SDR, Fobos SDR і HackRF One."
