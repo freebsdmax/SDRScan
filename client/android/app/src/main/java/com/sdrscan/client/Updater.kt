@@ -36,6 +36,7 @@ object Updater {
         val core = clean.substringBefore('-').substringBefore('+')
         val parts = core.split('.')
         val result = MutableList(4) { 0 }
+        result[3] = 99 // stable ranks above same-version letter betas
         for (index in 0..2) {
             val chunk = parts.getOrNull(index) ?: ""
             val digits = chunk.takeWhile { it.isDigit() }
@@ -44,18 +45,21 @@ object Updater {
                 result[3] = suffixRank(chunk.substring(digits.length))
             }
         }
-        if (result[3] == 0 && clean.contains('-')) {
-            result[3] = suffixRank(clean.substringAfter('-').substringBefore('+'))
+        if (result[3] == 99 && clean.contains('-')) {
+            val suffix = clean.substringAfter('-').substringBefore('+')
+            if (suffix.isNotBlank()) result[3] = suffixRank(suffix)
         }
         return result
     }
 
     private fun suffixRank(text: String): Int {
+        // 99 = stable; letter betas rank 1..26, so 0.2.6 > 0.2.6f.
+        if (text.isBlank()) return 99
         for (ch in text.trim().lowercase()) {
-            if (ch in 'a'..'z') return (ch - 'a' + 1).coerceIn(1, 99)
-            if (ch in '0'..'9') return ch.digitToInt().coerceIn(1, 99)
+            if (ch in 'a'..'z') return (ch - 'a' + 1).coerceIn(1, 26)
+            if (ch in '0'..'9') return (ch.digitToInt() + 1).coerceIn(1, 98)
         }
-        return 0
+        return 98
     }
 
     private fun isNewer(remote: String, current: String): Boolean {

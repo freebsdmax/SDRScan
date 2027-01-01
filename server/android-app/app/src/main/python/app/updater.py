@@ -67,7 +67,7 @@ def parse_version(text: Any) -> list[int]:
     """Return ``[major, minor, patch, suffix_rank]``.
 
     Project tags use a trailing letter for beta builds (``0.2.5e``), which
-    sorts *above* the base ``0.2.5`` and below ``0.2.6``/``0.2.6a``.
+    sorts *below* the stable base ``0.2.5`` and below ``0.2.6``/``0.2.6a``.
     """
     raw = str(text or "").strip().lstrip("vV")
     core = raw.split("-", 1)[0].split("+", 1)[0]
@@ -88,14 +88,20 @@ def parse_version(text: Any) -> list[int]:
         if i == 2:
             if not suffix and len(chunk) > len(digits):
                 suffix = chunk[len(digits):]
-            rank = 0
-            for ch in suffix:
-                if ch.isalpha():
-                    rank = min(99, ord(ch.lower()) - ord("a") + 1)
-                    break
-                if ch.isdigit():
-                    rank = min(99, int(ch))
-                    break
+            # Stable (no suffix) ranks above same-version letter betas:
+            # 0.2.6 > 0.2.6f, while 0.2.7 > 0.2.6 and 0.2.6a < 0.2.6b.
+            rank = 99
+            if suffix:
+                rank = 0
+                for ch in suffix:
+                    if ch.isalpha():
+                        rank = max(1, min(26, ord(ch.lower()) - ord("a") + 1))
+                        break
+                    if ch.isdigit():
+                        rank = max(1, min(98, int(ch)))
+                        break
+                if rank == 0:
+                    rank = 98
             out.append(rank)
     return out
 

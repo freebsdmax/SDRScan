@@ -99,7 +99,8 @@ public static class UpdateChecker
         }
     }
 
-    /// <summary>Returns &gt;0 when a is newer, &lt;0 when b is newer, 0 when equal.</summary>
+    /// <summary>Returns &gt;0 when a is newer, &lt;0 when b is newer, 0 when equal.
+    /// A stable version (0.2.6) ranks above a letter beta of the same version (0.2.6f).</summary>
     public static int CompareVersions(string a, string b)
     {
         var pa = Parse(a);
@@ -114,8 +115,12 @@ public static class UpdateChecker
 
     private static int[] Parse(string? text)
     {
-        var parts = (text ?? "").Trim().TrimStart('v', 'V').Split('.', '-', '+');
+        var clean = (text ?? "").Trim().TrimStart('v', 'V');
+        var plus = clean.IndexOf('+');
+        if (plus >= 0) clean = clean[..plus];
+        var parts = clean.Split('.', '-');
         var result = new int[4];
+        result[3] = 99; // stable ranks above same-version letter betas
         for (var i = 0; i < 3 && i < parts.Length; i++)
         {
             var chunk = parts[i].Trim();
@@ -133,13 +138,15 @@ public static class UpdateChecker
 
     private static int SuffixRank(string? text)
     {
-        foreach (var raw in (text ?? "").Trim())
+        var value = (text ?? "").Trim();
+        if (value.Length == 0) return 99; // stable
+        foreach (var raw in value)
         {
             var ch = char.ToLowerInvariant(raw);
-            if (ch >= 'a' && ch <= 'z') return Math.Clamp(ch - 'a' + 1, 1, 99);
-            if (ch >= '0' && ch <= '9') return Math.Clamp(ch - '0' + 1, 1, 99);
+            if (ch >= 'a' && ch <= 'z') return Math.Clamp(ch - 'a' + 1, 1, 26);
+            if (ch >= '0' && ch <= '9') return Math.Clamp(ch - '0' + 1, 1, 98);
         }
-        return 0;
+        return 98;
     }
 
     /// <summary>Beta / pre-release tags carry a letter suffix (0.2.5e, 1.0-rc).</summary>

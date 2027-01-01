@@ -35,7 +35,12 @@ class UpdateSelectionTests(unittest.TestCase):
     def test_version_order(self) -> None:
         self.assertGreater(updater.compare_versions("0.2.5f", "0.2.5e"), 0)
         self.assertGreater(updater.compare_versions("0.2.6", "0.2.5e"), 0)
-        self.assertGreater(updater.compare_versions("0.2.5e", "0.2.5"), 0)
+        self.assertGreater(updater.compare_versions("0.2.5", "0.2.5e"), 0)
+        self.assertLess(updater.compare_versions("0.2.5e", "0.2.5"), 0)
+        self.assertGreater(updater.compare_versions("0.2.6", "0.2.6f"), 0)
+        self.assertLess(updater.compare_versions("0.2.6f", "0.2.6"), 0)
+        self.assertGreater(updater.compare_versions("0.2.6f", "0.2.6a"), 0)
+        self.assertGreater(updater.compare_versions("0.2.7a", "0.2.6"), 0)
         self.assertEqual(updater.compare_versions("v0.2.5e", "0.2.5E"), 0)
         self.assertTrue(updater.is_beta_version("0.2.5e"))
         self.assertTrue(updater.is_beta_version("v1.0.0-beta1"))

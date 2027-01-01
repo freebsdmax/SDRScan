@@ -11,8 +11,8 @@
     <RootNamespace>SdrScan.ServerGui</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>0.2.6</Version>
-    <InformationalVersion>0.2.6</InformationalVersion>
+    <Version>0.2.7</Version>
+    <InformationalVersion>0.2.7</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

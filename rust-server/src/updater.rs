@@ -47,22 +47,24 @@ pub fn parse_version(text: &str) -> [u32; 4] {
             } else if let Some(after) = raw.split_once('-').map(|(_, b)| b) {
                 suffix = after.split('+').next().unwrap_or(after).to_string();
             }
-            out[3] = suffix_rank(&suffix);
+            out[3] = if suffix.trim().is_empty() { 99 } else { suffix_rank(&suffix) };
         }
     }
     out
 }
 
 fn suffix_rank(text: &str) -> u32 {
+    // Stable (no suffix) is 99 and ranks above same-version letter betas
+    // (0.2.6 > 0.2.6f). Numeric suffixes stay below stable as well.
     for ch in text.chars() {
         if ch.is_ascii_alphabetic() {
-            return (ch.to_ascii_lowercase() as u32 - 'a' as u32 + 1).clamp(1, 99);
+            return (ch.to_ascii_lowercase() as u32 - 'a' as u32 + 1).clamp(1, 26);
         }
         if ch.is_ascii_digit() {
-            return (ch as u32 - '0' as u32).min(99);
+            return (ch as u32 - '0' as u32 + 1).clamp(1, 98);
         }
     }
-    0
+    98
 }
 
 /// >0 when `a` is newer, <0 when `b` is newer, 0 when equal.
@@ -1295,7 +1297,12 @@ mod tests {
     fn version_comparison_matches_python() {
         assert!(compare_versions("0.2.5f", "0.2.5e") > 0);
         assert!(compare_versions("0.2.6", "0.2.5e") > 0);
-        assert!(compare_versions("0.2.5e", "0.2.5") > 0);
+        assert!(compare_versions("0.2.5", "0.2.5e") > 0);
+        assert!(compare_versions("0.2.5e", "0.2.5") < 0);
+        assert!(compare_versions("0.2.6", "0.2.6f") > 0);
+        assert!(compare_versions("0.2.6f", "0.2.6") < 0);
+        assert!(compare_versions("0.2.6f", "0.2.6a") > 0);
+        assert!(compare_versions("0.2.7a", "0.2.6") > 0);
         assert_eq!(compare_versions("v0.2.5e", "0.2.5E"), 0);
         assert!(is_beta_version("0.2.6a"));
         assert!(!is_beta_version("0.2.6"));
