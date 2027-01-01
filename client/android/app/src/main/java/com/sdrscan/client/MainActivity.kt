@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -1255,9 +1256,7 @@ fun SpectrumTab(status: Status, profile: Profile) {
         sendPanTune(center, activeOffset)
     }
 
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 6.dp),
-    ) {
+    val leftPane: @Composable ColumnScope.() -> Unit = {
         Text(
             "Спектр · ${activeMode.uppercase()} · " +
                 String.format(Locale.US, "%.4f MHz", activeTuned / 1e6) +
@@ -1365,7 +1364,7 @@ fun SpectrumTab(status: Status, profile: Profile) {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (tabletLayout) 240.dp else 170.dp)
+                .height(if (tabletLayout) 220.dp else 170.dp)
                 .padding(top = 4.dp)
                 .onSizeChanged { canvasHeight = it.height.coerceAtLeast(1) }
                 .pointerInput(contrast, offset, lo, hi, canvasHeight) {
@@ -1591,7 +1590,7 @@ fun SpectrumTab(status: Status, profile: Profile) {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (tabletLayout) 300.dp else 210.dp)
+                .height(if (tabletLayout) 260.dp else 210.dp)
                 .padding(top = 4.dp)
                 .pointerInput(Unit) {
                     awaitEachGesture {
@@ -1707,7 +1706,9 @@ fun SpectrumTab(status: Status, profile: Profile) {
             }
             drawRect(Color(0xFF2A3A4F), style = Stroke(width = 1f))
         }
+    }
 
+    val rightPane: @Composable ColumnScope.() -> Unit = {
         Row(
             Modifier.fillMaxWidth().padding(top = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1887,6 +1888,34 @@ fun SpectrumTab(status: Status, profile: Profile) {
             ) { Text(if (iqActive) "■ Зупинити IQ" else "⏺ Записати IQ", fontSize = 11.sp) }
         }
         Spacer(Modifier.height(8.dp))
+    }
+
+    if (LocalConfiguration.current.screenWidthDp >= 700) {
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 6.dp, top = 6.dp, bottom = 6.dp),
+                content = leftPane,
+            )
+            Column(
+                Modifier
+                    .width(300.dp)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState())
+                    .padding(top = 6.dp, end = 6.dp, bottom = 6.dp),
+                content = rightPane,
+            )
+        }
+    } else {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(6.dp),
+        ) {
+            leftPane()
+            rightPane()
+        }
     }
     val dialogDevices = iqDevices
     if (dialogDevices != null && dialogDevices.isNotEmpty()) {
