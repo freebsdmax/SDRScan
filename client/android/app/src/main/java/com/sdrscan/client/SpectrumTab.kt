@@ -32,6 +32,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -273,15 +274,19 @@ private fun SpecVerticalSlider(
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
         Text(valueText, color = Accent, fontSize = 9.sp, maxLines = 1)
-        Box(Modifier.width(20.dp).height(38.dp), contentAlignment = Alignment.Center) {
-            Slider(
-                value = value.coerceIn(range.start, range.endInclusive),
-                onValueChange = onChange,
-                onValueChangeFinished = onChangeFinished,
-                valueRange = range,
-                modifier = Modifier.width(38.dp).rotate(-90f),
-            )
-        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onChange,
+            onValueChangeFinished = onChangeFinished,
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = Accent,
+                activeTrackColor = Accent,
+                inactiveTrackColor = Color(0xFF3A4A5A),
+                disabledInactiveTrackColor = Color(0xFF2A3948),
+            ),
+            modifier = Modifier.fillMaxWidth().height(26.dp),
+        )
         Text(label, color = Muted, fontSize = 9.sp, maxLines = 1)
     }
 }
@@ -794,23 +799,25 @@ fun SpectrumTab(status: Status, profile: Profile) {
             modifier = Modifier.fillMaxWidth(),
             textAlign = TextAlign.Center,
         )
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Box(Modifier.width(20.dp).height(38.dp), contentAlignment = Alignment.Center) {
-                Slider(
-                    value = (gain ?: 0.0).toFloat().coerceIn(0f, gainMax),
-                    onValueChange = { gain = it.toDouble().coerceIn(0.0, gainMax.toDouble()) },
-                    onValueChangeFinished = {
-                        gain?.let { g ->
-                            SdrService.send(context, SdrService.ACTION_GAIN) {
-                                putExtra(SdrService.EXTRA_DB, g.coerceAtMost(status.gainMaxDb))
-                            }
-                        }
-                    },
-                    valueRange = 0f..gainMax,
-                    modifier = Modifier.width(38.dp).rotate(-90f),
-                )
-            }
-        }
+        Slider(
+            value = (gain ?: 0.0).toFloat().coerceIn(0f, gainMax),
+            onValueChange = { gain = it.toDouble().coerceIn(0.0, gainMax.toDouble()) },
+            onValueChangeFinished = {
+                gain?.let { g ->
+                    SdrService.send(context, SdrService.ACTION_GAIN) {
+                        putExtra(SdrService.EXTRA_DB, g.coerceAtMost(status.gainMaxDb))
+                    }
+                }
+            },
+            valueRange = 0f..gainMax,
+            colors = SliderDefaults.colors(
+                thumbColor = Accent,
+                activeTrackColor = Accent,
+                inactiveTrackColor = Color(0xFF3A4A5A),
+                disabledInactiveTrackColor = Color(0xFF2A3948),
+            ),
+            modifier = Modifier.fillMaxWidth().height(26.dp),
+        )
         Text(
             "RF gain",
             color = Muted,

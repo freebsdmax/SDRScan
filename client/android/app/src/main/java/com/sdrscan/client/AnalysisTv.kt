@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -291,14 +292,18 @@ private fun TvVerticalSlider(
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
         Text(valueText, color = Accent, fontSize = 9.sp, maxLines = 1)
-        Box(Modifier.width(20.dp).height(38.dp), contentAlignment = Alignment.Center) {
-            Slider(
-                value = value.coerceIn(range.start, range.endInclusive),
-                onValueChange = onChange,
-                valueRange = range,
-                modifier = Modifier.width(38.dp).rotate(-90f),
-            )
-        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = Accent,
+                activeTrackColor = Accent,
+                inactiveTrackColor = Color(0xFF3A4A5A),
+                disabledInactiveTrackColor = Color(0xFF2A3948),
+            ),
+            modifier = Modifier.fillMaxWidth().height(26.dp),
+        )
         Text(label, color = AnaMuted, fontSize = 9.sp, maxLines = 1)
     }
 }
@@ -872,8 +877,8 @@ fun TvAnalysisTab(signals: List<Recording>, local: List<LocalRecording>) {
 
         }
 
-        // ---- Bottom: filter spectrum + sound filters ----------------------
-        Row(Modifier.fillMaxWidth().height(200.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        // ---- Bottom: filter spectrum --------------------------------------
+        Row(Modifier.fillMaxWidth().height(98.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Column(
                 Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(8.dp)).background(AnaBg).padding(4.dp),
             ) {
@@ -929,9 +934,69 @@ fun TvAnalysisTab(signals: List<Recording>, local: List<LocalRecording>) {
                 Text(metricsInfo ?: status, color = if (metrics?.clippedOut ?: 0 > 0) Danger else AnaMuted, fontSize = 8.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
 
+        }
+    }
+
+            // Right display panel
+            Column(
+                Modifier.width(96.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(end = 2.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("ВИГЛЯД", color = AnaMuted, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                TvVerticalSlider("Зум", timeZoom, 1f..8f, String.format(Locale.US, "×%.2f", timeZoom)) {
+                    timeZoom = it.coerceIn(1f, 8f)
+                }
+                TvVerticalSlider("Контраст", contrast, 0.5f..4f, String.format(Locale.US, "%.2f", contrast)) {
+                    contrast = it.coerceIn(0.5f, 4f)
+                }
+                TvVerticalSlider("Зсув", offset, -0.5f..0.9f, String.format(Locale.US, "%+.2f", offset)) {
+                    offset = it.coerceIn(-0.5f, 0.9f)
+                }
+                TvVerticalSlider("Гучність", volume, 0f..100f, "${volume.roundToIntSafe()}%") {
+                    volume = it.coerceIn(0f, 100f)
+                }
+                Spacer(Modifier.height(2.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(AnaLine))
+                Spacer(Modifier.height(2.dp))
+                Text("Усередн.", color = AnaMuted, fontSize = 8.sp)
+                TvMenuButton(
+                    wavAvg.toString(),
+                    TV_ANALYSIS_AVGS.map { it.toString() to it.toString() },
+                    { wavAvg = it.toIntOrNull() ?: 1 },
+                    Modifier.fillMaxWidth(),
+                    fontSize = 9,
+                )
+                AnalysisCheckRow("Рівний шум", wavFlatten) { wavFlatten = it }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    TvButton("Авто", {
+                        val before = specBefore
+                        if (before != null && before.isNotEmpty()) {
+                            val sorted = before.sorted()
+                            val noiseDb = sorted[(sorted.size * 0.35).toInt().coerceIn(0, sorted.size - 1)]
+                            val peakDb = sorted[((sorted.size - 1) * 0.995).toInt().coerceIn(0, sorted.size - 1)]
+                            val noiseFrac = ((noiseDb + 95.0) / 90.0).coerceIn(0.0, 1.0).toFloat()
+                            val peakFrac = ((peakDb + 95.0) / 90.0).coerceIn(0.0, 1.0).toFloat()
+                            if (peakFrac - noiseFrac > 0.02f) {
+                                contrast = (0.88f / (peakFrac - noiseFrac)).coerceIn(0.5f, 4f)
+                                offset = (noiseFrac - 0.04f / contrast).coerceIn(-0.5f, 0.9f)
+                            }
+                        }
+                    }, Modifier.weight(1f), fontSize = 8)
+                    TvButton("Скинути", {
+                        timeZoom = 1f; contrast = 1f; offset = 0f; volume = 100f
+                    }, Modifier.weight(1f), fontSize = 8)
+                }
+                Text(
+                    "Зум — час; контраст, зсув, усередн. і шум — IQ-водоспад; гучність — звук.",
+                    color = AnaMuted,
+                    fontSize = 7.sp,
+                    lineHeight = 9.sp,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
             // Sound filters panel
             Column(
-                Modifier.width(300.dp).fillMaxHeight()
+                Modifier.width(210.dp).fillMaxHeight()
                     .clip(RoundedCornerShape(8.dp)).background(AnaPanel)
                     .verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1031,66 +1096,7 @@ fun TvAnalysisTab(signals: List<Recording>, local: List<LocalRecording>) {
                 }
                 Text("Фільтри: ${status}", color = AnaMuted, fontSize = 8.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-        }
-    }
 
-            // Right display panel
-            Column(
-                Modifier.width(96.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(end = 2.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text("ВИГЛЯД", color = AnaMuted, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
-                TvVerticalSlider("Зум", timeZoom, 1f..8f, String.format(Locale.US, "×%.2f", timeZoom)) {
-                    timeZoom = it.coerceIn(1f, 8f)
-                }
-                TvVerticalSlider("Контраст", contrast, 0.5f..4f, String.format(Locale.US, "%.2f", contrast)) {
-                    contrast = it.coerceIn(0.5f, 4f)
-                }
-                TvVerticalSlider("Зсув", offset, -0.5f..0.9f, String.format(Locale.US, "%+.2f", offset)) {
-                    offset = it.coerceIn(-0.5f, 0.9f)
-                }
-                TvVerticalSlider("Гучність", volume, 0f..100f, "${volume.roundToIntSafe()}%") {
-                    volume = it.coerceIn(0f, 100f)
-                }
-                Spacer(Modifier.height(2.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(AnaLine))
-                Spacer(Modifier.height(2.dp))
-                Text("Усередн.", color = AnaMuted, fontSize = 8.sp)
-                TvMenuButton(
-                    wavAvg.toString(),
-                    TV_ANALYSIS_AVGS.map { it.toString() to it.toString() },
-                    { wavAvg = it.toIntOrNull() ?: 1 },
-                    Modifier.fillMaxWidth(),
-                    fontSize = 9,
-                )
-                AnalysisCheckRow("Рівний шум", wavFlatten) { wavFlatten = it }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    TvButton("Авто", {
-                        val before = specBefore
-                        if (before != null && before.isNotEmpty()) {
-                            val sorted = before.sorted()
-                            val noiseDb = sorted[(sorted.size * 0.35).toInt().coerceIn(0, sorted.size - 1)]
-                            val peakDb = sorted[((sorted.size - 1) * 0.995).toInt().coerceIn(0, sorted.size - 1)]
-                            val noiseFrac = ((noiseDb + 95.0) / 90.0).coerceIn(0.0, 1.0).toFloat()
-                            val peakFrac = ((peakDb + 95.0) / 90.0).coerceIn(0.0, 1.0).toFloat()
-                            if (peakFrac - noiseFrac > 0.02f) {
-                                contrast = (0.88f / (peakFrac - noiseFrac)).coerceIn(0.5f, 4f)
-                                offset = (noiseFrac - 0.04f / contrast).coerceIn(-0.5f, 0.9f)
-                            }
-                        }
-                    }, Modifier.weight(1f), fontSize = 8)
-                    TvButton("Скинути", {
-                        timeZoom = 1f; contrast = 1f; offset = 0f; volume = 100f
-                    }, Modifier.weight(1f), fontSize = 8)
-                }
-                Text(
-                    "Зум — час; контраст, зсув, усередн. і шум — IQ-водоспад; гучність — звук.",
-                    color = AnaMuted,
-                    fontSize = 7.sp,
-                    lineHeight = 9.sp,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
     }
 
     if (showWavPicker) {
