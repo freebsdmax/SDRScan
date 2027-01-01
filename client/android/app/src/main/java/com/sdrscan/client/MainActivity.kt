@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+﻿// SPDX-License-Identifier: GPL-3.0-or-later
 package com.sdrscan.client
 
 import android.Manifest
@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -458,9 +459,419 @@ fun App(initialHost: String, initialPort: Int) {
 /* ---------------------------------------------------------------------- */
 /* Scanner                                                                */
 /* ---------------------------------------------------------------------- */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScannerTab(status: Status, signals: List<Recording>) {
+    if (LocalConfiguration.current.screenWidthDp >= 700) {
+        TvScannerTab(status, signals)
+    } else {
+        ScannerPhoneTab(status, signals)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TvScannerTab(status: Status, signals: List<Recording>) {
+    val context = LocalContext.current
+    val live by SdrState.live.collectAsState()
+    val manualRecord by SdrState.manualRecord.collectAsState()
+    val local by SdrState.local.collectAsState()
+    val profile by SdrState.profile.collectAsState()
+    var tune by remember { mutableStateOf("103.8856") }
+    var mode by remember { mutableStateOf("wfm") }
+    var stepKhz by remember { mutableStateOf("5.0") }
+    var modeMenu by remember { mutableStateOf(false) }
+    var showFreqDialog by remember { mutableStateOf(false) }
+    var showIgnoredDialog by remember { mutableStateOf(false) }
+    var showRecordFilterDialog by remember { mutableStateOf(false) }
+    var deleteAfterSync by remember { mutableStateOf(false) }
+    val modes = listOf("nfm", "wfm", "am", "usb", "lsb", "p25", "dmr", "nxdn", "nxdn96")
+
+    fun sendTune(mhz: Double) {
+        if (mhz < 0.1 || mhz > 9000.0) return
+        tune = String.format(Locale.US, "%.4f", mhz)
+        SdrService.send(context, SdrService.ACTION_TUNE) {
+            putExtra(SdrService.EXTRA_FREQ, (mhz * 1e6).toLong())
+            putExtra(SdrService.EXTRA_MODE, mode.ifBlank { "nfm" })
+        }
+    }
+    fun tuneStep(direction: Int) {
+        val current = tune.replace(',', '.').toDoubleOrNull() ?: return
+        val step = stepKhz.replace(',', '.').toDoubleOrNull() ?: 5.0
+        sendTune(current + direction * step / 1000.0)
+    }
+
+    Column(Modifier.fillMaxSize().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Windows-style top status card.
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF141C26))
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    status.state,
+                    fontSize = 10.sp,
+                    color = if (status.state == "recording") Color(0xFF04110A) else Muted,
+                    modifier = Modifier
+                        .background(
+                            if (status.state == "recording") Color(0xFFFFB020) else Color(0xFF1B2532),
+                            RoundedCornerShape(8.dp),
+                        )
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    if (status.freq > 0) String.format("%.4f MHz", status.freq / 1e6) else "-",
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFE6EDF3),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(status.mode.uppercase(), fontSize = 11.sp, color = Muted)
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Сила сигналу", color = Muted, fontSize = 10.sp, modifier = Modifier.width(92.dp))
+                Text(
+                    String.format(Locale.US, "%.1f dBFS", status.rssi),
+                    color = Accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.width(90.dp),
+                )
+                MeterBar(
+                    fraction = ((status.rssi + 120.0) / 120.0).toFloat(),
+                    color = Accent,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("SNR", color = Muted, fontSize = 10.sp, modifier = Modifier.width(92.dp))
+                Text(
+                    String.format(Locale.US, "%.1f дБ", status.snr),
+                    color = Color(0xFFE6EDF3),
+                    fontSize = 11.sp,
+                    modifier = Modifier.width(90.dp),
+                )
+                MeterBar(
+                    fraction = (status.snr / 30.0).toFloat(),
+                    color = Accent,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Button(
+                    onClick = { SdrService.send(context, SdrService.ACTION_START) },
+                    modifier = Modifier.height(32.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                ) { Text("▶ Сканувати", maxLines = 1, fontSize = 11.sp) }
+                OutlinedButton(
+                    onClick = { SdrService.send(context, SdrService.ACTION_STOP) },
+                    modifier = Modifier.height(32.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                ) { Text("■ Стоп", maxLines = 1, fontSize = 11.sp) }
+                OutlinedButton(
+                    onClick = {
+                        SdrService.send(
+                            context,
+                            if (live) SdrService.ACTION_LIVE_OFF else SdrService.ACTION_LIVE_ON,
+                        )
+                    },
+                    modifier = Modifier.height(32.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                ) { Text(if (live) "● Live ON" else "● Live", maxLines = 1, fontSize = 11.sp) }
+                Text("Ручна частота", color = Muted, fontSize = 10.sp)
+                OutlinedTextField(
+                    value = tune,
+                    onValueChange = { tune = it },
+                    modifier = Modifier.width(100.dp),
+                    singleLine = true,
+                    textStyle = TextStyle(fontSize = 11.sp),
+                )
+                Text("MHz", color = Muted, fontSize = 10.sp)
+                OutlinedButton(
+                    onClick = { tuneStep(-1) },
+                    modifier = Modifier.height(30.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) { Text("▲", fontSize = 10.sp) }
+                OutlinedButton(
+                    onClick = { tuneStep(+1) },
+                    modifier = Modifier.height(30.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) { Text("▼", fontSize = 10.sp) }
+                Text("Крок", color = Muted, fontSize = 10.sp)
+                OutlinedTextField(
+                    value = stepKhz,
+                    onValueChange = { stepKhz = it },
+                    modifier = Modifier.width(58.dp),
+                    singleLine = true,
+                    textStyle = TextStyle(fontSize = 11.sp),
+                )
+                Text("кГц", color = Muted, fontSize = 10.sp)
+                Text("Режим", color = Muted, fontSize = 10.sp)
+                ExposedDropdownMenuBox(
+                    expanded = modeMenu,
+                    onExpandedChange = { modeMenu = it },
+                    modifier = Modifier.width(92.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { modeMenu = true },
+                        modifier = Modifier.fillMaxWidth().height(30.dp).menuAnchor(),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) { Text(mode, fontSize = 11.sp, maxLines = 1) }
+                    ExposedDropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
+                        modes.forEach { option ->
+                            DropdownMenuItem(
+                                text = { Text(option, fontSize = 11.sp) },
+                                onClick = {
+                                    mode = option
+                                    modeMenu = false
+                                    SdrService.send(context, SdrService.ACTION_MODE) {
+                                        putExtra(SdrService.EXTRA_MODE, option)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = { tune.replace(',', '.').toDoubleOrNull()?.let { sendTune(it) } },
+                    modifier = Modifier.height(32.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                ) { Text("Налаштувати", fontSize = 11.sp) }
+                OutlinedButton(
+                    onClick = {
+                        SdrService.send(context, SdrService.ACTION_RECORD) {
+                            putExtra(SdrService.EXTRA_RECORD_ON, !manualRecord)
+                        }
+                    },
+                    modifier = Modifier.height(32.dp),
+                    border = BorderStroke(1.dp, if (manualRecord) Danger else Accent),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = if (manualRecord) Danger else Accent,
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                ) { Text(if (manualRecord) "● Стоп запис" else "● Запис", fontSize = 11.sp) }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(
+                onClick = { showFreqDialog = true },
+                modifier = Modifier.height(30.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            ) { Text("▶ Налаштування частот", fontSize = 10.sp) }
+            OutlinedButton(
+                onClick = { showIgnoredDialog = true },
+                modifier = Modifier.height(30.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            ) { Text("Пропущені частоти…", fontSize = 10.sp) }
+            OutlinedButton(
+                onClick = { showRecordFilterDialog = true },
+                modifier = Modifier.height(30.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            ) { Text("Фільтр запису…", fontSize = 10.sp) }
+        }
+
+        Row(
+            Modifier.weight(1f).fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // Server recordings panel.
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF0E151D))
+                    .padding(8.dp),
+            ) {
+                Text("ЗАПИСИ (СЕРВЕР)", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                LazyColumn(Modifier.weight(1f).padding(top = 4.dp)) {
+                    items(signals) { rec ->
+                        RecordingRow(rec) {
+                            playSource("${SdrState.baseUrl.value}/api/recordings/${rec.id}/audio")
+                        }
+                    }
+                    if (signals.isEmpty()) item {
+                        Text("Записів немає", color = Muted, fontSize = 11.sp)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            signals.firstOrNull()?.let { rec ->
+                                playSource("${SdrState.baseUrl.value}/api/recordings/${rec.id}/audio")
+                            }
+                        },
+                        modifier = Modifier.height(28.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) { Text("▶ Відтворити", fontSize = 10.sp) }
+                    OutlinedButton(
+                        onClick = { mediaPlayer?.pause() },
+                        modifier = Modifier.height(28.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) { Text("Ⅱ Пауза", fontSize = 10.sp) }
+                }
+            }
+            // Local recordings panel.
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF0E151D))
+                    .padding(8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "ЛОКАЛЬНІ ЗАПИСИ",
+                        color = Muted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = { SdrService.send(context, SdrService.ACTION_SYNC) },
+                        modifier = Modifier.height(28.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) { Text("⟳ Синхронізувати", fontSize = 10.sp) }
+                }
+                Text("додано: ${local.size}", color = Muted, fontSize = 10.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = deleteAfterSync, onCheckedChange = { deleteAfterSync = it })
+                    Text("Видаляти з сервера після синхронізації", color = Muted, fontSize = 10.sp)
+                }
+                LazyColumn(Modifier.weight(1f).padding(top = 2.dp)) {
+                    items(local) { rec ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                rec.display(),
+                                color = Color(0xFFE6EDF3),
+                                fontSize = 11.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { if (rec.path.isNotBlank()) playSource(rec.path) }) {
+                                Text("▶", fontSize = 11.sp)
+                            }
+                            TextButton(onClick = {
+                                SdrService.send(context, SdrService.ACTION_DELETE) {
+                                    putExtra(SdrService.EXTRA_ID, rec.id)
+                                }
+                            }) { Text("✕", fontSize = 11.sp) }
+                        }
+                    }
+                    if (local.isEmpty()) item {
+                        Text("Локальних записів немає", color = Muted, fontSize = 11.sp)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(
+                        onClick = { local.firstOrNull()?.let { if (it.path.isNotBlank()) playSource(it.path) } },
+                        modifier = Modifier.height(28.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) { Text("▶ Відтворити", fontSize = 10.sp) }
+                    OutlinedButton(
+                        onClick = { mediaPlayer?.pause() },
+                        modifier = Modifier.height(28.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) { Text("Ⅱ Пауза", fontSize = 10.sp) }
+                    OutlinedButton(
+                        onClick = { SdrService.send(context, SdrService.ACTION_CLEAR) },
+                        modifier = Modifier.height(28.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    ) { Text("🧹 Очистити", fontSize = 10.sp) }
+                }
+            }
+        }
+    }
+
+    if (showFreqDialog) {
+        AlertDialog(
+            onDismissRequest = { showFreqDialog = false },
+            title = { Text("Налаштування частот") },
+            text = {
+                Column(Modifier.width(420.dp).heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    Text("Частоти профілю «${profile.name}»", color = Accent, fontSize = 11.sp)
+                    Spacer(Modifier.height(6.dp))
+                    if (profile.entries.isEmpty()) {
+                        Text("Профіль порожній — додайте частоти у вкладці «Профіль».", color = Muted, fontSize = 11.sp)
+                    }
+                    profile.entries.forEachIndexed { index, entry ->
+                        val value = if (entry.kind == "freq" && entry.freqMhz != null) {
+                            String.format(Locale.US, "%.4f MHz", entry.freqMhz)
+                        } else {
+                            String.format(
+                                Locale.US, "%.3f–%.3f MHz (крок %.1f кГц)",
+                                entry.startMhz ?: 0.0, entry.endMhz ?: 0.0, entry.stepKhz,
+                            )
+                        }
+                        Text(
+                            "${index + 1}. $value · ${entry.mode.uppercase()} · ${entry.name ?: ""}",
+                            color = Color(0xFFE6EDF3),
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(vertical = 3.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = { Button(onClick = { showFreqDialog = false }) { Text("Закрити") } },
+            dismissButton = {
+                TextButton(onClick = { showFreqDialog = false }) { Text("Скасувати") }
+            },
+        )
+    }
+    if (showIgnoredDialog) {
+        AlertDialog(
+            onDismissRequest = { showIgnoredDialog = false },
+            title = { Text("Пропущені частоти") },
+            text = {
+                Column(Modifier.width(420.dp).heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                    if (profile.ignoredFreqs.isEmpty()) {
+                        Text("Пропущених частот немає", color = Muted, fontSize = 11.sp)
+                    } else {
+                        profile.ignoredFreqs.forEach { hz ->
+                            Text(String.format(Locale.US, "%.4f MHz", hz / 1e6), color = Color(0xFFE6EDF3), fontSize = 12.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = { Button(onClick = { showIgnoredDialog = false }) { Text("Закрити") } },
+            dismissButton = { TextButton(onClick = { showIgnoredDialog = false }) { Text("Скасувати") } },
+        )
+    }
+    if (showRecordFilterDialog) {
+        AlertDialog(
+            onDismissRequest = { showRecordFilterDialog = false },
+            title = { Text("Фільтр запису") },
+            text = {
+                Column(Modifier.width(420.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = deleteAfterSync, onCheckedChange = { deleteAfterSync = it })
+                        Text("Видаляти з сервера після синхронізації", color = Color(0xFFE6EDF3), fontSize = 11.sp)
+                    }
+                    Text("Фільтр запису застосовується до нових записів на сервері.", color = Muted, fontSize = 10.sp)
+                }
+            },
+            confirmButton = { Button(onClick = { showRecordFilterDialog = false }) { Text("Закрити") } },
+            dismissButton = { TextButton(onClick = { showRecordFilterDialog = false }) { Text("Скасувати") } },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ScannerPhoneTab(status: Status, signals: List<Recording>) {
     val context = LocalContext.current
     val live by SdrState.live.collectAsState()
     val manualRecord by SdrState.manualRecord.collectAsState()
