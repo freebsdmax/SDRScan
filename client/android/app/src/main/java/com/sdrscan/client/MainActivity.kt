@@ -4,6 +4,7 @@ package com.sdrscan.client
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.MediaPlayer
 import android.os.Build
@@ -15,9 +16,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -64,9 +68,11 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -77,10 +83,13 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -92,6 +101,7 @@ import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 private val Accent = Color(0xFF39D98A)
 private val Danger = Color(0xFFFF5D5D)
@@ -177,99 +187,34 @@ fun App(initialHost: String, initialPort: Int) {
         }
     }
 
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 10.dp, vertical = 6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("SDR", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color(0xFFE6EDF3))
-            Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-            Spacer(Modifier.weight(1f))
-            Text(
-                if (connected) "online" else "offline",
-                color = if (connected) Accent else Danger,
-                fontSize = 12.sp,
-            )
-        }
-
-        Row(
-            Modifier.padding(top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = host,
-                onValueChange = { host = it },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                label = { Text("IP / хост") },
-            )
-            Spacer(Modifier.width(6.dp))
-            OutlinedTextField(
-                value = port,
-                onValueChange = { port = it },
-                modifier = Modifier.width(78.dp),
-                singleLine = true,
-                label = { Text("порт") },
-            )
-            Spacer(Modifier.width(6.dp))
-            Button(onClick = {
-                if (connected) {
-                    SdrService.send(context, SdrService.ACTION_DISCONNECT)
-                } else {
-                    val parsed = port.toIntOrNull() ?: SdrService.DEFAULT_PORT
-                    val cleanHost = host.trim()
-                    if (cleanHost.isEmpty()) {
-                        SdrState.message.value = "вкажіть IP сервера"
-                    } else {
-                        prefs.edit()
-                            .putString("host", cleanHost)
-                            .putInt("port", parsed)
-                            .apply()
-                        SdrService.send(context, SdrService.ACTION_CONNECT) {
-                            putExtra(SdrService.EXTRA_URL, "http://$cleanHost:$parsed")
-                        }
-                    }
+    val isTv = remember {
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
+    }
+    val tabTitles = listOf(
+        "Сканер", "Спектр", "Профіль", "Пристрої", "UVD-декодер",
+        "Аналіз", "IQ-аналіз", "Записи",
+    )
+    val connect: () -> Unit = {
+        if (connected) {
+            SdrService.send(context, SdrService.ACTION_DISCONNECT)
+        } else {
+            val parsed = port.toIntOrNull() ?: SdrService.DEFAULT_PORT
+            val cleanHost = host.trim()
+            if (cleanHost.isEmpty()) {
+                SdrState.message.value = "вкажіть IP сервера"
+            } else {
+                prefs.edit()
+                    .putString("host", cleanHost)
+                    .putInt("port", parsed)
+                    .apply()
+                SdrService.send(context, SdrService.ACTION_CONNECT) {
+                    putExtra(SdrService.EXTRA_URL, "http://$cleanHost:$parsed")
                 }
-            }) { Text(if (connected) "Off" else "On") }
-        }
-
-        if (message.isNotBlank()) {
-            Text(
-                message,
-                color = Color(0xFFFFB020),
-                fontSize = 11.sp,
-                maxLines = 2,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-
-        update?.let { info ->
-            Text(
-                "⬇ Доступне оновлення ${info.version} — завантажити",
-                color = Color(0xFF04110A),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .padding(top = 6.dp)
-                    .fillMaxWidth()
-                    .background(Accent, RoundedCornerShape(8.dp))
-                    .clickable { Updater.openUrl(context, info.downloadUrl) }
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
-            )
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
-            listOf(
-                "Сканер", "Спектр", "Профіль", "Пристрої", "UVD-декодер",
-                "Аналіз", "IQ-аналіз", "Записи",
-            ).forEachIndexed { index, title ->
-                Tab(
-                    selected = tab == index,
-                    onClick = { tab = index },
-                    text = { Text(title, fontSize = 11.sp, maxLines = 1) },
-                )
             }
         }
-
+    }
+    val tabContent: @Composable () -> Unit = {
         when (tab) {
             0 -> ScannerTab(status, signals)
             1 -> SpectrumTab(status, profile)
@@ -279,6 +224,181 @@ fun App(initialHost: String, initialPort: Int) {
             5 -> AnalysisTab(signals, local)
             6 -> IqAnalysisTab()
             else -> RecordingsTab(signals, local)
+        }
+    }
+
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .safeDrawingPadding(),
+    ) {
+        val wide = maxWidth >= 840.dp || isTv
+        if (wide) {
+            Row(
+                Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    Modifier
+                        .width(if (isTv) 280.dp else 230.dp)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("SDR", fontWeight = FontWeight.Bold, fontSize = 22.sp, color = Color(0xFFE6EDF3))
+                        Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            if (connected) "online" else "offline",
+                            color = if (connected) Accent else Danger,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    OutlinedTextField(
+                        value = host,
+                        onValueChange = { host = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("IP / хост") },
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = port,
+                            onValueChange = { port = it },
+                            modifier = Modifier.width(96.dp),
+                            singleLine = true,
+                            label = { Text("порт") },
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Button(onClick = connect, modifier = Modifier.weight(1f)) {
+                            Text(if (connected) "Off" else "On")
+                        }
+                    }
+                    if (message.isNotBlank()) {
+                        Text(
+                            message,
+                            color = Color(0xFFFFB020),
+                            fontSize = 11.sp,
+                            maxLines = 3,
+                        )
+                    }
+                    update?.let { info ->
+                        Text(
+                            "⬇ Доступне оновлення ${info.version} — завантажити",
+                            color = Color(0xFF04110A),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Accent, RoundedCornerShape(8.dp))
+                                .clickable { Updater.openUrl(context, info.downloadUrl) }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    tabTitles.forEachIndexed { index, title ->
+                        val selected = tab == index
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) Accent else Color(0xFF141C26))
+                                .clickable { tab = index }
+                                .padding(
+                                    horizontal = 12.dp,
+                                    vertical = if (isTv) 14.dp else 11.dp,
+                                ),
+                        ) {
+                            Text(
+                                title,
+                                color = if (selected) Color(0xFF04110A) else Color(0xFFE6EDF3),
+                                fontSize = if (isTv) 15.sp else 13.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        }
+                    }
+                }
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    tabContent()
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("SDR", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color(0xFFE6EDF3))
+                    Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        if (connected) "online" else "offline",
+                        color = if (connected) Accent else Danger,
+                        fontSize = 12.sp,
+                    )
+                }
+
+                Row(
+                    Modifier.padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = host,
+                        onValueChange = { host = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        label = { Text("IP / хост") },
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    OutlinedTextField(
+                        value = port,
+                        onValueChange = { port = it },
+                        modifier = Modifier.width(78.dp),
+                        singleLine = true,
+                        label = { Text("порт") },
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Button(onClick = connect) { Text(if (connected) "Off" else "On") }
+                }
+
+                if (message.isNotBlank()) {
+                    Text(
+                        message,
+                        color = Color(0xFFFFB020),
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+
+                update?.let { info ->
+                    Text(
+                        "⬇ Доступне оновлення ${info.version} — завантажити",
+                        color = Color(0xFF04110A),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .padding(top = 6.dp)
+                            .fillMaxWidth()
+                            .background(Accent, RoundedCornerShape(8.dp))
+                            .clickable { Updater.openUrl(context, info.downloadUrl) }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
+                    tabTitles.forEachIndexed { index, title ->
+                        Tab(
+                            selected = tab == index,
+                            onClick = { tab = index },
+                            text = { Text(title, fontSize = 11.sp, maxLines = 1) },
+                        )
+                    }
+                }
+
+                tabContent()
+            }
         }
     }
 }
@@ -702,12 +822,19 @@ private class WaterfallBuffer {
         }
     }
 
-    fun push(spec: SpectrumMsg) {
+    fun push(spec: SpectrumMsg, zoom: Float = 1f) {
         val bins = spec.data
         if (bins.isEmpty()) return
         System.arraycopy(pixels, 0, pixels, WF_WIDTH, (WF_HEIGHT - 1) * WF_WIDTH)
+        val z = zoom.coerceIn(1f, 8f)
         for (x in 0 until WF_WIDTH) {
-            val pos = if (WF_WIDTH > 1) x.toDouble() / (WF_WIDTH - 1) * (bins.size - 1) else 0.0
+            val frac = if (WF_WIDTH > 1) x.toDouble() / (WF_WIDTH - 1) else 0.5
+            val sourceFrac = 0.5 + (frac - 0.5) / z
+            if (sourceFrac < 0.0 || sourceFrac > 1.0) {
+                pixels[x] = 0xFF0A0F17.toInt()
+                continue
+            }
+            val pos = sourceFrac * (bins.size - 1)
             val i0 = pos.toInt().coerceIn(0, bins.size - 1)
             val i1 = (i0 + 1).coerceAtMost(bins.size - 1)
             val f = pos - i0
@@ -724,6 +851,12 @@ private class WaterfallBuffer {
         return bmp.asImageBitmap()
     }
 }
+
+private data class PanPreview(
+    val centerHz: Long,
+    val offsetHz: Double,
+    val shiftPx: Float,
+)
 
 private data class SpanMenuItem(
     val hz: Int,
@@ -909,6 +1042,7 @@ private fun PanoramaSliceLegend(slices: List<PanoramaSlice>) {
 @Composable
 fun SpectrumTab(status: Status, profile: Profile) {
     val context = LocalContext.current
+    val tabletLayout = LocalConfiguration.current.screenWidthDp >= 700
     val spec by SdrState.spectrum.collectAsState()
     val specPrefs = remember { context.getSharedPreferences("sdrscan", Context.MODE_PRIVATE) }
     var liveAudioFilter by remember {
@@ -945,6 +1079,8 @@ fun SpectrumTab(status: Status, profile: Profile) {
     var canvasHeight by remember { mutableStateOf(1) }
     val waterfall = remember { WaterfallBuffer() }
     var wfBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var panPreview by remember { mutableStateOf<PanPreview?>(null) }
+    var pendingOffset by remember { mutableStateOf<Double?>(null) }
 
     LaunchedEffect(status.sampleRate) {
         status.sampleRate?.let { span = it }
@@ -971,13 +1107,22 @@ fun SpectrumTab(status: Status, profile: Profile) {
     }
     LaunchedEffect(spec) {
         val current = spec ?: return@LaunchedEffect
+        val preview = panPreview
+        if (preview != null && abs(current.freq - preview.centerHz) <= 2500) {
+            panPreview = null
+        }
+        val pending = pendingOffset
+        if (pending != null && abs(current.offset - pending) <= 200.0) {
+            pendingOffset = null
+        }
         if (current.data.isEmpty()) return@LaunchedEffect
         // Shift/colour the waterfall bitmap off the UI thread and reuse its
         // Bitmap; allocating/copying 256x180 pixels on the main thread caused
         // visible jank on slow Android TV boxes.
+        val currentZoom = zoom.coerceIn(1f, 8f)
         val image = withContext(Dispatchers.Default) {
             waterfall.buildLut(contrast, offset)
-            waterfall.push(current)
+            waterfall.push(current, currentZoom)
             waterfall.toImage()
         }
         wfBitmap = image
@@ -996,12 +1141,77 @@ fun SpectrumTab(status: Status, profile: Profile) {
     val showSquelch = dragSquelch ?: squelch
     val panoSlices = status.panoramaSlices.filter { it.hiHz > it.loHz }
 
+    val frameCenter = (spec?.freq?.takeIf { it > 0 } ?: status.freq).toDouble()
+    val frameSpan = (spec?.sr?.takeIf { it > 0 } ?: span.toDouble()).coerceAtLeast(1.0)
+    val zoomValue = zoom.coerceIn(1f, 8f)
+    val visibleSpan = frameSpan / zoomValue
+    val activeCenter = panPreview?.centerHz ?: frameCenter.roundToLong()
+    val activeOffset = panPreview?.offsetHz ?: pendingOffset ?: spec?.offset ?: 0.0
+    val activeTuned = activeCenter + activeOffset.roundToLong()
+    val activeMode = spec?.mode ?: status.mode
+    val bandwidthHz = (status.bandwidthHz ?: 12500).toDouble().coerceAtLeast(100.0)
+    val activeShiftPx = panPreview?.shiftPx ?: 0f
+    val liveFrameCenter = rememberUpdatedState(frameCenter)
+    val liveVisibleSpan = rememberUpdatedState(visibleSpan)
+    val liveSpecOffset = rememberUpdatedState(spec?.offset ?: 0.0)
+    val liveSquelch = rememberUpdatedState(squelch)
+    val liveProfile = rememberUpdatedState(profile)
+    val liveMode = rememberUpdatedState(activeMode)
+
+    fun sendOffset(offsetHz: Double) {
+        val limit = visibleSpan * 0.49
+        val off = offsetHz.coerceIn(-limit, limit)
+        val target = ((frameCenter + off) / 100.0).roundToLong() * 100
+        val corrected = target - frameCenter.roundToLong()
+        pendingOffset = corrected.toDouble()
+        SdrService.send(context, SdrService.ACTION_OFFSET) {
+            putExtra(SdrService.EXTRA_HZ, corrected)
+        }
+    }
+
+    fun sendPanTune(centerHz: Long, offsetHz: Double) {
+        val center = ((centerHz / 100.0).roundToLong() * 100).coerceAtLeast(100_000)
+        val off = (offsetHz / 100.0).roundToLong() * 100
+        SdrService.send(context, SdrService.ACTION_PAN_TUNE) {
+            putExtra(SdrService.EXTRA_FREQ, center)
+            putExtra(SdrService.EXTRA_HZ, off)
+            putExtra(SdrService.EXTRA_MODE, activeMode)
+        }
+    }
+
+    fun tuneAtFraction(fraction: Float) {
+        val frac = fraction.coerceIn(0f, 1f)
+        sendOffset((frac - 0.5f) * visibleSpan)
+    }
+
+    fun tuneStep(deltaHz: Double) {
+        val target = activeTuned + deltaHz.roundToLong()
+        val rel = target - activeCenter
+        if (abs(rel) <= visibleSpan * 0.45) {
+            sendOffset(rel.toDouble())
+        } else {
+            val center = ((target / 100.0).roundToLong() * 100).coerceAtLeast(100_000)
+            pendingOffset = 0.0
+            panPreview = PanPreview(center, 0.0, 0f)
+            sendPanTune(center, 0.0)
+        }
+    }
+
+    fun panStep(direction: Int) {
+        val step = visibleSpan * 0.25 * direction
+        val center = (((activeCenter + step) / 100.0).roundToLong() * 100)
+            .coerceAtLeast(100_000)
+        panPreview = PanPreview(center, activeOffset, 0f)
+        sendPanTune(center, activeOffset)
+    }
+
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 6.dp),
     ) {
         Text(
-            "Спектр · ${(spec?.mode ?: status.mode).uppercase()} · " +
-                String.format(Locale.US, "%.4f MHz", (spec?.freq ?: status.freq) / 1e6),
+            "Спектр · ${activeMode.uppercase()} · " +
+                String.format(Locale.US, "%.4f MHz", activeTuned / 1e6) +
+                " · смуга " + String.format(Locale.US, "%.0f кГц", visibleSpan / 1000.0),
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             color = Color(0xFFE6EDF3),
@@ -1013,6 +1223,44 @@ fun SpectrumTab(status: Status, profile: Profile) {
             color = Accent,
             modifier = Modifier.padding(top = 2.dp),
         )
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedButton(
+                onClick = { tuneStep(-25_000.0) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) { Text("− 25 кГц", fontSize = 11.sp) }
+            OutlinedButton(
+                onClick = { tuneStep(25_000.0) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) { Text("+ 25 кГц", fontSize = 11.sp) }
+            OutlinedButton(
+                onClick = { sendOffset(0.0) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) { Text("На центр", fontSize = 11.sp) }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedButton(
+                onClick = { panStep(-1) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) { Text("◀ Діапазон", fontSize = 11.sp) }
+            OutlinedButton(
+                onClick = { panStep(1) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) { Text("Діапазон ▶", fontSize = 11.sp) }
+            Text(
+                "Тягніть spectrum/waterfall, щоб переміщати діапазон; тап — вибір частоти",
+                color = Muted,
+                fontSize = 9.sp,
+                modifier = Modifier.weight(1f),
+            )
+        }
         Row(
             Modifier.fillMaxWidth().padding(top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1067,32 +1315,101 @@ fun SpectrumTab(status: Status, profile: Profile) {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(170.dp)
+                .height(if (tabletLayout) 240.dp else 170.dp)
                 .padding(top = 4.dp)
                 .onSizeChanged { canvasHeight = it.height.coerceAtLeast(1) }
-                .pointerInput(contrast, offset, lo, hi, canvasHeight, squelch) {
+                .pointerInput(contrast, offset, lo, hi, canvasHeight) {
                     fun fromY(y: Float): Double {
                         val displayFrac = (1f - y / canvasHeight.toFloat()).coerceIn(0f, 1f)
                         val rawFrac = (offset + displayFrac / contrast.coerceAtLeast(0.01f)).coerceIn(0f, 1f)
                         return Math.round((lo + rawFrac * (hi - lo)) * 2.0) / 2.0
                     }
-                    detectDragGestures(
-                        onDragStart = { pos -> dragSquelch = fromY(pos.y) },
-                        onDrag = { change, _ ->
-                            change.consume()
-                            dragSquelch = fromY(change.position.y)
-                        },
-                        onDragEnd = {
-                            val next = (dragSquelch ?: squelch).coerceIn(0.0, 60.0)
-                            dragSquelch = null
-                            squelch = next
-                            val updated = profile.copy(squelchDb = next)
-                            SdrService.send(context, SdrService.ACTION_PROFILE) {
-                                putExtra(SdrService.EXTRA_PROFILE, updated.toJson().toString())
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val width = size.width.coerceAtLeast(1).toFloat()
+                        val startX = down.position.x
+                        val startY = down.position.y
+                        val startCenter = liveFrameCenter.value.roundToLong()
+                        val startOffset = liveSpecOffset.value
+                        val startSquelch = liveSquelch.value
+                        var dragMode = 0 // 0 = tap pending, 1 = pan, 2 = squelch
+                        var lastPanSent = 0L
+                        var lastPanCenter = startCenter
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            val dx = change.position.x - startX
+                            val dy = change.position.y - startY
+                            if (dragMode == 0) {
+                                if (abs(dx) > 14f && abs(dx) >= abs(dy)) {
+                                    dragMode = 1
+                                    panPreview = PanPreview(startCenter, startOffset, 0f)
+                                } else if (abs(dy) > 14f && abs(dy) > abs(dx)) {
+                                    dragMode = 2
+                                    dragSquelch = fromY(change.position.y)
+                                }
                             }
-                        },
-                        onDragCancel = { dragSquelch = null },
-                    )
+                            if (dragMode == 1) {
+                                change.consume()
+                                val deltaHz = dx / width * liveVisibleSpan.value
+                                val target = (((startCenter - deltaHz) / 100.0).roundToLong() * 100)
+                                    .coerceAtLeast(100_000)
+                                lastPanCenter = target
+                                panPreview = PanPreview(target, startOffset, dx)
+                                val now = System.currentTimeMillis()
+                                if (now - lastPanSent >= 110L) {
+                                    lastPanSent = now
+                                    val off = (startOffset / 100.0).roundToLong() * 100
+                                    SdrService.send(context, SdrService.ACTION_PAN_TUNE) {
+                                        putExtra(SdrService.EXTRA_FREQ, target)
+                                        putExtra(SdrService.EXTRA_HZ, off)
+                                        putExtra(SdrService.EXTRA_MODE, liveMode.value)
+                                    }
+                                }
+                            } else if (dragMode == 2) {
+                                change.consume()
+                                dragSquelch = fromY(change.position.y)
+                            }
+                        }
+                        when (dragMode) {
+                            1 -> {
+                                val preview = panPreview
+                                val center = preview?.centerHz ?: lastPanCenter
+                                val off = (preview?.offsetHz ?: startOffset).let {
+                                    (it / 100.0).roundToLong() * 100
+                                }
+                                SdrService.send(context, SdrService.ACTION_PAN_TUNE) {
+                                    putExtra(SdrService.EXTRA_FREQ, center)
+                                    putExtra(SdrService.EXTRA_HZ, off)
+                                    putExtra(SdrService.EXTRA_MODE, liveMode.value)
+                                }
+                            }
+                            2 -> {
+                                val next = (dragSquelch ?: startSquelch).coerceIn(0.0, 60.0)
+                                dragSquelch = null
+                                squelch = next
+                                val updated = liveProfile.value.copy(squelchDb = next)
+                                SdrService.send(context, SdrService.ACTION_PROFILE) {
+                                    putExtra(SdrService.EXTRA_PROFILE, updated.toJson().toString())
+                                }
+                            }
+                            else -> {
+                                val center = liveFrameCenter.value
+                                if (center > 0.0) {
+                                    val off = (startX / width - 0.5f) * liveVisibleSpan.value
+                                    val limit = liveVisibleSpan.value * 0.49
+                                    val clamped = off.coerceIn(-limit, limit)
+                                    val target = ((center + clamped) / 100.0).roundToLong() * 100
+                                    val corrected = target - center.roundToLong()
+                                    pendingOffset = corrected.toDouble()
+                                    SdrService.send(context, SdrService.ACTION_OFFSET) {
+                                        putExtra(SdrService.EXTRA_HZ, corrected)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 },
         ) {
             drawRect(Color(0xFF0E151D))
@@ -1108,16 +1425,17 @@ fun SpectrumTab(status: Status, profile: Profile) {
             if (current != null && current.data.isNotEmpty()) {
                 val layerCenter = if (current.freq > 0) current.freq.toDouble() else status.freq.toDouble()
                 val layerSpan = if (current.sr > 0) current.sr else span.toDouble()
+                val viewCenter = activeCenter.toDouble()
+                val viewLo = viewCenter - visibleSpan / 2.0
+                val viewHi = viewCenter + visibleSpan / 2.0
                 if (layerCenter > 0 && layerSpan > 0) {
-                    val viewLo = layerCenter - layerSpan / 2.0
-                    val viewHi = layerCenter + layerSpan / 2.0
                     panoSlices.forEachIndexed { index, slice ->
                         val slo = maxOf(slice.loHz, viewLo)
                         val shi = minOf(slice.hiHz, viewHi)
                         if (shi > slo) {
-                            val x1 = ((slo - viewLo) / layerSpan * size.width)
+                            val x1 = ((slo - viewLo) / visibleSpan * size.width)
                                 .toFloat().coerceIn(0f, size.width)
-                            val x2 = ((shi - viewLo) / layerSpan * size.width)
+                            val x2 = ((shi - viewLo) / visibleSpan * size.width)
                                 .toFloat().coerceIn(0f, size.width)
                             if (x2 > x1) {
                                 val color = PANORAMA_SLICE_COLORS[index % PANORAMA_SLICE_COLORS.size]
@@ -1154,17 +1472,55 @@ fun SpectrumTab(status: Status, profile: Profile) {
                 val w = size.width
                 val h = size.height
                 for (i in 0 until points) {
-                    val pos = if (points <= 1) 0.0 else i.toDouble() / (points - 1) * (n - 1)
-                    val i0 = pos.toInt().coerceIn(0, n - 1)
-                    val i1 = (i0 + 1).coerceAtMost(n - 1)
-                    val f = pos - i0
-                    val raw = (((current.data[i0].toInt() and 0xFF) * (1 - f)) +
-                        ((current.data[i1].toInt() and 0xFF) * f)).roundToInt().coerceIn(0, 255)
+                    val xFrac = if (points <= 1) 0.0 else i.toDouble() / (points - 1)
+                    val freq = viewLo + xFrac * visibleSpan
+                    val binPos = ((freq - layerCenter) / layerSpan + 0.5) * (n - 1)
+                    val raw = if (binPos < 0.0 || binPos > n - 1) {
+                        0
+                    } else {
+                        val i0 = binPos.toInt().coerceIn(0, n - 1)
+                        val i1 = (i0 + 1).coerceAtMost(n - 1)
+                        val frac = binPos - i0
+                        val v0 = (current.data[i0].toInt() and 0xFF).toDouble()
+                        val v1 = (current.data[i1].toInt() and 0xFF).toDouble()
+                        (v0 * (1.0 - frac) + v1 * frac).roundToInt().coerceIn(0, 255)
+                    }
                     val y = (1f - displayLut[raw] / 255f) * h
-                    val x = if (points <= 1) 0f else i.toFloat() / (points - 1) * w
+                    val x = (xFrac * w).toFloat()
                     if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
                 drawPath(path, Accent, style = Stroke(width = 2f, cap = StrokeCap.Round))
+
+                // VFO and demodulation pass-band, same meaning as the Windows client.
+                val vfoFrac = 0.5 + activeOffset / visibleSpan
+                val vfoX = (vfoFrac * w).toFloat()
+                val halfFrac = (bandwidthHz / 2.0 / visibleSpan).coerceIn(0.0, 0.5)
+                val bwLeft = ((vfoFrac - halfFrac) * w).toFloat().coerceIn(0f, w)
+                val bwRight = ((vfoFrac + halfFrac) * w).toFloat().coerceIn(0f, w)
+                if (bwRight > bwLeft) {
+                    drawRect(
+                        Color(0xFF39D98A).copy(alpha = 0.11f),
+                        topLeft = Offset(bwLeft, 0f),
+                        size = Size(bwRight - bwLeft, h),
+                    )
+                    drawLine(
+                        Color(0xFF39D98A).copy(alpha = 0.85f),
+                        Offset(bwLeft, 0f), Offset(bwLeft, h),
+                        strokeWidth = 1.5f,
+                    )
+                    drawLine(
+                        Color(0xFF39D98A).copy(alpha = 0.85f),
+                        Offset(bwRight, 0f), Offset(bwRight, h),
+                        strokeWidth = 1.5f,
+                    )
+                }
+                if (vfoX >= -2f && vfoX <= w + 2f) {
+                    drawLine(
+                        Color.White.copy(alpha = 0.92f),
+                        Offset(vfoX, 0f), Offset(vfoX, h),
+                        strokeWidth = 2f,
+                    )
+                }
                 if (hi > lo) {
                     val rawFrac = ((showSquelch - lo) / (hi - lo)).coerceIn(0.0, 1.0)
                     val idx = (rawFrac * 255.0).roundToInt().coerceIn(0, 255)
@@ -1185,19 +1541,119 @@ fun SpectrumTab(status: Status, profile: Profile) {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(210.dp)
-                .padding(top = 4.dp),
+                .height(if (tabletLayout) 300.dp else 210.dp)
+                .padding(top = 4.dp)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val width = size.width.coerceAtLeast(1).toFloat()
+                        val startX = down.position.x
+                        val startCenter = liveFrameCenter.value.roundToLong()
+                        val startOffset = liveSpecOffset.value
+                        var dragging = false
+                        var lastPanSent = 0L
+                        var lastPanCenter = startCenter
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            val dx = change.position.x - startX
+                            if (!dragging && abs(dx) > 14f) {
+                                dragging = true
+                                panPreview = PanPreview(startCenter, startOffset, 0f)
+                            }
+                            if (dragging) {
+                                change.consume()
+                                val deltaHz = dx / width * liveVisibleSpan.value
+                                val target = (((startCenter - deltaHz) / 100.0).roundToLong() * 100)
+                                    .coerceAtLeast(100_000)
+                                lastPanCenter = target
+                                panPreview = PanPreview(target, startOffset, dx)
+                                val now = System.currentTimeMillis()
+                                if (now - lastPanSent >= 110L) {
+                                    lastPanSent = now
+                                    val off = (startOffset / 100.0).roundToLong() * 100
+                                    SdrService.send(context, SdrService.ACTION_PAN_TUNE) {
+                                        putExtra(SdrService.EXTRA_FREQ, target)
+                                        putExtra(SdrService.EXTRA_HZ, off)
+                                        putExtra(SdrService.EXTRA_MODE, liveMode.value)
+                                    }
+                                }
+                            }
+                        }
+                        if (dragging) {
+                            val preview = panPreview
+                            val center = preview?.centerHz ?: lastPanCenter
+                            val off = (preview?.offsetHz ?: startOffset).let {
+                                (it / 100.0).roundToLong() * 100
+                            }
+                            SdrService.send(context, SdrService.ACTION_PAN_TUNE) {
+                                putExtra(SdrService.EXTRA_FREQ, center)
+                                putExtra(SdrService.EXTRA_HZ, off)
+                                putExtra(SdrService.EXTRA_MODE, liveMode.value)
+                            }
+                        } else {
+                            val center = liveFrameCenter.value
+                            if (center > 0.0) {
+                                val off = (startX / width - 0.5f) * liveVisibleSpan.value
+                                val limit = liveVisibleSpan.value * 0.49
+                                val clamped = off.coerceIn(-limit, limit)
+                                val target = ((center + clamped) / 100.0).roundToLong() * 100
+                                val corrected = target - center.roundToLong()
+                                pendingOffset = corrected.toDouble()
+                                SdrService.send(context, SdrService.ACTION_OFFSET) {
+                                    putExtra(SdrService.EXTRA_HZ, corrected)
+                                }
+                            }
+                        }
+                    }
+                },
         ) {
             drawRect(Color(0xFF0E151D))
-            wfBitmap?.let { bmp ->
-                drawImage(
-                    image = bmp,
-                    dstSize = IntSize(
-                        size.width.roundToInt().coerceAtLeast(1),
-                        size.height.roundToInt().coerceAtLeast(1),
-                    ),
-                    filterQuality = FilterQuality.Low,
-                )
+            val w = size.width
+            val h = size.height
+            val shiftPx = activeShiftPx.roundToInt()
+            clipRect {
+                wfBitmap?.let { bmp ->
+                    drawImage(
+                        image = bmp,
+                        dstOffset = IntOffset(shiftPx, 0),
+                        dstSize = IntSize(
+                            w.roundToInt().coerceAtLeast(1),
+                            h.roundToInt().coerceAtLeast(1),
+                        ),
+                        filterQuality = FilterQuality.Low,
+                    )
+                }
+                val vfoFrac = 0.5 + activeOffset / visibleSpan
+                val vfoX = (vfoFrac * w).toFloat()
+                val halfFrac = (bandwidthHz / 2.0 / visibleSpan).coerceIn(0.0, 0.5)
+                val bwLeft = ((vfoFrac - halfFrac) * w).toFloat().coerceIn(0f, w)
+                val bwRight = ((vfoFrac + halfFrac) * w).toFloat().coerceIn(0f, w)
+                if (bwRight > bwLeft) {
+                    drawRect(
+                        Color(0xFF39D98A).copy(alpha = 0.10f),
+                        topLeft = Offset(bwLeft, 0f),
+                        size = Size(bwRight - bwLeft, h),
+                    )
+                    drawLine(
+                        Color(0xFF39D98A).copy(alpha = 0.75f),
+                        Offset(bwLeft, 0f), Offset(bwLeft, h),
+                        strokeWidth = 1.5f,
+                    )
+                    drawLine(
+                        Color(0xFF39D98A).copy(alpha = 0.75f),
+                        Offset(bwRight, 0f), Offset(bwRight, h),
+                        strokeWidth = 1.5f,
+                    )
+                }
+                if (vfoX >= -2f && vfoX <= w + 2f) {
+                    drawLine(
+                        Color.White.copy(alpha = 0.92f),
+                        Offset(vfoX, 0f), Offset(vfoX, h),
+                        strokeWidth = 2f,
+                    )
+                }
             }
             drawRect(Color(0xFF2A3A4F), style = Stroke(width = 1f))
         }

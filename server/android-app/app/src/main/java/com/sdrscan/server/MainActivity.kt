@@ -5,6 +5,7 @@ import android.Manifest
 import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -23,12 +24,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -492,170 +495,251 @@ fun AppScreen() {
     }
 
     val shownError = uiMessage.ifBlank { lastError }
+    val isTv = remember {
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
+    }
+    val tabTitles = listOf("Сервер", "Сканування", "Пристрої", "Налаштування")
+    val tabContent: @Composable () -> Unit = {
+        when (tab) {
+            TAB_SERVER -> ServerTab(
+                running = running,
+                starting = starting,
+                actionBusy = actionBusy,
+                port = portText.toIntOrNull() ?: 47391,
+                backend = backend,
+                usbStatus = usbStatus,
+                usbActive = usbActive,
+                usbProgress = usbProgress,
+                streams = streams,
+                local = local,
+                error = shownError,
+                serverLog = serverLog,
+                lanIp = lanIp,
+                onStart = ::startServer,
+                onStop = ::stopServer,
+                onClearLog = {
+                    ServerBridge.clearLog()
+                    serverLog = ""
+                },
+            )
 
-    Column(
+            TAB_SCAN -> ScanTab(
+                running = running,
+                starting = starting,
+                local = local,
+            )
+
+            TAB_DEVICES -> DevicesTab(
+                backend = backend,
+                rtlPortText = rtlPortText,
+                devices = devices,
+                streams = streams,
+                usbStatus = usbStatus,
+                usbProgress = usbProgress,
+                usbActive = usbActive,
+                usbLog = usbLog,
+                actionBusy = actionBusy,
+                error = shownError,
+                details = details,
+                canTestFake = !usbActive && !running && !starting && !actionBusy,
+                onRtlPortChange = ::changeRtlPort,
+                onSelectMode = ::setBackend,
+                onRefresh = { UsbSdr.refreshDevices() },
+                onStartUsb = ::startUsb,
+                onStopUsb = ::stopUsb,
+                onRequestPermission = { deviceId ->
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            UsbSdr.requestDevicePermission(deviceId)
+                        }
+                    }
+                },
+                onCheck = {
+                    scope.launch {
+                        details = withContext(Dispatchers.IO) {
+                            val lib = runCatching { NativeUsb.selfTest() }
+                                .getOrElse { "native: ${it.message}" }
+                            val exe = java.io.File(
+                                context.applicationInfo.nativeLibraryDir,
+                                "libsdr_rtl_tcp.so",
+                            )
+                            val probeLog = java.io.File(context.filesDir, "rtl_tcp_probe.log")
+                            val code = runCatching {
+                                NativeUsb.execProbe(exe.absolutePath, probeLog.absolutePath)
+                            }.getOrElse { -99 }
+                            "$lib · exec rc=$code · ${exe.length()} Б"
+                        }
+                    }
+                },
+                onTestFake = {
+                    val target = rtlPortText.toIntOrNull()?.takeIf { it in 1024..65535 }
+                        ?: UsbSdr.DEFAULT_PORT
+                    actionBusy = true
+                    scope.launch {
+                        try {
+                            val ok = withContext(Dispatchers.IO) { UsbSdr.startFake(target) }
+                            details = if (ok) {
+                                "Тестовий rtl_tcp: 127.0.0.1:$target"
+                            } else {
+                                UsbSdr.status.value.ifBlank { NativeUsb.lastError() }
+                            }
+                        } finally {
+                            actionBusy = false
+                        }
+                    }
+                },
+                onClearLog = { UsbSdr.clearLog() },
+            )
+
+            else -> SettingsTab(
+                portText = portText,
+                backend = backend,
+                engine = engine,
+                running = running,
+                versionName = versionName,
+                autostart = autostart,
+                usbAuto = usbAuto,
+                a11yEnabled = a11yEnabled,
+                restrictedOk = restrictedOk,
+                bootLog = bootLog,
+                onPortChange = ::changePort,
+                onEngineChange = ::setEngine,
+                onDemoChange = { checked ->
+                    setBackend(if (checked) UsbSdr.MODE_MOCK else UsbSdr.MODE_B)
+                },
+                onAutostartChange = { checked ->
+                    autostart = checked
+                    prefs.edit().putBoolean("autostart", checked).apply()
+                },
+                onUsbAutoChange = { checked ->
+                    usbAuto = checked
+                    prefs.edit().putBoolean("usb_auto", checked).apply()
+                },
+            )
+        }
+    }
+
+    BoxWithConstraints(
         Modifier
             .fillMaxSize()
             .background(Bg)
             .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 14.dp)
+            .navigationBarsPadding(),
     ) {
-        Spacer(Modifier.height(8.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("SDR", fontWeight = FontWeight.Bold, fontSize = 22.sp, color = TextMain)
-                    Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 22.sp)
-                    Spacer(Modifier.width(8.dp))
+        val wide = maxWidth >= 840.dp || isTv
+        if (wide) {
+            Row(
+                Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    Modifier
+                        .width(if (isTv) 260.dp else 220.dp)
+                        .fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("SDR", fontWeight = FontWeight.Bold, fontSize = 24.sp, color = TextMain)
+                                Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 24.sp)
+                            }
+                            Text(
+                                "SERVER" + if (versionName.isNotBlank()) " · v$versionName" else "",
+                                color = Muted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.2.sp,
+                            )
+                        }
+                    }
+                    when {
+                        running -> StatusBadge("ПРАЦЮЄ", Accent)
+                        starting -> StatusBadge("ЗАПУСК…", Warn)
+                        else -> StatusBadge("ЗУПИНЕНО", Danger)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    tabTitles.forEachIndexed { index, title ->
+                        val active = index == tab
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) Accent else Panel)
+                                .border(1.dp, if (active) Accent else Line, RoundedCornerShape(10.dp))
+                                .clickable { tab = index }
+                                .padding(
+                                    horizontal = 14.dp,
+                                    vertical = if (isTv) 16.dp else 12.dp,
+                                ),
+                        ) {
+                            Text(
+                                title,
+                                color = if (active) AccentDark else TextMain,
+                                fontSize = if (isTv) 16.sp else 14.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
                     Text(
-                        "SERVER",
+                        "SDR Scan Server",
                         color = Muted,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.4.sp,
                     )
                 }
-                Text(
-                    "Android-сервер" + if (versionName.isNotBlank()) " · v$versionName" else "",
-                    color = Muted,
-                    fontSize = 10.sp,
-                )
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    tabContent()
+                }
             }
-            when {
-                running -> StatusBadge("ПРАЦЮЄ", Accent)
-                starting -> StatusBadge("ЗАПУСК…", Warn)
-                else -> StatusBadge("ЗУПИНЕНО", Danger)
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        TabBar(
-            tabs = listOf("Сервер", "Сканування", "Пристрої", "Налаштування"),
-            selected = tab,
-            onSelect = { tab = it },
-        )
-        Spacer(Modifier.height(10.dp))
-
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (tab) {
-                TAB_SERVER -> ServerTab(
-                    running = running,
-                    starting = starting,
-                    actionBusy = actionBusy,
-                    port = portText.toIntOrNull() ?: 47391,
-                    backend = backend,
-                    usbStatus = usbStatus,
-                    usbActive = usbActive,
-                    usbProgress = usbProgress,
-                    streams = streams,
-                    local = local,
-                    error = shownError,
-                    serverLog = serverLog,
-                    lanIp = lanIp,
-                    onStart = ::startServer,
-                    onStop = ::stopServer,
-                    onClearLog = {
-                        ServerBridge.clearLog()
-                        serverLog = ""
-                    },
-                )
-
-                TAB_SCAN -> ScanTab(
-                    running = running,
-                    starting = starting,
-                    local = local,
-                )
-
-                TAB_DEVICES -> DevicesTab(
-                    backend = backend,
-                    rtlPortText = rtlPortText,
-                    devices = devices,
-                    streams = streams,
-                    usbStatus = usbStatus,
-                    usbProgress = usbProgress,
-                    usbActive = usbActive,
-                    usbLog = usbLog,
-                    actionBusy = actionBusy,
-                    error = shownError,
-                    details = details,
-                    canTestFake = !usbActive && !running && !starting && !actionBusy,
-                    onRtlPortChange = ::changeRtlPort,
-                    onSelectMode = ::setBackend,
-                    onRefresh = { UsbSdr.refreshDevices() },
-                    onStartUsb = ::startUsb,
-                    onStopUsb = ::stopUsb,
-                    onRequestPermission = { deviceId ->
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                UsbSdr.requestDevicePermission(deviceId)
-                            }
+        } else {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 14.dp),
+            ) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("SDR", fontWeight = FontWeight.Bold, fontSize = 22.sp, color = TextMain)
+                            Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "SERVER",
+                                color = Muted,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.4.sp,
+                            )
                         }
-                    },
-                    onCheck = {
-                        scope.launch {
-                            details = withContext(Dispatchers.IO) {
-                                val lib = runCatching { NativeUsb.selfTest() }
-                                    .getOrElse { "native: ${it.message}" }
-                                val exe = java.io.File(
-                                    context.applicationInfo.nativeLibraryDir,
-                                    "libsdr_rtl_tcp.so",
-                                )
-                                val probeLog = java.io.File(context.filesDir, "rtl_tcp_probe.log")
-                                val code = runCatching {
-                                    NativeUsb.execProbe(exe.absolutePath, probeLog.absolutePath)
-                                }.getOrElse { -99 }
-                                "$lib · exec rc=$code · ${exe.length()} Б"
-                            }
-                        }
-                    },
-                    onTestFake = {
-                        val target = rtlPortText.toIntOrNull()?.takeIf { it in 1024..65535 }
-                            ?: UsbSdr.DEFAULT_PORT
-                        actionBusy = true
-                        scope.launch {
-                            try {
-                                val ok = withContext(Dispatchers.IO) { UsbSdr.startFake(target) }
-                                details = if (ok) {
-                                    "Тестовий rtl_tcp: 127.0.0.1:$target"
-                                } else {
-                                    UsbSdr.status.value.ifBlank { NativeUsb.lastError() }
-                                }
-                            } finally {
-                                actionBusy = false
-                            }
-                        }
-                    },
-                    onClearLog = { UsbSdr.clearLog() },
+                        Text(
+                            "Android-сервер" + if (versionName.isNotBlank()) " · v$versionName" else "",
+                            color = Muted,
+                            fontSize = 10.sp,
+                        )
+                    }
+                    when {
+                        running -> StatusBadge("ПРАЦЮЄ", Accent)
+                        starting -> StatusBadge("ЗАПУСК…", Warn)
+                        else -> StatusBadge("ЗУПИНЕНО", Danger)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                TabBar(
+                    tabs = tabTitles,
+                    selected = tab,
+                    onSelect = { tab = it },
                 )
+                Spacer(Modifier.height(10.dp))
 
-                else -> SettingsTab(
-                    portText = portText,
-                    backend = backend,
-                    engine = engine,
-                    running = running,
-                    versionName = versionName,
-                    autostart = autostart,
-                    usbAuto = usbAuto,
-                    a11yEnabled = a11yEnabled,
-                    restrictedOk = restrictedOk,
-                    bootLog = bootLog,
-                    onPortChange = ::changePort,
-                    onEngineChange = ::setEngine,
-                    onDemoChange = { checked ->
-                        setBackend(if (checked) UsbSdr.MODE_MOCK else UsbSdr.MODE_B)
-                    },
-                    onAutostartChange = { checked ->
-                        autostart = checked
-                        prefs.edit().putBoolean("autostart", checked).apply()
-                    },
-                    onUsbAutoChange = { checked ->
-                        usbAuto = checked
-                        prefs.edit().putBoolean("usb_auto", checked).apply()
-                    },
-                )
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    tabContent()
+                }
             }
         }
     }

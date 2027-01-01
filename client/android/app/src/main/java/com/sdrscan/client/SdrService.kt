@@ -51,6 +51,7 @@ class SdrService : Service(), SdrClient.Listener {
         const val ACTION_MULTI_OVERLAP = "com.sdrscan.MULTI_OVERLAP"
         const val ACTION_BANDWIDTH = "com.sdrscan.BANDWIDTH"
         const val ACTION_OFFSET = "com.sdrscan.OFFSET"
+        const val ACTION_PAN_TUNE = "com.sdrscan.PAN_TUNE"
         const val ACTION_LIVE_FILTER = "com.sdrscan.LIVE_FILTER"
         const val ACTION_IQ_TOGGLE = "com.sdrscan.IQ_TOGGLE"
         const val ACTION_IQ_START = "com.sdrscan.IQ_START"
@@ -162,6 +163,19 @@ class SdrService : Service(), SdrClient.Listener {
                     .put("freq", intent.getLongExtra(EXTRA_FREQ, 145_500_000))
                     .put("mode", intent.getStringExtra(EXTRA_MODE) ?: "nfm")
             )
+            ACTION_PAN_TUNE -> {
+                val mode = intent.getStringExtra(EXTRA_MODE) ?: "nfm"
+                client.send(
+                    JSONObject()
+                        .put("type", "tune")
+                        .put("freq", intent.getLongExtra(EXTRA_FREQ, 145_500_000))
+                        .put("mode", mode)
+                )
+                val offset = intent.getLongExtra(EXTRA_HZ, 0L)
+                if (offset != 0L) {
+                    client.send(JSONObject().put("type", "offset").put("hz", offset))
+                }
+            }
             ACTION_PROFILE -> {
                 val raw = intent.getStringExtra(EXTRA_PROFILE)
                 if (raw != null) {
