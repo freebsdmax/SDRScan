@@ -2414,7 +2414,7 @@ fun SliderRow(
 private const val WF_WIDTH = 256
 private const val WF_HEIGHT = 180
 
-private val SPECTRUM_PALETTE: IntArray = IntArray(256) { v ->
+internal val SPECTRUM_PALETTE: IntArray = IntArray(256) { v ->
     val stops = arrayOf(
         Pair(0, intArrayOf(6, 10, 26)),
         Pair(55, intArrayOf(14, 44, 116)),
@@ -2471,12 +2471,14 @@ internal class WaterfallBuffer {
         }
     }
 
-    fun toImage(): ImageBitmap {
+    fun bitmap(): Bitmap {
         val bmp = bitmap ?: Bitmap.createBitmap(WF_WIDTH, WF_HEIGHT, Bitmap.Config.ARGB_8888)
             .also { bitmap = it }
         bmp.setPixels(pixels, 0, WF_WIDTH, 0, 0, WF_WIDTH, WF_HEIGHT)
-        return bmp.asImageBitmap()
+        return bmp
     }
+
+    fun toImage(): ImageBitmap = bitmap().asImageBitmap()
 }
 
 internal data class PanPreview(

@@ -641,11 +641,11 @@ class SdrService : Service(), SdrClient.Listener {
     }
 
     override fun onSpectrum(spec: SpectrumMsg) {
-        // The server emits panorama frames at ~15 fps; on slow 32-bit TV boxes
-        // recomposing/drawing faster than ~10 fps starves audio and makes both
-        // the waterfall and sound stutter.  Keep the UI consumer at ~10 fps.
+        // Spectrum plotting runs on its own TextureView render thread, not in
+        // the Compose UI pass, so frames only need light coalescing here (the
+        // old 95 ms cap dropped ~10 fps server frames on timing jitter).
         val now = System.nanoTime() / 1_000_000L
-        if (now - lastSpectrumUiMs < 95L) return
+        if (now - lastSpectrumUiMs < 55L) return
         lastSpectrumUiMs = now
         SdrState.spectrum.value = spec
     }
