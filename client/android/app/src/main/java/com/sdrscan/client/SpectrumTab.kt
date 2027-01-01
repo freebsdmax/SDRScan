@@ -307,73 +307,26 @@ private fun SpecCheckRow(text: String, checked: Boolean, onChange: (Boolean) -> 
 }
 
 @Composable
-fun SpectrumTab(status: Status, profile: Profile) {
+private fun TvSpectrumViewport(
+    modifier: Modifier,
+    status: Status,
+    profile: Profile,
+    span: Int,
+    bandwidthHz: Int,
+    onBandwidthChange: (Int) -> Unit,
+    zoom: Float,
+    contrast: Float,
+    offset: Float,
+    spectrumHeightDp: Float,
+    onHeightChange: (Float) -> Unit,
+    phoneLayout: Boolean,
+) {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("sdrscan", android.content.Context.MODE_PRIVATE) }
     val spec by SdrState.spectrum.collectAsState()
-    val tabletLayout = LocalConfiguration.current.screenWidthDp >= 700
-
-    val live by SdrState.live.collectAsState()
-    val iqActive by SdrState.iqActive.collectAsState()
-    val iqBusy by SdrState.iqBusy.collectAsState()
-    val iqDevices by SdrState.iqDevices.collectAsState()
-
-    // ---- live (client-side) audio filter ----------------------------------
-    var liveAudioFilter by remember {
-        mutableStateOf(normalizeLiveMode(prefs.getString("live_filter", "off")))
-    }
-    var showLiveCustomDialog by remember { mutableStateOf(false) }
-    var liveCustomSettings by remember { mutableStateOf(loadLiveCustomSettings(prefs)) }
-    LaunchedEffect(liveCustomSettings) {
-        if (liveAudioFilter == "custom") {
-            kotlinx.coroutines.delay(90)
-            SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
-                putExtra(SdrService.EXTRA_MODE, "custom")
-            }
-        }
-    }
-
-    // ---- server receiver settings (synced from state) ---------------------
-    var fft by remember { mutableStateOf(status.fft ?: 1024) }
-    var avg by remember { mutableStateOf(status.spectrumAvg ?: 8) }
-    var flatten by remember { mutableStateOf(status.spectrumFlatten ?: false) }
-    var filterWindow by remember {
-        mutableStateOf(status.channelFilterWindow ?: prefs.getString("spec_filter_window", "blackman-harris-4") ?: "blackman-harris-4")
-    }
-    var filterOrder by remember {
-        mutableStateOf(status.channelFilterOrder ?: prefs.getInt("spec_filter_order", 0))
-    }
-    var filterAudio by remember {
-        mutableStateOf(status.filterAudio ?: prefs.getBoolean("spec_filter_audio", true))
-    }
-    var spectrumFps by remember { mutableStateOf(normalizeFps(status.spectrumFps)) }
-    var span by remember { mutableStateOf(status.sampleRate ?: 2400000) }
-    var overlapPercent by remember { mutableStateOf(status.multiOverlapPercent ?: 25.0) }
-
-    // ---- tuning state -----------------------------------------------------
-    var mode by remember { mutableStateOf(status.mode.takeIf { it in SPEC_MODES } ?: "nfm") }
-    var bandwidthHz by remember {
-        mutableStateOf(status.bandwidthHz ?: (((SPEC_DEFAULT_BW[status.mode] ?: 12.5) * 1000.0).roundToInt()))
-    }
-    var stepKhz by remember { mutableStateOf(prefs.getString("spec_step", "5.0") ?: "5.0") }
-    var freqText by remember {
-        mutableStateOf(if (status.freq > 0) formatMhz4(status.freq.toDouble()) else "103.8856")
-    }
-    var freqFocused by remember { mutableStateOf(false) }
-
-    // ---- display state ----------------------------------------------------
-    var zoom by remember { mutableStateOf(prefs.getFloat("spec_zoom", 1f).coerceIn(1f, 8f)) }
-    var contrast by remember { mutableStateOf(prefs.getFloat("spec_contrast", 2.342857f).coerceIn(0.5f, 4f)) }
-    var offset by remember { mutableStateOf(prefs.getFloat("spec_offset", 0.285714f).coerceIn(-0.5f, 0.9f)) }
-    var spectrumHeightDp by remember {
-        mutableStateOf(
-            prefs.getFloat("spec_height", if (tabletLayout) 122f else 175f)
-                .coerceIn(60f, 420f)
-        )
-    }
     var squelch by remember { mutableStateOf(status.squelchDb ?: profile.squelchDb) }
-    var gain by remember { mutableStateOf(status.gainDb) }
-    val gainMax = status.gainMaxDb.coerceIn(1.0, 100.0).toFloat()
+    LaunchedEffect(status.squelchDb, profile.squelchDb) {
+        squelch = status.squelchDb ?: profile.squelchDb
+    }
 
     // ---- interaction state ------------------------------------------------
     var dragSquelch by remember { mutableStateOf<Double?>(null) }
@@ -384,39 +337,6 @@ fun SpectrumTab(status: Status, profile: Profile) {
     val waterfall = remember { WaterfallBuffer() }
     var wfBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     val textPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
-
-    // ---- sync from server state -------------------------------------------
-    LaunchedEffect(status.freq, freqFocused, status.state) {
-        if (!freqFocused && status.freq > 0) freqText = formatMhz4(status.freq.toDouble())
-    }
-    // Only react when the server value really changes; old in-flight state
-    // messages keep the same keys and must not revert optimistic edits.
-    LaunchedEffect(status.mode, status.bandwidthHz, status.bandwidthByMode) {
-        val m = status.mode
-        if (m in SPEC_MODES) {
-            if (mode != m) mode = m
-        }
-        val bw = status.bandwidthHz
-        if (bw != null && bw > 0 && bw != bandwidthHz) bandwidthHz = bw
-    }
-    LaunchedEffect(status.fft) { status.fft?.let { if (it > 0) fft = it } }
-    LaunchedEffect(status.spectrumAvg) { status.spectrumAvg?.let { if (it > 0) avg = it } }
-    LaunchedEffect(status.spectrumFlatten) { status.spectrumFlatten?.let { flatten = it } }
-    LaunchedEffect(status.channelFilterWindow) { status.channelFilterWindow?.let { filterWindow = it } }
-    LaunchedEffect(status.channelFilterOrder) { status.channelFilterOrder?.let { filterOrder = it } }
-    LaunchedEffect(status.filterAudio) { status.filterAudio?.let { filterAudio = it } }
-    LaunchedEffect(status.spectrumFps) { status.spectrumFps?.let { spectrumFps = normalizeFps(it) } }
-    LaunchedEffect(status.sampleRate) { status.sampleRate?.takeIf { it > 0 }?.let { span = it } }
-    LaunchedEffect(status.multiOverlapPercent) {
-        status.multiOverlapPercent?.let { overlapPercent = it }
-    }
-    LaunchedEffect(status.squelchDb, profile.squelchDb) {
-        squelch = status.squelchDb ?: profile.squelchDb
-    }
-    LaunchedEffect(status.gainDb, status.gainMaxDb) {
-        val value = status.gainDb
-        gain = if (value != null && value > status.gainMaxDb) status.gainMaxDb else value
-    }
 
     // ---- derived values ---------------------------------------------------
     val lo = spec?.lo ?: -10.0
@@ -443,12 +363,6 @@ fun SpectrumTab(status: Status, profile: Profile) {
     val recordingsInBar = scannerItems.filter { it.state.equals("recording", true) }.sortedBy { it.freq }
 
     val panoSlices = status.panoramaSlices.filter { it.hiHz > it.loHz }
-    val spanMenuResult = buildSpanMenu(status, span, overlapPercent)
-    val spanItems = spanMenuResult.first
-    val spanSelected = spanMenuResult.second.coerceIn(0, (spanItems.size - 1).coerceAtLeast(0))
-    val spanLabel = spanItems.getOrNull(spanSelected)?.label ?: formatSpanRateLabel(span)
-    val bwOptions = SPEC_BW_CHOICES[mode] ?: SPEC_BW_CHOICES["nfm"]!!
-
     val displayLut = remember(contrast, offset) {
         IntArray(256) { i ->
             (((i / 255f - offset) * contrast).coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
@@ -494,393 +408,6 @@ fun SpectrumTab(status: Status, profile: Profile) {
             waterfall.toImage()
         }
         wfBitmap = image
-    }
-
-    // ---- actions ----------------------------------------------------------
-    fun persistDisplay() {
-        prefs.edit()
-            .putFloat("spec_zoom", zoom)
-            .putFloat("spec_contrast", contrast)
-            .putFloat("spec_offset", offset)
-            .putString("spec_filter_window", filterWindow)
-            .putInt("spec_filter_order", filterOrder)
-            .putBoolean("spec_filter_audio", filterAudio)
-            .apply()
-    }
-
-    fun pushSpectrumConfig() {
-        SdrService.send(context, SdrService.ACTION_SPECTRUM_CONFIG) {
-            putExtra(SdrService.EXTRA_FFT, fft)
-            putExtra(SdrService.EXTRA_AVG, avg)
-            putExtra(SdrService.EXTRA_FLATTEN, flatten)
-            putExtra(SdrService.EXTRA_FPS, spectrumFps)
-            putExtra(SdrService.EXTRA_WINDOW, filterWindow)
-            putExtra(SdrService.EXTRA_ORDER, filterOrder)
-            putExtra(SdrService.EXTRA_AUDIO, filterAudio)
-        }
-        persistDisplay()
-    }
-
-    fun applyFreqText() {
-        val mhz = freqText.trim().replace(',', '.').toDoubleOrNull()
-        if (mhz == null || !mhz.isFinite() || mhz < 0.1 || mhz > 9000.0) {
-            if (status.freq > 0) freqText = formatMhz4(status.freq.toDouble())
-            return
-        }
-        val formatted = String.format(Locale.US, "%.4f", mhz)
-        freqText = formatted
-        SdrService.send(context, SdrService.ACTION_TUNE) {
-            putExtra(SdrService.EXTRA_FREQ, (mhz * 1e6).roundToLong())
-            putExtra(SdrService.EXTRA_MODE, mode)
-        }
-    }
-
-    fun tuneByStep(direction: Int) {
-        val current = freqText.trim().replace(',', '.').toDoubleOrNull()
-            ?: status.freq.toDouble().takeIf { it > 0 }?.div(1e6)
-            ?: return
-        val step = stepKhz.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it > 0 } ?: 5.0
-        val mhz = (current + direction * step / 1000.0).coerceIn(0.1, 9000.0)
-        freqText = String.format(Locale.US, "%.4f", mhz)
-        SdrService.send(context, SdrService.ACTION_TUNE) {
-            putExtra(SdrService.EXTRA_FREQ, (mhz * 1e6).roundToLong())
-            putExtra(SdrService.EXTRA_MODE, mode)
-        }
-    }
-
-    fun changeMode(newMode: String) {
-        mode = newMode
-        SdrService.send(context, SdrService.ACTION_MODE) {
-            putExtra(SdrService.EXTRA_MODE, newMode)
-        }
-        val hz = status.bandwidthByMode[newMode]?.takeIf { it > 0 }
-            ?: (((SPEC_DEFAULT_BW[newMode] ?: 12.5) * 1000.0).roundToInt())
-        bandwidthHz = hz
-        SdrService.send(context, SdrService.ACTION_BANDWIDTH) {
-            putExtra(SdrService.EXTRA_MODE, newMode)
-            putExtra(SdrService.EXTRA_HZ, hz)
-        }
-    }
-
-    fun setBandwidth(hz: Int) {
-        bandwidthHz = hz
-        SdrService.send(context, SdrService.ACTION_BANDWIDTH) {
-            putExtra(SdrService.EXTRA_MODE, mode)
-            putExtra(SdrService.EXTRA_HZ, hz)
-        }
-    }
-
-    // ======================================================================
-    // Toolbar
-    // ======================================================================
-    val toolbarContent: @Composable () -> Unit = {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Column {
-                Text("Частота, MHz", color = Muted, fontSize = 9.sp, maxLines = 1)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    CompactField(
-                        value = freqText,
-                        onChange = { freqText = it },
-                        modifier = Modifier.width(94.dp),
-                        fontSize = 12,
-                        onEnter = { applyFreqText() },
-                        onFocusChanged = { freqFocused = it },
-                    )
-                    TvButton("▲", { tuneByStep(+1) }, Modifier.width(20.dp), fontSize = 9)
-                    TvButton("▼", { tuneByStep(-1) }, Modifier.width(20.dp), fontSize = 9)
-                }
-            }
-            Column {
-                Text("Крок, кГц", color = Muted, fontSize = 9.sp, maxLines = 1)
-                CompactField(
-                    value = stepKhz,
-                    onChange = {
-                        stepKhz = it
-                        prefs.edit().putString("spec_step", it).apply()
-                    },
-                    modifier = Modifier.width(56.dp),
-                    fontSize = 11,
-                )
-            }
-            Column {
-                Text("Режим", color = Muted, fontSize = 9.sp, maxLines = 1)
-                TvMenuButton(
-                    mode,
-                    SPEC_MODES.map { it to it },
-                    onSelect = { changeMode(it) },
-                    modifier = Modifier.width(64.dp),
-                )
-            }
-            Column {
-                Text("Смуга, кГц", color = Muted, fontSize = 9.sp, maxLines = 1)
-                TvMenuButton(
-                    fmtNum(bandwidthHz / 1000.0),
-                    bwOptions.map { fmtNum(it) to fmtNum(it) },
-                    onSelect = { label ->
-                        label.toDoubleOrNull()?.let { khz ->
-                            setBandwidth((khz * 1000.0).roundToInt())
-                        }
-                    },
-                    modifier = Modifier.width(64.dp),
-                )
-            }
-            Column {
-                Text("Фільтр", color = Muted, fontSize = 9.sp, maxLines = 1)
-                TvMenuButton(
-                    SPEC_FILTER_WINDOWS.firstOrNull { it.first == filterWindow }?.second ?: filterWindow,
-                    SPEC_FILTER_WINDOWS.map { it.first to it.second },
-                    onSelect = {
-                        filterWindow = it
-                        pushSpectrumConfig()
-                    },
-                    modifier = Modifier.width(140.dp),
-                )
-            }
-            Column {
-                Text("Порядок", color = Muted, fontSize = 9.sp, maxLines = 1)
-                TvMenuButton(
-                    SPEC_FILTER_ORDERS.firstOrNull { it.first == filterOrder }?.second ?: filterOrder.toString(),
-                    SPEC_FILTER_ORDERS.map { it.first.toString() to it.second },
-                    onSelect = {
-                        filterOrder = it.toIntOrNull() ?: 0
-                        pushSpectrumConfig()
-                    },
-                    modifier = Modifier.width(64.dp),
-                )
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Spacer(Modifier.height(11.dp))
-                TvButton("Налаштувати", { applyFreqText() }, fontSize = 10)
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Spacer(Modifier.height(11.dp))
-                TvButton(
-                    if (live) "🔊 Live" else "🔇 Live",
-                    {
-                        SdrService.send(
-                            context,
-                            if (live) SdrService.ACTION_LIVE_OFF else SdrService.ACTION_LIVE_ON,
-                        )
-                    },
-                    fontSize = 10,
-                )
-            }
-            Column {
-                Text("Фільтр звуку", color = Muted, fontSize = 9.sp, maxLines = 1)
-                TvMenuButton(
-                    LIVE_MODES.firstOrNull { it.key == liveAudioFilter }?.label ?: "Вимкнено",
-                    LIVE_MODES.map { it.key to it.label },
-                    onSelect = { key ->
-                        if (key == "custom") {
-                            liveAudioFilter = "custom"
-                            prefs.edit().putString("live_filter", "custom").apply()
-                            showLiveCustomDialog = true
-                            SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
-                                putExtra(SdrService.EXTRA_MODE, "custom")
-                            }
-                        } else {
-                            liveAudioFilter = key
-                            prefs.edit().putString("live_filter", key).apply()
-                            SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
-                                putExtra(SdrService.EXTRA_MODE, key)
-                            }
-                        }
-                    },
-                    modifier = Modifier.width(196.dp),
-                )
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Spacer(Modifier.height(11.dp))
-                TvButton(
-                    if (iqActive) "■ Стоп IQ" else "⏺ IQ",
-                    { SdrService.send(context, SdrService.ACTION_IQ_TOGGLE) },
-                    fontSize = 10,
-                    enabled = !iqBusy,
-                )
-            }
-            Column {
-                Text("FFT", color = Muted, fontSize = 9.sp, maxLines = 1)
-                TvMenuButton(
-                    fft.toString(),
-                    SPEC_FFT_VALUES.map { it.toString() to it.toString() },
-                    onSelect = {
-                        fft = it.toIntOrNull() ?: 1024
-                        pushSpectrumConfig()
-                    },
-                    modifier = Modifier.width(64.dp),
-                )
-            }
-            Column {
-                Text("Огляд", color = Muted, fontSize = 9.sp, maxLines = 1)
-                TvMenuButton(
-                    spanLabel,
-                    spanItems.mapIndexed { index, item -> index.toString() to item.label },
-                    onSelect = { idx ->
-                        val option = idx.toIntOrNull()?.let { spanItems.getOrNull(it) }
-                        if (option != null) {
-                            span = option.hz
-                            when (option.kind) {
-                                "overlap" -> {
-                                    val percent = option.overlapPercent
-                                    if (percent != null) {
-                                        overlapPercent = percent
-                                        SdrService.send(context, SdrService.ACTION_MULTI_OVERLAP) {
-                                            putExtra(SdrService.EXTRA_PERCENT, percent)
-                                        }
-                                    }
-                                }
-                                "rate" -> {
-                                    SdrService.send(context, SdrService.ACTION_SAMPLE_RATE) {
-                                        putExtra(SdrService.EXTRA_HZ, option.hz)
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    modifier = Modifier.width(118.dp),
-                )
-            }
-        }
-    }
-
-    // ======================================================================
-    // Right display panel (Windows "ВИГЛЯД")
-    // ======================================================================
-    val displayPanel: @Composable ColumnScope.() -> Unit = {
-        Text(
-            "ВИГЛЯД",
-            color = Muted,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.fillMaxWidth(),
-            textAlign = TextAlign.Center,
-        )
-        SpecVerticalSlider(
-            "Зум", zoom, 1f..8f,
-            String.format(Locale.US, "×%.2f", zoom),
-            onChange = { zoom = it.coerceIn(1f, 8f) },
-            onChangeFinished = { prefs.edit().putFloat("spec_zoom", zoom).apply() },
-        )
-        SpecVerticalSlider(
-            "Контраст", contrast, 0.5f..4f,
-            String.format(Locale.US, "%.2f", contrast),
-            onChange = { contrast = it.coerceIn(0.5f, 4f) },
-            onChangeFinished = { prefs.edit().putFloat("spec_contrast", contrast).apply() },
-        )
-        SpecVerticalSlider(
-            "Зсув", offset, -0.5f..0.9f,
-            String.format(Locale.US, "%+.2f", offset),
-            onChange = { offset = it.coerceIn(-0.5f, 0.9f) },
-            onChangeFinished = { prefs.edit().putFloat("spec_offset", offset).apply() },
-        )
-        Spacer(Modifier.height(2.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("RF gain", color = Muted, fontSize = 8.sp, modifier = Modifier.weight(1f), maxLines = 1)
-            TvButton("Авто", {
-                gain = null
-                SdrService.send(context, SdrService.ACTION_GAIN) {
-                    putExtra(SdrService.EXTRA_DB, Double.NaN)
-                }
-            }, fontSize = 8)
-        }
-        Text(
-            if (gain == null) "авто" else String.format(Locale.US, "%.1f дБ", gain ?: 0.0),
-            color = Accent,
-            fontSize = 9.sp,
-            maxLines = 1,
-            modifier = Modifier.fillMaxWidth(),
-            textAlign = TextAlign.Center,
-        )
-        Slider(
-            value = (gain ?: 0.0).toFloat().coerceIn(0f, gainMax),
-            onValueChange = { gain = it.toDouble().coerceIn(0.0, gainMax.toDouble()) },
-            onValueChangeFinished = {
-                gain?.let { g ->
-                    SdrService.send(context, SdrService.ACTION_GAIN) {
-                        putExtra(SdrService.EXTRA_DB, g.coerceAtMost(status.gainMaxDb))
-                    }
-                }
-            },
-            valueRange = 0f..gainMax,
-            colors = SliderDefaults.colors(
-                thumbColor = Accent,
-                activeTrackColor = Accent,
-                inactiveTrackColor = Color(0xFF3A4A5A),
-                disabledInactiveTrackColor = Color(0xFF2A3948),
-            ),
-            modifier = Modifier.fillMaxWidth().height(26.dp),
-        )
-        Text(
-            "RF gain",
-            color = Muted,
-            fontSize = 8.sp,
-            maxLines = 1,
-            modifier = Modifier.fillMaxWidth(),
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(3.dp))
-        Text("Усередн.", color = Muted, fontSize = 8.sp, maxLines = 1)
-        TvMenuButton(
-            avg.toString(),
-            SPEC_AVG_VALUES.map { it.toString() to it.toString() },
-            onSelect = {
-                avg = it.toIntOrNull() ?: 8
-                pushSpectrumConfig()
-            },
-            modifier = Modifier.fillMaxWidth(),
-            fontSize = 9,
-        )
-        SpecCheckRow("Рівний шум", flatten) {
-            flatten = it
-            pushSpectrumConfig()
-        }
-        SpecCheckRow("Фільтр аудіо", filterAudio) {
-            filterAudio = it
-            pushSpectrumConfig()
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            TvButton("Авто", {
-                val sorted = spec?.data?.map { it.toInt() and 0xFF }?.sorted()
-                if (sorted != null && sorted.isNotEmpty()) {
-                    val noise = sorted[(sorted.size * 0.35).toInt().coerceIn(0, sorted.size - 1)] / 255.0
-                    val peak = sorted[((sorted.size - 1) * 0.995).toInt().coerceIn(0, sorted.size - 1)] / 255.0
-                    if (peak - noise > 0.02) {
-                        contrast = ((0.92 - 0.04) / (peak - noise)).toFloat().coerceIn(0.5f, 4f)
-                        offset = (noise - 0.04 / contrast).toFloat().coerceIn(-0.5f, 0.9f)
-                        persistDisplay()
-                    }
-                }
-            }, Modifier.weight(1f), fontSize = 9)
-            TvButton("Скинути", {
-                zoom = 1f
-                contrast = 2.342857f
-                offset = 0.285714f
-                persistDisplay()
-            }, Modifier.weight(1f), fontSize = 9)
-        }
-        Spacer(Modifier.height(3.dp))
-        Box(Modifier.fillMaxWidth().height(1.dp).background(SpecLine))
-        Spacer(Modifier.height(3.dp))
-        Text("Кадри/с", color = Muted, fontSize = 8.sp, maxLines = 1)
-        TvMenuButton(
-            fpsLabel(spectrumFps),
-            SPEC_FPS_VALUES.map { it to fpsLabel(it) },
-            onSelect = {
-                spectrumFps = normalizeFps(it)
-                pushSpectrumConfig()
-            },
-            modifier = Modifier.fillMaxWidth(),
-            fontSize = 9,
-        )
-        Spacer(Modifier.height(6.dp))
     }
 
     // ======================================================================
@@ -1029,7 +556,7 @@ fun SpectrumTab(status: Status, profile: Profile) {
                                 3 -> {
                                     val bw = previewBandwidth
                                     if (bw != null) {
-                                        bandwidthHz = bw
+                                        onBandwidthChange(bw)
                                         SdrService.send(context, SdrService.ACTION_BANDWIDTH) {
                                             putExtra(SdrService.EXTRA_MODE, liveMode.value)
                                             putExtra(SdrService.EXTRA_HZ, bw)
@@ -1544,9 +1071,6 @@ fun SpectrumTab(status: Status, profile: Profile) {
         }
     }
 
-    // ======================================================================
-    // Layout
-    // ======================================================================
     val splitter: @Composable () -> Unit = {
         Box(
             Modifier
@@ -1554,11 +1078,9 @@ fun SpectrumTab(status: Status, profile: Profile) {
                 .height(7.dp)
                 .pointerInput(Unit) {
                     detectDragGestures(
-                        onDragEnd = { prefs.edit().putFloat("spec_height", spectrumHeightDp).apply() },
-                        onDragCancel = { prefs.edit().putFloat("spec_height", spectrumHeightDp).apply() },
                         onDrag = { change, dragAmount ->
                             change.consume()
-                            spectrumHeightDp = (spectrumHeightDp + dragAmount.y.toDp().value).coerceIn(60f, 420f)
+                            onHeightChange((spectrumHeightDp + dragAmount.y.toDp().value).coerceIn(60f, 420f))
                         },
                     )
                 },
@@ -1608,34 +1130,555 @@ fun SpectrumTab(status: Status, profile: Profile) {
         }
     }
 
+    Column(modifier) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(spectrumHeightDp.dp)
+                .padding(start = 6.dp, end = 6.dp, top = 2.dp),
+        ) { spectrumPlot(Modifier.fillMaxSize()) }
+        splitter()
+        if (phoneLayout) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(210.dp)
+                    .padding(horizontal = 6.dp),
+            ) { waterfallPlot(Modifier.fillMaxSize()) }
+        } else {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp),
+            ) { waterfallPlot(Modifier.fillMaxSize()) }
+        }
+        if (scanBarVisible) scanInfoBar()
+        Text(
+            specInfoText,
+            color = SpecText,
+            fontSize = 9.sp,
+            maxLines = if (phoneLayout) 3 else 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+fun SpectrumTab(status: Status, profile: Profile) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("sdrscan", android.content.Context.MODE_PRIVATE) }
+    val tabletLayout = LocalConfiguration.current.screenWidthDp >= 700
+
+    val live by SdrState.live.collectAsState()
+    val iqActive by SdrState.iqActive.collectAsState()
+    val iqBusy by SdrState.iqBusy.collectAsState()
+    val iqDevices by SdrState.iqDevices.collectAsState()
+
+    // ---- live (client-side) audio filter ----------------------------------
+    var liveAudioFilter by remember {
+        mutableStateOf(normalizeLiveMode(prefs.getString("live_filter", "off")))
+    }
+    var showLiveCustomDialog by remember { mutableStateOf(false) }
+    var liveCustomSettings by remember { mutableStateOf(loadLiveCustomSettings(prefs)) }
+    LaunchedEffect(liveCustomSettings) {
+        if (liveAudioFilter == "custom") {
+            kotlinx.coroutines.delay(90)
+            SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
+                putExtra(SdrService.EXTRA_MODE, "custom")
+            }
+        }
+    }
+
+    // ---- server receiver settings (synced from state) ---------------------
+    var fft by remember { mutableStateOf(status.fft ?: 1024) }
+    var avg by remember { mutableStateOf(status.spectrumAvg ?: 8) }
+    var flatten by remember { mutableStateOf(status.spectrumFlatten ?: false) }
+    var filterWindow by remember {
+        mutableStateOf(status.channelFilterWindow ?: prefs.getString("spec_filter_window", "blackman-harris-4") ?: "blackman-harris-4")
+    }
+    var filterOrder by remember {
+        mutableStateOf(status.channelFilterOrder ?: prefs.getInt("spec_filter_order", 0))
+    }
+    var filterAudio by remember {
+        mutableStateOf(status.filterAudio ?: prefs.getBoolean("spec_filter_audio", true))
+    }
+    var spectrumFps by remember { mutableStateOf(normalizeFps(status.spectrumFps)) }
+    var span by remember { mutableStateOf(status.sampleRate ?: 2400000) }
+    var overlapPercent by remember { mutableStateOf(status.multiOverlapPercent ?: 25.0) }
+
+    // ---- tuning state -----------------------------------------------------
+    var mode by remember { mutableStateOf(status.mode.takeIf { it in SPEC_MODES } ?: "nfm") }
+    var bandwidthHz by remember {
+        mutableStateOf(status.bandwidthHz ?: (((SPEC_DEFAULT_BW[status.mode] ?: 12.5) * 1000.0).roundToInt()))
+    }
+    var stepKhz by remember { mutableStateOf(prefs.getString("spec_step", "5.0") ?: "5.0") }
+    var freqText by remember {
+        mutableStateOf(if (status.freq > 0) formatMhz4(status.freq.toDouble()) else "103.8856")
+    }
+    var freqFocused by remember { mutableStateOf(false) }
+
+    // ---- display state ----------------------------------------------------
+    var zoom by remember { mutableStateOf(prefs.getFloat("spec_zoom", 1f).coerceIn(1f, 8f)) }
+    var contrast by remember { mutableStateOf(prefs.getFloat("spec_contrast", 2.342857f).coerceIn(0.5f, 4f)) }
+    var offset by remember { mutableStateOf(prefs.getFloat("spec_offset", 0.285714f).coerceIn(-0.5f, 0.9f)) }
+    var spectrumHeightDp by remember {
+        mutableStateOf(
+            prefs.getFloat("spec_height", if (tabletLayout) 122f else 175f)
+                .coerceIn(60f, 420f)
+        )
+    }
+    var gain by remember { mutableStateOf(status.gainDb) }
+    val gainMax = status.gainMaxDb.coerceIn(1.0, 100.0).toFloat()
+
+    // ---- sync from server state -------------------------------------------
+    LaunchedEffect(status.freq, freqFocused, status.state) {
+        if (!freqFocused && status.freq > 0) freqText = formatMhz4(status.freq.toDouble())
+    }
+    // Only react when the server value really changes; old in-flight state
+    // messages keep the same keys and must not revert optimistic edits.
+    LaunchedEffect(status.mode, status.bandwidthHz, status.bandwidthByMode) {
+        val m = status.mode
+        if (m in SPEC_MODES) {
+            if (mode != m) mode = m
+        }
+        val bw = status.bandwidthHz
+        if (bw != null && bw > 0 && bw != bandwidthHz) bandwidthHz = bw
+    }
+    LaunchedEffect(status.fft) { status.fft?.let { if (it > 0) fft = it } }
+    LaunchedEffect(status.spectrumAvg) { status.spectrumAvg?.let { if (it > 0) avg = it } }
+    LaunchedEffect(status.spectrumFlatten) { status.spectrumFlatten?.let { flatten = it } }
+    LaunchedEffect(status.channelFilterWindow) { status.channelFilterWindow?.let { filterWindow = it } }
+    LaunchedEffect(status.channelFilterOrder) { status.channelFilterOrder?.let { filterOrder = it } }
+    LaunchedEffect(status.filterAudio) { status.filterAudio?.let { filterAudio = it } }
+    LaunchedEffect(status.spectrumFps) { status.spectrumFps?.let { spectrumFps = normalizeFps(it) } }
+    LaunchedEffect(status.sampleRate) { status.sampleRate?.takeIf { it > 0 }?.let { span = it } }
+    LaunchedEffect(status.multiOverlapPercent) {
+        status.multiOverlapPercent?.let { overlapPercent = it }
+    }
+    LaunchedEffect(status.gainDb, status.gainMaxDb) {
+        val value = status.gainDb
+        gain = if (value != null && value > status.gainMaxDb) status.gainMaxDb else value
+    }
+
+    // ---- actions ----------------------------------------------------------
+    fun persistDisplay() {
+        prefs.edit()
+            .putFloat("spec_zoom", zoom)
+            .putFloat("spec_contrast", contrast)
+            .putFloat("spec_offset", offset)
+            .putString("spec_filter_window", filterWindow)
+            .putInt("spec_filter_order", filterOrder)
+            .putBoolean("spec_filter_audio", filterAudio)
+            .apply()
+    }
+
+    fun pushSpectrumConfig() {
+        SdrService.send(context, SdrService.ACTION_SPECTRUM_CONFIG) {
+            putExtra(SdrService.EXTRA_FFT, fft)
+            putExtra(SdrService.EXTRA_AVG, avg)
+            putExtra(SdrService.EXTRA_FLATTEN, flatten)
+            putExtra(SdrService.EXTRA_FPS, spectrumFps)
+            putExtra(SdrService.EXTRA_WINDOW, filterWindow)
+            putExtra(SdrService.EXTRA_ORDER, filterOrder)
+            putExtra(SdrService.EXTRA_AUDIO, filterAudio)
+        }
+        persistDisplay()
+    }
+
+    fun applyFreqText() {
+        val mhz = freqText.trim().replace(',', '.').toDoubleOrNull()
+        if (mhz == null || !mhz.isFinite() || mhz < 0.1 || mhz > 9000.0) {
+            if (status.freq > 0) freqText = formatMhz4(status.freq.toDouble())
+            return
+        }
+        val formatted = String.format(Locale.US, "%.4f", mhz)
+        freqText = formatted
+        SdrService.send(context, SdrService.ACTION_TUNE) {
+            putExtra(SdrService.EXTRA_FREQ, (mhz * 1e6).roundToLong())
+            putExtra(SdrService.EXTRA_MODE, mode)
+        }
+    }
+
+    fun tuneByStep(direction: Int) {
+        val current = freqText.trim().replace(',', '.').toDoubleOrNull()
+            ?: status.freq.toDouble().takeIf { it > 0 }?.div(1e6)
+            ?: return
+        val step = stepKhz.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it > 0 } ?: 5.0
+        val mhz = (current + direction * step / 1000.0).coerceIn(0.1, 9000.0)
+        freqText = String.format(Locale.US, "%.4f", mhz)
+        SdrService.send(context, SdrService.ACTION_TUNE) {
+            putExtra(SdrService.EXTRA_FREQ, (mhz * 1e6).roundToLong())
+            putExtra(SdrService.EXTRA_MODE, mode)
+        }
+    }
+
+    fun changeMode(newMode: String) {
+        mode = newMode
+        SdrService.send(context, SdrService.ACTION_MODE) {
+            putExtra(SdrService.EXTRA_MODE, newMode)
+        }
+        val hz = status.bandwidthByMode[newMode]?.takeIf { it > 0 }
+            ?: (((SPEC_DEFAULT_BW[newMode] ?: 12.5) * 1000.0).roundToInt())
+        bandwidthHz = hz
+        SdrService.send(context, SdrService.ACTION_BANDWIDTH) {
+            putExtra(SdrService.EXTRA_MODE, newMode)
+            putExtra(SdrService.EXTRA_HZ, hz)
+        }
+    }
+
+    fun setBandwidth(hz: Int) {
+        bandwidthHz = hz
+        SdrService.send(context, SdrService.ACTION_BANDWIDTH) {
+            putExtra(SdrService.EXTRA_MODE, mode)
+            putExtra(SdrService.EXTRA_HZ, hz)
+        }
+    }
+
+    val spanMenuResult = buildSpanMenu(status, span, overlapPercent)
+    val spanItems = spanMenuResult.first
+    val spanSelected = spanMenuResult.second.coerceIn(0, (spanItems.size - 1).coerceAtLeast(0))
+    val spanLabel = spanItems.getOrNull(spanSelected)?.label ?: formatSpanRateLabel(span)
+    val bwOptions = SPEC_BW_CHOICES[mode] ?: SPEC_BW_CHOICES["nfm"]!!
+
+    // ======================================================================
+    // Toolbar
+    // ======================================================================
+    val toolbarContent: @Composable () -> Unit = {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Column {
+                Text("Частота, MHz", color = Muted, fontSize = 9.sp, maxLines = 1)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    CompactField(
+                        value = freqText,
+                        onChange = { freqText = it },
+                        modifier = Modifier.width(94.dp),
+                        fontSize = 12,
+                        onEnter = { applyFreqText() },
+                        onFocusChanged = { freqFocused = it },
+                    )
+                    TvButton("▲", { tuneByStep(+1) }, Modifier.width(20.dp), fontSize = 9)
+                    TvButton("▼", { tuneByStep(-1) }, Modifier.width(20.dp), fontSize = 9)
+                }
+            }
+            Column {
+                Text("Крок, кГц", color = Muted, fontSize = 9.sp, maxLines = 1)
+                CompactField(
+                    value = stepKhz,
+                    onChange = {
+                        stepKhz = it
+                        prefs.edit().putString("spec_step", it).apply()
+                    },
+                    modifier = Modifier.width(56.dp),
+                    fontSize = 11,
+                )
+            }
+            Column {
+                Text("Режим", color = Muted, fontSize = 9.sp, maxLines = 1)
+                TvMenuButton(
+                    mode,
+                    SPEC_MODES.map { it to it },
+                    onSelect = { changeMode(it) },
+                    modifier = Modifier.width(64.dp),
+                )
+            }
+            Column {
+                Text("Смуга, кГц", color = Muted, fontSize = 9.sp, maxLines = 1)
+                TvMenuButton(
+                    fmtNum(bandwidthHz / 1000.0),
+                    bwOptions.map { fmtNum(it) to fmtNum(it) },
+                    onSelect = { label ->
+                        label.toDoubleOrNull()?.let { khz ->
+                            setBandwidth((khz * 1000.0).roundToInt())
+                        }
+                    },
+                    modifier = Modifier.width(64.dp),
+                )
+            }
+            Column {
+                Text("Фільтр", color = Muted, fontSize = 9.sp, maxLines = 1)
+                TvMenuButton(
+                    SPEC_FILTER_WINDOWS.firstOrNull { it.first == filterWindow }?.second ?: filterWindow,
+                    SPEC_FILTER_WINDOWS.map { it.first to it.second },
+                    onSelect = {
+                        filterWindow = it
+                        pushSpectrumConfig()
+                    },
+                    modifier = Modifier.width(140.dp),
+                )
+            }
+            Column {
+                Text("Порядок", color = Muted, fontSize = 9.sp, maxLines = 1)
+                TvMenuButton(
+                    SPEC_FILTER_ORDERS.firstOrNull { it.first == filterOrder }?.second ?: filterOrder.toString(),
+                    SPEC_FILTER_ORDERS.map { it.first.toString() to it.second },
+                    onSelect = {
+                        filterOrder = it.toIntOrNull() ?: 0
+                        pushSpectrumConfig()
+                    },
+                    modifier = Modifier.width(64.dp),
+                )
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Spacer(Modifier.height(11.dp))
+                TvButton("Налаштувати", { applyFreqText() }, fontSize = 10)
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Spacer(Modifier.height(11.dp))
+                TvButton(
+                    if (live) "🔊 Live" else "🔇 Live",
+                    {
+                        SdrService.send(
+                            context,
+                            if (live) SdrService.ACTION_LIVE_OFF else SdrService.ACTION_LIVE_ON,
+                        )
+                    },
+                    fontSize = 10,
+                )
+            }
+            Column {
+                Text("Фільтр звуку", color = Muted, fontSize = 9.sp, maxLines = 1)
+                TvMenuButton(
+                    LIVE_MODES.firstOrNull { it.key == liveAudioFilter }?.label ?: "Вимкнено",
+                    LIVE_MODES.map { it.key to it.label },
+                    onSelect = { key ->
+                        if (key == "custom") {
+                            liveAudioFilter = "custom"
+                            prefs.edit().putString("live_filter", "custom").apply()
+                            showLiveCustomDialog = true
+                            SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
+                                putExtra(SdrService.EXTRA_MODE, "custom")
+                            }
+                        } else {
+                            liveAudioFilter = key
+                            prefs.edit().putString("live_filter", key).apply()
+                            SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
+                                putExtra(SdrService.EXTRA_MODE, key)
+                            }
+                        }
+                    },
+                    modifier = Modifier.width(196.dp),
+                )
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Spacer(Modifier.height(11.dp))
+                TvButton(
+                    if (iqActive) "■ Стоп IQ" else "⏺ IQ",
+                    { SdrService.send(context, SdrService.ACTION_IQ_TOGGLE) },
+                    fontSize = 10,
+                    enabled = !iqBusy,
+                )
+            }
+            Column {
+                Text("FFT", color = Muted, fontSize = 9.sp, maxLines = 1)
+                TvMenuButton(
+                    fft.toString(),
+                    SPEC_FFT_VALUES.map { it.toString() to it.toString() },
+                    onSelect = {
+                        fft = it.toIntOrNull() ?: 1024
+                        pushSpectrumConfig()
+                    },
+                    modifier = Modifier.width(64.dp),
+                )
+            }
+            Column {
+                Text("Огляд", color = Muted, fontSize = 9.sp, maxLines = 1)
+                TvMenuButton(
+                    spanLabel,
+                    spanItems.mapIndexed { index, item -> index.toString() to item.label },
+                    onSelect = { idx ->
+                        val option = idx.toIntOrNull()?.let { spanItems.getOrNull(it) }
+                        if (option != null) {
+                            span = option.hz
+                            when (option.kind) {
+                                "overlap" -> {
+                                    val percent = option.overlapPercent
+                                    if (percent != null) {
+                                        overlapPercent = percent
+                                        SdrService.send(context, SdrService.ACTION_MULTI_OVERLAP) {
+                                            putExtra(SdrService.EXTRA_PERCENT, percent)
+                                        }
+                                    }
+                                }
+                                "rate" -> {
+                                    SdrService.send(context, SdrService.ACTION_SAMPLE_RATE) {
+                                        putExtra(SdrService.EXTRA_HZ, option.hz)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.width(118.dp),
+                )
+            }
+        }
+    }
+
+    // ======================================================================
+    // Right display panel (Windows "ВИГЛЯД")
+    // ======================================================================
+    val displayPanel: @Composable ColumnScope.() -> Unit = {
+        Text(
+            "ВИГЛЯД",
+            color = Muted,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.fillMaxWidth(),
+            textAlign = TextAlign.Center,
+        )
+        SpecVerticalSlider(
+            "Зум", zoom, 1f..8f,
+            String.format(Locale.US, "×%.2f", zoom),
+            onChange = { zoom = it.coerceIn(1f, 8f) },
+            onChangeFinished = { prefs.edit().putFloat("spec_zoom", zoom).apply() },
+        )
+        SpecVerticalSlider(
+            "Контраст", contrast, 0.5f..4f,
+            String.format(Locale.US, "%.2f", contrast),
+            onChange = { contrast = it.coerceIn(0.5f, 4f) },
+            onChangeFinished = { prefs.edit().putFloat("spec_contrast", contrast).apply() },
+        )
+        SpecVerticalSlider(
+            "Зсув", offset, -0.5f..0.9f,
+            String.format(Locale.US, "%+.2f", offset),
+            onChange = { offset = it.coerceIn(-0.5f, 0.9f) },
+            onChangeFinished = { prefs.edit().putFloat("spec_offset", offset).apply() },
+        )
+        Spacer(Modifier.height(2.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("RF gain", color = Muted, fontSize = 8.sp, modifier = Modifier.weight(1f), maxLines = 1)
+            TvButton("Авто", {
+                gain = null
+                SdrService.send(context, SdrService.ACTION_GAIN) {
+                    putExtra(SdrService.EXTRA_DB, Double.NaN)
+                }
+            }, fontSize = 8)
+        }
+        Text(
+            if (gain == null) "авто" else String.format(Locale.US, "%.1f дБ", gain ?: 0.0),
+            color = Accent,
+            fontSize = 9.sp,
+            maxLines = 1,
+            modifier = Modifier.fillMaxWidth(),
+            textAlign = TextAlign.Center,
+        )
+        Slider(
+            value = (gain ?: 0.0).toFloat().coerceIn(0f, gainMax),
+            onValueChange = { gain = it.toDouble().coerceIn(0.0, gainMax.toDouble()) },
+            onValueChangeFinished = {
+                gain?.let { g ->
+                    SdrService.send(context, SdrService.ACTION_GAIN) {
+                        putExtra(SdrService.EXTRA_DB, g.coerceAtMost(status.gainMaxDb))
+                    }
+                }
+            },
+            valueRange = 0f..gainMax,
+            colors = SliderDefaults.colors(
+                thumbColor = Accent,
+                activeTrackColor = Accent,
+                inactiveTrackColor = Color(0xFF3A4A5A),
+                disabledInactiveTrackColor = Color(0xFF2A3948),
+            ),
+            modifier = Modifier.fillMaxWidth().height(26.dp),
+        )
+        Text(
+            "RF gain",
+            color = Muted,
+            fontSize = 8.sp,
+            maxLines = 1,
+            modifier = Modifier.fillMaxWidth(),
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(3.dp))
+        Text("Усередн.", color = Muted, fontSize = 8.sp, maxLines = 1)
+        TvMenuButton(
+            avg.toString(),
+            SPEC_AVG_VALUES.map { it.toString() to it.toString() },
+            onSelect = {
+                avg = it.toIntOrNull() ?: 8
+                pushSpectrumConfig()
+            },
+            modifier = Modifier.fillMaxWidth(),
+            fontSize = 9,
+        )
+        SpecCheckRow("Рівний шум", flatten) {
+            flatten = it
+            pushSpectrumConfig()
+        }
+        SpecCheckRow("Фільтр аудіо", filterAudio) {
+            filterAudio = it
+            pushSpectrumConfig()
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            TvButton("Авто", {
+                val sorted = SdrState.spectrum.value?.data?.map { it.toInt() and 0xFF }?.sorted()
+                if (sorted != null && sorted.isNotEmpty()) {
+                    val noise = sorted[(sorted.size * 0.35).toInt().coerceIn(0, sorted.size - 1)] / 255.0
+                    val peak = sorted[((sorted.size - 1) * 0.995).toInt().coerceIn(0, sorted.size - 1)] / 255.0
+                    if (peak - noise > 0.02) {
+                        contrast = ((0.92 - 0.04) / (peak - noise)).toFloat().coerceIn(0.5f, 4f)
+                        offset = (noise - 0.04 / contrast).toFloat().coerceIn(-0.5f, 0.9f)
+                        persistDisplay()
+                    }
+                }
+            }, Modifier.weight(1f), fontSize = 9)
+            TvButton("Скинути", {
+                zoom = 1f
+                contrast = 2.342857f
+                offset = 0.285714f
+                persistDisplay()
+            }, Modifier.weight(1f), fontSize = 9)
+        }
+        Spacer(Modifier.height(3.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(SpecLine))
+        Spacer(Modifier.height(3.dp))
+        Text("Кадри/с", color = Muted, fontSize = 8.sp, maxLines = 1)
+        TvMenuButton(
+            fpsLabel(spectrumFps),
+            SPEC_FPS_VALUES.map { it to fpsLabel(it) },
+            onSelect = {
+                spectrumFps = normalizeFps(it)
+                pushSpectrumConfig()
+            },
+            modifier = Modifier.fillMaxWidth(),
+            fontSize = 9,
+        )
+        Spacer(Modifier.height(6.dp))
+    }
+
+    // ======================================================================
+    // Layout
+    // ======================================================================
     if (tabletLayout) {
         Column(Modifier.fillMaxSize()) {
             toolbarContent()
             Row(Modifier.weight(1f).fillMaxWidth()) {
-                Column(Modifier.weight(1f).fillMaxHeight()) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(spectrumHeightDp.dp)
-                            .padding(start = 6.dp, end = 6.dp, top = 2.dp),
-                    ) { spectrumPlot(Modifier.fillMaxSize()) }
-                    splitter()
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp),
-                    ) { waterfallPlot(Modifier.fillMaxSize()) }
-                    if (scanBarVisible) scanInfoBar()
-                    Text(
-                        specInfoText,
-                        color = SpecText,
-                        fontSize = 9.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
-                }
+                TvSpectrumViewport(
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    status = status,
+                    profile = profile,
+                    span = span,
+                    bandwidthHz = bandwidthHz,
+                    onBandwidthChange = { bandwidthHz = it },
+                    zoom = zoom,
+                    contrast = contrast,
+                    offset = offset,
+                    spectrumHeightDp = spectrumHeightDp,
+                    onHeightChange = {
+                        spectrumHeightDp = it
+                        prefs.edit().putFloat("spec_height", it).apply()
+                    },
+                    phoneLayout = false,
+                )
                 Column(
                     Modifier
                         .width(96.dp)
@@ -1651,26 +1694,22 @@ fun SpectrumTab(status: Status, profile: Profile) {
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         ) {
             toolbarContent()
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(spectrumHeightDp.dp)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            ) { spectrumPlot(Modifier.fillMaxSize()) }
-            splitter()
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(210.dp)
-                    .padding(horizontal = 6.dp),
-            ) { waterfallPlot(Modifier.fillMaxSize()) }
-            if (scanBarVisible) scanInfoBar()
-            Text(
-                specInfoText,
-                color = SpecText,
-                fontSize = 9.sp,
-                maxLines = 3,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+            TvSpectrumViewport(
+                modifier = Modifier.fillMaxWidth(),
+                status = status,
+                profile = profile,
+                span = span,
+                bandwidthHz = bandwidthHz,
+                onBandwidthChange = { bandwidthHz = it },
+                zoom = zoom,
+                contrast = contrast,
+                offset = offset,
+                spectrumHeightDp = spectrumHeightDp,
+                onHeightChange = {
+                    spectrumHeightDp = it
+                    prefs.edit().putFloat("spec_height", it).apply()
+                },
+                phoneLayout = true,
             )
             Column(
                 Modifier

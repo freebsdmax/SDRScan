@@ -230,23 +230,7 @@ fun App(initialHost: String, initialPort: Int) {
     var tab by remember { mutableStateOf(0) }
     val baseUrl by SdrState.baseUrl.collectAsState()
     val appScope = rememberCoroutineScope()
-    var sysSnapshot by remember { mutableStateOf<JSONObject?>(null) }
     var showTaskManager by remember { mutableStateOf(false) }
-    LaunchedEffect(connected, baseUrl) {
-        if (!connected || baseUrl.isBlank()) {
-            sysSnapshot = null
-            return@LaunchedEffect
-        }
-        while (true) {
-            try {
-                sysSnapshot = withContext(Dispatchers.IO) {
-                    httpGetJsonObject("${baseUrl.trimEnd('/')}/api/system")
-                }
-            } catch (_: Exception) {
-            }
-            delay(2000)
-        }
-    }
 
     // Live spectrum frames only while the Spectrum tab is visible; the server
     // pauses them for this client otherwise (saves Wi-Fi/mobile traffic).
@@ -377,20 +361,10 @@ fun App(initialHost: String, initialPort: Int) {
                             maxLines = 1,
                         )
                         Spacer(Modifier.width(6.dp))
-                        val sysCpu = sysSnapshot?.optDouble("cpu_percent", Double.NaN)
-                        val sysRam = sysSnapshot?.optDouble("mem_percent", Double.NaN)
-                        val sysRx = sysSnapshot?.optDouble("net_rx_mbps", Double.NaN)
-                        val sysTx = sysSnapshot?.optDouble("net_tx_mbps", Double.NaN)
-                        val monitorText = if (sysCpu != null && sysCpu.isFinite()) {
-                            "CPU ${fmtNum(sysCpu)}% · RAM ${fmtNum(sysRam ?: 0.0)}% · ↓${fmtNum(sysRx ?: 0.0)} ↑${fmtNum(sysTx ?: 0.0)}"
-                        } else {
-                            "CPU — · RAM — · ↓— ↑—"
-                        }
-                        TvButton(
-                            monitorText,
-                            { showTaskManager = true },
-                            fontSize = 8,
-                            enabled = connected,
+                        SysMonitorButton(
+                            connected = connected,
+                            baseUrl = baseUrl,
+                            onClick = { showTaskManager = true },
                         )
                         Spacer(Modifier.width(4.dp))
                         TvButton(
@@ -519,7 +493,7 @@ fun App(initialHost: String, initialPort: Int) {
         if (showTaskManager) {
             TaskManagerDialog(
                 baseUrl = baseUrl,
-                initial = sysSnapshot,
+                initial = null,
                 onDismiss = { showTaskManager = false },
             )
         }

@@ -773,6 +773,36 @@ internal fun httpGetJsonObject(url: String): JSONObject {
 }
 
 @Composable
+fun SysMonitorButton(connected: Boolean, baseUrl: String, onClick: () -> Unit) {
+    var snap by remember { mutableStateOf<JSONObject?>(null) }
+    LaunchedEffect(connected, baseUrl) {
+        if (!connected || baseUrl.isBlank()) {
+            snap = null
+            return@LaunchedEffect
+        }
+        while (true) {
+            try {
+                snap = withContext(Dispatchers.IO) {
+                    httpGetJsonObject("${baseUrl.trimEnd('/')}/api/system")
+                }
+            } catch (_: Exception) {
+            }
+            delay(2000)
+        }
+    }
+    val cpu = snap?.optDouble("cpu_percent", Double.NaN)
+    val ram = snap?.optDouble("mem_percent", Double.NaN)
+    val rx = snap?.optDouble("net_rx_mbps", Double.NaN)
+    val tx = snap?.optDouble("net_tx_mbps", Double.NaN)
+    val text = if (cpu != null && cpu.isFinite()) {
+        "CPU ${fmtNum(cpu)}% · RAM ${fmtNum(ram ?: 0.0)}% · ↓${fmtNum(rx ?: 0.0)} ↑${fmtNum(tx ?: 0.0)}"
+    } else {
+        "CPU — · RAM — · ↓— ↑—"
+    }
+    TvButton(text, onClick, fontSize = 8, enabled = connected)
+}
+
+@Composable
 fun TaskManagerDialog(baseUrl: String, initial: JSONObject?, onDismiss: () -> Unit) {
     var snapshot by remember { mutableStateOf(initial) }
     var error by remember { mutableStateOf("") }
