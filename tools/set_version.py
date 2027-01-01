@@ -86,6 +86,9 @@ def main() -> None:
              f'const VERSION: &str = "{version}";')
     sub_once(ROOT / "rust-server/Cargo.toml",
              r'^version = "[^"]*"', f'version = "{nuget_version}"')
+    sub_once(ROOT / "rust-server/Cargo.lock",
+             r'(name = "sdrscan-server"\nversion = ")[^"]*(")',
+             rf'\g<1>{nuget_version}\g<2>')
     for iss in ("installer/windows/server.iss", "installer/windows/client.iss"):
         sub_once(ROOT / iss, r'#define MyAppVersion "[^"]*"', f'#define MyAppVersion "{version}"')
     for ps1 in ("installer/windows/server/install.ps1", "installer/windows/client/install.ps1"):
