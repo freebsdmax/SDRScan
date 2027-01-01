@@ -882,7 +882,9 @@ fun SpectrumTab(status: Status, profile: Profile) {
         ) {
             toolbarContent()
             TvSpectrumViewport(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height((spectrumHeightDp + 7f + 210f + 70f).dp),
                 status = status,
                 profile = profile,
                 span = span,
