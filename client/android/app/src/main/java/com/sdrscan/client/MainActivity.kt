@@ -63,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -91,8 +92,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -359,7 +362,16 @@ fun App(initialHost: String, initialPort: Int) {
                     )
                 }
                 Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)) {
-                    tabContent()
+                    val baseDensity = LocalDensity.current
+                    CompositionLocalProvider(
+                        LocalDensity provides if (isTv) {
+                            Density(baseDensity.density / 1.18f, baseDensity.fontScale)
+                        } else {
+                            baseDensity
+                        },
+                    ) {
+                        tabContent()
+                    }
                 }
             }
         } else {
@@ -2195,6 +2207,7 @@ fun DevicesTab(status: Status) {
     val context = LocalContext.current
     val devices = status.devices
     val multi = devices.size > 1 || status.multi == true
+    val wideDevices = LocalConfiguration.current.screenWidthDp >= 700
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
         Text(
             "Пристрої та розподіл роботи",
@@ -2219,8 +2232,22 @@ fun DevicesTab(status: Status) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 16.dp),
             ) {
-                items(devices) { dev ->
-                    DeviceCard(dev, multi, context)
+                if (wideDevices) {
+                    items(devices.chunked(2)) { row ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            row.forEach { dev ->
+                                DeviceCard(dev, multi, context, Modifier.weight(1f))
+                            }
+                            if (row.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                } else {
+                    items(devices) { dev ->
+                        DeviceCard(dev, multi, context)
+                    }
                 }
             }
         }
@@ -2285,7 +2312,12 @@ private fun SwitchRow(label: String, checked: Boolean, enabled: Boolean, onChang
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DeviceCard(dev: SdrDeviceInfo, multi: Boolean, context: Context) {
+private fun DeviceCard(
+    dev: SdrDeviceInfo,
+    multi: Boolean,
+    context: Context,
+    modifier: Modifier = Modifier,
+) {
     var role by remember(dev.id, dev.workRole) { mutableStateOf(dev.workRole.ifBlank { "both" }) }
     var roleMenu by remember { mutableStateOf(false) }
     var rate by remember(dev.id, dev.desiredRate) {
@@ -2297,7 +2329,7 @@ private fun DeviceCard(dev: SdrDeviceInfo, multi: Boolean, context: Context) {
         .filter { it > 0 }.distinct().sorted()
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         colors = androidx.compose.material3.CardDefaults.cardColors(
             containerColor = Color(0xFF141C26),
         ),
