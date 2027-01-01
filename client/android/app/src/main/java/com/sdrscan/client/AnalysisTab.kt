@@ -98,6 +98,7 @@ private val AnDanger = Color(0xFFFF5D5D)
 private const val ANALYSIS_PREFS_KEY = "audio_filter"
 private const val FILTER_SPEC_POINTS = 256
 private val ANALYSIS_FFTS = listOf(256, 512, 1024, 2048)
+private val EMPTY_PCM = ShortArray(0)
 
 private data class AnalysisSource(
     val key: String,
@@ -379,7 +380,9 @@ fun AnalysisTab(signals: List<Recording>, local: List<LocalRecording>) {
     val displayPcm: ShortArray = if (!settings.bypass && processed != null && wav != null) {
         processed!!.pcm
     } else {
-        wav?.pcm ?: ShortArray(0)
+        // Keep a single empty-array instance: a fresh ShortArray(0) on every
+        // recomposition would restart both produceState blocks endlessly.
+        wav?.pcm ?: EMPTY_PCM
     }
     val metrics = processed?.metrics
 
@@ -397,10 +400,12 @@ fun AnalysisTab(signals: List<Recording>, local: List<LocalRecording>) {
 
     // derived images
     val waveCols by produceState<FloatArray?>(null, displayPcm) {
-        value = withContext(Dispatchers.Default) { waveformColumns(displayPcm, 600) }
+        value = if (displayPcm.isEmpty()) null
+        else withContext(Dispatchers.Default) { waveformColumns(displayPcm, 600) }
     }
     val specBitmap by produceState<ImageBitmap?>(null, displayPcm, fftSize) {
-        value = withContext(Dispatchers.Default) {
+        value = if (displayPcm.isEmpty()) null
+        else withContext(Dispatchers.Default) {
             buildSpectrogramBitmap(displayPcm, fftSize, 512, 180)
         }
     }
@@ -518,9 +523,7 @@ fun AnalysisTab(signals: List<Recording>, local: List<LocalRecording>) {
                     modifier = Modifier.padding(16.dp),
                 )
             }
-            return@Column
-        }
-
+        } else {
         // waveform + selection (tap = seek, drag = select fragment)
         Box(
             Modifier.fillMaxWidth().height(96.dp).padding(top = 6.dp)
@@ -914,6 +917,7 @@ fun AnalysisTab(signals: List<Recording>, local: List<LocalRecording>) {
                 }) { Text("Скинути фільтри", fontSize = 11.sp) }
             }
             Text(status, color = AnMuted, fontSize = 10.sp, modifier = Modifier.padding(top = 3.dp))
+        }
         }
     }
 }

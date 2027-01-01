@@ -8,10 +8,13 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Process
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -818,12 +821,14 @@ private fun CompactField(
     label: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    readOnly: Boolean = false,
 ) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         modifier = modifier,
         enabled = enabled,
+        readOnly = readOnly,
         singleLine = true,
         label = { Text(label, fontSize = 11.sp) },
         textStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -848,6 +853,56 @@ private fun CompactField(
             disabledTextColor = Muted,
         ),
     )
+}
+
+/** Path field that opens the system folder picker instead of the keyboard. */
+@Composable
+private fun PathPickerField(
+    value: String,
+    label: String,
+    enabled: Boolean,
+    onPick: () -> Unit,
+) {
+    Box(Modifier.fillMaxWidth()) {
+        CompactField(
+            value = value,
+            onValueChange = {},
+            label = label,
+            modifier = Modifier.fillMaxWidth(),
+            enabled = enabled,
+            readOnly = true,
+        )
+        if (enabled) {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .clickable { onPick() },
+            )
+        }
+    }
+}
+
+private fun treeUriToPath(uri: Uri): String? {
+    val docId = try {
+        DocumentsContract.getTreeDocumentId(uri)
+    } catch (_: Exception) {
+        return null
+    }
+    val parts = docId.split(":", limit = 2)
+    val volume = parts[0]
+    val rel = parts.getOrNull(1).orEmpty().trim('/')
+    if (rel.startsWith("/")) return rel
+    return when {
+        volume.equals("primary", ignoreCase = true) -> {
+            val base = Environment.getExternalStorageDirectory()?.absolutePath ?: "/storage/emulated/0"
+            if (rel.isEmpty()) base else "$base/$rel"
+        }
+        Regex("[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}").matches(volume) -> {
+            val base = "/storage/$volume"
+            if (rel.isEmpty()) base else "$base/$rel"
+        }
+        else -> null
+    }
 }
 
 @Composable
@@ -1707,6 +1762,25 @@ private fun SettingsTab(
     var mockSubdirs by remember { mutableStateOf(true) }
     var mockStatus by remember { mutableStateOf("") }
     var mockBusy by remember { mutableStateOf(false) }
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+            val path = treeUriToPath(uri)
+            if (path != null) {
+                mockFolder = path
+                mockStatus = "Обрано теку: $path"
+            } else {
+                mockStatus = "Не вдалося визначити шлях для вибраної теки"
+            }
+        }
+    }
 
     fun applyMockResponse(resp: JSONObject?): Boolean {
         if (resp == null) {
@@ -1857,12 +1931,11 @@ private fun SettingsTab(
                         lineHeight = 14.sp,
                     )
                     Spacer(Modifier.height(8.dp))
-                    CompactField(
+                    PathPickerField(
                         value = mockFolder,
-                        onValueChange = { mockFolder = it },
-                        label = "Тека WAV",
-                        modifier = Modifier.fillMaxWidth(),
+                        label = "Тека WAV — торкніться, щоб вибрати",
                         enabled = !mockBusy,
+                        onPick = { folderPicker.launch(null) },
                     )
                     Spacer(Modifier.height(6.dp))
                     Row(

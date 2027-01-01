@@ -1719,15 +1719,15 @@ fun DevicesTab(status: Status) {
         )
         if (devices.isEmpty()) {
             Text("Немає підключених пристроїв.", color = Muted, fontSize = 12.sp)
-            return@Column
-        }
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = 16.dp),
-        ) {
-            items(devices, key = { it.id }) { dev ->
-                DeviceCard(dev, multi, context)
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 16.dp),
+            ) {
+                items(devices) { dev ->
+                    DeviceCard(dev, multi, context)
+                }
             }
         }
     }
