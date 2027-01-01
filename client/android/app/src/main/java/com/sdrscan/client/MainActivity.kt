@@ -235,92 +235,95 @@ fun App(initialHost: String, initialPort: Int) {
     ) {
         val wide = maxWidth >= 840.dp || isTv
         if (wide) {
-            Row(
-                Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(
-                    Modifier
-                        .width(if (isTv) 280.dp else 230.dp)
-                        .fillMaxHeight()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("SDR", fontWeight = FontWeight.Bold, fontSize = 22.sp, color = Color(0xFFE6EDF3))
-                        Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 22.sp)
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            if (connected) "online" else "offline",
-                            color = if (connected) Accent else Danger,
-                            fontSize = 12.sp,
-                        )
-                    }
+                    Text("SDR", fontWeight = FontWeight.Bold, fontSize = 22.sp, color = Color(0xFFE6EDF3))
+                    Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (connected) "online" else "offline",
+                        color = if (connected) Accent else Danger,
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.weight(1f))
                     OutlinedTextField(
                         value = host,
                         onValueChange = { host = it },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.width(220.dp),
                         singleLine = true,
                         label = { Text("IP / хост") },
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = port,
-                            onValueChange = { port = it },
-                            modifier = Modifier.width(96.dp),
-                            singleLine = true,
-                            label = { Text("порт") },
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Button(onClick = connect, modifier = Modifier.weight(1f)) {
-                            Text(if (connected) "Off" else "On")
-                        }
-                    }
-                    if (message.isNotBlank()) {
-                        Text(
-                            message,
-                            color = Color(0xFFFFB020),
-                            fontSize = 11.sp,
-                            maxLines = 3,
-                        )
-                    }
-                    update?.let { info ->
-                        Text(
-                            "⬇ Доступне оновлення ${info.version} — завантажити",
-                            color = Color(0xFF04110A),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Accent, RoundedCornerShape(8.dp))
-                                .clickable { Updater.openUrl(context, info.downloadUrl) }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(2.dp))
+                    OutlinedTextField(
+                        value = port,
+                        onValueChange = { port = it },
+                        modifier = Modifier.width(96.dp),
+                        singleLine = true,
+                        label = { Text("порт") },
+                    )
+                    Button(onClick = connect) { Text(if (connected) "Off" else "On") }
+                }
+                if (message.isNotBlank()) {
+                    Text(
+                        message,
+                        color = Color(0xFFFFB020),
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
+                }
+                update?.let { info ->
+                    Text(
+                        "⬇ Доступне оновлення ${info.version} — завантажити",
+                        color = Color(0xFF04110A),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .fillMaxWidth()
+                            .background(Accent, RoundedCornerShape(8.dp))
+                            .clickable { Updater.openUrl(context, info.downloadUrl) }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF0F1720))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
                     tabTitles.forEachIndexed { index, title ->
                         val selected = tab == index
                         Box(
                             Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (selected) Accent else Color(0xFF141C26))
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) Accent else Color.Transparent)
                                 .clickable { tab = index }
                                 .padding(
-                                    horizontal = 12.dp,
-                                    vertical = if (isTv) 14.dp else 11.dp,
+                                    horizontal = 4.dp,
+                                    vertical = if (isTv) 12.dp else 9.dp,
                                 ),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 title,
                                 color = if (selected) Color(0xFF04110A) else Color(0xFFE6EDF3),
-                                fontSize = if (isTv) 15.sp else 13.sp,
+                                fontSize = if (isTv) 14.sp else 12.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
                             )
                         }
                     }
                 }
-                Box(Modifier.weight(1f).fillMaxHeight()) {
+                Spacer(Modifier.height(8.dp))
+                Box(Modifier.weight(1f).fillMaxWidth()) {
                     tabContent()
                 }
             }

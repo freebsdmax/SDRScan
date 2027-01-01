@@ -631,22 +631,16 @@ fun AppScreen() {
     ) {
         val wide = maxWidth >= 840.dp || isTv
         if (wide) {
-            Row(
-                Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(
-                    Modifier
-                        .width(if (isTv) 260.dp else 220.dp)
-                        .fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+            Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("SDR", fontWeight = FontWeight.Bold, fontSize = 24.sp, color = TextMain)
-                                Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 24.sp)
-                            }
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("SDR", fontWeight = FontWeight.Bold, fontSize = 24.sp, color = TextMain)
+                            Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 24.sp)
+                            Spacer(Modifier.width(8.dp))
                             Text(
                                 "SERVER" + if (versionName.isNotBlank()) " · v$versionName" else "",
                                 color = Muted,
@@ -661,37 +655,43 @@ fun AppScreen() {
                         starting -> StatusBadge("ЗАПУСК…", Warn)
                         else -> StatusBadge("ЗУПИНЕНО", Danger)
                     }
-                    Spacer(Modifier.height(4.dp))
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Panel)
+                        .border(1.dp, Line, RoundedCornerShape(10.dp))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
                     tabTitles.forEachIndexed { index, title ->
                         val active = index == tab
                         Box(
                             Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (active) Accent else Panel)
-                                .border(1.dp, if (active) Accent else Line, RoundedCornerShape(10.dp))
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) Accent else Color.Transparent)
                                 .clickable { tab = index }
                                 .padding(
-                                    horizontal = 14.dp,
-                                    vertical = if (isTv) 16.dp else 12.dp,
+                                    horizontal = 6.dp,
+                                    vertical = if (isTv) 13.dp else 10.dp,
                                 ),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 title,
                                 color = if (active) AccentDark else TextMain,
-                                fontSize = if (isTv) 16.sp else 14.sp,
+                                fontSize = if (isTv) 15.sp else 13.sp,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
                             )
                         }
                     }
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        "SDR Scan Server",
-                        color = Muted,
-                        fontSize = 10.sp,
-                    )
                 }
-                Box(Modifier.weight(1f).fillMaxHeight()) {
+                Spacer(Modifier.height(8.dp))
+                Box(Modifier.weight(1f).fillMaxWidth()) {
                     tabContent()
                 }
             }
