@@ -26,6 +26,7 @@ class SdrClient(private val listener: Listener) {
         fun onAudio(recId: String, pcm: ByteArray)
         fun onSpectrum(spec: SpectrumMsg)
         fun onUvd(uvd: UvdState)
+        fun onRecordFilter(filter: JSONObject?, builtins: JSONObject?, presets: JSONObject?)
         fun onError(message: String)
         fun onServerError(message: String)
         fun onReconnecting()
@@ -161,10 +162,18 @@ class SdrClient(private val listener: Listener) {
             when (json.optString("type")) {
                 "hello" -> {
                     val device = json.optJSONObject("device")?.optString("name") ?: "SDR"
+                    val stateJson = json.optJSONObject("state") ?: JSONObject()
+                    val state = Status.fromJson(stateJson)
                     listener.onHello(
                         device,
                         Profile.fromJson(json.optJSONObject("profile") ?: JSONObject()),
-                        Status.fromJson(json.optJSONObject("state") ?: JSONObject()),
+                        state.copy(
+                            recordFilter = json.optJSONObject("record_filter") ?: state.recordFilter,
+                            recordFilterBuiltins = json.optJSONObject("record_filter_builtins")
+                                ?: state.recordFilterBuiltins,
+                            recordFilterPresets = json.optJSONObject("record_filter_presets")
+                                ?: state.recordFilterPresets,
+                        ),
                     )
                 }
 
@@ -186,6 +195,11 @@ class SdrClient(private val listener: Listener) {
                 "audio" -> pendingRecId = json.optString("rec_id")
                 "spectrum" -> listener.onSpectrum(SpectrumMsg.fromJson(json))
                 "uvd" -> UvdState.fromJson(json.optJSONObject("uvd"))?.let { listener.onUvd(it) }
+                "record_filter" -> listener.onRecordFilter(
+                    json.optJSONObject("filter"),
+                    json.optJSONObject("builtins"),
+                    json.optJSONObject("presets"),
+                )
 
                 "error", "warn" -> listener.onServerError(json.optString("message", "error"))
             }

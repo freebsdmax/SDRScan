@@ -15,6 +15,7 @@ data class ScanEntry(
     val mode: String = "nfm",
     val name: String? = null,
     val enabled: Boolean = true,
+    val bandSearch: Boolean = false,
 )
 
 data class Profile(
@@ -26,6 +27,7 @@ data class Profile(
     val hangMs: Int = 1200,
     val settleMs: Int = 60,
     val measureMs: Int = 80,
+    val maxRecordSeconds: Int = 0,
 ) {
     fun toJson(): JSONObject {
         val array = JSONArray()
@@ -51,6 +53,7 @@ data class Profile(
             json.put("mode", entry.mode)
             json.put("name", entry.name ?: JSONObject.NULL)
             json.put("enabled", entry.enabled)
+            json.put("band_search", entry.bandSearch && entry.kind == "freq")
             array.put(json)
         }
 
@@ -66,6 +69,7 @@ data class Profile(
             .put("hang_ms", hangMs)
             .put("settle_ms", settleMs)
             .put("measure_ms", measureMs)
+            .put("max_record_seconds", maxRecordSeconds)
     }
 
     companion object {
@@ -90,6 +94,7 @@ data class Profile(
                         mode = item.optString("mode", "nfm").ifBlank { "nfm" },
                         name = if (item.isNull("name")) null else item.optString("name"),
                         enabled = item.optBoolean("enabled", true),
+                        bandSearch = item.optBoolean("band_search", false),
                     )
                 )
             }
@@ -110,6 +115,7 @@ data class Profile(
                 hangMs = json.optInt("hang_ms", 1200),
                 settleMs = json.optInt("settle_ms", 60),
                 measureMs = json.optInt("measure_ms", 80),
+                maxRecordSeconds = json.optInt("max_record_seconds", 0),
             )
         }
     }
@@ -463,6 +469,12 @@ data class Status(
     val spectrumFlatten: Boolean? = null,
     val squelchDb: Double? = null,
     val noiseGate: Boolean? = null,
+    val widebandScanChannels: Int? = null,
+    val widebandTilePercent: Double? = null,
+    val widebandNearestPeak: Boolean? = null,
+    val recordFilter: JSONObject? = null,
+    val recordFilterBuiltins: JSONObject? = null,
+    val recordFilterPresets: JSONObject? = null,
     val multi: Boolean? = null,
     val connectedDevices: Int? = null,
     val multiOverlapPercent: Double? = null,
@@ -530,6 +542,15 @@ data class Status(
                 spectrumFlatten = if (json.has("spectrum_flatten")) json.optBoolean("spectrum_flatten", false) else null,
                 squelchDb = if (json.has("squelch_db") && !json.isNull("squelch_db")) json.optDouble("squelch_db") else null,
                 noiseGate = if (json.has("noise_gate")) json.optBoolean("noise_gate", true) else null,
+                widebandScanChannels = if (json.has("wideband_scan_channels") && !json.isNull("wideband_scan_channels"))
+                    json.optInt("wideband_scan_channels", 3) else null,
+                widebandTilePercent = if (json.has("wideband_tile_percent") && !json.isNull("wideband_tile_percent"))
+                    json.optDouble("wideband_tile_percent", 0.0) else null,
+                widebandNearestPeak = if (json.has("wideband_nearest_peak") && !json.isNull("wideband_nearest_peak"))
+                    json.optBoolean("wideband_nearest_peak", false) else null,
+                recordFilter = json.optJSONObject("record_filter"),
+                recordFilterBuiltins = json.optJSONObject("record_filter_builtins"),
+                recordFilterPresets = json.optJSONObject("record_filter_presets"),
                 multi = if (json.has("multi") && !json.isNull("multi")) json.optBoolean("multi", false) else null,
                 connectedDevices = if (json.has("connected_devices") && !json.isNull("connected_devices"))
                     json.optInt("connected_devices") else null,

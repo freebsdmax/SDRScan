@@ -59,6 +59,11 @@ class SdrService : Service(), SdrClient.Listener {
         const val ACTION_IQ_REFRESH = "com.sdrscan.IQ_REFRESH"
         const val ACTION_IQ_DELETE = "com.sdrscan.IQ_DELETE"
         const val ACTION_SPECTRUM_SUBSCRIBE = "com.sdrscan.SPECTRUM_SUBSCRIBE"
+        const val ACTION_WIDEBAND_CONFIG = "com.sdrscan.WIDEBAND_CONFIG"
+        const val ACTION_RECORD_FILTER = "com.sdrscan.RECORD_FILTER"
+        const val ACTION_RECORD_FILTER_PRESET = "com.sdrscan.RECORD_FILTER_PRESET"
+        const val ACTION_RECORD_FILTER_PRESET_DELETE = "com.sdrscan.RECORD_FILTER_PRESET_DELETE"
+        const val ACTION_SAVE_RECORDING = "com.sdrscan.SAVE_RECORDING"
 
         const val EXTRA_URL = "url"
         const val EXTRA_FREQ = "freq"
@@ -75,6 +80,9 @@ class SdrService : Service(), SdrClient.Listener {
         const val EXTRA_IDS = "ids"
         const val EXTRA_PAYLOAD = "payload"
         const val EXTRA_ON = "on"
+        const val EXTRA_CHANNELS = "channels"
+        const val EXTRA_TILE_PERCENT = "tile_percent"
+        const val EXTRA_NAME = "name"
 
         const val DEFAULT_PORT = 47391
 
@@ -287,6 +295,59 @@ class SdrService : Service(), SdrClient.Listener {
                     .put("hz", intent.getIntExtra(EXTRA_HZ, 12500))
                     .put("mode", intent.getStringExtra(EXTRA_MODE) ?: "nfm")
             )
+            ACTION_WIDEBAND_CONFIG -> {
+                val payload = JSONObject().put("type", "wideband_config")
+                if (intent.hasExtra(EXTRA_CHANNELS)) {
+                    payload.put("channels", intent.getIntExtra(EXTRA_CHANNELS, 3))
+                }
+                if (intent.hasExtra(EXTRA_TILE_PERCENT)) {
+                    payload.put("tile_percent", intent.getDoubleExtra(EXTRA_TILE_PERCENT, 0.0))
+                }
+                if (intent.hasExtra(EXTRA_ON)) {
+                    payload.put("nearest_peak", intent.getBooleanExtra(EXTRA_ON, false))
+                }
+                client.send(payload)
+            }
+            ACTION_RECORD_FILTER -> {
+                val raw = intent.getStringExtra(EXTRA_PAYLOAD)
+                if (raw != null) {
+                    try {
+                        client.send(
+                            JSONObject()
+                                .put("type", "record_filter")
+                                .put("filter", JSONObject(raw))
+                        )
+                    } catch (_: Exception) { }
+                }
+            }
+            ACTION_RECORD_FILTER_PRESET -> {
+                val raw = intent.getStringExtra(EXTRA_PAYLOAD)
+                val name = intent.getStringExtra(EXTRA_NAME)?.trim().orEmpty()
+                if (raw != null && name.isNotEmpty()) {
+                    try {
+                        client.send(
+                            JSONObject()
+                                .put("type", "record_filter_preset")
+                                .put("name", name)
+                                .put("filter", JSONObject(raw))
+                        )
+                    } catch (_: Exception) { }
+                }
+            }
+            ACTION_RECORD_FILTER_PRESET_DELETE -> {
+                val name = intent.getStringExtra(EXTRA_NAME)?.trim().orEmpty()
+                if (name.isNotEmpty()) {
+                    client.send(
+                        JSONObject()
+                            .put("type", "record_filter_preset_delete")
+                            .put("name", name)
+                    )
+                }
+            }
+            ACTION_SAVE_RECORDING -> {
+                val id = intent.getStringExtra(EXTRA_ID)
+                if (!id.isNullOrBlank()) saveRecording(id)
+            }
             ACTION_OFFSET -> client.send(
                 JSONObject().put("type", "offset").put("hz", intent.getLongExtra(EXTRA_HZ, 0L))
             )
@@ -467,7 +528,11 @@ class SdrService : Service(), SdrClient.Listener {
             lastDevice = device
             SdrState.connected.value = true
             SdrState.baseUrl.value = client.serverUrl
-            SdrState.status.value = status
+            SdrState.status.value = status.copy(
+                recordFilter = status.recordFilter ?: SdrState.status.value.recordFilter,
+                recordFilterBuiltins = status.recordFilterBuiltins ?: SdrState.status.value.recordFilterBuiltins,
+                recordFilterPresets = status.recordFilterPresets ?: SdrState.status.value.recordFilterPresets,
+            )
             status.uvd?.let { SdrState.uvd.value = it }
             SdrState.message.value = "онлайн · $device"
             updateNotification("онлайн · $device")
@@ -476,7 +541,12 @@ class SdrService : Service(), SdrClient.Listener {
     }
 
     override fun onStatus(status: Status) {
-        SdrState.status.value = status
+        val current = SdrState.status.value
+        SdrState.status.value = status.copy(
+            recordFilter = status.recordFilter ?: current.recordFilter,
+            recordFilterBuiltins = status.recordFilterBuiltins ?: current.recordFilterBuiltins,
+            recordFilterPresets = status.recordFilterPresets ?: current.recordFilterPresets,
+        )
         SdrState.manualRecord.value = status.manualRecord
         status.uvd?.let { SdrState.uvd.value = it }
         if (serverError && status.state != "error") {
@@ -484,6 +554,15 @@ class SdrService : Service(), SdrClient.Listener {
             SdrState.message.value =
                 if (lastDevice.isNotBlank()) "онлайн · $lastDevice" else "онлайн"
         }
+    }
+
+    override fun onRecordFilter(filter: JSONObject?, builtins: JSONObject?, presets: JSONObject?) {
+        val current = SdrState.status.value
+        SdrState.status.value = current.copy(
+            recordFilter = filter ?: current.recordFilter,
+            recordFilterBuiltins = builtins ?: current.recordFilterBuiltins,
+            recordFilterPresets = presets ?: current.recordFilterPresets,
+        )
     }
 
     override fun onSignalStart(rec: Recording) {
@@ -740,6 +819,46 @@ class SdrService : Service(), SdrClient.Listener {
                 // The manual Sync button remains available as a fallback.
             } finally {
                 autoDownloading.remove(rec.id)
+            }
+        }
+    }
+
+    private fun saveRecording(id: String) {
+        scope.launch {
+            try {
+                if (store.has(id)) {
+                    SdrState.message.value = "Запис уже збережено локально"
+                    return@launch
+                }
+                val rec = SdrState.signals.value.firstOrNull { it.id == id }
+                val bytes = client.download(id)
+                if (bytes == null) {
+                    SdrState.message.value = "Не вдалося завантажити запис"
+                    return@launch
+                }
+                val file = store.newPath(
+                    rec?.startedAt ?: java.time.OffsetDateTime.now().toString(),
+                    rec?.freq ?: 0L,
+                    rec?.name,
+                )
+                file.parentFile?.mkdirs()
+                file.writeBytes(bytes)
+                store.add(
+                    LocalRecording(
+                        id = id,
+                        freq = rec?.freq ?: 0L,
+                        mode = rec?.mode ?: "nfm",
+                        name = rec?.name,
+                        startedAt = rec?.startedAt ?: java.time.OffsetDateTime.now().toString(),
+                        durationMs = rec?.durationMs ?: ((bytes.size - 44).coerceAtLeast(0) / 32),
+                        source = "server",
+                        path = file.absolutePath,
+                    )
+                )
+                SdrState.local.value = store.all()
+                SdrState.message.value = "Збережено: ${file.name}"
+            } catch (e: Exception) {
+                SdrState.message.value = "Збереження: ${e.message}"
             }
         }
     }
