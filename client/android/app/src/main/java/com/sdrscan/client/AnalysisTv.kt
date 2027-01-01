@@ -654,6 +654,26 @@ fun TvAnalysisTab(signals: List<Recording>, local: List<LocalRecording>) {
             }
             TvButton("🗂 Керувати…", { showIqManager = true }, fontSize = 10)
             TvButton("📁 Тека IQ…", { showIqDirInfo = true }, fontSize = 10)
+        }
+
+        // ---- Row 3: IQ demod + format/Fs/center/scan -----------------------
+        Row(
+            Modifier.fillMaxWidth().height(28.dp).horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text("Демодуляція", color = AnaMuted, fontSize = 9.sp)
+            Box(Modifier.width(68.dp)) {
+                TvMenuButton(iqMode, listOf("am", "nfm", "wfm", "usb", "lsb", "p25", "dmr", "nxdn", "nxdn96").map { it to it }, { iqMode = it }, Modifier.fillMaxWidth(), fontSize = 9)
+            }
+            Text("Смуга, кГц", color = AnaMuted, fontSize = 9.sp)
+            CompactField(iqBw, { iqBw = it }, Modifier.width(48.dp), fontSize = 9)
+            Text("VFO", color = AnaMuted, fontSize = 9.sp)
+            CompactField(iqVfo, { iqVfo = it }, Modifier.width(64.dp), fontSize = 9)
+            Text("кГц від центру", color = AnaMuted, fontSize = 9.sp)
+            if (iqInfoMessage.isNotBlank()) {
+                Text(iqInfoMessage, color = Color(0xFF8BC7FF), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             Text("Формат", color = AnaMuted, fontSize = 9.sp)
             Box(Modifier.width(62.dp)) {
                 TvMenuButton(iqFormat, listOf("cu8" to "cu8", "sc16" to "sc16"), { iqFormat = it }, Modifier.fillMaxWidth(), fontSize = 9)
@@ -665,29 +685,9 @@ fun TvAnalysisTab(signals: List<Recording>, local: List<LocalRecording>) {
             TvButton("🔍 Сканувати файл", {
                 if (selectedIqId == null) iqInfoMessage = "Виберіть IQ-запис"
                 else iqInfoMessage = "Сканування виконується в IQ-аналізі (відкрийте «Відкрити IQ…»)"
-            }, fontSize = 10)
-            Box(Modifier.width(180.dp)) {
+            }, fontSize = 9)
+            Box(Modifier.width(140.dp)) {
                 TvMenuButton(iqScan.ifBlank { "Результати сканування" }, listOf("" to "Результати сканування"), { iqScan = it }, Modifier.fillMaxWidth(), fontSize = 9)
-            }
-        }
-
-        // ---- Row 3: IQ demod ----------------------------------------------
-        Row(
-            Modifier.fillMaxWidth().height(28.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text("Демодуляція", color = AnaMuted, fontSize = 9.sp)
-            Box(Modifier.width(76.dp)) {
-                TvMenuButton(iqMode, listOf("am", "nfm", "wfm", "usb", "lsb", "p25", "dmr", "nxdn", "nxdn96").map { it to it }, { iqMode = it }, Modifier.fillMaxWidth(), fontSize = 9)
-            }
-            Text("Смуга, кГц", color = AnaMuted, fontSize = 9.sp)
-            CompactField(iqBw, { iqBw = it }, Modifier.width(54.dp), fontSize = 9)
-            Text("VFO", color = AnaMuted, fontSize = 9.sp)
-            CompactField(iqVfo, { iqVfo = it }, Modifier.width(72.dp), fontSize = 9)
-            Text("кГц від центру", color = AnaMuted, fontSize = 9.sp)
-            if (iqInfoMessage.isNotBlank()) {
-                Text(iqInfoMessage, color = Color(0xFF8BC7FF), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 

@@ -2532,20 +2532,32 @@ internal fun formatSpanRateLabel(rate: Int): String =
         else String.format(Locale.US, "%.1f МГц", mhz)
     }
 
-private fun buildSpanRateItems(maxRate: Int, driver: String): List<SpanMenuItem> {
+internal fun buildSpanRateItems(maxRate: Int, driver: String): List<SpanMenuItem> {
+    val drv = driver.lowercase(Locale.US)
     val limit = maxOf(240_000, maxRate)
     var rates = listOf(240_000, 480_000, 960_000, 1_200_000, 2_000_000, 2_400_000, 3_200_000)
         .filter { it <= limit }
-    if (driver.lowercase(Locale.US) == "fobos") {
+    if (drv == "fobos") {
         rates = listOf(
             8_000_000, 10_000_000, 12_500_000, 16_000_000, 20_000_000,
             25_000_000, 32_000_000, 40_000_000, 50_000_000, 64_000_000,
         ).filter { it <= maxOf(8_000_000, minOf(64_000_000, limit)) }
-    } else if (driver.lowercase(Locale.US) == "hackrf") {
+    } else if (drv == "hackrf") {
         rates = listOf(2_000_000, 4_000_000, 8_000_000, 10_000_000, 12_500_000, 16_000_000, 20_000_000)
             .filter { it <= maxOf(2_000_000, minOf(20_000_000, limit)) }
-    } else if (driver.lowercase(Locale.US) == "sdrplay") {
+    } else if (drv == "sdrplay") {
         rates = rates.filter { it >= 2_000_000 }
+    } else if (drv == "mock") {
+        rates = listOf(
+            240_000, 480_000, 960_000, 1_200_000, 2_000_000, 2_400_000, 3_200_000,
+            4_800_000, 8_000_000, 10_000_000, 16_000_000, 20_000_000, 25_000_000,
+            32_000_000, 40_000_000, 50_000_000,
+        ).filter { it <= maxOf(240_000, minOf(50_000_000, limit)) }
+    } else if (drv == "b200" || drv == "uhd") {
+        rates = listOf(
+            1_000_000, 2_000_000, 4_000_000, 8_000_000, 12_500_000, 16_000_000,
+            20_000_000, 25_000_000, 32_000_000, 40_000_000, 50_000_000, 56_000_000,
+        ).filter { it <= maxOf(1_000_000, minOf(56_000_000, limit)) }
     }
     if (rates.isEmpty()) rates = listOf(limit)
     return rates.map { SpanMenuItem(it, formatSpanRateLabel(it), "rate") }
@@ -2603,8 +2615,12 @@ internal fun buildSpanMenu(
     if (pano.size == 1) {
         val dev = pano[0]
         val maxRate = maxOf(dev.maxSampleRate, dev.sampleRate, 240_000)
-        val items = buildSpanRateItems(maxRate, dev.driver)
+        val items = buildSpanRateItems(maxRate, dev.driver).toMutableList()
         val target = sampleRate.takeIf { it > 0 } ?: currentSpan
+        if (target > 0 && items.none { it.hz == target }) {
+            items.add(SpanMenuItem(target, formatSpanRateLabel(target), "rate"))
+            items.sortBy { it.hz }
+        }
         return items to pickSpanRateIndex(items, target)
     }
 

@@ -252,6 +252,16 @@ private fun VgaControl(dev: SdrDeviceInfo, context: Context) {
     }
 }
 
+private fun tvDeviceRateChoices(dev: SdrDeviceInfo): List<Int> {
+    val explicit = dev.rateChoices.filter { it > 0 }.distinct().sorted()
+    if (explicit.isNotEmpty()) return explicit
+    val maxRate = maxOf(dev.maxSampleRate, dev.sampleRate, dev.desiredRate, 240_000)
+    val generated = buildSpanRateItems(maxRate, dev.driver).map { it.hz }.toMutableList()
+    if (dev.desiredRate > 0 && dev.desiredRate !in generated) generated.add(dev.desiredRate)
+    if (dev.sampleRate > 0 && dev.sampleRate !in generated) generated.add(dev.sampleRate)
+    return generated.distinct().sorted()
+}
+
 @Composable
 private fun TvDeviceCard(dev: SdrDeviceInfo, context: Context) {
     var role by remember(dev.id, dev.workRole) { mutableStateOf(dev.workRole.ifBlank { "both" }) }
@@ -259,7 +269,7 @@ private fun TvDeviceCard(dev: SdrDeviceInfo, context: Context) {
         mutableStateOf(if (dev.desiredRate > 0) dev.desiredRate else dev.sampleRate)
     }
     val roleOptions = listOf("both", "spectrum", "scan", "uvd")
-    val rates = (dev.rateChoices.ifEmpty { listOf(dev.desiredRate) }).filter { it > 0 }.distinct().sorted()
+    val rates = tvDeviceRateChoices(dev)
 
     Column(
         Modifier
