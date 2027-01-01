@@ -19,6 +19,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1256,7 +1257,7 @@ fun SpectrumTab(status: Status, profile: Profile) {
         sendPanTune(center, activeOffset)
     }
 
-    val leftPane: @Composable ColumnScope.() -> Unit = {
+    val toolbarPane: @Composable ColumnScope.() -> Unit = {
         Text(
             "Спектр · ${activeMode.uppercase()} · " +
                 String.format(Locale.US, "%.4f MHz", activeTuned / 1e6) +
@@ -1360,7 +1361,9 @@ fun SpectrumTab(status: Status, profile: Profile) {
             }
         }
         PanoramaSliceLegend(panoSlices)
+    }
 
+    val plotsPane: @Composable ColumnScope.() -> Unit = {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1891,29 +1894,136 @@ fun SpectrumTab(status: Status, profile: Profile) {
     }
 
     if (LocalConfiguration.current.screenWidthDp >= 700) {
-        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Column(
+        Column(Modifier.fillMaxSize()) {
+            // Windows-style compact toolbar across the full width above both panes.
+            Row(
                 Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 6.dp, top = 6.dp, bottom = 6.dp),
-                content = leftPane,
-            )
-            Column(
-                Modifier
-                    .width(300.dp)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState())
-                    .padding(top = 6.dp, end = 6.dp, bottom = 6.dp),
-                content = rightPane,
-            )
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .background(Color(0xFF141C26))
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    String.format(Locale.US, "%.4f MHz", activeTuned / 1e6),
+                    color = Accent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                )
+                Text(
+                    "${activeMode.uppercase()} · смуга ${String.format(Locale.US, "%.0f", visibleSpan / 1000.0)} кГц",
+                    color = Muted,
+                    fontSize = 10.sp,
+                )
+                OutlinedButton(
+                    onClick = { tuneStep(-25_000.0) },
+                    modifier = Modifier.height(30.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) { Text("− 25 кГц", fontSize = 10.sp) }
+                OutlinedButton(
+                    onClick = { tuneStep(25_000.0) },
+                    modifier = Modifier.height(30.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) { Text("+ 25 кГц", fontSize = 10.sp) }
+                OutlinedButton(
+                    onClick = { sendOffset(0.0) },
+                    modifier = Modifier.height(30.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) { Text("На центр", fontSize = 10.sp) }
+                OutlinedButton(
+                    onClick = { panStep(-1) },
+                    modifier = Modifier.height(30.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) { Text("◀ Діапазон", fontSize = 10.sp) }
+                OutlinedButton(
+                    onClick = { panStep(1) },
+                    modifier = Modifier.height(30.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) { Text("Діапазон ▶", fontSize = 10.sp) }
+                Box(Modifier.width(190.dp)) {
+                    ExposedDropdownMenuBox(
+                        expanded = liveFilterMenu,
+                        onExpandedChange = { liveFilterMenu = !liveFilterMenu },
+                    ) {
+                        OutlinedButton(
+                            onClick = { liveFilterMenu = true },
+                            modifier = Modifier.fillMaxWidth().height(30.dp).menuAnchor(),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Text(
+                                "Фільтр: " + (LIVE_MODES.firstOrNull { it.key == liveAudioFilter }?.label ?: "Вимкнено"),
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        ExposedDropdownMenu(
+                            expanded = liveFilterMenu,
+                            onDismissRequest = { liveFilterMenu = false },
+                        ) {
+                            LIVE_MODES.forEach { mode ->
+                                DropdownMenuItem(
+                                    text = { Text(mode.label, fontSize = 11.sp) },
+                                    onClick = {
+                                        liveFilterMenu = false
+                                        if (mode.key == "custom") {
+                                            liveAudioFilter = "custom"
+                                            specPrefs.edit().putString("live_filter", "custom").apply()
+                                            showLiveCustomDialog = true
+                                            SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
+                                                putExtra(SdrService.EXTRA_MODE, "custom")
+                                            }
+                                        } else {
+                                            liveAudioFilter = mode.key
+                                            specPrefs.edit().putString("live_filter", mode.key).apply()
+                                            SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
+                                                putExtra(SdrService.EXTRA_MODE, mode.key)
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    "Сигнал: ${"%.1f".format(status.rssi)} dBFS · SNR ${"%.1f".format(status.snr)} дБ",
+                    color = Muted,
+                    fontSize = 10.sp,
+                )
+            }
+            Row(
+                Modifier.weight(1f).fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 6.dp, top = 4.dp, bottom = 6.dp),
+                ) {
+                    plotsPane()
+                }
+                Column(
+                    Modifier
+                        .width(300.dp)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 4.dp, end = 6.dp, bottom = 6.dp),
+                    content = rightPane,
+                )
+            }
         }
     } else {
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(6.dp),
         ) {
-            leftPane()
+            toolbarPane()
+            plotsPane()
             rightPane()
         }
     }
