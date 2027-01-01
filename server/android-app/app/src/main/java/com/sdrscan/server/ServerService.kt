@@ -19,6 +19,7 @@ class ServerService : Service() {
     companion object {
         const val ACTION_START = "com.sdrscan.server.START"
         const val ACTION_STOP = "com.sdrscan.server.STOP"
+        const val ACTION_RESTART = "com.sdrscan.server.RESTART"
         const val EXTRA_PORT = "port"
         const val EXTRA_BACKEND = "backend"
         const val EXTRA_RTL_PORT = "rtl_port"
@@ -81,6 +82,31 @@ class ServerService : Service() {
                         // A previous core may still be marked running after a
                         // partial start attempt; make the UI reflect reality.
                         ServerState.running.value = false
+                    }
+                }.start()
+            }
+
+            ACTION_RESTART -> {
+                val port = intent.getIntExtra(EXTRA_PORT, 47391)
+                val backend = intent.getStringExtra(EXTRA_BACKEND) ?: "mock"
+                val rtlPort = intent.getIntExtra(EXTRA_RTL_PORT, UsbSdr.DEFAULT_PORT)
+                val prefs = getSharedPreferences("sdrscan", Context.MODE_PRIVATE)
+                val engine = intent.getStringExtra(EXTRA_ENGINE)
+                    ?: prefs.getString("engine", "auto")
+                    ?: "auto"
+                Thread {
+                    ServerState.running.value = false
+                    ServerBridge.stop()
+                    val ok = ServerBridge.start(this, port, backend, "127.0.0.1", rtlPort, engine)
+                    if (ok) {
+                        liveBackend = backend
+                    } else {
+                        ServerState.running.value = false
+                    }
+                    main.post {
+                        updateNotification(
+                            if (ok) "Ядро перезапущено: порт $port" else "Ядро не перезапустилось — див. журнал"
+                        )
                     }
                 }.start()
             }

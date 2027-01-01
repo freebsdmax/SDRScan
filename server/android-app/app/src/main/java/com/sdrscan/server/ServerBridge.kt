@@ -185,6 +185,19 @@ object ServerBridge {
         setEnv("SDRSCAN_PORT", port.toString())
         setEnv("SDRSCAN_RTL_TCP_HOST", rtlHost)
         setEnv("SDRSCAN_RTL_TCP_PORT", rtlPort.toString())
+        val prefs = context.getSharedPreferences("sdrscan", Context.MODE_PRIVATE)
+        setEnv("SDRSCAN_RTL_GAIN", prefs.getString("rtl_gain", "auto") ?: "auto")
+        setEnv("SDRSCAN_MULTI_OVERLAP", prefs.getString("multi_overlap", "25") ?: "25")
+        setEnv("SDRSCAN_RETENTION_HOURS", prefs.getString("retention_hours", "72") ?: "72")
+        setEnv("SDRSCAN_MAX_RECORD_SECONDS", prefs.getString("max_record_seconds", "300") ?: "300")
+        val dataDirPref = prefs.getString("data_dir", "").orEmpty().trim()
+        if (dataDirPref.isNotEmpty()) setEnv("SDRSCAN_DATA", dataDirPref)
+        val iqDirPref = prefs.getString("iq_recordings_dir", "").orEmpty().trim()
+        if (iqDirPref.isNotEmpty()) {
+            setEnv("SDRSCAN_IQ_RECORDINGS_DIR", iqDirPref)
+        } else {
+            try { Os.unsetenv("SDRSCAN_IQ_RECORDINGS_DIR") } catch (_: Exception) { }
+        }
         setEnv(
             "SDRSCAN_RTL_TCP_ENDPOINTS",
             if (backend == "rtltcp") endpoints.ifBlank { "$rtlHost:$rtlPort" } else "",

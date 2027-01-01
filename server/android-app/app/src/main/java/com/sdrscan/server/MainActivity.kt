@@ -21,6 +21,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -49,6 +50,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -73,7 +77,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -113,7 +119,8 @@ private val Danger = Color(0xFFFF5D5D)
 private const val TAB_SERVER = 0
 private const val TAB_SCAN = 1
 private const val TAB_DEVICES = 2
-private const val TAB_SETTINGS = 3
+private const val TAB_UVD = 3
+private const val TAB_SETTINGS = 4
 
 class MainActivity : ComponentActivity() {
     private val notifications =
@@ -186,6 +193,25 @@ fun ServerTheme(content: @Composable () -> Unit) {
 // ---------------------------------------------------------------------------
 // Local server state (JSON polling) for the dashboard / scan tabs
 // ---------------------------------------------------------------------------
+private data class LocalUvdMessage(
+    val id: Long = 0,
+    val time: String = "",
+    val type: String = "",
+    val raw: String = "",
+    val details: String = "",
+)
+
+private data class LocalUvd(
+    val selected: Boolean = false,
+    val running: Boolean = false,
+    val status: String = "",
+    val scannerName: String = "",
+    val freqHz: Long = 740_000_000L,
+    val sampleRate: Int = 0,
+    val messagesTotal: Long = 0,
+    val messages: List<LocalUvdMessage> = emptyList(),
+)
+
 private data class LocalStatus(
     val state: String = "idle",
     val freq: Long = 0,
@@ -193,6 +219,7 @@ private data class LocalStatus(
     val rssi: Double = -100.0,
     val snr: Double = 0.0,
     val sampleRate: Int = 0,
+    val uvd: LocalUvd? = null,
 )
 
 private data class LocalProfileEntry(
@@ -214,6 +241,7 @@ private data class LocalSnapshot(
     val status: LocalStatus?,
     val profile: LocalProfile?,
     val clients: Int?,
+    val profileJson: JSONObject? = null,
 )
 
 private fun fetchJson(port: Int, path: String): JSONObject? {
@@ -259,6 +287,35 @@ private fun postJson(port: Int, path: String, body: JSONObject): JSONObject? {
     }
 }
 
+private fun parseLocalUvd(o: JSONObject?): LocalUvd? {
+    if (o == null) return null
+    val messages = mutableListOf<LocalUvdMessage>()
+    o.optJSONArray("messages")?.let { array ->
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            messages.add(
+                LocalUvdMessage(
+                    id = item.optLong("id", 0),
+                    time = item.optString("time", ""),
+                    type = item.optString("type", ""),
+                    raw = item.optString("raw", ""),
+                    details = item.optString("details", ""),
+                )
+            )
+        }
+    }
+    return LocalUvd(
+        selected = o.optBoolean("selected", false),
+        running = o.optBoolean("running", false),
+        status = o.optString("status", ""),
+        scannerName = o.optString("scanner_name", ""),
+        freqHz = o.optLong("freq_hz", 740_000_000L),
+        sampleRate = o.optInt("sample_rate", 0),
+        messagesTotal = o.optLong("messages_total", messages.size.toLong()),
+        messages = messages,
+    )
+}
+
 private fun parseLocalStatus(o: JSONObject?) = o?.let {
     LocalStatus(
         state = it.optString("state", "idle"),
@@ -267,6 +324,7 @@ private fun parseLocalStatus(o: JSONObject?) = o?.let {
         rssi = it.optDouble("rssi", -100.0),
         snr = it.optDouble("snr", 0.0),
         sampleRate = it.optInt("sample_rate", 0),
+        uvd = parseLocalUvd(it.optJSONObject("uvd")),
     )
 }
 
@@ -326,6 +384,7 @@ private fun readLocalSnapshot(port: Int): LocalSnapshot? {
         status = parseLocalStatus(status),
         profile = parseLocalProfile(profile),
         clients = health?.optInt("clients", -1)?.takeIf { it >= 0 },
+        profileJson = profile,
     )
 }
 
@@ -484,6 +543,55 @@ fun AppScreen(immersive: Boolean = false) {
         }
     }
 
+    fun restartServer() {
+        if (actionBusy || !(running || starting)) return
+        val port = portText.toIntOrNull() ?: return
+        val targetRtl = rtlPortText.toIntOrNull()?.takeIf { it in 1024..65535 }
+            ?: UsbSdr.DEFAULT_PORT
+        val effective = if (backend == UsbSdr.MODE_MOCK) "mock" else "rtltcp"
+        actionBusy = true
+        uiMessage = ""
+        scope.launch {
+            try {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, ServerService::class.java)
+                        .setAction(ServerService.ACTION_RESTART)
+                        .putExtra(ServerService.EXTRA_PORT, port)
+                        .putExtra(ServerService.EXTRA_BACKEND, effective)
+                        .putExtra(ServerService.EXTRA_RTL_PORT, targetRtl)
+                        .putExtra(ServerService.EXTRA_ENGINE, engine),
+                )
+                uiMessage = "Перезапуск ядра…"
+            } catch (error: Exception) {
+                uiMessage = "Не вдалося перезапустити: ${error.message}"
+            } finally {
+                actionBusy = false
+            }
+        }
+    }
+
+    LaunchedEffect(running, backend) {
+        if (running && backend == UsbSdr.MODE_MOCK) {
+            delay(1200)
+            val port = portText.toIntOrNull() ?: 47391
+            val body = JSONObject()
+                .put("folder", prefs.getString("mock_folder", "") ?: "")
+                .put("stations", prefs.getInt("mock_stations", 4).coerceIn(1, 12))
+                .put("modulation", prefs.getString("mock_modulation", "random") ?: "random")
+                .put("snr_db", prefs.getString("mock_snr", "22")?.replace(',', '.')?.toDoubleOrNull() ?: 22.0)
+                .put("seed", prefs.getInt("mock_seed", 0).coerceIn(0, 999999))
+                .put("subdirs", prefs.getBoolean("mock_subdirs", true))
+            withContext(Dispatchers.IO) { postJson(port, "/api/mock/config", body) }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (prefs.getBoolean("autostart_window", false) && !running && !starting) {
+            startServer()
+        }
+    }
+
     fun stopServer() {
         if (actionBusy) return
         actionBusy = true
@@ -539,7 +647,7 @@ fun AppScreen(immersive: Boolean = false) {
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
             context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
     }
-    val tabTitles = listOf("Сервер", "Сканування", "Пристрої", "Налаштування")
+    val tabTitles = listOf("Сервер", "Сканування", "Пристрої", "UVD-декодер", "Налаштування")
     val tabContent: @Composable () -> Unit = {
         when (tab) {
             TAB_SERVER -> ServerTab(
@@ -558,6 +666,7 @@ fun AppScreen(immersive: Boolean = false) {
                 lanIp = lanIp,
                 onStart = ::startServer,
                 onStop = ::stopServer,
+                onRestart = ::restartServer,
                 onClearLog = {
                     ServerBridge.clearLog()
                     serverLog = ""
@@ -568,9 +677,17 @@ fun AppScreen(immersive: Boolean = false) {
                 running = running,
                 starting = starting,
                 local = local,
+                port = portText.toIntOrNull() ?: 47391,
+            )
+
+            TAB_UVD -> UvdTab(
+                running = running,
+                starting = starting,
+                local = local,
             )
 
             TAB_DEVICES -> DevicesTab(
+                local = local,
                 backend = backend,
                 rtlPortText = rtlPortText,
                 devices = devices,
@@ -634,16 +751,19 @@ fun AppScreen(immersive: Boolean = false) {
 
             else -> SettingsTab(
                 portText = portText,
+                onPortChange = ::changePort,
+                rtlPortText = rtlPortText,
+                onRtlPortChange = ::changeRtlPort,
                 backend = backend,
                 engine = engine,
                 running = running,
+                starting = starting,
                 versionName = versionName,
                 autostart = autostart,
                 usbAuto = usbAuto,
                 a11yEnabled = a11yEnabled,
                 restrictedOk = restrictedOk,
                 bootLog = bootLog,
-                onPortChange = ::changePort,
                 onEngineChange = ::setEngine,
                 onDemoChange = { checked ->
                     setBackend(if (checked) UsbSdr.MODE_MOCK else UsbSdr.MODE_B)
@@ -715,11 +835,7 @@ fun AppScreen(immersive: Boolean = false) {
                         }
                     }
                     Spacer(Modifier.width(8.dp))
-                    when {
-                        running -> StatusBadge("ПРАЦЮЄ", Accent)
-                        starting -> StatusBadge("ЗАПУСК…", Warn)
-                        else -> StatusBadge("ЗУПИНЕНО", Danger)
-                    }
+                    HeaderStatus(running, starting)
                 }
                 Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)) {
                     val baseDensity = LocalDensity.current
@@ -764,11 +880,7 @@ fun AppScreen(immersive: Boolean = false) {
                             fontSize = 10.sp,
                         )
                     }
-                    when {
-                        running -> StatusBadge("ПРАЦЮЄ", Accent)
-                        starting -> StatusBadge("ЗАПУСК…", Warn)
-                        else -> StatusBadge("ЗУПИНЕНО", Danger)
-                    }
+                    HeaderStatus(running, starting)
                 }
                 Spacer(Modifier.height(10.dp))
                 TabBar(
@@ -800,7 +912,7 @@ private fun TabBar(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit) {
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        val tabWeights = listOf(0.85f, 1.05f, 0.82f, 1.25f)
+        val tabWeights = listOf(0.85f, 1.05f, 0.82f, 1.12f, 1.2f)
         tabs.forEachIndexed { index, title ->
             val active = index == selected
             Box(
@@ -823,6 +935,34 @@ private fun TabBar(tabs: List<String>, selected: Int, onSelect: (Int) -> Unit) {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun HeaderStatus(running: Boolean, starting: Boolean) {
+    val color = when {
+        running -> Accent
+        starting -> Warn
+        else -> Muted
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .clip(RoundedCornerShape(50))
+                .background(color),
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            when {
+                running -> "працює"
+                starting -> "запуск…"
+                else -> "зупинено"
+            },
+            color = color,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+        )
     }
 }
 
@@ -1116,220 +1256,210 @@ private fun ServerTab(
     lanIp: String?,
     onStart: () -> Unit,
     onStop: () -> Unit,
+    onRestart: () -> Unit,
     onClearLog: () -> Unit,
 ) {
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(if (LocalConfiguration.current.screenWidthDp >= 700) 2 else 1),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            SectionCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            when {
-                                running -> "Сервер працює"
-                                starting -> "Запуск сервера…"
-                                else -> "Сервер зупинено"
-                            },
-                            color = TextMain,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            "Порт $port · ${modeLabel(backend)}",
-                            color = Muted,
-                            fontSize = 11.sp,
-                        )
+    val wide = LocalConfiguration.current.screenWidthDp >= 700
+    val status = local?.status
+    val stateLine = when {
+        !running && !starting -> "сервер зупинено"
+        starting -> "очікування запуску…"
+        status == null -> "очікування…"
+        else -> "стан: ${status.state}"
+    }
+    val signalLine = when {
+        !running && !starting -> "Сигнал: —"
+        status != null && status.freq > 0 -> String.format(
+            Locale.US, "Сигнал: %.4f MHz  %s", status.freq / 1e6, status.mode.uppercase(Locale.US),
+        )
+        else -> "Сигнал: —"
+    }
+    val signalDetail = if (running && status != null) {
+        String.format(
+            Locale.US, "RSSI %.1f dBFS · SNR %.1f дБ%s", status.rssi, status.snr,
+            if (status.sampleRate > 0) String.format(Locale.US, " · смуга %.3f МГц", status.sampleRate / 1e6) else "",
+        )
+    } else ""
+    val clientsLine = when {
+        !running && !starting -> "сервер зупинено"
+        local?.clients == null -> "очікування…"
+        local.clients == 0 -> "немає підключених клієнтів"
+        local.clients == 1 -> "1 клієнт"
+        else -> "${local.clients} клієнтів"
+    }
+    val addressLines = "порт: $port\n${lanIp ?: "0.0.0.0"}:$port\n127.0.0.1:$port  (на самому пристрої)"
+
+    val controls: @Composable ColumnScope.() -> Unit = {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PrimaryActionButton(
+                text = "▶  Старт",
+                onClick = onStart,
+                enabled = !running && !starting && !actionBusy,
+                modifier = Modifier.weight(1f),
+            )
+            SecondaryButton(
+                text = "■  Стоп",
+                onClick = onStop,
+                enabled = (running || starting) && !actionBusy,
+                modifier = Modifier.weight(1f),
+            )
+            SecondaryButton(
+                text = "⟳  Рестарт",
+                onClick = onRestart,
+                enabled = (running || starting) && !actionBusy,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (error.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(error, color = Danger, fontSize = 11.sp, lineHeight = 15.sp)
+        } else if (starting) {
+            Spacer(Modifier.height(6.dp))
+            Text("Запуск ядра…", color = Warn, fontSize = 11.sp)
+        }
+        Spacer(Modifier.height(10.dp))
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(PanelHi)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Text(
+                "СИГНАЛ ЗАРАЗ",
+                color = Muted,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.0.sp,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(stateLine, color = TextMain, fontSize = 11.sp)
+            Text(signalLine, color = Accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            if (signalDetail.isNotBlank()) {
+                Text(signalDetail, color = Muted, fontSize = 9.sp)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "ПІДКЛЮЧЕНІ КЛІЄНТИ",
+            color = Muted,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.0.sp,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(clientsLine, color = if ((local?.clients ?: 0) > 0) Accent else Muted, fontSize = 11.sp)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "АДРЕСИ ДЛЯ КЛІЄНТІВ",
+            color = Muted,
+            fontSize = 9.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.0.sp,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            addressLines,
+            color = Muted,
+            fontSize = 10.sp,
+            lineHeight = 15.sp,
+            fontFamily = FontFamily.Monospace,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "У клієнті введіть хост і порт окремими полями.",
+            color = Muted,
+            fontSize = 10.sp,
+        )
+        if (usbProgress != null || streams.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                buildString {
+                    if (usbProgress != null) append(usbProgress)
+                    if (streams.isNotEmpty()) {
+                        if (isNotEmpty()) append(" · ")
+                        append("стрімів: ${streams.size}")
                     }
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PrimaryActionButton(
-                        text = when {
-                            running -> "●  Працює"
-                            starting -> "⏳  Запуск…"
-                            else -> "▶  Запустити"
-                        },
-                        onClick = onStart,
-                        enabled = !running && !starting && !actionBusy,
-                        modifier = Modifier.weight(1f),
-                    )
-                    SecondaryButton(
-                        text = "■  Зупинити",
-                        onClick = onStop,
-                        enabled = (running || starting) && !actionBusy,
-                        tint = Danger,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (error.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        error,
-                        color = Danger,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                    )
-                } else if (starting) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Запуск Rust-ядра — швидкий; Python-ядро (numpy/FastAPI) може зайняти кілька секунд…",
-                        color = Warn,
-                        fontSize = 11.sp,
-                    )
-                }
-            }
+                },
+                color = Warn,
+                fontSize = 10.sp,
+            )
         }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "Параметри сервера, драйвер і автозапуск — на вкладці «Налаштування».",
+            color = Muted,
+            fontSize = 10.sp,
+            lineHeight = 14.sp,
+        )
+    }
 
-        item {
-            SectionCard(title = "Сигнал зараз") {
-                val st = local?.status
-                when {
-                    !running && !starting -> Text(
-                        "Сервер зупинено",
-                        color = Muted,
-                        fontSize = 12.sp,
-                    )
-                    st == null -> Text(
-                        if (starting) "Очікування запуску…" else "Очікування даних від сервера…",
-                        color = Warn,
-                        fontSize = 12.sp,
-                    )
-                    else -> {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            StatusBadge(st.state.uppercase(Locale.UK), Accent)
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                if (st.freq > 0) String.format(Locale.US, "%.4f MHz", st.freq / 1e6) else "—",
-                                color = TextMain,
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(st.mode.uppercase(Locale.UK), color = Muted, fontSize = 11.sp)
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        MetricRow("RSSI", String.format(Locale.US, "%.1f dBFS", st.rssi))
-                        MetricRow("SNR", String.format(Locale.US, "%.1f дБ", st.snr))
-                        if (st.sampleRate > 0) {
-                            MetricRow(
-                                "Ширина панорами",
-                                String.format(Locale.US, "%.3f МГц", st.sampleRate / 1e6),
-                                mono = true,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            SectionCard(title = "Підключені клієнти") {
-                val clients = local?.clients
+    val logBlock: @Composable (Modifier) -> Unit = { modifier ->
+        SectionCard(modifier = modifier) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    when {
-                        !running && !starting -> "Сервер зупинено"
-                        clients == null -> "Очікування даних…"
-                        clients == 0 -> "Немає підключених клієнтів"
-                        clients == 1 -> "1 клієнт онлайн"
-                        else -> "$clients клієнтів онлайн"
-                    },
-                    color = if ((clients ?: 0) > 0) Accent else Muted,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-        }
-
-        item {
-            SectionCard(title = "Адреси для клієнтів") {
-                Text(
-                    "${lanIp ?: "IP телефона"}:$port",
-                    color = Accent,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "127.0.0.1:$port  (на самому телефоні)",
-                    color = TextMain,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "У клієнті введіть хост і порт окремими полями. Порт змінюється на вкладці «Налаштування».",
+                    "ЖУРНАЛ",
                     color = Muted,
                     fontSize = 10.sp,
-                    lineHeight = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.1.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(
+                    onClick = onClearLog,
+                    modifier = Modifier.height(30.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, Line),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Muted),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) { Text("Очистити", fontSize = 10.sp) }
+            }
+            Spacer(Modifier.height(8.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(ConsoleBg)
+                    .border(1.dp, Line, RoundedCornerShape(6.dp))
+                    .verticalScroll(rememberScrollState())
+                    .padding(8.dp),
+            ) {
+                Text(
+                    serverLog.ifBlank { "Сервер ще не запускався або журнал порожній." },
+                    color = Color(0xFFB8C7D6),
+                    fontSize = 10.sp,
+                    lineHeight = 15.sp,
+                    fontFamily = FontFamily.Monospace,
                 )
             }
         }
+    }
 
-        item {
-            SectionCard(title = "Джерело") {
-                MetricRow("Режим", modeLabel(backend))
-                if (backend != UsbSdr.MODE_MOCK) {
-                    MetricRow(
-                        "USB",
-                        usbStatus,
-                        valueColor = if (usbActive) Accent else Danger,
-                    )
-                    if (!usbProgress.isNullOrBlank()) {
-                        Text(
-                            usbProgress,
-                            color = Warn,
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(top = 4.dp),
-                        )
-                    }
-                    if (streams.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        streams.forEach { stream ->
-                            Text(
-                                "• ${stream.name} → 127.0.0.1:${stream.port} " +
-                                    "(${when (stream.transport) {
-                                        "jni" -> "JNI"
-                                        "sdrplay" -> "SDRplay bridge"
-                                        "fobos" -> "Fobos libusb"
-                                        "hackrf" -> "HackRF libusb"
-                                        else -> "rtl_tcp"
-                                    }})",
-                                color = Accent,
-                                fontSize = 10.sp,
-                                lineHeight = 15.sp,
-                                fontFamily = FontFamily.Monospace,
-                            )
-                        }
-                    }
-                } else {
-                    Text(
-                        "Демо-режим вибрано явно: реальні SDR не використовуються.",
-                        color = Muted,
-                        fontSize = 11.sp,
-                    )
-                }
+    if (wide) {
+        Row(
+            Modifier.fillMaxSize().padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SectionCard(modifier = Modifier.width(370.dp).fillMaxHeight()) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), content = controls)
             }
+            logBlock(Modifier.weight(1f).fillMaxHeight())
         }
-
-        item {
-            LogCard(
-                title = "Журнал сервера",
-                text = serverLog.ifBlank {
-                    "Сервер ще не запускався або журнал порожній."
-                },
-                height = 230.dp,
-                onClear = onClearLog,
-            )
+    } else {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(4.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SectionCard { controls() }
+            logBlock(Modifier.fillMaxWidth().height(320.dp))
         }
     }
 }
@@ -1342,137 +1472,140 @@ private fun ScanTab(
     running: Boolean,
     starting: Boolean,
     local: LocalSnapshot?,
+    port: Int,
 ) {
-    val profile = local?.profile
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    var message by remember { mutableStateOf("") }
     val status = local?.status
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(if (LocalConfiguration.current.screenWidthDp >= 700) 2 else 1),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            SectionCard(title = "Стан сканування") {
-                when {
-                    !running && !starting -> Text("Сервер зупинено", color = Muted, fontSize = 12.sp)
-                    status == null -> Text("Очікування даних від сервера…", color = Warn, fontSize = 12.sp)
-                    else -> {
-                        MetricRow("Стан", status.state)
-                        MetricRow(
-                            "Частота",
-                            if (status.freq > 0) String.format(Locale.US, "%.4f МГц", status.freq / 1e6) else "—",
-                            mono = true,
-                        )
-                        MetricRow("Режим", status.mode.uppercase(Locale.UK))
-                        MetricRow("RSSI", String.format(Locale.US, "%.1f dBFS", status.rssi))
-                        MetricRow("SNR", String.format(Locale.US, "%.1f дБ", status.snr))
-                        if (status.sampleRate > 0) {
-                            MetricRow(
-                                "Ширина панорами",
-                                String.format(Locale.US, "%.3f МГц", status.sampleRate / 1e6),
-                                mono = true,
-                            )
-                        }
-                    }
-                }
-            }
-        }
+    val profile = local?.profile
+    val wide = LocalConfiguration.current.screenWidthDp >= 700
 
-        item {
-            SectionCard(title = "Профіль сканування") {
-                val p = profile
-                if (p == null) {
-                    Text(
-                        if (running || starting) "Очікування профілю…" else "Сервер зупинено",
-                        color = Muted,
-                        fontSize = 12.sp,
-                    )
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            p.name,
-                            color = TextMain,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            "${p.entries.size} точок",
-                            color = Accent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    MetricRow("Поріг SNR", String.format(Locale.US, "%.1f дБ", p.squelchDb))
-                    MetricRow("Мін. сигнал", "${p.minSignalMs} мс")
-                    MetricRow("Утримання", "${p.hangMs} мс")
-                    if (p.entries.isEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "Профіль порожній. Додайте частоти або діапазони в клієнті.",
-                            color = Muted,
-                            fontSize = 11.sp,
-                        )
-                    } else {
-                        ThinDivider()
-                        p.entries.forEach { entry ->
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Box(
-                                    Modifier
-                                        .size(7.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(if (entry.enabled) Accent else Line)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        entry.freqText,
-                                        color = if (entry.enabled) TextMain else Muted,
-                                        fontSize = 12.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                    )
-                                    if (entry.name.isNotBlank()) {
-                                        Text(
-                                            entry.name,
-                                            color = Muted,
-                                            fontSize = 10.sp,
-                                        )
-                                    }
-                                }
-                                Text(
-                                    entry.mode,
-                                    color = Accent,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(PanelHi)
-                                        .padding(horizontal = 6.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    val scanState = when {
+        !running && !starting -> "сервер зупинено"
+        starting -> "очікування запуску…"
+        status == null -> "очікування даних від сервера…"
+        else -> String.format(
+            Locale.US,
+            "стан: %s · %.4f MHz %s · RSSI %.1f dBFS · SNR %.1f дБ%s",
+            status.state, status.freq / 1e6, status.mode.uppercase(Locale.US), status.rssi, status.snr,
+            if (status.sampleRate > 0) String.format(Locale.US, " · смуга %.3f МГц", status.sampleRate / 1e6) else "",
+        )
+    }
 
-        item {
-            SectionCard(title = "Керування") {
-                Text(
-                    "Редагування профілю, запуск/зупинка сканування та прослуховування " +
-                        "виконуються в клієнті SDR Scan (Windows, Linux або Android). " +
-                        "Ця вкладка показує поточний стан сервера.",
-                    color = Muted,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
+    val profileText = buildString {
+        if (profile == null) {
+            append(if (running || starting) "Очікування профілю…" else "Сервер зупинено")
+        } else {
+            append("Профіль: ${profile.name} · точок: ${profile.entries.size}\n")
+            append(
+                String.format(
+                    Locale.US,
+                    "Поріг SNR: %.1f дБ · мін. сигнал: %d мс · утримання: %d мс\n\n",
+                    profile.squelchDb, profile.minSignalMs, profile.hangMs,
                 )
+            )
+            if (profile.entries.isEmpty()) {
+                append("Профіль порожній. Додайте частоти або діапазони в клієнті.")
+            } else {
+                profile.entries.forEach { entry ->
+                    append(if (entry.enabled) "[+] " else "[ ] ")
+                    append(entry.freqText)
+                    append("  ")
+                    append(entry.mode)
+                    if (entry.name.isNotBlank()) append("  ${entry.name}")
+                    append('\n')
+                }
             }
         }
+    }
+
+    fun postProfile(body: JSONObject, okText: String) {
+        scope.launch {
+            val resp = withContext(Dispatchers.IO) { postJson(port, "/api/profile", body) }
+            message = if (resp != null) okText else "Не вдалося застосувати профіль (сервер недоступний)"
+        }
+    }
+
+    fun importClipboard() {
+        val text = clipboard.getText()?.text?.trim().orEmpty()
+        if (text.isEmpty()) {
+            message = "Буфер обміну порожній"
+            return
+        }
+        val json = try {
+            JSONObject(text)
+        } catch (_: Exception) {
+            message = "У буфері не JSON профілю"
+            return
+        }
+        postProfile(json, "Профіль імпортовано з буфера обміну")
+    }
+
+    fun exportClipboard() {
+        val json = local?.profileJson
+        if (json == null) {
+            message = "Немає профілю для експорту"
+            return
+        }
+        clipboard.setText(AnnotatedString(json.toString(2)))
+        message = "Профіль скопійовано в буфер обміну (JSON)"
+    }
+
+    fun clearProfile() {
+        val empty = JSONObject()
+            .put("name", "default")
+            .put("entries", JSONArray())
+            .put("ignored_freqs", JSONArray())
+            .put("squelch_db", 8.5)
+            .put("min_signal_ms", 400)
+            .put("hang_ms", 1200)
+            .put("settle_ms", 60)
+            .put("measure_ms", 80)
+        postProfile(empty, "Список профілю очищено")
+    }
+
+    val body: @Composable ColumnScope.() -> Unit = {
+        Text(scanState, color = if (!running && !starting) Muted else TextMain, fontSize = 12.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SecondaryButton("Імпорт ProScan…", { importClipboard() })
+            SecondaryButton("Експорт ProScan…", { exportClipboard() })
+            SecondaryButton("Очистити список", { clearProfile() }, tint = Danger)
+            if (message.isNotBlank()) {
+                Text(message, color = if (message.startsWith("Не ")) Danger else Muted, fontSize = 11.sp)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(ConsoleBg)
+                .border(1.dp, Line, RoundedCornerShape(8.dp))
+                .verticalScroll(rememberScrollState())
+                .padding(10.dp),
+        ) {
+            Text(
+                profileText,
+                color = TextMain,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
+    }
+
+    if (wide) {
+        SectionCard(modifier = Modifier.fillMaxSize().padding(4.dp)) { body() }
+    } else {
+        SectionCard(modifier = Modifier.fillMaxSize().padding(4.dp)) { body() }
     }
 }
 
@@ -1481,6 +1614,7 @@ private fun ScanTab(
 // ---------------------------------------------------------------------------
 @Composable
 private fun DevicesTab(
+    local: LocalSnapshot?,
     backend: String,
     rtlPortText: String,
     devices: List<UsbDeviceInfo>,
@@ -1503,13 +1637,160 @@ private fun DevicesTab(
     onTestFake: () -> Unit,
     onClearLog: () -> Unit,
 ) {
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(if (LocalConfiguration.current.screenWidthDp >= 700) 2 else 1),
+    val wide = LocalConfiguration.current.screenWidthDp >= 700
+    val status = local?.status
+    val summary = when {
+        !runningSummary(usbActive, streams, devices) -> "Сервер зупинено — запустіть сервер, щоб побачити виявлені SDR."
+        devices.isEmpty() && streams.isEmpty() -> usbStatus.ifBlank { "Пристроїв не знайдено." }
+        else -> "Виявлено пристроїв: ${devices.size} · активних стрімів: ${streams.size} · $usbStatus"
+    }
+    val tableMod = if (wide) Modifier.fillMaxWidth() else Modifier.width(760.dp)
+    val mono = FontFamily.Monospace
+    val headerStyle = 8.sp
+    val cellStyle = 10.sp
+
+    LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        item {
+            SectionCard(title = "Виявлення пристроїв") {
+                Text(summary, color = TextMain, fontSize = 13.sp, lineHeight = 18.sp)
+                if (!usbProgress.isNullOrBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(usbProgress, color = Warn, fontSize = 10.sp)
+                }
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    "Автоматичне виявлення працює завжди: RTL-SDR обслуговуються через власний rtl_tcp/JNI, " +
+                        "SDRplay RSP — через native API, Fobos SDR — напряму через libusb, HackRF One — через " +
+                        "libhackrf/libusb. Таблиця оновлюється щосекунди: роль, поточна дія, центр і смуга кожного приймача.",
+                    color = Muted,
+                    fontSize = 10.sp,
+                    lineHeight = 15.sp,
+                )
+                if (error.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(error, color = Danger, fontSize = 10.sp, lineHeight = 15.sp)
+                }
+            }
+        }
+        item {
+            SectionCard(title = "Пристрої") {
+                Box(
+                    if (wide) Modifier.fillMaxWidth()
+                    else Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                ) {
+                    Column(tableMod) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp)) {
+                            Text("ПРИСТРІЙ", color = Muted, fontSize = headerStyle, fontWeight = FontWeight.Bold, modifier = Modifier.weight(2.2f))
+                            Text("ДРАЙВЕР", color = Muted, fontSize = headerStyle, fontWeight = FontWeight.Bold, modifier = Modifier.width(78.dp))
+                            Text("РОЛЬ", color = Muted, fontSize = headerStyle, fontWeight = FontWeight.Bold, modifier = Modifier.width(112.dp))
+                            Text("ЩО РОБИТЬ ЗАРАЗ", color = Muted, fontSize = headerStyle, fontWeight = FontWeight.Bold, modifier = Modifier.weight(2.4f))
+                            Text("ЦЕНТР", color = Muted, fontSize = headerStyle, fontWeight = FontWeight.Bold, modifier = Modifier.width(88.dp))
+                            Text("СМУГА", color = Muted, fontSize = headerStyle, fontWeight = FontWeight.Bold, modifier = Modifier.width(76.dp))
+                        }
+                        if (devices.isEmpty() && streams.isEmpty()) {
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+                            Text(
+                                "Пристроїв не знайдено. Підключіть SDR через OTG/USB-хаб.",
+                                color = Muted,
+                                fontSize = 10.sp,
+                                modifier = Modifier.padding(vertical = 10.dp),
+                            )
+                        }
+                        devices.forEach { dev ->
+                            val activeStream = streams.firstOrNull { it.deviceId == dev.deviceId }
+                            val driver = when (dev.kind) {
+                                "rtl" -> "RTL-SDR"
+                                "sdrplay" -> "SDRplay RSP"
+                                "fobos" -> "Fobos SDR"
+                                "hackrf" -> "HackRF One"
+                                "b200" -> "USRP B200"
+                                else -> "USB"
+                            }
+                            val role = if (activeStream != null) "Універсальний" else "—"
+                            val usage = when {
+                                activeStream != null -> "активний · 127.0.0.1:${activeStream.port} (" + when (activeStream.transport) {
+                                    "jni" -> "JNI"
+                                    "sdrplay" -> "SDRplay bridge"
+                                    "fobos" -> "Fobos libusb"
+                                    "hackrf" -> "HackRF libusb"
+                                    "fake" -> "тест"
+                                    else -> "rtl_tcp"
+                                } + ")"
+                                dev.granted -> "готовий до запуску"
+                                else -> "немає дозволу USB"
+                            }
+                            val active = activeStream != null && status != null
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Column(
+                                    Modifier.weight(2.2f).padding(end = 6.dp)
+                                        .then(if (!dev.granted) Modifier.clickable { onRequestPermission(dev.deviceId) } else Modifier)
+                                ) {
+                                    Text(dev.name, color = TextMain, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "id ${dev.deviceId} · %04x:%04x".format(Locale.US, dev.vendorId, dev.productId),
+                                        color = Muted, fontSize = 9.sp, fontFamily = mono,
+                                    )
+                                    if (!dev.granted) {
+                                        Text("Немає дозволу — торкніться", color = Danger, fontSize = 9.sp)
+                                    }
+                                }
+                                Text(driver, color = Muted, fontSize = cellStyle, modifier = Modifier.width(78.dp))
+                                Text(role, color = TextMain, fontSize = cellStyle, modifier = Modifier.width(112.dp))
+                                Text(usage, color = Accent, fontSize = cellStyle, modifier = Modifier.weight(2.4f).padding(end = 6.dp))
+                                Text(
+                                    if (active && status != null && status.freq > 0) String.format(Locale.US, "%.3f", status.freq / 1e6) else "—",
+                                    color = Muted, fontSize = cellStyle, fontFamily = mono, modifier = Modifier.width(88.dp),
+                                )
+                                Text(
+                                    if (active && status != null && status.sampleRate > 0) String.format(Locale.US, "%.3f", status.sampleRate / 1e6) else "—",
+                                    color = Muted, fontSize = cellStyle, fontFamily = mono, modifier = Modifier.width(76.dp),
+                                )
+                            }
+                        }
+                        val knownIds = devices.map { it.deviceId }.toSet()
+                        streams.filter { it.deviceId !in knownIds }.forEach { stream ->
+                            val driver = when (stream.transport) {
+                                "jni" -> "RTL-SDR"
+                                "sdrplay" -> "SDRplay RSP"
+                                "fobos" -> "Fobos SDR"
+                                "hackrf" -> "HackRF One"
+                                "fake" -> "Тест"
+                                else -> "RTL-SDR"
+                            }
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Column(Modifier.weight(2.2f).padding(end = 6.dp)) {
+                                    Text(stream.name, color = TextMain, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("id ${stream.deviceId}", color = Muted, fontSize = 9.sp, fontFamily = mono)
+                                }
+                                Text(driver, color = Muted, fontSize = cellStyle, modifier = Modifier.width(78.dp))
+                                Text("Універсальний", color = TextMain, fontSize = cellStyle, modifier = Modifier.width(112.dp))
+                                Text("активний · 127.0.0.1:${stream.port}", color = Accent, fontSize = cellStyle, modifier = Modifier.weight(2.4f).padding(end = 6.dp))
+                                Text(
+                                    if (status != null && status.freq > 0) String.format(Locale.US, "%.3f", status.freq / 1e6) else "—",
+                                    color = Muted, fontSize = cellStyle, fontFamily = mono, modifier = Modifier.width(88.dp),
+                                )
+                                Text(
+                                    if (status != null && status.sampleRate > 0) String.format(Locale.US, "%.3f", status.sampleRate / 1e6) else "—",
+                                    color = Muted, fontSize = cellStyle, fontFamily = mono, modifier = Modifier.width(76.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         item {
             SectionCard(
                 title = "USB-стріми",
@@ -1547,10 +1828,7 @@ private fun DevicesTab(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
-                                Modifier
-                                    .size(7.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Accent)
+                                Modifier.size(7.dp).clip(RoundedCornerShape(4.dp)).background(Accent)
                             )
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
@@ -1576,10 +1854,6 @@ private fun DevicesTab(
                             }
                         }
                     }
-                }
-                if (error.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(error, color = Danger, fontSize = 11.sp, lineHeight = 16.sp)
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(
@@ -1611,7 +1885,6 @@ private fun DevicesTab(
                 }
             }
         }
-
         item {
             SectionCard(title = "Режим USB-стріму") {
                 ModeOption(
@@ -1640,26 +1913,16 @@ private fun DevicesTab(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     if (BuildConfig.SDRPLAY_SUPPORTED) {
-                        "SDRplay RSP завжди працює через власний місток SDRplay API (glibc helper) " +
-                            "і не залежить від режиму A/B."
+                        "SDRplay RSP завжди працює через власний місток SDRplay API (glibc helper) і не залежить від режиму A/B."
                     } else {
-                        "Ця 32-бітна збірка (armeabi-v7a) — без підтримки SDRplay RSP. " +
-                            "Доступні RTL-SDR, Fobos SDR і HackRF One."
+                        "Ця збірка (armeabi-v7a) — без підтримки SDRplay RSP. Доступні RTL-SDR, Fobos SDR і HackRF One."
                     },
                     color = Muted,
                     fontSize = 10.sp,
                     lineHeight = 14.sp,
                 )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    if (usbActive) "Зупиніть USB, щоб змінити режим."
-                    else "Режим застосовується під час наступного запуску USB або сервера.",
-                    color = Muted,
-                    fontSize = 10.sp,
-                )
             }
         }
-
         item {
             SectionCard(title = "Параметри RTL-SDR") {
                 Row(
@@ -1684,74 +1947,6 @@ private fun DevicesTab(
                 }
             }
         }
-
-        item {
-            SectionCard(title = "Пристрої USB (${devices.size})") {
-                if (devices.isEmpty()) {
-                    Text(
-                        (if (BuildConfig.SDRPLAY_SUPPORTED) "RTL-SDR, SDRplay, Fobos або HackRF не знайдено. "
-                        else "RTL-SDR, Fobos або HackRF не знайдено (збірка без SDRplay RSP). ") +
-                            "Підключіть приймач через OTG-перехідник " +
-                            "або USB-хаб із живленням і натисніть «Оновити».",
-                        color = Muted,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                    )
-                } else {
-                    devices.forEach { dev ->
-                        val activeStream = streams.firstOrNull { it.deviceId == dev.deviceId }
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 3.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(PanelHi)
-                                .clickable(enabled = !dev.granted) {
-                                    onRequestPermission(dev.deviceId)
-                                }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                if (dev.granted) "✓" else "✗",
-                                color = if (dev.granted) Accent else Danger,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                modifier = Modifier.width(22.dp),
-                            )
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    dev.name,
-                                    color = TextMain,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    when {
-                                        activeStream != null ->
-                                            "Активний · 127.0.0.1:${activeStream.port} (" +
-                                                when (activeStream.transport) {
-                                                    "jni" -> "JNI"
-                                                    "sdrplay" -> "SDRplay bridge"
-                                                    "fobos" -> "Fobos libusb"
-                                                    "hackrf" -> "HackRF libusb"
-                                                    else -> "rtl_tcp"
-                                                } + ")"
-                                        dev.granted -> "Дозвіл надано · готовий до запуску"
-                                        else -> "Немає дозволу USB — натисніть, щоб дозволити"
-                                    },
-                                    color = if (activeStream != null) Accent else Muted,
-                                    fontSize = 10.sp,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
         item {
             SectionCard(title = "Діагностика") {
                 Row(
@@ -1791,7 +1986,6 @@ private fun DevicesTab(
                 )
             }
         }
-
         item {
             LogCard(
                 title = "USB журнал",
@@ -1804,6 +1998,9 @@ private fun DevicesTab(
         }
     }
 }
+
+private fun runningSummary(usbActive: Boolean, streams: List<UsbStreamInfo>, devices: List<UsbDeviceInfo>): Boolean =
+    usbActive || streams.isNotEmpty() || devices.isNotEmpty()
 
 @Composable
 private fun ModeOption(
@@ -1851,625 +2048,965 @@ private fun ModeOption(
 }
 
 // ---------------------------------------------------------------------------
+// Tab: UVD-декодер
+// ---------------------------------------------------------------------------
+@Composable
+private fun UvdTab(
+    running: Boolean,
+    starting: Boolean,
+    local: LocalSnapshot?,
+) {
+    val uvd = local?.status?.uvd
+    val stateText = when {
+        !running && !starting -> "Сервер зупинено. Декодер не працює."
+        starting -> "Очікування запуску…"
+        uvd == null -> "Очікування даних від сервера…"
+        !uvd.selected -> "Сканер не вибраний. Декодер не працює."
+        uvd.running -> "Декодер працює" +
+            (if (uvd.scannerName.isNotBlank()) " · ${uvd.scannerName}" else "") +
+            (if (uvd.messagesTotal > 0) " · повідомлень: ${uvd.messagesTotal}" else "")
+        else -> uvd.status.ifBlank { "Декодер не працює." }
+    }
+    val messages = uvd?.messages.orEmpty()
+    val mono = FontFamily.Monospace
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            SectionCard(title = "UVD-декодер · 740 МГц") {
+                Text(
+                    stateText,
+                    color = if (uvd?.running == true) Accent else TextMain,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    "Щоб увімкнути декодер, у клієнті відкрийте вкладку «Пристрої» і виберіть для потрібного SDR " +
+                        "роль «UVD-декодер (740 МГц)».\nБез вибраного сканера декодер не працює. Приймач автоматично " +
+                        "настроюється на 740 МГц (2 MS/s; для Fobos — 8 MS/s із децимацією).",
+                    color = Muted,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                )
+            }
+        }
+        item {
+            SectionCard {
+                Column(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(PanelHi)
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                    ) {
+                        Text("ЧАС", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(86.dp))
+                        Text("ТИП", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(60.dp))
+                        Text("ДАНІ", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        Text("СИРИЙ КОД", color = Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(120.dp))
+                    }
+                    if (messages.isEmpty()) {
+                        Text(
+                            "Повідомлень немає",
+                            color = Muted,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                        )
+                    } else {
+                        messages.takeLast(200).reversed().forEach { msg ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Text(msg.time, color = Muted, fontSize = 10.sp, fontFamily = mono, modifier = Modifier.width(86.dp))
+                                Text(
+                                    msg.type, color = Accent, fontSize = 10.sp, fontFamily = mono,
+                                    fontWeight = FontWeight.SemiBold, modifier = Modifier.width(60.dp),
+                                )
+                                Text(
+                                    msg.details, color = TextMain, fontSize = 11.sp, lineHeight = 15.sp,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                )
+                                Text(msg.raw, color = Muted, fontSize = 10.sp, fontFamily = mono, modifier = Modifier.width(120.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Tab: Налаштування
 // ---------------------------------------------------------------------------
 @Composable
+private fun SettingCheckRow(
+    text: String,
+    checked: Boolean,
+    enabled: Boolean = true,
+    onChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!checked) }.padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = onChange,
+            enabled = enabled,
+            modifier = Modifier.size(24.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(text, color = if (enabled) TextMain else Muted, fontSize = 12.sp, lineHeight = 16.sp)
+    }
+}
+
+@Composable
+private fun ServerDropdown(
+    value: String,
+    options: List<String>,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onChange: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier) {
+        OutlinedButton(
+            onClick = { if (enabled) expanded = true },
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth().height(40.dp),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, Line),
+            colors = ButtonDefaults.outlinedButtonColors(containerColor = PanelHi, contentColor = TextMain),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+        ) {
+            Text(
+                value,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
+            )
+            Text("▾", color = Muted, fontSize = 12.sp)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { opt ->
+                DropdownMenuItem(
+                    text = { Text(opt, fontSize = 12.sp, fontFamily = FontFamily.Monospace) },
+                    onClick = {
+                        expanded = false
+                        onChange(opt)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderPickerDialog(
+    initialPath: String,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    var path by remember {
+        mutableStateOf(initialPath.ifBlank { Environment.getExternalStorageDirectory()?.absolutePath ?: "/" })
+    }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT < 33) {
+            runCatching { launcher.launch(Manifest.permission.READ_EXTERNAL_STORAGE) }
+        }
+    }
+    val folders = remember(path) { listSubdirectories(path) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Вибір теки") },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                Text(path, color = Accent, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val parent = File(path).parent
+                            if (!parent.isNullOrBlank()) path = parent
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) { Text("↑ Вгору", fontSize = 11.sp) }
+                    OutlinedButton(
+                        onClick = { path = Environment.getExternalStorageDirectory()?.absolutePath ?: "/" },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) { Text("/sdcard", fontSize = 11.sp) }
+                    OutlinedButton(
+                        onClick = { path = context.filesDir.absolutePath },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) { Text("Дані", fontSize = 11.sp) }
+                }
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                ) {
+                    folders.forEach { dir ->
+                        Text(
+                            "📁 ${dir.name}",
+                            color = TextMain,
+                            fontSize = 12.sp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { path = dir.absolutePath }
+                                .padding(horizontal = 8.dp, vertical = 9.dp),
+                        )
+                    }
+                    if (folders.isEmpty()) {
+                        Text(
+                            "Підтек не знайдено (або немає дозволу на сховище)",
+                            color = Muted,
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(8.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onPick(path.ifBlank { "/" }) }) { Text("Вибрати цю теку") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Скасувати") } },
+    )
+}
+
+@Composable
+private fun MockSettingsDialog(
+    port: Int,
+    active: Boolean,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("sdrscan", Context.MODE_PRIVATE) }
+    val scope = rememberCoroutineScope()
+    var folder by remember { mutableStateOf(prefs.getString("mock_folder", "") ?: "") }
+    var stations by remember { mutableStateOf(prefs.getString("mock_stations", "4") ?: "4") }
+    var modulation by remember { mutableStateOf(prefs.getString("mock_modulation", "random") ?: "random") }
+    var snr by remember { mutableStateOf(prefs.getString("mock_snr", "22") ?: "22") }
+    var seed by remember { mutableStateOf(prefs.getString("mock_seed", "0") ?: "0") }
+    var subdirs by remember { mutableStateOf(prefs.getBoolean("mock_subdirs", true)) }
+    var status by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var showPicker by remember { mutableStateOf(false) }
+    val mods = listOf("random", "am", "nfm", "wfm", "usb", "lsb")
+
+    fun applyResp(resp: JSONObject?): Boolean {
+        if (resp == null) return false
+        val settings = resp.optJSONObject("settings")
+        if (settings != null) {
+            folder = settings.optString("folder", folder)
+            stations = settings.optInt("stations", 4).toString()
+            val m = settings.optString("modulation", "random").lowercase(Locale.US)
+            modulation = if (m in mods) m else "random"
+            snr = settings.optDouble("snr_db", 22.0).let {
+                if (it == it.toLong().toDouble()) it.toLong().toString() else String.format(Locale.US, "%.1f", it)
+            }
+            seed = settings.optInt("seed", 0).toString()
+            subdirs = settings.optBoolean("subdirs", true)
+            prefs.edit()
+                .putString("mock_folder", folder)
+                .putString("mock_stations", stations)
+                .putString("mock_modulation", modulation)
+                .putString("mock_snr", snr)
+                .putString("mock_seed", seed)
+                .putBoolean("mock_subdirs", subdirs)
+                .apply()
+        }
+        val st = resp.optJSONObject("status")
+        if (st != null) {
+            val files = st.optInt("files", 0)
+            val n = st.optJSONArray("stations")?.length() ?: 0
+            status = if (st.optBoolean("active", false)) {
+                "Активно: файлів WAV — $files, станцій — $n (усі одночасно)."
+            } else {
+                "Backend зараз не є mock — налаштування збережено для наступного запуску."
+            }
+        } else if (resp.optBoolean("ok", false)) {
+            status = "Застосовано."
+        } else {
+            status = resp.optString("detail", "Помилка демо-сервера")
+        }
+        return resp.optBoolean("ok", false) || settings != null
+    }
+
+    LaunchedEffect(Unit) {
+        if (!active) {
+            status = "Ядро сервера зупинено — налаштування буде збережено та застосовано після запуску."
+            return@LaunchedEffect
+        }
+        val resp = withContext(Dispatchers.IO) { fetchJson(port, "/api/mock/config") }
+        if (!applyResp(resp)) status = "Ядро недоступне — використано збережені налаштування."
+    }
+
+    fun persist() {
+        prefs.edit()
+            .putString("mock_folder", folder.trim())
+            .putString("mock_stations", stations.trim())
+            .putString("mock_modulation", modulation)
+            .putString("mock_snr", snr.trim())
+            .putString("mock_seed", seed.trim())
+            .putBoolean("mock_subdirs", subdirs)
+            .apply()
+    }
+
+    fun apply(save: Boolean, shuffle: Boolean = false) {
+        if (busy) return
+        val st = stations.trim().toIntOrNull()
+        val sn = snr.trim().replace(',', '.').toDoubleOrNull()
+        val sd = seed.trim().toIntOrNull()
+        if (st == null || st !in 1..12) {
+            status = "Кількість станцій: ціле 1…12."
+            return
+        }
+        if (sn == null || !sn.isFinite() || sn < 5.0 || sn > 50.0) {
+            status = "SNR: число 5…50 дБ."
+            return
+        }
+        if (sd == null || sd < 0 || sd > 999999) {
+            status = "Seed: ціле 0…999999."
+            return
+        }
+        persist()
+        if (!active) {
+            status = "Ядро сервера зупинено — налаштування збережено та застосується після запуску."
+            return
+        }
+        busy = true
+        scope.launch {
+            val body = JSONObject()
+                .put("folder", folder.trim())
+                .put("stations", st)
+                .put("modulation", modulation)
+                .put("snr_db", Math.round(sn * 10.0) / 10.0)
+                .put("seed", sd)
+                .put("subdirs", subdirs)
+            val resp = withContext(Dispatchers.IO) {
+                if (shuffle) postJson(port, "/api/mock/reshuffle", JSONObject())
+                else postJson(port, "/api/mock/config", body)
+            }
+            if (!applyResp(resp)) status = "Ядро недоступне — налаштування збережено локально."
+            busy = false
+        }
+    }
+
+    if (showPicker) {
+        FolderPickerDialog(
+            initialPath = folder.trim(),
+            onPick = {
+                folder = it
+                showPicker = false
+            },
+            onDismiss = { showPicker = false },
+        )
+        return
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Емулятор SDR (mock)") },
+        text = {
+            Column(
+                Modifier.width(520.dp).heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    "WAV-файли перетворюються на модульований IQ у поточній смузі. " +
+                        "Зміни застосовуються одразу, без перезапуску ядра.",
+                    color = Muted,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text("Тека з WAV-файлами", color = Muted, fontSize = 10.sp)
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CompactField(
+                        value = folder,
+                        onValueChange = { folder = it },
+                        label = "Порожньо — тестові тони",
+                        modifier = Modifier.weight(1f),
+                        enabled = !busy,
+                    )
+                    SecondaryButton("Огляд…", { showPicker = true }, enabled = !busy)
+                }
+                Text(
+                    "Порожньо — використовуються тестові тони",
+                    color = Muted,
+                    fontSize = 9.sp,
+                )
+                Text("Кількість станцій (1…12)", color = Muted, fontSize = 10.sp)
+                CompactField(
+                    value = stations,
+                    onValueChange = { stations = it.filter { ch -> ch.isDigit() } },
+                    label = "Станції",
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy,
+                )
+                Text("Станції випадково розміщуються в межах поточної смуги прийому", color = Muted, fontSize = 9.sp)
+                Text("Модуляція", color = Muted, fontSize = 10.sp)
+                ServerDropdown(
+                    value = modulation,
+                    options = mods,
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy,
+                    onChange = { modulation = it },
+                )
+                Text("random — різна для кожної станції; або фіксована am/nfm/wfm/usb/lsb", color = Muted, fontSize = 9.sp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text("SNR, дБ (5…50)", color = Muted, fontSize = 10.sp)
+                        CompactField(
+                            value = snr,
+                            onValueChange = { snr = it },
+                            label = "SNR, дБ",
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("Seed (0 = випадково)", color = Muted, fontSize = 10.sp)
+                        CompactField(
+                            value = seed,
+                            onValueChange = { seed = it.filter { ch -> ch.isDigit() } },
+                            label = "Seed",
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                        )
+                    }
+                }
+                Text("Фіксований seed повторює розташування станцій та вибір файлів", color = Muted, fontSize = 9.sp)
+                Row(
+                    Modifier.fillMaxWidth().clickable { subdirs = !subdirs },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = subdirs, onCheckedChange = { subdirs = it }, modifier = Modifier.size(24.dp))
+                    Text("Включати підтеки", color = TextMain, fontSize = 11.sp)
+                }
+                if (status.isNotBlank()) {
+                    Text(status, color = if (status.contains("Помилка") || status.contains(":")) Warn else Muted, fontSize = 10.sp, lineHeight = 14.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(enabled = !busy, onClick = { apply(true) }) { Text("Застосувати") }
+        },
+        dismissButton = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(enabled = !busy, onClick = { apply(true, shuffle = true) }) { Text("Перемішати") }
+                TextButton(onClick = onDismiss) { Text("Закрити") }
+            }
+        },
+    )
+}
+
+@Composable
 private fun SettingsTab(
     portText: String,
+    onPortChange: (String) -> Unit,
+    rtlPortText: String,
+    onRtlPortChange: (String) -> Unit,
     backend: String,
     engine: String,
     running: Boolean,
+    starting: Boolean,
     versionName: String,
     autostart: Boolean,
     usbAuto: Boolean,
     a11yEnabled: Boolean,
     restrictedOk: Boolean,
     bootLog: String,
-    onPortChange: (String) -> Unit,
     onEngineChange: (String) -> Unit,
     onDemoChange: (Boolean) -> Unit,
     onAutostartChange: (Boolean) -> Unit,
     onUsbAutoChange: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val port = portText.toIntOrNull() ?: 47391
-    var mockFolder by remember { mutableStateOf("") }
-    var mockStations by remember { mutableStateOf("4") }
-    var mockModulation by remember { mutableStateOf("random") }
-    var mockSnr by remember { mutableStateOf("22") }
-    var mockSeed by remember { mutableStateOf("0") }
-    var mockSubdirs by remember { mutableStateOf(true) }
-    var mockStatus by remember { mutableStateOf("") }
-    var mockBusy by remember { mutableStateOf(false) }
-    var showFolderDialog by remember { mutableStateOf(false) }
-    var pickerPath by remember { mutableStateOf("") }
-    var storageGranted by remember {
-        val permission = if (Build.VERSION.SDK_INT >= 33) {
-            Manifest.permission.READ_MEDIA_AUDIO
-        } else {
-            Manifest.permission.READ_EXTERNAL_STORAGE
-        }
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, permission) ==
-                PackageManager.PERMISSION_GRANTED
-        )
-    }
-    val storagePermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        storageGranted = storageGranted || granted
-    }
-    fun openFolderPicker() {
-        val current = mockFolder.trim()
-        val root = Environment.getExternalStorageDirectory()?.absolutePath ?: "/storage/emulated/0"
-        pickerPath = if (current.isNotEmpty() && File(current).isDirectory) current else root
-        showFolderDialog = true
-        if (!storageGranted) {
-            val permission = if (Build.VERSION.SDK_INT >= 33) {
-                Manifest.permission.READ_MEDIA_AUDIO
-            } else {
-                Manifest.permission.READ_EXTERNAL_STORAGE
-            }
-            storagePermission.launch(permission)
-        }
+    val prefs = remember { context.getSharedPreferences("sdrscan", Context.MODE_PRIVATE) }
+    val wide = LocalConfiguration.current.screenWidthDp >= 700
+    var rtlGain by remember { mutableStateOf(prefs.getString("rtl_gain", "auto") ?: "auto") }
+    var overlap by remember { mutableStateOf(prefs.getString("multi_overlap", "25") ?: "25") }
+    var retention by remember { mutableStateOf(prefs.getString("retention_hours", "72") ?: "72") }
+    var maxRecord by remember { mutableStateOf(prefs.getString("max_record_seconds", "300") ?: "300") }
+    var dataDir by remember { mutableStateOf(prefs.getString("data_dir", "") ?: "") }
+    var iqDir by remember { mutableStateOf(prefs.getString("iq_recordings_dir", "") ?: "") }
+    var autostartWindow by remember { mutableStateOf(prefs.getBoolean("autostart_window", false)) }
+    var savedMsg by remember { mutableStateOf("") }
+    var savedIsError by remember { mutableStateOf(false) }
+    var showMockDialog by remember { mutableStateOf(false) }
+    var pickerTarget by remember { mutableStateOf("") }
+
+    fun openPicker(target: String) {
+        pickerTarget = target
     }
 
-    fun applyMockResponse(resp: JSONObject?): Boolean {
-        if (resp == null) {
-            mockStatus = "Демо-сервер недоступний (запустіть сервер у демо-режимі)"
-            return false
+    fun saveAll() {
+        val ov = overlap.trim().replace(',', '.').toDoubleOrNull()
+        val rt = retention.trim().toIntOrNull()
+        val mr = maxRecord.trim().toIntOrNull()
+        val gt = rtlGain.trim()
+        var gainOk = true
+        if (gt.isNotEmpty() && !gt.equals("auto", true)) {
+            val g = gt.replace(',', '.').toDoubleOrNull()
+            if (g == null || !g.isFinite() || g < 0.0 || g > 50.0) gainOk = false
         }
-        val settings = resp.optJSONObject("settings")
-        if (settings != null) {
-            mockFolder = settings.optString("folder", "")
-            mockStations = settings.optInt("stations", 4).toString()
-            mockModulation = settings.optString("modulation", "random")
-            mockSnr = settings.optDouble("snr_db", 22.0)
-                .let { if (it == it.toLong().toDouble()) it.toLong().toString() else String.format(Locale.US, "%.1f", it) }
-            mockSeed = settings.optInt("seed", 0).toString()
-            mockSubdirs = settings.optBoolean("subdirs", true)
+        val err = when {
+            ov == null || !ov.isFinite() || ov < 0.0 || ov > 50.0 -> "Перекриття панорами має бути 0…50 %."
+            rt == null || rt < 1 -> "Зберігати записи, год: ціле ≥ 1."
+            mr == null || mr < 0 -> "Макс. запис, с: ціле ≥ 0."
+            !gainOk -> "Підсилення RTL-SDR: auto або число 0…50."
+            else -> ""
         }
-        val status = resp.optJSONObject("status")
-        if (status != null) {
-            val files = status.optInt("files", 0)
-            val stations = status.optJSONArray("stations")?.length() ?: 0
-            mockStatus = if (status.optBoolean("active", false)) {
-                "Файлів: $files, станцій: $stations"
-            } else {
-                "Демо-сервер не активний"
-            }
-        } else if (!resp.optBoolean("ok", false)) {
-            mockStatus = resp.optString("detail", "Помилка демо-сервера")
+        if (err.isNotBlank()) {
+            savedMsg = err
+            savedIsError = true
+            return
         }
-        return resp.optBoolean("ok", false)
+        prefs.edit()
+            .putString("rtl_gain", if (gt.isEmpty()) "auto" else gt)
+            .putString("multi_overlap", overlap.trim())
+            .putString("retention_hours", retention.trim())
+            .putString("max_record_seconds", maxRecord.trim())
+            .putString("data_dir", dataDir.trim())
+            .putString("iq_recordings_dir", iqDir.trim())
+            .putBoolean("autostart_window", autostartWindow)
+            .apply()
+        savedMsg = "Налаштування збережено"
+        savedIsError = false
     }
 
-    LaunchedEffect(running, portText, backend) {
-        if (running && backend == UsbSdr.MODE_MOCK) {
-            val resp = withContext(Dispatchers.IO) { fetchJson(port, "/api/mock/config") }
-            applyMockResponse(resp)
-        }
-    }
-
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(if (LocalConfiguration.current.screenWidthDp >= 700) 2 else 1),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            SectionCard(title = "Сервер") {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+    val serverCard: @Composable () -> Unit = {
+        SectionCard(title = "Сервер", modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("Адреса", color = Muted, fontSize = 10.sp)
+                    Spacer(Modifier.height(3.dp))
+                    CompactField(
+                        value = "0.0.0.0",
+                        onValueChange = {},
+                        label = "Адреса",
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = false,
+                    )
+                    Text("0.0.0.0 — слухати всі інтерфейси", color = Muted, fontSize = 9.sp)
+                }
+                Column(Modifier.width(130.dp)) {
+                    Text("Порт", color = Muted, fontSize = 10.sp)
+                    Spacer(Modifier.height(3.dp))
                     CompactField(
                         value = portText,
                         onValueChange = onPortChange,
                         label = "Порт",
-                        modifier = Modifier.width(120.dp),
-                    )
-                    Text(
-                        "Адреса 0.0.0.0 · типово 47391. Новий порт застосовується після перезапуску сервера.",
-                        color = Muted,
-                        fontSize = 10.sp,
-                        lineHeight = 14.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                ThinDivider()
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "Демо-режим (емулятор)",
-                            color = TextMain,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            "Примусово працювати без реальних SDR",
-                            color = Muted,
-                            fontSize = 10.sp,
-                        )
-                    }
-                    Switch(
-                        checked = backend == UsbSdr.MODE_MOCK,
-                        onCheckedChange = onDemoChange,
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    (if (BuildConfig.SDRPLAY_SUPPORTED)
-                        "Реальні RTL-SDR / SDRplay / Fobos / HackRF використовуються завжди, коли підключені. "
-                    else
-                        "Реальні RTL-SDR / Fobos / HackRF використовуються завжди, коли підключені " +
-                            "(SDRplay RSP у цій збірці не підтримується). ") +
-                        "Сервер більше не переходить у демо-режим сам: якщо USB не запустився, він покаже " +
-                        "причину і чекатиме виправлення.",
-                    color = Muted,
-                    fontSize = 10.sp,
-                    lineHeight = 14.sp,
-                )
-            }
-        }
-
-        item {
-            SectionCard(title = "Ядро сервера") {
-                ModeOption(
-                    title = "Авто (рекомендовано)",
-                    subtitle = "Rust для RTL-SDR, B200, Fobos, HackRF і демо; Python — для SDRplay RSP або якщо Rust-бінарник відсутній.",
-                    selected = engine == "auto",
-                    enabled = !running,
-                    onClick = { onEngineChange("auto") },
-                )
-                Spacer(Modifier.height(6.dp))
-                ModeOption(
-                    title = "Rust (нативне ARM-ядро)",
-                    subtitle = "Швидкий старт, RTL-SDR / B200 / Fobos / HackRF / демо. SDRplay RSP не обслуговує.",
-                    selected = engine == "rust",
-                    enabled = !running,
-                    onClick = { onEngineChange("rust") },
-                )
-                Spacer(Modifier.height(6.dp))
-                ModeOption(
-                    title = "Python (Chaquopy + FastAPI)",
-                    subtitle = "Повна сумісність, зокрема SDRplay RSP через glibc-місток.",
-                    selected = engine == "python",
-                    enabled = !running,
-                    onClick = { onEngineChange("python") },
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    if (running) "Зупиніть сервер, щоб змінити ядро."
-                    else "Ядро застосовується під час наступного запуску сервера.",
-                    color = Muted,
-                    fontSize = 10.sp,
-                )
-            }
-        }
-
-        if (backend == UsbSdr.MODE_MOCK) {
-            item {
-                SectionCard(title = "Демо-режим (WAV)") {
-                    Text(
-                        "Сервер у демо-режимі може програвати WAV-файли як віртуальні станції. " +
-                            "Порожня тека — вбудовані синтетичні тони. Шлях — тека на пристрої " +
-                            "(наприклад /storage/emulated/0/Music/records).",
-                        color = Muted,
-                        fontSize = 10.sp,
-                        lineHeight = 14.sp,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    PathPickerField(
-                        value = mockFolder,
-                        label = "Тека WAV — торкніться, щоб вибрати",
-                        enabled = !mockBusy,
-                        onPick = { openFolderPicker() },
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        CompactField(
-                            value = mockStations,
-                            onValueChange = { mockStations = it.filter { ch -> ch.isDigit() } },
-                            label = "Станцій 1-12",
-                            modifier = Modifier.weight(1f),
-                            enabled = !mockBusy,
-                        )
-                        CompactField(
-                            value = mockSnr,
-                            onValueChange = { mockSnr = it },
-                            label = "SNR дБ",
-                            modifier = Modifier.weight(1f),
-                            enabled = !mockBusy,
-                        )
-                        CompactField(
-                            value = mockSeed,
-                            onValueChange = { mockSeed = it.filter { ch -> ch.isDigit() } },
-                            label = "Seed",
-                            modifier = Modifier.weight(1f),
-                            enabled = !mockBusy,
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    CompactField(
-                        value = mockModulation,
-                        onValueChange = { mockModulation = it },
-                        label = "Модуляція: random / am / nfm / wfm / usb / lsb",
                         modifier = Modifier.fillMaxWidth(),
-                        enabled = !mockBusy,
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Підтеки", color = TextMain, fontSize = 13.sp)
-                            Text("Шукати WAV також у підтеках", color = Muted, fontSize = 10.sp)
-                        }
-                        Switch(
-                            checked = mockSubdirs,
-                            onCheckedChange = { mockSubdirs = it },
-                            enabled = !mockBusy,
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        SecondaryButton(
-                            text = "Зберегти",
-                            enabled = !mockBusy && running,
-                            onClick = {
-                                mockBusy = true
-                                scope.launch {
-                                    val body = JSONObject()
-                                        .put("folder", mockFolder.trim())
-                                        .put("stations", mockStations.toDoubleOrNull() ?: 4.0)
-                                        .put(
-                                            "modulation",
-                                            mockModulation.trim().lowercase(Locale.US),
-                                        )
-                                        .put(
-                                            "snr_db",
-                                            mockSnr.replace(',', '.').toDoubleOrNull() ?: 22.0,
-                                        )
-                                        .put("seed", mockSeed.toIntOrNull() ?: 0)
-                                        .put("subdirs", mockSubdirs)
-                                    val resp = withContext(Dispatchers.IO) {
-                                        postJson(port, "/api/mock/config", body)
-                                    }
-                                    if (applyMockResponse(resp)) {
-                                        mockStatus = "Збережено. $mockStatus"
-                                    }
-                                    mockBusy = false
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        SecondaryButton(
-                            text = "Перемішати",
-                            enabled = !mockBusy && running,
-                            onClick = {
-                                mockBusy = true
-                                scope.launch {
-                                    val resp = withContext(Dispatchers.IO) {
-                                        postJson(port, "/api/mock/reshuffle", JSONObject())
-                                    }
-                                    applyMockResponse(resp)
-                                    mockBusy = false
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    if (!running) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Запустіть сервер, щоб змінити налаштування демо-режиму.",
-                            color = Muted,
-                            fontSize = 10.sp,
-                        )
-                    }
-                    if (mockStatus.isNotBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(mockStatus, color = Accent, fontSize = 10.sp)
-                    }
+                    Text("типово 47391", color = Muted, fontSize = 9.sp)
                 }
             }
+            Spacer(Modifier.height(8.dp))
+            SettingCheckRow(
+                text = "Ядро сервера: Rust (типово, нативне ARM-ядро)",
+                checked = engine != "python",
+                enabled = !running,
+                onChange = { onEngineChange(if (it) "rust" else "python") },
+            )
+            Text(
+                "Типово запускається Rust-ядро; зніміть галочку, щоб працювати на Python-ядрі " +
+                    "(Chaquopy + FastAPI, потрібне для SDRplay RSP).",
+                color = Muted,
+                fontSize = 9.sp,
+                lineHeight = 13.sp,
+            )
+            ThinDivider()
+            SettingCheckRow(
+                text = "Демо-режим (емулятор) — без реальних SDR",
+                checked = backend == UsbSdr.MODE_MOCK,
+                enabled = !running && !starting,
+                onChange = onDemoChange,
+            )
+            Text(
+                "Автоматичне виявлення SDR працює завжди. Реальні RTL-SDR, SDRplay RSP, Fobos SDR і HackRF One " +
+                    "використовуються, якщо знайдені; увімкніть цю галочку лише щоб примусово працювати без SDR.",
+                color = Muted,
+                fontSize = 9.sp,
+                lineHeight = 13.sp,
+            )
+            Spacer(Modifier.height(6.dp))
+            SecondaryButton("⚙  Емулятор SDR…", { showMockDialog = true })
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "RTL-SDR: для кожного донгла обслуговується власний потік/JNI або rtl_tcp. " +
+                    "SDRplay RSP відкриваються через SDRplay API. Fobos SDR працює через libusb, " +
+                    "HackRF One — через libhackrf/libusb.",
+                color = Muted,
+                fontSize = 9.sp,
+                lineHeight = 13.sp,
+            )
         }
+    }
 
-        item {
-            SectionCard(title = "Автозапуск при старті системи") {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Автозапуск", color = TextMain, fontSize = 13.sp)
-                        Text(
-                            "Піднімати USB і сервер після перезавантаження Android",
-                            color = Muted,
-                            fontSize = 10.sp,
-                        )
-                    }
-                    Switch(checked = autostart, onCheckedChange = onAutostartChange)
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Після перезавантаження Android скидає дозвіл USB; на заблокованому екрані " +
-                        "сервер чекає розблокування, а потім сам підключає донгл і стартує.",
-                    color = Muted,
-                    fontSize = 10.sp,
-                    lineHeight = 14.sp,
-                )
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SecondaryButton(
-                        text = "Дозволити фон",
-                        onClick = {
-                            try {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-                                        .setData(Uri.parse("package:${context.packageName}"))
-                                )
-                            } catch (_: Exception) {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                                            .setData(Uri.parse("package:${context.packageName}"))
-                                    )
-                                }
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
+    val rtlCard: @Composable () -> Unit = {
+        SectionCard(title = "RTL-SDR / RTL_TCP", modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.width(130.dp)) {
+                    Text("Базовий порт", color = Muted, fontSize = 10.sp)
+                    Spacer(Modifier.height(3.dp))
+                    CompactField(
+                        value = rtlPortText,
+                        onValueChange = onRtlPortChange,
+                        label = "Базовий порт",
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    SecondaryButton(
-                        text = "Налаштування",
-                        onClick = {
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("Підсилення, дБ", color = Muted, fontSize = 10.sp)
+                    Spacer(Modifier.height(3.dp))
+                    CompactField(
+                        value = rtlGain,
+                        onValueChange = { rtlGain = it },
+                        label = "auto або число",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.width(130.dp)) {
+                    Text("Перекриття панорами, %", color = Muted, fontSize = 10.sp)
+                    Spacer(Modifier.height(3.dp))
+                    CompactField(
+                        value = overlap,
+                        onValueChange = { overlap = it },
+                        label = "%",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Text(
+                    "Для двох приймачів: 0–50 % (типово 25 %). Менше значення — ширша панорама, " +
+                        "але VFO в центрі ближче до краю смуги тюнерів; 0 % дає максимум (2×RTL 2.4 ≈ 4.32 МГц).",
+                    color = Muted,
+                    fontSize = 9.sp,
+                    lineHeight = 13.sp,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "auto — автоматичне підсилення; число, наприклад 28.0. Кожен знайдений RTL-SDR отримує " +
+                    "власний rtl_tcp на вільному локальному порту (базовий + індекс).",
+                color = Muted,
+                fontSize = 9.sp,
+                lineHeight = 13.sp,
+            )
+        }
+    }
+
+    val storageCard: @Composable () -> Unit = {
+        SectionCard(title = "Зберігання", modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("Зберігати записи, год", color = Muted, fontSize = 10.sp)
+                    Spacer(Modifier.height(3.dp))
+                    CompactField(
+                        value = retention,
+                        onValueChange = { retention = it.filter { ch -> ch.isDigit() } },
+                        label = "год",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("Макс. запис, с", color = Muted, fontSize = 10.sp)
+                    Spacer(Modifier.height(3.dp))
+                    CompactField(
+                        value = maxRecord,
+                        onValueChange = { maxRecord = it.filter { ch -> ch.isDigit() } },
+                        label = "с",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text("Тека даних (порожньо = за замовчуванням)", color = Muted, fontSize = 10.sp)
+            Spacer(Modifier.height(3.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                CompactField(
+                    value = dataDir,
+                    onValueChange = { dataDir = it },
+                    label = "data_dir",
+                    modifier = Modifier.weight(1f),
+                )
+                SecondaryButton("Огляд…", { openPicker("data") })
+            }
+            Text(
+                "База, записи та профіль зберігаються в цій теці.",
+                color = Muted,
+                fontSize = 9.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text("Тека IQ-записів спектру (порожньо = data/iq_recordings)", color = Muted, fontSize = 10.sp)
+            Spacer(Modifier.height(3.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                CompactField(
+                    value = iqDir,
+                    onValueChange = { iqDir = it },
+                    label = "iq_recordings_dir",
+                    modifier = Modifier.weight(1f),
+                )
+                SecondaryButton("Огляд…", { openPicker("iq") })
+            }
+            Text(
+                "Сюди зберігаються IQ-записи з кнопки «Записати IQ».",
+                color = Muted,
+                fontSize = 9.sp,
+            )
+        }
+    }
+
+    val autostartCard: @Composable () -> Unit = {
+        SectionCard(title = "Автозапуск", modifier = Modifier.fillMaxWidth()) {
+            SettingCheckRow(
+                text = "Запускати сервер при відкритті вікна",
+                checked = autostartWindow,
+                onChange = {
+                    autostartWindow = it
+                    prefs.edit().putBoolean("autostart_window", it).apply()
+                },
+            )
+            Text(
+                "Корисно, якщо вікно відкривається вручну.",
+                color = Muted,
+                fontSize = 9.sp,
+            )
+            Spacer(Modifier.height(4.dp))
+            SettingCheckRow(
+                text = "Запускати сервер при старті Android",
+                checked = autostart,
+                onChange = onAutostartChange,
+            )
+            Text(
+                "Піднімати USB і сервер після перезавантаження Android. Після перезавантаження " +
+                    "система скидає дозвіл USB; сервер чекає розблокування і підключає донгл сам.",
+                color = Muted,
+                fontSize = 9.sp,
+                lineHeight = 13.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton(
+                    text = "Дозволити фон",
+                    onClick = {
+                        try {
+                            context.startActivity(
+                                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                                    .setData(Uri.parse("package:${context.packageName}"))
+                            )
+                        } catch (_: Exception) {
                             runCatching {
                                 context.startActivity(
                                     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
                                         .setData(Uri.parse("package:${context.packageName}"))
                                 )
                             }
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                SecondaryButton(
-                    text = "Тест автозапуску",
-                    onClick = {
-                        context.sendBroadcast(
-                            Intent(context, BootReceiver::class.java)
-                                .setAction(BootReceiver.ACTION_SIMULATE_BOOT)
-                        )
+                        }
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(1f),
                 )
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "Останні події автозапуску",
-                    color = Muted,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    bootLog.ifBlank { "подій немає" },
-                    color = Color(0xFFB8C7D6),
-                    fontSize = 9.sp,
-                    lineHeight = 13.sp,
-                    fontFamily = FontFamily.Monospace,
+                SecondaryButton(
+                    text = "Налаштування",
+                    onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                    .setData(Uri.parse("package:${context.packageName}"))
+                            )
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
                 )
             }
-        }
-
-        item {
-            SectionCard(title = "Автопідтвердження USB") {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "Автопідтвердження USB",
-                            color = TextMain,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            when {
-                                !restrictedOk -> "Спочатку дозвольте «Обмежені налаштування»"
-                                a11yEnabled -> "Увімкнено — системний діалог підтверджується сам"
-                                else -> "Потрібен доступ «Спеціальні можливості»"
-                            },
-                            color = when {
-                                a11yEnabled && restrictedOk -> Accent
-                                !restrictedOk -> Danger
-                                else -> Muted
-                            },
-                            fontSize = 10.sp,
-                            lineHeight = 14.sp,
-                        )
-                    }
-                    Switch(
-                        checked = usbAuto,
-                        onCheckedChange = { enabled ->
-                            onUsbAutoChange(enabled)
-                            if (enabled && !restrictedOk) {
-                                Toast.makeText(
-                                    context,
-                                    "Спочатку: Налаштування → Застосунки → SDR Scan Server → ⋮ → Дозволити обмежені налаштування",
-                                    Toast.LENGTH_LONG,
-                                ).show()
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                                            .setData(Uri.parse("package:${context.packageName}"))
-                                    )
-                                }
-                            } else if (enabled && !a11yEnabled) {
-                                runCatching {
-                                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                                }
-                            }
-                        },
+            Spacer(Modifier.height(6.dp))
+            SecondaryButton(
+                text = "Тест автозапуску",
+                onClick = {
+                    context.sendBroadcast(
+                        Intent(context, BootReceiver::class.java)
+                            .setAction(BootReceiver.ACTION_SIMULATE_BOOT)
                     )
-                }
-                if (!a11yEnabled) {
-                    Spacer(Modifier.height(8.dp))
-                    SecondaryButton(
-                        text = "Відкрити спеціальні можливості",
-                        onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "Для Android 13+ спершу дозвольте обмежені налаштування для застосунку. " +
-                        "Служба сама натискає системний діалог USB — зручно для автозапуску.",
-                    color = Muted,
-                    fontSize = 10.sp,
-                    lineHeight = 14.sp,
-                )
-            }
-        }
-
-        item {
-            SectionCard(title = "Про програму") {
-                Text(
-                    "SDR Scan Server" + if (versionName.isNotBlank()) " $versionName" else "",
-                    color = TextMain,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "Android-сервер: нативне Rust-ядро (ARM/ARM64/x86_64) і Python-ядро (Chaquopy + FastAPI), " +
-                        "librtlsdr, rtl_tcp, DSD-FME та UHD-місток для USRP B200. " +
-                        "Налаштування зберігаються локально й застосовуються після перезапуску.",
-                    color = Muted,
-                    fontSize = 10.sp,
-                    lineHeight = 14.sp,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "SDRplay RSP: " +
-                        if (BuildConfig.SDRPLAY_SUPPORTED) "підтримується (arm64-v8a / x86_64)"
-                        else "не підтримується (збірка без SDRplay RSP: arm64-v8a / x86_64 / armeabi-v7a)",
-                    color = if (BuildConfig.SDRPLAY_SUPPORTED) Accent else Warn,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "USRP B200 (UHD): " +
-                        if (BuildConfig.SDRPLAY_SUPPORTED) "arm64-v8a"
-                        else "arm64-v8a (UHD-місток); x86_64/armeabi-v7a — емулятор і USB-приймачі",
-                    color = Muted,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            Text("Останні події автозапуску", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(3.dp))
+            Text(
+                bootLog.ifBlank { "подій немає" },
+                color = Color(0xFFB8C7D6),
+                fontSize = 9.sp,
+                lineHeight = 13.sp,
+                fontFamily = FontFamily.Monospace,
+            )
         }
     }
 
-    if (showFolderDialog) {
-        val folders = remember(pickerPath, storageGranted) { listSubdirectories(pickerPath) }
-        AlertDialog(
-            onDismissRequest = { showFolderDialog = false },
-            title = { Text("Вибір теки WAV") },
-            text = {
-                Column(Modifier.fillMaxWidth()) {
+    val usbAutoCard: @Composable () -> Unit = {
+        SectionCard(title = "Автопідтвердження USB", modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
                     Text(
-                        pickerPath.ifBlank { "/" },
-                        color = Accent,
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(bottom = 2.dp),
+                        when {
+                            !restrictedOk -> "Спочатку дозвольте «Обмежені налаштування»"
+                            a11yEnabled -> "Увімкнено — системний діалог підтверджується сам"
+                            else -> "Потрібен доступ «Спеціальні можливості»"
+                        },
+                        color = when {
+                            a11yEnabled && restrictedOk -> Accent
+                            !restrictedOk -> Danger
+                            else -> Muted
+                        },
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
                     )
-                    Text("Папок: ${folders.size}", color = Muted, fontSize = 10.sp)
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                val parent = File(pickerPath).parent
-                                if (!parent.isNullOrBlank()) pickerPath = parent
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        ) { Text("↑ Вгору", fontSize = 11.sp) }
-                        OutlinedButton(
-                            onClick = {
-                                pickerPath = Environment.getExternalStorageDirectory()?.absolutePath ?: "/"
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        ) { Text("/sdcard", fontSize = 11.sp) }
-                        OutlinedButton(
-                            onClick = { pickerPath = context.filesDir.absolutePath },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        ) { Text("Дані", fontSize = 11.sp) }
-                    }
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 320.dp)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        folders.forEach { dir ->
-                            Text(
-                                "📁 ${dir.name}",
-                                color = TextMain,
-                                fontSize = 13.sp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { pickerPath = dir.absolutePath }
-                                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                            )
-                        }
-                        if (folders.isEmpty()) {
-                            Text(
-                                "Підтек не знайдено (або немає дозволу на сховище)",
-                                color = Muted,
-                                fontSize = 11.sp,
-                                modifier = Modifier.padding(8.dp),
-                            )
-                        }
-                    }
                 }
+                Switch(
+                    checked = usbAuto,
+                    onCheckedChange = { enabled ->
+                        onUsbAutoChange(enabled)
+                        if (enabled && !restrictedOk) {
+                            Toast.makeText(
+                                context,
+                                "Спочатку: Налаштування → Застосунки → SDR Scan Server → ⋮ → Дозволити обмежені налаштування",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                        .setData(Uri.parse("package:${context.packageName}"))
+                                )
+                            }
+                        } else if (enabled && !a11yEnabled) {
+                            runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                        }
+                    },
+                )
+            }
+            if (!a11yEnabled) {
+                Spacer(Modifier.height(6.dp))
+                SecondaryButton(
+                    text = "Відкрити спеціальні можливості",
+                    onClick = {
+                        runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Для Android 13+ спершу дозвольте обмежені налаштування для застосунку. " +
+                    "Служба сама натискає системний діалог USB — зручно для автозапуску.",
+                color = Muted,
+                fontSize = 9.sp,
+                lineHeight = 13.sp,
+            )
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 2.dp),
+    ) {
+        Text("Налаштування сервера", color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            "SDR Scan Server Android" + if (versionName.isNotBlank()) " · v$versionName" else "",
+            color = Muted,
+            fontSize = 11.sp,
+        )
+        Text(
+            "Зміни застосовуються після збереження та перезапуску сервера.",
+            color = Muted,
+            fontSize = 11.sp,
+        )
+        Spacer(Modifier.height(12.dp))
+        if (wide) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    serverCard()
+                    rtlCard()
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    storageCard()
+                    autostartCard()
+                    usbAutoCard()
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                serverCard()
+                rtlCard()
+                storageCard()
+                autostartCard()
+                usbAutoCard()
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PrimaryActionButton(text = "Зберегти налаштування", onClick = { saveAll() })
+            SecondaryButton(
+                text = "📂 Конфіг",
+                onClick = {
+                    val path = if (dataDir.isBlank()) File(context.filesDir, "server-data").absolutePath else dataDir
+                    savedMsg = "Тека даних: $path"
+                    savedIsError = false
+                },
+            )
+        }
+        if (savedMsg.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(savedMsg, color = if (savedIsError) Danger else Accent, fontSize = 11.sp)
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+
+    if (showMockDialog) {
+        MockSettingsDialog(
+            port = portText.toIntOrNull() ?: 47391,
+            active = running && backend == UsbSdr.MODE_MOCK,
+            onDismiss = { showMockDialog = false },
+        )
+    }
+
+    if (pickerTarget.isNotBlank()) {
+        val initial = when (pickerTarget) {
+            "mock" -> prefs.getString("mock_folder", "") ?: ""
+            "data" -> dataDir
+            else -> iqDir
+        }
+        FolderPickerDialog(
+            initialPath = initial,
+            onPick = { path ->
+                when (pickerTarget) {
+                    "data" -> dataDir = path
+                    "iq" -> iqDir = path
+                    "mock" -> prefs.edit().putString("mock_folder", path).apply()
+                }
+                pickerTarget = ""
             },
-            confirmButton = {
-                Button(onClick = {
-                    val chosen = pickerPath.ifBlank { "/" }
-                    mockFolder = chosen
-                    mockStatus = "Обрано теку: $chosen"
-                    showFolderDialog = false
-                }) { Text("Вибрати цю теку") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showFolderDialog = false }) { Text("Скасувати") }
-            },
+            onDismiss = { pickerTarget = "" },
         )
     }
 }

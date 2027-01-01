@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -1081,52 +1082,62 @@ fun ServerTab() {
             (if (logPath.isNotBlank()) "\nlog: $logPath" else "")
     } else "—"
 
-    Column(Modifier.fillMaxSize().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            TvButton("▶ Старт", { action("start") }, primary = true, fontSize = 11, enabled = !busy)
-            TvButton("■ Стоп", { action("stop") }, fontSize = 11, enabled = !busy)
-            TvButton("⟳ Рестарт", { action("restart") }, fontSize = 11, enabled = !busy)
-            if (message.isNotBlank()) {
-                Text(message, color = Color(0xFFFFB020), fontSize = 9.sp, maxLines = 1)
-            }
+    val controls: @Composable ColumnScope.() -> Unit = {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TvButton("▶ Старт", { action("start") }, Modifier.weight(1f), primary = true, fontSize = 10, enabled = !busy)
+            TvButton("■ Стоп", { action("stop") }, Modifier.weight(1f), fontSize = 10, enabled = !busy)
+            TvButton("⟳ Рестарт", { action("restart") }, Modifier.weight(1f), fontSize = 10, enabled = !busy)
         }
+        if (message.isNotBlank()) {
+            Spacer(Modifier.height(3.dp))
+            Text(message, color = Color(0xFFFFB020), fontSize = 9.sp, maxLines = 2)
+        }
+        Spacer(Modifier.height(6.dp))
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(TabPanel)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0xFF1B2532))
+                .padding(horizontal = 9.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            Text("СТАН ЯДРА", color = TabMuted, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+            Text("СТАН ЯДРА", color = TabMuted, fontSize = 8.sp, fontWeight = FontWeight.SemiBold)
             Text(
                 stateText,
                 color = when {
                     running -> Accent
                     coreState.equals("failed", true) -> Danger
-                    else -> TabMuted
+                    else -> TabText
                 },
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(detail, color = TabMuted, fontSize = 9.sp)
-            Spacer(Modifier.height(2.dp))
-            TvButton("⚙ Налаштування сервера", { showSettings = true }, fontSize = 10)
         }
+        Spacer(Modifier.height(6.dp))
+        TvButton(
+            "⚙ Налаштування сервера",
+            { showSettings = true },
+            Modifier.fillMaxWidth(),
+            fontSize = 10,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text("АДРЕСИ ТА ШЛЯХИ", color = TabMuted, fontSize = 8.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(2.dp))
+        Text(addresses, color = TabMuted, fontSize = 9.sp, fontFamily = FontFamily.Monospace)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Агент працює на порту ядра + 1 (типово 47392) і доступний навіть коли ядро зупинене або впало. " +
+                "Налаштування записуються в config.json сервера; для застосування потрібен перезапуск ядра.",
+            color = TabMuted,
+            fontSize = 8.sp,
+        )
+    }
+
+    val logBlock: @Composable (Modifier) -> Unit = { modifier ->
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(TabPanel)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text("АДРЕСИ ТА ШЛЯХИ", color = TabMuted, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
-            Text(addresses, color = TabText, fontSize = 10.sp)
-            Text(
-                "Агент працює на порту ядра + 1 (типово 47392) і доступний навіть коли ядро зупинене або впало. " +
-                    "Налаштування записуються в config.json сервера; для застосування потрібен перезапуск ядра.",
-                color = TabMuted,
-                fontSize = 8.sp,
-            )
-        }
-        Column(
-            Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(TabPanel)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier.clip(RoundedCornerShape(10.dp)).background(TabPanel).padding(horizontal = 10.dp, vertical = 8.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -1138,20 +1149,47 @@ fun ServerTab() {
                 )
                 TvButton(if (logLoading) "…" else "Оновити", { loadLogs() }, fontSize = 9, enabled = !logLoading)
             }
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(4.dp))
             Box(
-                Modifier.fillMaxSize().clip(RoundedCornerShape(6.dp)).background(Color(0xFF0B1219))
-                    .border(1.dp, TabLine, RoundedCornerShape(6.dp)).padding(6.dp),
+                Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFF0E151D)).border(1.dp, TabLine, RoundedCornerShape(6.dp))
+                    .verticalScroll(rememberScrollState()).padding(6.dp),
             ) {
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                    Text(
-                        logs.ifBlank { "Журнал порожній або агент не підключений." },
-                        color = Color(0xFFB8C7D6),
-                        fontSize = 9.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
+                Text(
+                    logs.ifBlank { "Журнал порожній або агент не підключений." },
+                    color = Color(0xFFB8C7D6),
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                )
             }
+        }
+    }
+
+    if (LocalConfiguration.current.screenWidthDp >= 700) {
+        Row(
+            Modifier.fillMaxSize().padding(top = 4.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Column(
+                Modifier.width(410.dp).fillMaxHeight().clip(RoundedCornerShape(10.dp))
+                    .background(TabPanel).verticalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                content = controls,
+            )
+            logBlock(Modifier.weight(1f).fillMaxHeight())
+        }
+    } else {
+        Column(
+            Modifier.fillMaxSize().padding(top = 4.dp, bottom = 4.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(TabPanel)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                content = controls,
+            )
+            logBlock(Modifier.fillMaxWidth().height(260.dp))
         }
     }
 
@@ -1167,6 +1205,18 @@ fun ServerTab() {
     }
 }
 
+private fun configText(obj: JSONObject, name: String, fallback: String): String {
+    if (!obj.has(name) || obj.isNull(name)) return fallback
+    val v = obj.opt(name) ?: return fallback
+    return when (v) {
+        is Number -> {
+            val d = v.toDouble()
+            if (d == d.toLong().toDouble()) d.toLong().toString() else d.toString()
+        }
+        else -> v.toString()
+    }
+}
+
 @Composable
 private fun ServerSettingsDialog(onDismiss: () -> Unit, onSaved: (String) -> Unit) {
     var loaded by remember { mutableStateOf(false) }
@@ -1175,12 +1225,21 @@ private fun ServerSettingsDialog(onDismiss: () -> Unit, onSaved: (String) -> Uni
     var port by remember { mutableStateOf("47391") }
     var backend by remember { mutableStateOf("auto") }
     var engine by remember { mutableStateOf("rust") }
-    var agentPort by remember { mutableStateOf("47392") }
     var rtlTcpPort by remember { mutableStateOf("1234") }
+    var rtlGain by remember { mutableStateOf("auto") }
+    var overlap by remember { mutableStateOf("25") }
+    var retention by remember { mutableStateOf("72") }
     var maxRecord by remember { mutableStateOf("300") }
     var dataDir by remember { mutableStateOf("") }
     var iqDir by remember { mutableStateOf("") }
+    var mockFolder by remember { mutableStateOf("") }
+    var mockStations by remember { mutableStateOf("4") }
+    var mockModulation by remember { mutableStateOf("random") }
+    var mockSnr by remember { mutableStateOf("22") }
+    var mockSeed by remember { mutableStateOf("0") }
+    var mockSubdirs by remember { mutableStateOf(true) }
     var restart by remember { mutableStateOf(true) }
+    val mockMods = listOf("random", "am", "nfm", "wfm", "usb", "lsb")
 
     LaunchedEffect(Unit) {
         val base = agentBaseUrl()
@@ -1191,15 +1250,26 @@ private fun ServerSettingsDialog(onDismiss: () -> Unit, onSaved: (String) -> Uni
         }
         try {
             val obj = JSONObject(withContext(Dispatchers.IO) { agentGet("$base/agent/config") })
-            host = obj.optString("host", "0.0.0.0")
-            port = obj.optInt("port", 47391).toString()
-            backend = obj.optString("backend", "auto").ifBlank { "auto" }
-            engine = obj.optString("engine", "rust").ifBlank { "rust" }
-            agentPort = obj.optInt("agent_port", 47392).toString()
-            rtlTcpPort = obj.optInt("rtl_tcp_port", 1234).toString()
-            maxRecord = obj.optInt("max_record_seconds", 300).toString()
+            host = configText(obj, "host", "0.0.0.0")
+            port = configText(obj, "port", "47391")
+            val rawBackend = obj.optString("backend", "auto").lowercase(Locale.US)
+            backend = if (rawBackend in listOf("auto", "mock", "b200")) rawBackend else "auto"
+            val rawEngine = obj.optString("server_engine", obj.optString("engine", "rust")).lowercase(Locale.US)
+            engine = if (rawEngine == "python") "python" else "rust"
+            rtlTcpPort = configText(obj, "rtl_tcp_port", "1234")
+            rtlGain = configText(obj, "rtl_gain", "auto")
+            overlap = configText(obj, "multi_overlap_percent", "25")
+            retention = configText(obj, "retention_hours", "72")
+            maxRecord = configText(obj, "max_record_seconds", "300")
             dataDir = obj.optString("data_dir", "")
             iqDir = obj.optString("iq_recordings_dir", "")
+            mockFolder = obj.optString("mock_folder", "")
+            mockStations = configText(obj, "mock_stations", "4")
+            val rawMod = obj.optString("mock_modulation", "random").lowercase(Locale.US)
+            mockModulation = if (rawMod in mockMods) rawMod else "random"
+            mockSnr = configText(obj, "mock_snr_db", "22")
+            mockSeed = configText(obj, "mock_seed", "0")
+            mockSubdirs = !(obj.has("mock_subdirs") && !obj.isNull("mock_subdirs") && !obj.optBoolean("mock_subdirs", true))
         } catch (e: Exception) {
             error = "Не вдалося прочитати config.json: ${e.message}"
         }
@@ -1212,7 +1282,7 @@ private fun ServerSettingsDialog(onDismiss: () -> Unit, onSaved: (String) -> Uni
         text = {
             Column(Modifier.width(620.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    "Налаштування записуються в config.json сервера. Для застосування потрібен перезапуск ядра.",
+                    "Зміни записуються в config.json на сервері через агента. Для застосування потрібен перезапуск ядра.",
                     color = TabMuted,
                     fontSize = 9.sp,
                 )
@@ -1222,29 +1292,28 @@ private fun ServerSettingsDialog(onDismiss: () -> Unit, onSaved: (String) -> Uni
                     if (error.isNotBlank()) Text(error, color = Danger, fontSize = 10.sp)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Column(Modifier.weight(1f)) {
-                            Text("Хост ядра (host)", color = TabMuted, fontSize = 8.sp)
+                            Text("Адреса сервера (host)", color = TabMuted, fontSize = 8.sp)
                             CompactField(host, { host = it }, Modifier.fillMaxWidth(), fontSize = 10)
+                            Text("0.0.0.0 — слухати всі інтерфейси", color = TabMuted, fontSize = 8.sp)
                         }
                         Column(Modifier.width(96.dp)) {
-                            Text("Порт ядра", color = TabMuted, fontSize = 8.sp)
+                            Text("Порт сервера", color = TabMuted, fontSize = 8.sp)
                             CompactField(port, { port = it }, Modifier.fillMaxWidth(), fontSize = 10)
-                        }
-                        Column(Modifier.width(96.dp)) {
-                            Text("Порт агента", color = TabMuted, fontSize = 8.sp)
-                            CompactField(agentPort, { agentPort = it }, Modifier.fillMaxWidth(), fontSize = 10)
+                            Text("типово 47391", color = TabMuted, fontSize = 8.sp)
                         }
                     }
-                    Text("0.0.0.0 — усі інтерфейси", color = TabMuted, fontSize = 8.sp)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        DevCell("Бекенд (backend)", 180.dp) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Режим приймачів (backend)", color = TabMuted, fontSize = 8.sp)
                             TvMenuButton(
                                 backend,
-                                listOf("auto" to "auto", "b200" to "b200", "mock" to "mock"),
+                                listOf("auto" to "auto", "mock" to "mock", "b200" to "b200"),
                                 onSelect = { backend = it },
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        DevCell("Рушій ядра", 180.dp) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Ядро сервера", color = TabMuted, fontSize = 8.sp)
                             TvMenuButton(
                                 engine,
                                 listOf("rust" to "rust (типово)", "python" to "python"),
@@ -1252,24 +1321,87 @@ private fun ServerSettingsDialog(onDismiss: () -> Unit, onSaved: (String) -> Uni
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
-                        Column(Modifier.width(110.dp)) {
-                            Text("RTL-TCP порт", color = TabMuted, fontSize = 8.sp)
+                    }
+                    Text(
+                        "auto — розпізнати SDR; b200 — лише USRP B200mini (UHD); mock — емулятор. " +
+                            "rust (типово) — sdrscan-server-rust.exe; python — sdrscan-server.exe",
+                        color = TabMuted,
+                        fontSize = 8.sp,
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(Modifier.width(140.dp)) {
+                            Text("Базовий порт RTL-TCP", color = TabMuted, fontSize = 8.sp)
                             CompactField(rtlTcpPort, { rtlTcpPort = it }, Modifier.fillMaxWidth(), fontSize = 10)
                         }
-                        Column(Modifier.width(120.dp)) {
+                        Column(Modifier.width(140.dp)) {
+                            Text("Підсилення RTL-SDR, дБ", color = TabMuted, fontSize = 8.sp)
+                            CompactField(rtlGain, { rtlGain = it }, Modifier.fillMaxWidth(), fontSize = 10)
+                        }
+                        Column(Modifier.width(140.dp)) {
+                            Text("Перекриття панорами, %", color = TabMuted, fontSize = 8.sp)
+                            CompactField(overlap, { overlap = it }, Modifier.fillMaxWidth(), fontSize = 10)
+                        }
+                    }
+                    Text(
+                        "Підсилення: auto або число 0…50. Перекриття: 0…50, типово 25 (менше — ширша панорама).",
+                        color = TabMuted,
+                        fontSize = 8.sp,
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(Modifier.width(150.dp)) {
+                            Text("Зберігати записи, год", color = TabMuted, fontSize = 8.sp)
+                            CompactField(retention, { retention = it }, Modifier.fillMaxWidth(), fontSize = 10)
+                        }
+                        Column(Modifier.width(130.dp)) {
                             Text("Макс. запис, с", color = TabMuted, fontSize = 8.sp)
                             CompactField(maxRecord, { maxRecord = it }, Modifier.fillMaxWidth(), fontSize = 10)
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Column(Modifier.weight(1f)) {
-                            Text("Тека даних (data_dir)", color = TabMuted, fontSize = 8.sp)
+                            Text("Тека даних сервера (порожньо = типово)", color = TabMuted, fontSize = 8.sp)
                             CompactField(dataDir, { dataDir = it }, Modifier.fillMaxWidth(), fontSize = 10)
                         }
                         Column(Modifier.weight(1f)) {
-                            Text("Тека IQ-записів", color = TabMuted, fontSize = 8.sp)
+                            Text("Тека IQ-записів сервера (порожньо = типово)", color = TabMuted, fontSize = 8.sp)
                             CompactField(iqDir, { iqDir = it }, Modifier.fillMaxWidth(), fontSize = 10)
                         }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text("Емулятор SDR (mock)", color = TabMuted, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                    Column(Modifier.fillMaxWidth()) {
+                        Text("Тека з WAV-файлами (порожньо — тестові тони)", color = TabMuted, fontSize = 8.sp)
+                        CompactField(mockFolder, { mockFolder = it }, Modifier.fillMaxWidth(), fontSize = 10)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(Modifier.width(120.dp)) {
+                            Text("Станцій (1…12)", color = TabMuted, fontSize = 8.sp)
+                            CompactField(mockStations, { mockStations = it }, Modifier.fillMaxWidth(), fontSize = 10)
+                        }
+                        Column(Modifier.width(110.dp)) {
+                            Text("Модуляція", color = TabMuted, fontSize = 8.sp)
+                            TvMenuButton(
+                                mockModulation,
+                                mockMods.map { it to it },
+                                onSelect = { mockModulation = it },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Column(Modifier.width(100.dp)) {
+                            Text("SNR, дБ (5…50)", color = TabMuted, fontSize = 8.sp)
+                            CompactField(mockSnr, { mockSnr = it }, Modifier.fillMaxWidth(), fontSize = 10)
+                        }
+                        Column(Modifier.width(110.dp)) {
+                            Text("Seed (0 = випадк.)", color = TabMuted, fontSize = 8.sp)
+                            CompactField(mockSeed, { mockSeed = it }, Modifier.fillMaxWidth(), fontSize = 10)
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable { mockSubdirs = !mockSubdirs },
+                    ) {
+                        Checkbox(checked = mockSubdirs, onCheckedChange = { mockSubdirs = it }, modifier = Modifier.size(24.dp))
+                        Text("Включати підтеки", color = TabText, fontSize = 10.sp)
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1284,26 +1416,54 @@ private fun ServerSettingsDialog(onDismiss: () -> Unit, onSaved: (String) -> Uni
         confirmButton = {
             Button(enabled = loaded && error.isBlank(), onClick = {
                 val base = agentBaseUrl() ?: return@Button
-                val p = port.toIntOrNull()
-                val ap = agentPort.toIntOrNull()
-                val rp = rtlTcpPort.toIntOrNull()
-                val mr = maxRecord.toIntOrNull()
-                if (p == null || p !in 1..65535 || ap == null || ap !in 1..65535 || rp == null || rp !in 1..65535 || mr == null || mr < 0) {
-                    error = "Некоректні числові поля"
-                    return@Button
+                val p = port.trim().toIntOrNull()
+                val rp = rtlTcpPort.trim().toIntOrNull()
+                val ov = overlap.trim().replace(',', '.').toDoubleOrNull()
+                val rt = retention.trim().toIntOrNull()
+                val mr = maxRecord.trim().toIntOrNull()
+                val ms = mockStations.trim().toIntOrNull()
+                val msnr = mockSnr.trim().replace(',', '.').toDoubleOrNull()
+                val mseed = mockSeed.trim().toIntOrNull()
+                val gainText = rtlGain.trim()
+                var gainOk = true
+                var gainVal: Any = "auto"
+                if (gainText.isNotEmpty() && !gainText.equals("auto", true)) {
+                    val g = gainText.replace(',', '.').toDoubleOrNull()
+                    if (g == null || !g.isFinite() || g < 0.0 || g > 50.0) gainOk = false
+                    else gainVal = Math.round(g * 10.0) / 10.0
                 }
+                error = when {
+                    host.isBlank() || p == null || p !in 1..65535 -> "Перевірте адресу та порт сервера."
+                    rp == null || rp !in 1..65535 -> "Некоректний базовий порт RTL-TCP."
+                    ov == null || !ov.isFinite() || ov < 0.0 || ov > 50.0 -> "Перекриття панорами має бути 0…50 %."
+                    rt == null || rt < 1 || mr == null || mr < 0 -> "Перевірте значення зберігання та максимального запису."
+                    !gainOk -> "Підсилення RTL-SDR: auto або число 0…50."
+                    ms == null || ms !in 1..12 -> "Емулятор SDR: кількість станцій 1…12."
+                    msnr == null || !msnr.isFinite() || msnr < 5.0 || msnr > 50.0 -> "Емулятор SDR: SNR 5…50 дБ."
+                    mseed == null || mseed !in 0..999999 -> "Емулятор SDR: seed 0…999999."
+                    else -> ""
+                }
+                if (error.isNotBlank()) return@Button
                 scopeLaunchSave(
                     base = base,
                     patch = JSONObject()
                         .put("host", host.trim())
                         .put("port", p)
                         .put("backend", backend)
-                        .put("engine", engine)
-                        .put("agent_port", ap)
+                        .put("server_engine", engine)
                         .put("rtl_tcp_port", rp)
+                        .put("rtl_gain", gainVal)
+                        .put("multi_overlap_percent", ov)
+                        .put("retention_hours", rt)
                         .put("max_record_seconds", mr)
                         .put("data_dir", dataDir.trim())
-                        .put("iq_recordings_dir", iqDir.trim()),
+                        .put("iq_recordings_dir", iqDir.trim())
+                        .put("mock_folder", mockFolder.trim())
+                        .put("mock_stations", ms)
+                        .put("mock_modulation", mockModulation)
+                        .put("mock_snr_db", Math.round(msnr!! * 10.0) / 10.0)
+                        .put("mock_seed", mseed)
+                        .put("mock_subdirs", mockSubdirs),
                     restart = restart,
                     onError = { error = it },
                     onDone = {
