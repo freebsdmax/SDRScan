@@ -82,6 +82,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -116,15 +119,44 @@ class MainActivity : ComponentActivity() {
     private val notifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    // Tablets get the whole screen for the server console: hide the system
+    // status bar (clock/notifications) and the navigation bar; they can still
+    // be revealed temporarily with a swipe from the screen edge.
+    private val isTablet: Boolean
+        get() = resources.configuration.smallestScreenWidthDp >= 600 &&
+            !packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) &&
+            !packageManager.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (isTablet) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            hideSystemBars()
+        }
         UsbSdr.init(this)
         if (Build.VERSION.SDK_INT >= 33) {
             notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         setContent {
-            ServerTheme { AppScreen() }
+            ServerTheme { AppScreen(isTablet) }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (isTablet) hideSystemBars()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && isTablet) hideSystemBars()
+    }
+
+    private fun hideSystemBars() {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 }
 
@@ -301,7 +333,7 @@ private fun readLocalSnapshot(port: Int): LocalSnapshot? {
 // Application root
 // ---------------------------------------------------------------------------
 @Composable
-fun AppScreen() {
+fun AppScreen(immersive: Boolean = false) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("sdrscan", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
@@ -632,8 +664,7 @@ fun AppScreen() {
         Modifier
             .fillMaxSize()
             .background(Bg)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .then(if (immersive) Modifier else Modifier.statusBarsPadding().navigationBarsPadding()),
     ) {
         val wide = maxWidth >= 840.dp || isTv
         if (wide) {

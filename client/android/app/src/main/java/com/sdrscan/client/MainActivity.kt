@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -115,6 +116,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -134,8 +138,20 @@ class MainActivity : ComponentActivity() {
     private val notifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    // Tablets get the whole screen for the console: hide the system status bar
+    // (clock/notifications) and the navigation bar; they can still be revealed
+    // temporarily with a swipe from the screen edge.
+    private val isTablet: Boolean
+        get() = resources.configuration.smallestScreenWidthDp >= 600 &&
+            !packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK) &&
+            !packageManager.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (isTablet) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            hideSystemBars()
+        }
 
         if (Build.VERSION.SDK_INT >= 33) {
             notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -147,9 +163,26 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             SdrScanTheme {
-                App(host, port)
+                App(host, port, isTablet)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (isTablet) hideSystemBars()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && isTablet) hideSystemBars()
+    }
+
+    private fun hideSystemBars() {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
     }
 }
 
@@ -209,7 +242,7 @@ private fun TopBarField(
 }
 
 @Composable
-fun App(initialHost: String, initialPort: Int) {
+fun App(initialHost: String, initialPort: Int, immersive: Boolean = false) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("sdrscan", android.content.Context.MODE_PRIVATE) }
     val connected by SdrState.connected.collectAsState()
@@ -303,7 +336,7 @@ fun App(initialHost: String, initialPort: Int) {
         Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .safeDrawingPadding(),
+            .then(if (immersive) Modifier.displayCutoutPadding() else Modifier.safeDrawingPadding()),
     ) {
         val wide = maxWidth >= 840.dp || isTv
         val baseDensity = LocalDensity.current
@@ -1146,23 +1179,38 @@ private fun TvScannerTab(status: Status, signals: List<Recording>) {
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f),
                         )
+                        Text("додано: ${local.size}", color = Muted, fontSize = 10.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable {
+                                    deleteAfterSync = !deleteAfterSync
+                                    prefs.edit().putBoolean("delete_after_sync", deleteAfterSync).apply()
+                                },
+                        ) {
+                            Checkbox(
+                                checked = deleteAfterSync,
+                                onCheckedChange = {
+                                    deleteAfterSync = it
+                                    prefs.edit().putBoolean("delete_after_sync", it).apply()
+                                },
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "Видаляти з сервера після синхронізації",
+                                color = Color(0xFFE6EDF3),
+                                fontSize = 10.sp,
+                                maxLines = 2,
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
                         TvButton("⟳ Синхронізувати", {
                             SdrService.send(context, SdrService.ACTION_SYNC)
                         })
-                    }
-                    Text("додано: ${local.size}", color = Muted, fontSize = 10.sp)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.clickable {
-                            deleteAfterSync = !deleteAfterSync
-                            prefs.edit().putBoolean("delete_after_sync", deleteAfterSync).apply()
-                        },
-                    ) {
-                        Checkbox(checked = deleteAfterSync, onCheckedChange = {
-                            deleteAfterSync = it
-                            prefs.edit().putBoolean("delete_after_sync", it).apply()
-                        })
-                        Text("Видаляти з сервера після синхронізації", color = Color(0xFFE6EDF3), fontSize = 10.sp)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
