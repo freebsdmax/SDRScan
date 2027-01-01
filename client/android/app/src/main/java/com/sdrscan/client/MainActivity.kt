@@ -79,6 +79,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -480,10 +481,21 @@ private fun TvScannerTab(status: Status, signals: List<Recording>) {
     var mode by remember { mutableStateOf("wfm") }
     var stepKhz by remember { mutableStateOf("5.0") }
     var modeMenu by remember { mutableStateOf(false) }
-    var showFreqDialog by remember { mutableStateOf(false) }
+    var showFreqPanel by remember { mutableStateOf(false) }
     var showIgnoredDialog by remember { mutableStateOf(false) }
     var showRecordFilterDialog by remember { mutableStateOf(false) }
     var deleteAfterSync by remember { mutableStateOf(false) }
+    val entries = remember { mutableStateListOf<UiEntry>() }
+    var ignored by remember { mutableStateOf(profile.ignoredFreqs) }
+    var ignoredInput by remember { mutableStateOf("") }
+    var recFilterText by remember { mutableStateOf("33") }
+    var recFilterDwell by remember { mutableStateOf("400") }
+    var recFilterHang by remember { mutableStateOf("1200") }
+    LaunchedEffect(profile) {
+        entries.clear()
+        entries.addAll(profile.entries.map { UiEntry.from(it) })
+        ignored = profile.ignoredFreqs
+    }
     val modes = listOf("nfm", "wfm", "am", "usb", "lsb", "p25", "dmr", "nxdn", "nxdn96")
 
     fun sendTune(mhz: Double) {
@@ -664,10 +676,10 @@ private fun TvScannerTab(status: Status, signals: List<Recording>) {
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedButton(
-                onClick = { showFreqDialog = true },
+                onClick = { showFreqPanel = !showFreqPanel },
                 modifier = Modifier.height(30.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-            ) { Text("▶ Налаштування частот", fontSize = 10.sp) }
+            ) { Text(if (showFreqPanel) "▼ Налаштування частот" else "▶ Налаштування частот", fontSize = 10.sp) }
             OutlinedButton(
                 onClick = { showIgnoredDialog = true },
                 modifier = Modifier.height(30.dp),
@@ -678,6 +690,78 @@ private fun TvScannerTab(status: Status, signals: List<Recording>) {
                 modifier = Modifier.height(30.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
             ) { Text("Фільтр запису…", fontSize = 10.sp) }
+        }
+
+        if (showFreqPanel) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF141C26))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .heightIn(max = 250.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text("ПРОФІЛЬ СКАНУВАННЯ", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Тип · Частота, MHz / діапазон: від — до, крок кГц · Режим · Назва",
+                    color = Muted,
+                    fontSize = 9.sp,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+                entries.forEachIndexed { index, entry ->
+                    EntryRow(
+                        entry = entry,
+                        onChange = { if (index in entries.indices) entries[index] = it },
+                        onDelete = { if (index in entries.indices) entries.removeAt(index) },
+                    )
+                }
+                Row(
+                    Modifier.padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { entries.add(UiEntry(kind = "freq")) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) { Text("+ Частота", fontSize = 10.sp) }
+                    OutlinedButton(
+                        onClick = {
+                            entries.add(UiEntry(kind = "range", start = "144", end = "146", step = "12.5"))
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) { Text("+ Діапазон", fontSize = 10.sp) }
+                    OutlinedButton(
+                        onClick = { entries.clear() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) { Text("Очистити список", fontSize = 10.sp) }
+                    Button(
+                        onClick = {
+                            val built = Profile(
+                                name = profile.name,
+                                entries = entries.mapNotNull { it.toEntry() },
+                                ignoredFreqs = ignored,
+                                squelchDb = profile.squelchDb,
+                                minSignalMs = recFilterDwell.toIntOrNull() ?: profile.minSignalMs,
+                                hangMs = recFilterHang.toIntOrNull() ?: profile.hangMs,
+                            )
+                            SdrService.send(context, SdrService.ACTION_PROFILE) {
+                                putExtra(SdrService.EXTRA_PROFILE, built.toJson().toString())
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    ) { Text("Застосувати", fontSize = 10.sp) }
+                    OutlinedButton(
+                        onClick = { showIgnoredDialog = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) { Text("Пропущені частоти…", fontSize = 10.sp) }
+                    Text(
+                        "профіль «${profile.name}», точок: ${entries.size}",
+                        color = Muted,
+                        fontSize = 9.sp,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
+            }
         }
 
         Row(
@@ -796,58 +880,69 @@ private fun TvScannerTab(status: Status, signals: List<Recording>) {
         }
     }
 
-    if (showFreqDialog) {
-        AlertDialog(
-            onDismissRequest = { showFreqDialog = false },
-            title = { Text("Налаштування частот") },
-            text = {
-                Column(Modifier.width(420.dp).heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                    Text("Частоти профілю «${profile.name}»", color = Accent, fontSize = 11.sp)
-                    Spacer(Modifier.height(6.dp))
-                    if (profile.entries.isEmpty()) {
-                        Text("Профіль порожній — додайте частоти у вкладці «Профіль».", color = Muted, fontSize = 11.sp)
-                    }
-                    profile.entries.forEachIndexed { index, entry ->
-                        val value = if (entry.kind == "freq" && entry.freqMhz != null) {
-                            String.format(Locale.US, "%.4f MHz", entry.freqMhz)
-                        } else {
-                            String.format(
-                                Locale.US, "%.3f–%.3f MHz (крок %.1f кГц)",
-                                entry.startMhz ?: 0.0, entry.endMhz ?: 0.0, entry.stepKhz,
-                            )
-                        }
-                        Text(
-                            "${index + 1}. $value · ${entry.mode.uppercase()} · ${entry.name ?: ""}",
-                            color = Color(0xFFE6EDF3),
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(vertical = 3.dp),
-                        )
-                    }
-                }
-            },
-            confirmButton = { Button(onClick = { showFreqDialog = false }) { Text("Закрити") } },
-            dismissButton = {
-                TextButton(onClick = { showFreqDialog = false }) { Text("Скасувати") }
-            },
-        )
-    }
     if (showIgnoredDialog) {
         AlertDialog(
             onDismissRequest = { showIgnoredDialog = false },
             title = { Text("Пропущені частоти") },
             text = {
-                Column(Modifier.width(420.dp).heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                    if (profile.ignoredFreqs.isEmpty()) {
-                        Text("Пропущених частот немає", color = Muted, fontSize = 11.sp)
-                    } else {
-                        profile.ignoredFreqs.forEach { hz ->
-                            Text(String.format(Locale.US, "%.4f MHz", hz / 1e6), color = Color(0xFFE6EDF3), fontSize = 12.sp)
+                Column(Modifier.width(520.dp)) {
+                    Text(
+                        "Ці частоти сканер і далі бачить на спектрі й перевіряє, але не створює для них нових записів.",
+                        color = Muted,
+                        fontSize = 10.sp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        if (ignored.isEmpty()) {
+                            Text("Список порожній — жодна частота не пропускається.", color = Muted, fontSize = 11.sp)
                         }
+                        ignored.forEach { hz ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(String.format(Locale.US, "%.4f MHz", hz / 1e6), color = Color(0xFFE6EDF3), fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { ignored = ignored - hz }) { Text("✕") }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = ignoredInput,
+                            onValueChange = { ignoredInput = it },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            label = { Text("Частота, МГц", fontSize = 10.sp) },
+                        )
+                        Button(onClick = {
+                            val v = ignoredInput.replace(',', '.').toDoubleOrNull()
+                            if (v != null && v > 0.0) {
+                                val hz = Math.round(v * 1e6)
+                                if (hz !in ignored) ignored = ignored + hz
+                                ignoredInput = ""
+                            }
+                        }) { Text("Додати", fontSize = 11.sp) }
                     }
                 }
             },
-            confirmButton = { Button(onClick = { showIgnoredDialog = false }) { Text("Закрити") } },
-            dismissButton = { TextButton(onClick = { showIgnoredDialog = false }) { Text("Скасувати") } },
+            confirmButton = {
+                Button(onClick = {
+                    val updated = profile.copy(ignoredFreqs = ignored)
+                    SdrService.send(context, SdrService.ACTION_PROFILE) {
+                        putExtra(SdrService.EXTRA_PROFILE, updated.toJson().toString())
+                    }
+                    showIgnoredDialog = false
+                }) { Text("Зберегти") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { ignored = emptyList() }) { Text("Очистити все") }
+                    TextButton(onClick = { showIgnoredDialog = false }) { Text("Скасувати") }
+                }
+            },
         )
     }
     if (showRecordFilterDialog) {
@@ -855,16 +950,66 @@ private fun TvScannerTab(status: Status, signals: List<Recording>) {
             onDismissRequest = { showRecordFilterDialog = false },
             title = { Text("Фільтр запису") },
             text = {
-                Column(Modifier.width(420.dp)) {
+                Column(Modifier.width(560.dp)) {
+                    Text(
+                        "Що вважати сигналом і записувати. Більші пороги — суворіше: менше хибних записів, але можна пропустити слабкий сигнал. Зміни діють одразу після «Застосувати».",
+                        color = Muted,
+                        fontSize = 10.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = recFilterText,
+                            onValueChange = { recFilterText = it.filter { ch -> ch.isDigit() } },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            label = { Text("Частка блоків, %", fontSize = 10.sp) },
+                        )
+                        OutlinedTextField(
+                            value = recFilterDwell,
+                            onValueChange = { recFilterDwell = it.filter { ch -> ch.isDigit() } },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            label = { Text("Мін. сигнал, мс", fontSize = 10.sp) },
+                        )
+                        OutlinedTextField(
+                            value = recFilterHang,
+                            onValueChange = { recFilterHang = it.filter { ch -> ch.isDigit() } },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            label = { Text("Утримання, мс", fontSize = 10.sp) },
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = deleteAfterSync, onCheckedChange = { deleteAfterSync = it })
                         Text("Видаляти з сервера після синхронізації", color = Color(0xFFE6EDF3), fontSize = 11.sp)
                     }
-                    Text("Фільтр запису застосовується до нових записів на сервері.", color = Muted, fontSize = 10.sp)
+                    Text("Пороги застосовуються до профілю сканування (мін. сигнал / утримання).", color = Muted, fontSize = 9.sp)
                 }
             },
-            confirmButton = { Button(onClick = { showRecordFilterDialog = false }) { Text("Закрити") } },
-            dismissButton = { TextButton(onClick = { showRecordFilterDialog = false }) { Text("Скасувати") } },
+            confirmButton = {
+                Button(onClick = {
+                    val updated = profile.copy(
+                        minSignalMs = recFilterDwell.toIntOrNull() ?: profile.minSignalMs,
+                        hangMs = recFilterHang.toIntOrNull() ?: profile.hangMs,
+                    )
+                    SdrService.send(context, SdrService.ACTION_PROFILE) {
+                        putExtra(SdrService.EXTRA_PROFILE, updated.toJson().toString())
+                    }
+                    showRecordFilterDialog = false
+                }) { Text("Застосувати") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        recFilterText = "33"
+                        recFilterDwell = profile.minSignalMs.toString()
+                        recFilterHang = profile.hangMs.toString()
+                    }) { Text("Скинути зміни") }
+                    TextButton(onClick = { showRecordFilterDialog = false }) { Text("Закрити") }
+                }
+            },
         )
     }
 }
@@ -1221,6 +1366,28 @@ fun CycleButton(
         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
     ) {
         Text("$label: $value", fontSize = 10.sp, maxLines = 1)
+    }
+}
+
+@Composable
+fun VerticalSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    valueText: String,
+    onChange: (Float) -> Unit,
+) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(valueText, color = Color(0xFFE6EDF3), fontSize = 9.sp)
+        Box(Modifier.width(34.dp).height(130.dp), contentAlignment = Alignment.Center) {
+            Slider(
+                value = value.coerceIn(range.start, range.endInclusive),
+                onValueChange = onChange,
+                valueRange = range,
+                modifier = Modifier.width(130.dp).rotate(-90f),
+            )
+        }
+        Text(label, color = Muted, fontSize = 9.sp)
     }
 }
 
@@ -2205,18 +2372,39 @@ fun SpectrumTab(status: Status, profile: Profile) {
             )
         }
 
-        SliderRow(
-            "Контраст", contrast, 0.5f..4f,
-            String.format(Locale.US, "%.2f", contrast),
-        ) { contrast = it }
-        SliderRow(
-            "Зсув", offset, -0.5f..0.9f,
-            String.format(Locale.US, "%+.2f", offset),
-        ) { offset = it }
-        SliderRow(
-            "Зум", zoom, 1f..8f,
-            String.format(Locale.US, "×%.2f", zoom),
-        ) { zoom = it }
+        if (tabletLayout) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                VerticalSlider(
+                    "Зум", zoom, 1f..8f,
+                    String.format(Locale.US, "×%.2f", zoom),
+                ) { zoom = it }
+                VerticalSlider(
+                    "Контраст", contrast, 0.5f..4f,
+                    String.format(Locale.US, "%.2f", contrast),
+                ) { contrast = it }
+                VerticalSlider(
+                    "Зсув", offset, -0.5f..0.9f,
+                    String.format(Locale.US, "%+.2f", offset),
+                ) { offset = it }
+            }
+        } else {
+            SliderRow(
+                "Контраст", contrast, 0.5f..4f,
+                String.format(Locale.US, "%.2f", contrast),
+            ) { contrast = it }
+            SliderRow(
+                "Зсув", offset, -0.5f..0.9f,
+                String.format(Locale.US, "%+.2f", offset),
+            ) { offset = it }
+            SliderRow(
+                "Зум", zoom, 1f..8f,
+                String.format(Locale.US, "×%.2f", zoom),
+            ) { zoom = it }
+        }
 
         Row(
             Modifier.fillMaxWidth().padding(top = 2.dp),
@@ -2421,7 +2609,7 @@ fun SpectrumTab(status: Status, profile: Profile) {
                 }
                 Column(
                     Modifier
-                        .width(300.dp)
+                        .width(240.dp)
                         .fillMaxHeight()
                         .verticalScroll(rememberScrollState())
                         .padding(top = 4.dp, end = 6.dp, bottom = 6.dp),
