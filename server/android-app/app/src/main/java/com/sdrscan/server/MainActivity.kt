@@ -631,67 +631,60 @@ fun AppScreen() {
     ) {
         val wide = maxWidth >= 840.dp || isTv
         if (wide) {
-            Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)) {
+            Column(Modifier.fillMaxSize()) {
                 Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .background(Panel)
+                        .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("SDR", fontWeight = FontWeight.Bold, fontSize = 24.sp, color = TextMain)
-                            Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 24.sp)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                "SERVER" + if (versionName.isNotBlank()) " · v$versionName" else "",
-                                color = Muted,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.2.sp,
-                            )
+                    Text("SDR", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextMain)
+                    Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        "SERVER" + if (versionName.isNotBlank()) " · v$versionName" else "",
+                        color = Muted,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.0.sp,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Row(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        tabTitles.forEachIndexed { index, title ->
+                            val active = index == tab
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (active) Accent else Color.Transparent)
+                                    .clickable { tab = index },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    title,
+                                    color = if (active) AccentDark else TextMain,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
+                    Spacer(Modifier.width(8.dp))
                     when {
                         running -> StatusBadge("ПРАЦЮЄ", Accent)
                         starting -> StatusBadge("ЗАПУСК…", Warn)
                         else -> StatusBadge("ЗУПИНЕНО", Danger)
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Panel)
-                        .border(1.dp, Line, RoundedCornerShape(10.dp))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    tabTitles.forEachIndexed { index, title ->
-                        val active = index == tab
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (active) Accent else Color.Transparent)
-                                .clickable { tab = index }
-                                .padding(
-                                    horizontal = 6.dp,
-                                    vertical = if (isTv) 13.dp else 10.dp,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                title,
-                                color = if (active) AccentDark else TextMain,
-                                fontSize = if (isTv) 15.sp else 13.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Box(Modifier.weight(1f).fillMaxWidth()) {
+                Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)) {
                     tabContent()
                 }
             }

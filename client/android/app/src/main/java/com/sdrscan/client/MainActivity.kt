@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -39,6 +40,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -80,6 +82,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -88,6 +91,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.text.style.TextOverflow
@@ -154,6 +158,37 @@ fun SdrScanTheme(content: @Composable () -> Unit) {
             content()
         }
     }
+}
+
+@Composable
+private fun TopBarField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    width: androidx.compose.ui.unit.Dp,
+    placeholder: String,
+) {
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        textStyle = TextStyle(color = Color(0xFFE6EDF3), fontSize = 11.sp),
+        cursorBrush = SolidColor(Accent),
+        modifier = Modifier
+            .width(width)
+            .height(30.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xFF0F1720))
+            .border(1.dp, Color(0xFF263548), RoundedCornerShape(6.dp))
+            .padding(horizontal = 7.dp, vertical = 6.dp),
+        decorationBox = { inner ->
+            Box(contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) {
+                    Text(placeholder, color = Muted, fontSize = 10.sp, maxLines = 1)
+                }
+                inner()
+            }
+        },
+    )
 }
 
 @Composable
@@ -235,95 +270,95 @@ fun App(initialHost: String, initialPort: Int) {
     ) {
         val wide = maxWidth >= 840.dp || isTv
         if (wide) {
-            Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)) {
+            Column(Modifier.fillMaxSize()) {
                 Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .background(Color(0xFF0F1720))
+                        .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("SDR", fontWeight = FontWeight.Bold, fontSize = 22.sp, color = Color(0xFFE6EDF3))
-                    Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                    Text("SDR", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color(0xFFE6EDF3))
+                    Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        tabTitles.forEachIndexed { index, title ->
+                            val selected = tab == index
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (selected) Accent else Color.Transparent)
+                                    .clickable { tab = index },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    title,
+                                    color = if (selected) Color(0xFF04110A) else Color(0xFFB8C7D6),
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    TopBarField(host, { host = it }, width = if (isTv) 118.dp else 130.dp, placeholder = "IP")
+                    Text(":", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 2.dp))
+                    TopBarField(port, { port = it }, width = 48.dp, placeholder = "порт")
+                    Spacer(Modifier.width(5.dp))
+                    Button(
+                        onClick = connect,
+                        modifier = Modifier.height(30.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        shape = RoundedCornerShape(6.dp),
+                    ) { Text(if (connected) "Off" else "On", fontSize = 11.sp) }
+                    Spacer(Modifier.width(7.dp))
+                    Box(
+                        Modifier
+                            .size(7.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (connected) Accent else Danger),
+                    )
                     Spacer(Modifier.width(4.dp))
                     Text(
                         if (connected) "online" else "offline",
                         color = if (connected) Accent else Danger,
-                        fontSize = 12.sp,
+                        fontSize = 10.sp,
                     )
-                    Spacer(Modifier.weight(1f))
-                    OutlinedTextField(
-                        value = host,
-                        onValueChange = { host = it },
-                        modifier = Modifier.width(220.dp),
-                        singleLine = true,
-                        label = { Text("IP / хост") },
-                    )
-                    OutlinedTextField(
-                        value = port,
-                        onValueChange = { port = it },
-                        modifier = Modifier.width(96.dp),
-                        singleLine = true,
-                        label = { Text("порт") },
-                    )
-                    Button(onClick = connect) { Text(if (connected) "Off" else "On") }
                 }
                 if (message.isNotBlank()) {
                     Text(
                         message,
                         color = Color(0xFFFFB020),
-                        fontSize = 11.sp,
-                        maxLines = 2,
-                        modifier = Modifier.padding(top = 3.dp),
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFF0F1720))
+                            .padding(horizontal = 10.dp, vertical = 2.dp),
                     )
                 }
                 update?.let { info ->
                     Text(
                         "⬇ Доступне оновлення ${info.version} — завантажити",
                         color = Color(0xFF04110A),
-                        fontSize = 12.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
-                            .padding(top = 4.dp)
                             .fillMaxWidth()
-                            .background(Accent, RoundedCornerShape(8.dp))
+                            .background(Accent)
                             .clickable { Updater.openUrl(context, info.downloadUrl) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .padding(horizontal = 10.dp, vertical = 3.dp),
                     )
                 }
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF0F1720))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    tabTitles.forEachIndexed { index, title ->
-                        val selected = tab == index
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (selected) Accent else Color.Transparent)
-                                .clickable { tab = index }
-                                .padding(
-                                    horizontal = 4.dp,
-                                    vertical = if (isTv) 12.dp else 9.dp,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                title,
-                                color = if (selected) Color(0xFF04110A) else Color(0xFFE6EDF3),
-                                fontSize = if (isTv) 14.sp else 12.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Box(Modifier.weight(1f).fillMaxWidth()) {
+                Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)) {
                     tabContent()
                 }
             }
