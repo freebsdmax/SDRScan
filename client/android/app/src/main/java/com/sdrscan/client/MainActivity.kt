@@ -242,6 +242,38 @@ private fun TopBarField(
 }
 
 @Composable
+private fun PhoneHeaderField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String,
+) {
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        textStyle = TextStyle(color = Color(0xFFE6EDF3), fontSize = 12.sp),
+        cursorBrush = SolidColor(Accent),
+        modifier = modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xFF0F1720))
+            .border(1.dp, Color(0xFF263548), RoundedCornerShape(6.dp)),
+        decorationBox = { inner ->
+            Box(
+                Modifier.fillMaxSize().padding(horizontal = 6.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (value.isEmpty()) {
+                    Text(placeholder, color = Muted, fontSize = 10.sp, maxLines = 1)
+                }
+                inner()
+            }
+        },
+    )
+}
+
+@Composable
 fun App(initialHost: String, initialPort: Int, immersive: Boolean = false) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("sdrscan", android.content.Context.MODE_PRIVATE) }
@@ -444,38 +476,42 @@ fun App(initialHost: String, initialPort: Int, immersive: Boolean = false) {
         } else {
             Column(Modifier.fillMaxSize()) {
                 Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("SDR", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color(0xFFE6EDF3))
-                        Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            if (connected) "online" else "offline",
-                            color = if (connected) Accent else Danger,
-                            fontSize = 12.sp,
-                        )
-                    }
-
                     Row(
-                        Modifier.padding(top = 8.dp),
+                        Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        OutlinedTextField(
+                        Text("SDR", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color(0xFFE6EDF3))
+                        Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                        Spacer(Modifier.width(5.dp))
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(if (connected) Accent else Danger),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        PhoneHeaderField(
                             value = host,
                             onValueChange = { host = it },
                             modifier = Modifier.weight(1f),
-                            singleLine = true,
-                            label = { Text("IP / хост") },
+                            placeholder = "IP / хост",
                         )
-                        Spacer(Modifier.width(6.dp))
-                        OutlinedTextField(
+                        Spacer(Modifier.width(4.dp))
+                        PhoneHeaderField(
                             value = port,
                             onValueChange = { port = it },
-                            modifier = Modifier.width(78.dp),
-                            singleLine = true,
-                            label = { Text("порт") },
+                            modifier = Modifier.width(52.dp),
+                            placeholder = "порт",
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Button(onClick = connect) { Text(if (connected) "Off" else "On") }
+                        Spacer(Modifier.width(4.dp))
+                        Button(
+                            onClick = connect,
+                            modifier = Modifier.height(32.dp).defaultMinSize(minWidth = 1.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            shape = RoundedCornerShape(6.dp),
+                        ) {
+                            Text(if (connected) "Off" else "On", fontSize = 11.sp)
+                        }
                     }
 
                     update?.let { info ->
