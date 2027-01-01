@@ -83,6 +83,10 @@ class SdrService : Service(), SdrClient.Listener {
         const val EXTRA_CHANNELS = "channels"
         const val EXTRA_TILE_PERCENT = "tile_percent"
         const val EXTRA_NAME = "name"
+        const val EXTRA_FPS = "fps"
+        const val EXTRA_WINDOW = "window"
+        const val EXTRA_ORDER = "order"
+        const val EXTRA_AUDIO = "audio"
 
         const val DEFAULT_PORT = 47391
 
@@ -259,6 +263,10 @@ class SdrService : Service(), SdrClient.Listener {
                 if (intent.hasExtra(EXTRA_FFT)) payload.put("fft", intent.getIntExtra(EXTRA_FFT, 1024))
                 if (intent.hasExtra(EXTRA_AVG)) payload.put("avg", intent.getIntExtra(EXTRA_AVG, 8))
                 if (intent.hasExtra(EXTRA_FLATTEN)) payload.put("flatten", intent.getBooleanExtra(EXTRA_FLATTEN, false))
+                if (intent.hasExtra(EXTRA_FPS)) payload.put("fps", intent.getStringExtra(EXTRA_FPS) ?: "auto")
+                if (intent.hasExtra(EXTRA_WINDOW)) payload.put("window", intent.getStringExtra(EXTRA_WINDOW))
+                if (intent.hasExtra(EXTRA_ORDER)) payload.put("order", intent.getIntExtra(EXTRA_ORDER, 0))
+                if (intent.hasExtra(EXTRA_AUDIO)) payload.put("audio", intent.getBooleanExtra(EXTRA_AUDIO, true))
                 client.send(payload)
             }
             ACTION_SAMPLE_RATE -> client.send(

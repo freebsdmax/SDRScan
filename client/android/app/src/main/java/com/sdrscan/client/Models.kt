@@ -451,6 +451,70 @@ data class PanoramaSlice(
     }
 }
 
+data class ScanTileInfo(
+    val centerHz: Long = 0,
+    val spanHz: Double = 0.0,
+    val lowHz: Double = 0.0,
+    val highHz: Double = 0.0,
+    val bandSearch: Boolean = false,
+    val entryFreq: Long? = null,
+    val name: String? = null,
+    val mode: String = "",
+) {
+    companion object {
+        fun fromJson(json: JSONObject) = ScanTileInfo(
+            centerHz = json.optLong("center_hz", 0),
+            spanHz = json.optDouble("span_hz", 0.0),
+            lowHz = json.optDouble("low_hz", 0.0),
+            highHz = json.optDouble("high_hz", 0.0),
+            bandSearch = json.optBoolean("band_search", false),
+            entryFreq = if (json.has("entry_freq") && !json.isNull("entry_freq")) json.optLong("entry_freq") else null,
+            name = if (json.isNull("name")) null else json.optString("name"),
+            mode = json.optString("mode", ""),
+        )
+    }
+}
+
+data class ActiveChannelInfo(
+    val freq: Long = 0,
+    val mode: String = "",
+    val name: String? = null,
+    val state: String = "",
+    val snr: Double? = null,
+    val spectralSnr: Double? = null,
+    val bandSearch: Boolean = false,
+    val kind: String = "",
+    val gateKind: String = "",
+    val signalMs: Long = 0,
+    val evalMs: Long = 0,
+    val sharePct: Double? = null,
+    val rejectReason: String? = null,
+) {
+    companion object {
+        private fun optDoubleOrNull(json: JSONObject, key: String): Double? =
+            if (json.has(key) && !json.isNull(key)) {
+                val v = json.optDouble(key, Double.NaN)
+                if (v.isFinite()) v else null
+            } else null
+
+        fun fromJson(json: JSONObject) = ActiveChannelInfo(
+            freq = json.optLong("freq", 0),
+            mode = json.optString("mode", ""),
+            name = if (json.isNull("name")) null else json.optString("name"),
+            state = json.optString("state", ""),
+            snr = optDoubleOrNull(json, "snr"),
+            spectralSnr = optDoubleOrNull(json, "spectral_snr"),
+            bandSearch = json.optBoolean("band_search", false),
+            kind = json.optString("kind", ""),
+            gateKind = json.optString("gate_kind", ""),
+            signalMs = json.optLong("signal_ms", 0),
+            evalMs = json.optLong("eval_ms", 0),
+            sharePct = optDoubleOrNull(json, "share_pct"),
+            rejectReason = if (json.isNull("reject_reason")) null else json.optString("reject_reason"),
+        )
+    }
+}
+
 data class Status(
     val state: String = "idle",
     val freq: Long = 0,
@@ -475,6 +539,12 @@ data class Status(
     val recordFilter: JSONObject? = null,
     val recordFilterBuiltins: JSONObject? = null,
     val recordFilterPresets: JSONObject? = null,
+    val channelFilterWindow: String? = null,
+    val channelFilterOrder: Int? = null,
+    val filterAudio: Boolean? = null,
+    val spectrumFps: String? = null,
+    val scanTile: ScanTileInfo? = null,
+    val activeChannels: List<ActiveChannelInfo> = emptyList(),
     val multi: Boolean? = null,
     val connectedDevices: Int? = null,
     val multiOverlapPercent: Double? = null,
@@ -551,6 +621,22 @@ data class Status(
                 recordFilter = json.optJSONObject("record_filter"),
                 recordFilterBuiltins = json.optJSONObject("record_filter_builtins"),
                 recordFilterPresets = json.optJSONObject("record_filter_presets"),
+                channelFilterWindow = if (json.has("channel_filter_window") && !json.isNull("channel_filter_window"))
+                    json.optString("channel_filter_window", "blackman-harris-4") else null,
+                channelFilterOrder = if (json.has("channel_filter_order") && !json.isNull("channel_filter_order"))
+                    json.optInt("channel_filter_order", 0) else null,
+                filterAudio = if (json.has("filter_audio") && !json.isNull("filter_audio"))
+                    json.optBoolean("filter_audio", true) else null,
+                spectrumFps = if (json.has("spectrum_fps") && !json.isNull("spectrum_fps"))
+                    json.optString("spectrum_fps", "auto") else null,
+                scanTile = json.optJSONObject("scan_tile")?.let { ScanTileInfo.fromJson(it) },
+                activeChannels = buildList {
+                    json.optJSONArray("active_channels")?.let { array ->
+                        for (i in 0 until array.length()) {
+                            array.optJSONObject(i)?.let { add(ActiveChannelInfo.fromJson(it)) }
+                        }
+                    }
+                },
                 multi = if (json.has("multi") && !json.isNull("multi")) json.optBoolean("multi", false) else null,
                 connectedDevices = if (json.has("connected_devices") && !json.isNull("connected_devices"))
                     json.optInt("connected_devices") else null,

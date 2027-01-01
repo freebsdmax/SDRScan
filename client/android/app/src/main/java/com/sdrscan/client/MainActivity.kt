@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -84,6 +85,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -121,9 +123,9 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-private val Accent = Color(0xFF39D98A)
-private val Danger = Color(0xFFFF5D5D)
-private val Muted = Color(0xFF8B98A5)
+internal val Accent = Color(0xFF39D98A)
+internal val Danger = Color(0xFFFF5D5D)
+internal val Muted = Color(0xFF8B98A5)
 
 private var mediaPlayer: MediaPlayer? = null
 
@@ -185,15 +187,15 @@ private fun TopBarField(
         value = value,
         onValueChange = onValueChange,
         singleLine = true,
-        textStyle = TextStyle(color = Color(0xFFE6EDF3), fontSize = 11.sp),
+        textStyle = TextStyle(color = Color(0xFFE6EDF3), fontSize = 10.sp),
         cursorBrush = SolidColor(Accent),
         modifier = Modifier
             .width(width)
-            .height(30.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .height(24.dp)
+            .clip(RoundedCornerShape(5.dp))
             .background(Color(0xFF0F1720))
-            .border(1.dp, Color(0xFF263548), RoundedCornerShape(6.dp))
-            .padding(horizontal = 7.dp, vertical = 6.dp),
+            .border(1.dp, Color(0xFF263548), RoundedCornerShape(5.dp))
+            .padding(horizontal = 6.dp, vertical = 3.dp),
         decorationBox = { inner ->
             Box(contentAlignment = Alignment.CenterStart) {
                 if (value.isEmpty()) {
@@ -241,8 +243,7 @@ fun App(initialHost: String, initialPort: Int) {
             context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
     }
     val tabTitles = listOf(
-        "Сканер", "Спектр", "Профіль", "Пристрої", "UVD-декодер",
-        "Аналіз", "IQ-аналіз", "Записи",
+        "Сканер", "Спектр", "Пристрої", "UVD-декодер", "Аналіз записів", "Сервер",
     )
     val connect: () -> Unit = {
         if (connected) {
@@ -267,12 +268,10 @@ fun App(initialHost: String, initialPort: Int) {
         when (tab) {
             0 -> ScannerTab(status, signals)
             1 -> SpectrumTab(status, profile)
-            2 -> ProfileTab(profile, status)
-            3 -> DevicesTab(status)
-            4 -> UvdTab(status)
-            5 -> AnalysisTab(signals, local)
-            6 -> IqAnalysisTab()
-            else -> RecordingsTab(signals, local)
+            2 -> DevicesTab(status)
+            3 -> UvdTab(status)
+            4 -> AnalysisScreen(signals, local)
+            else -> ServerTab()
         }
     }
 
@@ -283,182 +282,188 @@ fun App(initialHost: String, initialPort: Int) {
             .safeDrawingPadding(),
     ) {
         val wide = maxWidth >= 840.dp || isTv
+        val baseDensity = LocalDensity.current
+        val compactDensity = if (isTv) Density(baseDensity.density / 1.18f, baseDensity.fontScale) else baseDensity
         if (wide) {
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(46.dp)
-                        .background(Color(0xFF0F1720))
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("SDR", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color(0xFFE6EDF3))
-                    Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Spacer(Modifier.width(8.dp))
+            CompositionLocalProvider(LocalDensity provides compactDensity) {
+                Column(Modifier.fillMaxSize()) {
                     Row(
-                        Modifier.weight(1f).fillMaxHeight(),
+                        Modifier
+                            .fillMaxWidth()
+                            .height(32.dp)
+                            .background(Color(0xFF0F1720))
+                            .padding(horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        tabTitles.forEachIndexed { index, title ->
-                            val selected = tab == index
-                            Box(
-                                Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (selected) Accent else Color.Transparent)
-                                    .clickable { tab = index },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    title,
-                                    color = if (selected) Color(0xFF04110A) else Color(0xFFB8C7D6),
-                                    fontSize = 11.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 1,
-                                )
+                        Text("SDR", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFFE6EDF3))
+                        Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Spacer(Modifier.width(5.dp))
+                        Box(Modifier.width(1.dp).height(14.dp).background(Color(0xFF2A3948)))
+                        Spacer(Modifier.width(4.dp))
+                        Row(
+                            Modifier.weight(1f).fillMaxHeight(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(1.dp),
+                        ) {
+                            tabTitles.forEachIndexed { index, title ->
+                                val selected = tab == index
+                                Box(
+                                    Modifier
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(if (selected) Accent else Color.Transparent)
+                                        .clickable { tab = index }
+                                        .padding(horizontal = 9.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        title,
+                                        color = if (selected) Color(0xFF04110A) else Color(0xFFB8C7D6),
+                                        fontSize = 10.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
+                        Spacer(Modifier.width(6.dp))
+                        TopBarField(host, { host = it }, width = if (isTv) 82.dp else 104.dp, placeholder = "IP")
+                        Text(":", color = Muted, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 2.dp))
+                        TopBarField(port, { port = it }, width = 42.dp, placeholder = "порт")
+                        Spacer(Modifier.width(4.dp))
+                        Button(
+                            onClick = connect,
+                            modifier = Modifier.height(24.dp).defaultMinSize(minWidth = 1.dp),
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
+                            shape = RoundedCornerShape(5.dp),
+                        ) { Text(if (connected) "Off" else "On", fontSize = 10.sp) }
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(if (connected) Accent else Danger),
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            if (connected) "online" else "offline",
+                            color = if (connected) Accent else Danger,
+                            fontSize = 9.sp,
+                        )
                     }
-                    Spacer(Modifier.width(8.dp))
-                    TopBarField(host, { host = it }, width = if (isTv) 118.dp else 130.dp, placeholder = "IP")
-                    Text(":", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 2.dp))
-                    TopBarField(port, { port = it }, width = 48.dp, placeholder = "порт")
-                    Spacer(Modifier.width(5.dp))
-                    Button(
-                        onClick = connect,
-                        modifier = Modifier.height(30.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                        shape = RoundedCornerShape(6.dp),
-                    ) { Text(if (connected) "Off" else "On", fontSize = 11.sp) }
-                    Spacer(Modifier.width(7.dp))
-                    Box(
-                        Modifier
-                            .size(7.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(if (connected) Accent else Danger),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        if (connected) "online" else "offline",
-                        color = if (connected) Accent else Danger,
-                        fontSize = 10.sp,
-                    )
-                }
-                if (message.isNotBlank()) {
-                    Text(
-                        message,
-                        color = Color(0xFFFFB020),
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color(0xFF0F1720))
-                            .padding(horizontal = 10.dp, vertical = 2.dp),
-                    )
-                }
-                update?.let { info ->
-                    Text(
-                        "⬇ Доступне оновлення ${info.version} — завантажити",
-                        color = Color(0xFF04110A),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Accent)
-                            .clickable { Updater.openUrl(context, info.downloadUrl) }
-                            .padding(horizontal = 10.dp, vertical = 3.dp),
-                    )
-                }
-                Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp)) {
-                    val baseDensity = LocalDensity.current
-                    CompositionLocalProvider(
-                        LocalDensity provides if (isTv) {
-                            Density(baseDensity.density / 1.18f, baseDensity.fontScale)
-                        } else {
-                            baseDensity
-                        },
-                    ) {
+                    update?.let { info ->
+                        Text(
+                            "⬇ Доступне оновлення ${info.version} — завантажити",
+                            color = Color(0xFF04110A),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Accent)
+                                .clickable { Updater.openUrl(context, info.downloadUrl) }
+                                .padding(horizontal = 10.dp, vertical = 2.dp),
+                        )
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp, vertical = 3.dp)) {
                         tabContent()
+                    }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(20.dp)
+                            .background(Color(0xFF0F1720))
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            message.ifBlank { "Готово" },
+                            color = if (message.isBlank()) Muted else Color(0xFFFFB020),
+                            fontSize = 9.sp,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
         } else {
-            Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("SDR", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color(0xFFE6EDF3))
-                    Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        if (connected) "online" else "offline",
-                        color = if (connected) Accent else Danger,
-                        fontSize = 12.sp,
-                    )
-                }
-
-                Row(
-                    Modifier.padding(top = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = host,
-                        onValueChange = { host = it },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        label = { Text("IP / хост") },
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    OutlinedTextField(
-                        value = port,
-                        onValueChange = { port = it },
-                        modifier = Modifier.width(78.dp),
-                        singleLine = true,
-                        label = { Text("порт") },
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Button(onClick = connect) { Text(if (connected) "Off" else "On") }
-                }
-
-                if (message.isNotBlank()) {
-                    Text(
-                        message,
-                        color = Color(0xFFFFB020),
-                        fontSize = 11.sp,
-                        maxLines = 2,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-
-                update?.let { info ->
-                    Text(
-                        "⬇ Доступне оновлення ${info.version} — завантажити",
-                        color = Color(0xFF04110A),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .padding(top = 6.dp)
-                            .fillMaxWidth()
-                            .background(Accent, RoundedCornerShape(8.dp))
-                            .clickable { Updater.openUrl(context, info.downloadUrl) }
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                    )
-                }
-
-                Spacer(Modifier.height(8.dp))
-
-                ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
-                    tabTitles.forEachIndexed { index, title ->
-                        Tab(
-                            selected = tab == index,
-                            onClick = { tab = index },
-                            text = { Text(title, fontSize = 11.sp, maxLines = 1) },
+            Column(Modifier.fillMaxSize()) {
+                Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("SDR", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color(0xFFE6EDF3))
+                        Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            if (connected) "online" else "offline",
+                            color = if (connected) Accent else Danger,
+                            fontSize = 12.sp,
                         )
                     }
-                }
 
-                tabContent()
+                    Row(
+                        Modifier.padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = host,
+                            onValueChange = { host = it },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            label = { Text("IP / хост") },
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        OutlinedTextField(
+                            value = port,
+                            onValueChange = { port = it },
+                            modifier = Modifier.width(78.dp),
+                            singleLine = true,
+                            label = { Text("порт") },
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Button(onClick = connect) { Text(if (connected) "Off" else "On") }
+                    }
+
+                    update?.let { info ->
+                        Text(
+                            "⬇ Доступне оновлення ${info.version} — завантажити",
+                            color = Color(0xFF04110A),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .padding(top = 6.dp)
+                                .fillMaxWidth()
+                                .background(Accent, RoundedCornerShape(8.dp))
+                                .clickable { Updater.openUrl(context, info.downloadUrl) }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    ScrollableTabRow(selectedTabIndex = tab, edgePadding = 0.dp) {
+                        tabTitles.forEachIndexed { index, title ->
+                            Tab(
+                                selected = tab == index,
+                                onClick = { tab = index },
+                                text = { Text(title, fontSize = 11.sp, maxLines = 1) },
+                            )
+                        }
+                    }
+
+                    tabContent()
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF0F1720))
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        message.ifBlank { "Готово" },
+                        color = if (message.isBlank()) Muted else Color(0xFFFFB020),
+                        fontSize = 10.sp,
+                        maxLines = 2,
+                    )
+                }
             }
         }
     }
@@ -488,7 +493,7 @@ private fun TvScannerTab(status: Status, signals: List<Recording>) {
     val profile by SdrState.profile.collectAsState()
     var tune by remember { mutableStateOf("103.8856") }
     var mode by remember { mutableStateOf("wfm") }
-    var stepKhz by remember { mutableStateOf("5.0") }
+    var stepKhz by remember { mutableStateOf(prefs.getString("spec_step", "5.0") ?: "5.0") }
     var showFreqPanel by remember { mutableStateOf(false) }
     var showIgnoredDialog by remember { mutableStateOf(false) }
     var showRecordFilterDialog by remember { mutableStateOf(false) }
@@ -828,7 +833,10 @@ private fun TvScannerTab(status: Status, signals: List<Recording>) {
                 TvButton("▲", { tuneStep(+1) }, Modifier.width(28.dp), fontSize = 10)
                 TvButton("▼", { tuneStep(-1) }, Modifier.width(28.dp), fontSize = 10)
                 Text("Крок", color = Muted, fontSize = 10.sp)
-                CompactField(stepKhz, { stepKhz = it }, Modifier.width(52.dp), fontSize = 11)
+                CompactField(stepKhz, {
+                    stepKhz = it
+                    prefs.edit().putString("spec_step", it).apply()
+                }, Modifier.width(52.dp), fontSize = 11)
                 Text("кГц", color = Muted, fontSize = 10.sp)
                 Text("Режим", color = Muted, fontSize = 10.sp)
                 TvMenuButton(
@@ -1414,7 +1422,7 @@ private fun TvScannerTab(status: Status, signals: List<Recording>) {
     }
 }
 
-private fun fmtNum(value: Double): String {
+internal fun fmtNum(value: Double): String {
     if (!value.isFinite()) return "0"
     return if (value == value.roundToLong().toDouble()) {
         value.roundToLong().toString()
@@ -1424,13 +1432,14 @@ private fun fmtNum(value: Double): String {
 }
 
 @Composable
-private fun CompactField(
+internal fun CompactField(
     value: String,
     onChange: (String) -> Unit,
     modifier: Modifier = Modifier,
     placeholder: String = "",
     fontSize: Int = 10,
     onEnter: (() -> Unit)? = null,
+    onFocusChanged: ((Boolean) -> Unit)? = null,
 ) {
     Box(
         modifier
@@ -1450,7 +1459,13 @@ private fun CompactField(
             singleLine = true,
             textStyle = TextStyle(color = Color(0xFFE6EDF3), fontSize = fontSize.sp),
             cursorBrush = SolidColor(Accent),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (onFocusChanged != null) {
+                        Modifier.onFocusChanged { onFocusChanged(it.isFocused) }
+                    } else Modifier
+                ),
             keyboardOptions = KeyboardOptions(imeAction = if (onEnter != null) ImeAction.Done else ImeAction.Default),
             keyboardActions = KeyboardActions(onDone = { onEnter?.invoke() }),
         )
@@ -1458,7 +1473,7 @@ private fun CompactField(
 }
 
 @Composable
-private fun TvButton(
+internal fun TvButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1470,7 +1485,7 @@ private fun TvButton(
     if (primary) {
         Button(
             onClick = onClick,
-            modifier = modifier.height(28.dp),
+            modifier = modifier.height(28.dp).defaultMinSize(minWidth = 1.dp),
             enabled = enabled,
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
             shape = RoundedCornerShape(6.dp),
@@ -1478,7 +1493,7 @@ private fun TvButton(
     } else {
         OutlinedButton(
             onClick = onClick,
-            modifier = modifier.height(28.dp),
+            modifier = modifier.height(28.dp).defaultMinSize(minWidth = 1.dp),
             enabled = enabled,
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
             shape = RoundedCornerShape(6.dp),
@@ -1491,18 +1506,20 @@ private fun TvButton(
 }
 
 @Composable
-private fun TvMenuButton(
+internal fun TvMenuButton(
     text: String,
     options: List<Pair<String, String>>,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
     fontSize: Int = 10,
+    enabled: Boolean = true,
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier) {
         OutlinedButton(
-            onClick = { expanded = true },
-            modifier = Modifier.fillMaxWidth().height(28.dp),
+            onClick = { if (enabled) expanded = true },
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth().height(28.dp).defaultMinSize(minWidth = 1.dp),
             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
             shape = RoundedCornerShape(6.dp),
             border = BorderStroke(1.dp, Color(0xFF334455)),
@@ -2389,7 +2406,7 @@ private val SPECTRUM_PALETTE: IntArray = IntArray(256) { v ->
     (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
 }
 
-private class WaterfallBuffer {
+internal class WaterfallBuffer {
     private val pixels = IntArray(WF_WIDTH * WF_HEIGHT) { 0xFF0A0F17.toInt() }
     private val lut = IntArray(256)
     private var bitmap: Bitmap? = null
@@ -2431,13 +2448,13 @@ private class WaterfallBuffer {
     }
 }
 
-private data class PanPreview(
+internal data class PanPreview(
     val centerHz: Long,
     val offsetHz: Double,
     val shiftPx: Float,
 )
 
-private data class SpanMenuItem(
+internal data class SpanMenuItem(
     val hz: Int,
     val label: String,
     val kind: String,
@@ -2449,7 +2466,7 @@ private fun formatOverlapPercent(value: Double): String {
     return fixed.trimEnd('0').trimEnd('.')
 }
 
-private fun formatSpanRateLabel(rate: Int): String =
+internal fun formatSpanRateLabel(rate: Int): String =
     if (rate < 1_000_000) {
         "${rate / 1000} кГц"
     } else {
@@ -2484,7 +2501,7 @@ private fun pickSpanRateIndex(items: List<SpanMenuItem>, wanted: Int): Int {
     return if (lower >= 0) lower else 0
 }
 
-private fun buildSpanMenu(
+internal fun buildSpanMenu(
     status: Status,
     currentSpan: Int,
     overlapPercent: Double,
@@ -2545,7 +2562,7 @@ private fun buildSpanMenu(
     return items to pickSpanRateIndex(items, sampleRate)
 }
 
-private val PANORAMA_SLICE_COLORS = listOf(
+internal val PANORAMA_SLICE_COLORS = listOf(
     Color(0xFF39D98A), Color(0xFF7CC4FF), Color(0xFFFFB020), Color(0xFFC792EA),
     Color(0xFFFF6B9D), Color(0xFF4DD0E1), Color(0xFFFFD166), Color(0xFFF26D6D),
 )
@@ -2614,1048 +2631,6 @@ private fun PanoramaSliceLegend(slices: List<PanoramaSlice>) {
                 if (pair.size == 1) Spacer(Modifier.weight(1f))
             }
         }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun SpectrumTab(status: Status, profile: Profile) {
-    val context = LocalContext.current
-    val tabletLayout = LocalConfiguration.current.screenWidthDp >= 700
-    val spec by SdrState.spectrum.collectAsState()
-    val specPrefs = remember { context.getSharedPreferences("sdrscan", Context.MODE_PRIVATE) }
-    var liveAudioFilter by remember {
-        mutableStateOf(normalizeLiveMode(specPrefs.getString("live_filter", "off")))
-    }
-    var liveFilterMenu by remember { mutableStateOf(false) }
-    var showLiveCustomDialog by remember { mutableStateOf(false) }
-    var liveCustomSettings by remember { mutableStateOf(loadLiveCustomSettings(specPrefs)) }
-    LaunchedEffect(liveCustomSettings, showLiveCustomDialog) {
-        if (showLiveCustomDialog && liveAudioFilter == "custom") {
-            kotlinx.coroutines.delay(90)
-            SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
-                putExtra(SdrService.EXTRA_MODE, "custom")
-            }
-        }
-    }
-
-    var fft by remember { mutableStateOf(status.fft ?: 1024) }
-    var span by remember { mutableStateOf(status.sampleRate ?: 2400000) }
-    var overlapPercent by remember { mutableStateOf(status.multiOverlapPercent ?: 25.0) }
-    var spanMenuExpanded by remember { mutableStateOf(false) }
-    var avg by remember { mutableStateOf(status.spectrumAvg ?: 8) }
-    var flatten by remember { mutableStateOf(status.spectrumFlatten ?: false) }
-    var contrast by remember { mutableStateOf(2.342857f) }
-    var offset by remember { mutableStateOf(0.285714f) }
-    var zoom by remember { mutableStateOf(1f) }
-    var squelch by remember { mutableStateOf(status.squelchDb ?: profile.squelchDb) }
-    var gain by remember { mutableStateOf(status.gainDb) }
-    val gainMax = status.gainMaxDb.coerceIn(1.0, 100.0).toFloat()
-    val iqActive by SdrState.iqActive.collectAsState()
-    val iqBusy by SdrState.iqBusy.collectAsState()
-    val iqDevices by SdrState.iqDevices.collectAsState()
-    var dragSquelch by remember { mutableStateOf<Double?>(null) }
-    var canvasHeight by remember { mutableStateOf(1) }
-    val waterfall = remember { WaterfallBuffer() }
-    var wfBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
-    var panPreview by remember { mutableStateOf<PanPreview?>(null) }
-    var pendingOffset by remember { mutableStateOf<Double?>(null) }
-
-    LaunchedEffect(status.sampleRate) {
-        status.sampleRate?.let { span = it }
-    }
-    LaunchedEffect(status.multiOverlapPercent) {
-        status.multiOverlapPercent?.let { overlapPercent = it }
-    }
-    LaunchedEffect(status.fft, status.spectrumAvg, status.spectrumFlatten) {
-        status.fft?.let { fft = it }
-        status.spectrumAvg?.let { avg = it }
-        status.spectrumFlatten?.let { flatten = it }
-    }
-    LaunchedEffect(profile.squelchDb, status.squelchDb) {
-        squelch = status.squelchDb ?: profile.squelchDb
-    }
-    LaunchedEffect(status.gainDb, status.gainMaxDb) {
-        val value = status.gainDb
-        gain = if (value != null && value > status.gainMaxDb) status.gainMaxDb else value
-    }
-    val displayLut = remember(contrast, offset) {
-        IntArray(256) { i ->
-            (((i / 255f - offset) * contrast).coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
-        }
-    }
-    LaunchedEffect(spec) {
-        val current = spec ?: return@LaunchedEffect
-        val preview = panPreview
-        if (preview != null && abs(current.freq - preview.centerHz) <= 2500) {
-            panPreview = null
-        }
-        val pending = pendingOffset
-        if (pending != null && abs(current.offset - pending) <= 200.0) {
-            pendingOffset = null
-        }
-        if (current.data.isEmpty()) return@LaunchedEffect
-        // Shift/colour the waterfall bitmap off the UI thread and reuse its
-        // Bitmap; allocating/copying 256x180 pixels on the main thread caused
-        // visible jank on slow Android TV boxes.
-        val currentZoom = zoom.coerceIn(1f, 8f)
-        val image = withContext(Dispatchers.Default) {
-            waterfall.buildLut(contrast, offset)
-            waterfall.push(current, currentZoom)
-            waterfall.toImage()
-        }
-        wfBitmap = image
-    }
-
-    fun sendSpectrumConfig() {
-        SdrService.send(context, SdrService.ACTION_SPECTRUM_CONFIG) {
-            putExtra(SdrService.EXTRA_FFT, fft)
-            putExtra(SdrService.EXTRA_AVG, avg)
-            putExtra(SdrService.EXTRA_FLATTEN, flatten)
-        }
-    }
-
-    val lo = spec?.lo ?: -10.0
-    val hi = spec?.hi ?: 30.0
-    val showSquelch = dragSquelch ?: squelch
-    val panoSlices = status.panoramaSlices.filter { it.hiHz > it.loHz }
-
-    val frameCenter = (spec?.freq?.takeIf { it > 0 } ?: status.freq).toDouble()
-    val frameSpan = (spec?.sr?.takeIf { it > 0 } ?: span.toDouble()).coerceAtLeast(1.0)
-    val zoomValue = zoom.coerceIn(1f, 8f)
-    val visibleSpan = frameSpan / zoomValue
-    val activeCenter = panPreview?.centerHz ?: frameCenter.roundToLong()
-    val activeOffset = panPreview?.offsetHz ?: pendingOffset ?: spec?.offset ?: 0.0
-    val activeTuned = activeCenter + activeOffset.roundToLong()
-    val activeMode = spec?.mode ?: status.mode
-    val bandwidthHz = (status.bandwidthHz ?: 12500).toDouble().coerceAtLeast(100.0)
-    val activeShiftPx = panPreview?.shiftPx ?: 0f
-    val liveFrameCenter = rememberUpdatedState(frameCenter)
-    val liveVisibleSpan = rememberUpdatedState(visibleSpan)
-    val liveSpecOffset = rememberUpdatedState(spec?.offset ?: 0.0)
-    val liveSquelch = rememberUpdatedState(squelch)
-    val liveProfile = rememberUpdatedState(profile)
-    val liveMode = rememberUpdatedState(activeMode)
-
-    fun sendOffset(offsetHz: Double) {
-        val limit = visibleSpan * 0.49
-        val off = offsetHz.coerceIn(-limit, limit)
-        val target = ((frameCenter + off) / 100.0).roundToLong() * 100
-        val corrected = target - frameCenter.roundToLong()
-        pendingOffset = corrected.toDouble()
-        SdrService.send(context, SdrService.ACTION_OFFSET) {
-            putExtra(SdrService.EXTRA_HZ, corrected)
-        }
-    }
-
-    fun sendPanTune(centerHz: Long, offsetHz: Double) {
-        val center = ((centerHz / 100.0).roundToLong() * 100).coerceAtLeast(100_000)
-        val off = (offsetHz / 100.0).roundToLong() * 100
-        SdrService.send(context, SdrService.ACTION_PAN_TUNE) {
-            putExtra(SdrService.EXTRA_FREQ, center)
-            putExtra(SdrService.EXTRA_HZ, off)
-            putExtra(SdrService.EXTRA_MODE, activeMode)
-        }
-    }
-
-    fun tuneAtFraction(fraction: Float) {
-        val frac = fraction.coerceIn(0f, 1f)
-        sendOffset((frac - 0.5f) * visibleSpan)
-    }
-
-    fun tuneStep(deltaHz: Double) {
-        val target = activeTuned + deltaHz.roundToLong()
-        val rel = target - activeCenter
-        if (abs(rel) <= visibleSpan * 0.45) {
-            sendOffset(rel.toDouble())
-        } else {
-            val center = ((target / 100.0).roundToLong() * 100).coerceAtLeast(100_000)
-            pendingOffset = 0.0
-            panPreview = PanPreview(center, 0.0, 0f)
-            sendPanTune(center, 0.0)
-        }
-    }
-
-    fun panStep(direction: Int) {
-        val step = visibleSpan * 0.25 * direction
-        val center = (((activeCenter + step) / 100.0).roundToLong() * 100)
-            .coerceAtLeast(100_000)
-        panPreview = PanPreview(center, activeOffset, 0f)
-        sendPanTune(center, activeOffset)
-    }
-
-    val toolbarPane: @Composable ColumnScope.() -> Unit = {
-        Text(
-            "Спектр · ${activeMode.uppercase()} · " +
-                String.format(Locale.US, "%.4f MHz", activeTuned / 1e6) +
-                " · смуга " + String.format(Locale.US, "%.0f кГц", visibleSpan / 1000.0),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = Color(0xFFE6EDF3),
-        )
-        Text(
-            "Сигнал: ${"%.1f".format(status.rssi)} dBFS · SNR ${"%.1f".format(status.snr)} дБ · " +
-                "Поріг SNR: ${"%.1f".format(showSquelch)} дБ",
-            fontSize = 11.sp,
-            color = Accent,
-            modifier = Modifier.padding(top = 2.dp),
-        )
-        Row(
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedButton(
-                onClick = { tuneStep(-25_000.0) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-            ) { Text("− 25 кГц", fontSize = 11.sp) }
-            OutlinedButton(
-                onClick = { tuneStep(25_000.0) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-            ) { Text("+ 25 кГц", fontSize = 11.sp) }
-            OutlinedButton(
-                onClick = { sendOffset(0.0) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-            ) { Text("На центр", fontSize = 11.sp) }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedButton(
-                onClick = { panStep(-1) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-            ) { Text("◀ Діапазон", fontSize = 11.sp) }
-            OutlinedButton(
-                onClick = { panStep(1) },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-            ) { Text("Діапазон ▶", fontSize = 11.sp) }
-            Text(
-                "Тягніть spectrum/waterfall, щоб переміщати діапазон; тап — вибір частоти",
-                color = Muted,
-                fontSize = 9.sp,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Фільтр звуку", color = Muted, fontSize = 11.sp)
-            Spacer(Modifier.width(6.dp))
-            ExposedDropdownMenuBox(
-                expanded = liveFilterMenu,
-                onExpandedChange = { liveFilterMenu = !liveFilterMenu },
-                modifier = Modifier.weight(1f),
-            ) {
-                OutlinedTextField(
-                    value = LIVE_MODES.firstOrNull { it.key == liveAudioFilter }?.label ?: "Вимкнено",
-                    onValueChange = {},
-                    readOnly = true,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodySmall,
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = liveFilterMenu) },
-                    modifier = Modifier.fillMaxWidth().menuAnchor(),
-                )
-                ExposedDropdownMenu(
-                    expanded = liveFilterMenu,
-                    onDismissRequest = { liveFilterMenu = false },
-                ) {
-                    LIVE_MODES.forEach { mode ->
-                        DropdownMenuItem(
-                            text = { Text(mode.label, fontSize = 12.sp) },
-                            onClick = {
-                                liveFilterMenu = false
-                                if (mode.key == "custom") {
-                                    liveAudioFilter = "custom"
-                                    specPrefs.edit().putString("live_filter", "custom").apply()
-                                    showLiveCustomDialog = true
-                                    SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
-                                        putExtra(SdrService.EXTRA_MODE, "custom")
-                                    }
-                                } else {
-                                    liveAudioFilter = mode.key
-                                    specPrefs.edit().putString("live_filter", mode.key).apply()
-                                    SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
-                                        putExtra(SdrService.EXTRA_MODE, mode.key)
-                                    }
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-        }
-        PanoramaSliceLegend(panoSlices)
-    }
-
-    val plotsPane: @Composable ColumnScope.() -> Unit = {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(if (tabletLayout) 220.dp else 170.dp)
-                .padding(top = 4.dp)
-                .onSizeChanged { canvasHeight = it.height.coerceAtLeast(1) }
-                .pointerInput(contrast, offset, lo, hi, canvasHeight) {
-                    fun fromY(y: Float): Double {
-                        val displayFrac = (1f - y / canvasHeight.toFloat()).coerceIn(0f, 1f)
-                        val rawFrac = (offset + displayFrac / contrast.coerceAtLeast(0.01f)).coerceIn(0f, 1f)
-                        return Math.round((lo + rawFrac * (hi - lo)) * 2.0) / 2.0
-                    }
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val width = size.width.coerceAtLeast(1).toFloat()
-                        val startX = down.position.x
-                        val startY = down.position.y
-                        val startCenter = liveFrameCenter.value.roundToLong()
-                        val startOffset = liveSpecOffset.value
-                        val startSquelch = liveSquelch.value
-                        var dragMode = 0 // 0 = tap pending, 1 = pan, 2 = squelch
-                        var lastPanSent = 0L
-                        var lastPanCenter = startCenter
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            val dx = change.position.x - startX
-                            val dy = change.position.y - startY
-                            if (dragMode == 0) {
-                                if (abs(dx) > 14f && abs(dx) >= abs(dy)) {
-                                    dragMode = 1
-                                    panPreview = PanPreview(startCenter, startOffset, 0f)
-                                } else if (abs(dy) > 14f && abs(dy) > abs(dx)) {
-                                    dragMode = 2
-                                    dragSquelch = fromY(change.position.y)
-                                }
-                            }
-                            if (dragMode == 1) {
-                                change.consume()
-                                val deltaHz = dx / width * liveVisibleSpan.value
-                                val target = (((startCenter - deltaHz) / 100.0).roundToLong() * 100)
-                                    .coerceAtLeast(100_000)
-                                lastPanCenter = target
-                                panPreview = PanPreview(target, startOffset, dx)
-                                val now = System.currentTimeMillis()
-                                if (now - lastPanSent >= 110L) {
-                                    lastPanSent = now
-                                    val off = (startOffset / 100.0).roundToLong() * 100
-                                    SdrService.send(context, SdrService.ACTION_PAN_TUNE) {
-                                        putExtra(SdrService.EXTRA_FREQ, target)
-                                        putExtra(SdrService.EXTRA_HZ, off)
-                                        putExtra(SdrService.EXTRA_MODE, liveMode.value)
-                                    }
-                                }
-                            } else if (dragMode == 2) {
-                                change.consume()
-                                dragSquelch = fromY(change.position.y)
-                            }
-                        }
-                        when (dragMode) {
-                            1 -> {
-                                val preview = panPreview
-                                val center = preview?.centerHz ?: lastPanCenter
-                                val off = (preview?.offsetHz ?: startOffset).let {
-                                    (it / 100.0).roundToLong() * 100
-                                }
-                                SdrService.send(context, SdrService.ACTION_PAN_TUNE) {
-                                    putExtra(SdrService.EXTRA_FREQ, center)
-                                    putExtra(SdrService.EXTRA_HZ, off)
-                                    putExtra(SdrService.EXTRA_MODE, liveMode.value)
-                                }
-                            }
-                            2 -> {
-                                val next = (dragSquelch ?: startSquelch).coerceIn(0.0, 60.0)
-                                dragSquelch = null
-                                squelch = next
-                                val updated = liveProfile.value.copy(squelchDb = next)
-                                SdrService.send(context, SdrService.ACTION_PROFILE) {
-                                    putExtra(SdrService.EXTRA_PROFILE, updated.toJson().toString())
-                                }
-                            }
-                            else -> {
-                                val center = liveFrameCenter.value
-                                if (center > 0.0) {
-                                    val off = (startX / width - 0.5f) * liveVisibleSpan.value
-                                    val limit = liveVisibleSpan.value * 0.49
-                                    val clamped = off.coerceIn(-limit, limit)
-                                    val target = ((center + clamped) / 100.0).roundToLong() * 100
-                                    val corrected = target - center.roundToLong()
-                                    pendingOffset = corrected.toDouble()
-                                    SdrService.send(context, SdrService.ACTION_OFFSET) {
-                                        putExtra(SdrService.EXTRA_HZ, corrected)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
-        ) {
-            drawRect(Color(0xFF0E151D))
-            for (gx in 1..3) {
-                drawLine(
-                    Color(0xFF1E2A3A),
-                    Offset(size.width * gx / 4f, 0f),
-                    Offset(size.width * gx / 4f, size.height),
-                    1f,
-                )
-            }
-            val current = spec
-            if (current != null && current.data.isNotEmpty()) {
-                val layerCenter = if (current.freq > 0) current.freq.toDouble() else status.freq.toDouble()
-                val layerSpan = if (current.sr > 0) current.sr else span.toDouble()
-                val viewCenter = activeCenter.toDouble()
-                val viewLo = viewCenter - visibleSpan / 2.0
-                val viewHi = viewCenter + visibleSpan / 2.0
-                if (layerCenter > 0 && layerSpan > 0) {
-                    panoSlices.forEachIndexed { index, slice ->
-                        val slo = maxOf(slice.loHz, viewLo)
-                        val shi = minOf(slice.hiHz, viewHi)
-                        if (shi > slo) {
-                            val x1 = ((slo - viewLo) / visibleSpan * size.width)
-                                .toFloat().coerceIn(0f, size.width)
-                            val x2 = ((shi - viewLo) / visibleSpan * size.width)
-                                .toFloat().coerceIn(0f, size.width)
-                            if (x2 > x1) {
-                                val color = PANORAMA_SLICE_COLORS[index % PANORAMA_SLICE_COLORS.size]
-                                drawRect(
-                                    color.copy(alpha = 0.08f),
-                                    topLeft = Offset(x1, 0f),
-                                    size = Size(x2 - x1, size.height),
-                                )
-                                drawLine(
-                                    color.copy(alpha = 0.62f),
-                                    Offset(x1, 0f), Offset(x1, size.height),
-                                    strokeWidth = 1f,
-                                )
-                                drawLine(
-                                    color.copy(alpha = 0.62f),
-                                    Offset(x2, 0f), Offset(x2, size.height),
-                                    strokeWidth = 1f,
-                                )
-                                drawRect(
-                                    color.copy(alpha = 0.90f),
-                                    topLeft = Offset(x1, 0f),
-                                    size = Size(x2 - x1, 3.dp.toPx()),
-                                )
-                            }
-                        }
-                    }
-                }
-                val path = Path()
-                val n = current.data.size
-                val widthPx = size.width.roundToInt().coerceAtLeast(1)
-                // 384 segments are indistinguishable from one per pixel on a
-                // TV/phone screen, but much cheaper for the 32-bit CPU.
-                val points = minOf(widthPx, 384).coerceAtLeast(1)
-                val w = size.width
-                val h = size.height
-                for (i in 0 until points) {
-                    val xFrac = if (points <= 1) 0.0 else i.toDouble() / (points - 1)
-                    val freq = viewLo + xFrac * visibleSpan
-                    val binPos = ((freq - layerCenter) / layerSpan + 0.5) * (n - 1)
-                    val raw = if (binPos < 0.0 || binPos > n - 1) {
-                        0
-                    } else {
-                        val i0 = binPos.toInt().coerceIn(0, n - 1)
-                        val i1 = (i0 + 1).coerceAtMost(n - 1)
-                        val frac = binPos - i0
-                        val v0 = (current.data[i0].toInt() and 0xFF).toDouble()
-                        val v1 = (current.data[i1].toInt() and 0xFF).toDouble()
-                        (v0 * (1.0 - frac) + v1 * frac).roundToInt().coerceIn(0, 255)
-                    }
-                    val y = (1f - displayLut[raw] / 255f) * h
-                    val x = (xFrac * w).toFloat()
-                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                }
-                drawPath(path, Accent, style = Stroke(width = 2f, cap = StrokeCap.Round))
-
-                // VFO and demodulation pass-band, same meaning as the Windows client.
-                val vfoFrac = 0.5 + activeOffset / visibleSpan
-                val vfoX = (vfoFrac * w).toFloat()
-                val halfFrac = (bandwidthHz / 2.0 / visibleSpan).coerceIn(0.0, 0.5)
-                val bwLeft = ((vfoFrac - halfFrac) * w).toFloat().coerceIn(0f, w)
-                val bwRight = ((vfoFrac + halfFrac) * w).toFloat().coerceIn(0f, w)
-                if (bwRight > bwLeft) {
-                    drawRect(
-                        Color(0xFF39D98A).copy(alpha = 0.11f),
-                        topLeft = Offset(bwLeft, 0f),
-                        size = Size(bwRight - bwLeft, h),
-                    )
-                    drawLine(
-                        Color(0xFF39D98A).copy(alpha = 0.85f),
-                        Offset(bwLeft, 0f), Offset(bwLeft, h),
-                        strokeWidth = 1.5f,
-                    )
-                    drawLine(
-                        Color(0xFF39D98A).copy(alpha = 0.85f),
-                        Offset(bwRight, 0f), Offset(bwRight, h),
-                        strokeWidth = 1.5f,
-                    )
-                }
-                if (vfoX >= -2f && vfoX <= w + 2f) {
-                    drawLine(
-                        Color.White.copy(alpha = 0.92f),
-                        Offset(vfoX, 0f), Offset(vfoX, h),
-                        strokeWidth = 2f,
-                    )
-                }
-                if (hi > lo) {
-                    val rawFrac = ((showSquelch - lo) / (hi - lo)).coerceIn(0.0, 1.0)
-                    val idx = (rawFrac * 255.0).roundToInt().coerceIn(0, 255)
-                    val displayed = displayLut[idx] / 255f
-                    val ty = (1f - displayed) * h
-                    drawLine(
-                        Color(0xFFFFD166),
-                        Offset(0f, ty),
-                        Offset(w, ty),
-                        strokeWidth = 2f,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f)),
-                    )
-                }
-            }
-            drawRect(Color(0xFF2A3A4F), style = Stroke(width = 1f))
-        }
-
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(if (tabletLayout) 260.dp else 210.dp)
-                .padding(top = 4.dp)
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val width = size.width.coerceAtLeast(1).toFloat()
-                        val startX = down.position.x
-                        val startCenter = liveFrameCenter.value.roundToLong()
-                        val startOffset = liveSpecOffset.value
-                        var dragging = false
-                        var lastPanSent = 0L
-                        var lastPanCenter = startCenter
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            val dx = change.position.x - startX
-                            if (!dragging && abs(dx) > 14f) {
-                                dragging = true
-                                panPreview = PanPreview(startCenter, startOffset, 0f)
-                            }
-                            if (dragging) {
-                                change.consume()
-                                val deltaHz = dx / width * liveVisibleSpan.value
-                                val target = (((startCenter - deltaHz) / 100.0).roundToLong() * 100)
-                                    .coerceAtLeast(100_000)
-                                lastPanCenter = target
-                                panPreview = PanPreview(target, startOffset, dx)
-                                val now = System.currentTimeMillis()
-                                if (now - lastPanSent >= 110L) {
-                                    lastPanSent = now
-                                    val off = (startOffset / 100.0).roundToLong() * 100
-                                    SdrService.send(context, SdrService.ACTION_PAN_TUNE) {
-                                        putExtra(SdrService.EXTRA_FREQ, target)
-                                        putExtra(SdrService.EXTRA_HZ, off)
-                                        putExtra(SdrService.EXTRA_MODE, liveMode.value)
-                                    }
-                                }
-                            }
-                        }
-                        if (dragging) {
-                            val preview = panPreview
-                            val center = preview?.centerHz ?: lastPanCenter
-                            val off = (preview?.offsetHz ?: startOffset).let {
-                                (it / 100.0).roundToLong() * 100
-                            }
-                            SdrService.send(context, SdrService.ACTION_PAN_TUNE) {
-                                putExtra(SdrService.EXTRA_FREQ, center)
-                                putExtra(SdrService.EXTRA_HZ, off)
-                                putExtra(SdrService.EXTRA_MODE, liveMode.value)
-                            }
-                        } else {
-                            val center = liveFrameCenter.value
-                            if (center > 0.0) {
-                                val off = (startX / width - 0.5f) * liveVisibleSpan.value
-                                val limit = liveVisibleSpan.value * 0.49
-                                val clamped = off.coerceIn(-limit, limit)
-                                val target = ((center + clamped) / 100.0).roundToLong() * 100
-                                val corrected = target - center.roundToLong()
-                                pendingOffset = corrected.toDouble()
-                                SdrService.send(context, SdrService.ACTION_OFFSET) {
-                                    putExtra(SdrService.EXTRA_HZ, corrected)
-                                }
-                            }
-                        }
-                    }
-                },
-        ) {
-            drawRect(Color(0xFF0E151D))
-            val w = size.width
-            val h = size.height
-            val shiftPx = activeShiftPx.roundToInt()
-            clipRect {
-                wfBitmap?.let { bmp ->
-                    drawImage(
-                        image = bmp,
-                        dstOffset = IntOffset(shiftPx, 0),
-                        dstSize = IntSize(
-                            w.roundToInt().coerceAtLeast(1),
-                            h.roundToInt().coerceAtLeast(1),
-                        ),
-                        filterQuality = FilterQuality.Low,
-                    )
-                }
-                val vfoFrac = 0.5 + activeOffset / visibleSpan
-                val vfoX = (vfoFrac * w).toFloat()
-                val halfFrac = (bandwidthHz / 2.0 / visibleSpan).coerceIn(0.0, 0.5)
-                val bwLeft = ((vfoFrac - halfFrac) * w).toFloat().coerceIn(0f, w)
-                val bwRight = ((vfoFrac + halfFrac) * w).toFloat().coerceIn(0f, w)
-                if (bwRight > bwLeft) {
-                    drawRect(
-                        Color(0xFF39D98A).copy(alpha = 0.10f),
-                        topLeft = Offset(bwLeft, 0f),
-                        size = Size(bwRight - bwLeft, h),
-                    )
-                    drawLine(
-                        Color(0xFF39D98A).copy(alpha = 0.75f),
-                        Offset(bwLeft, 0f), Offset(bwLeft, h),
-                        strokeWidth = 1.5f,
-                    )
-                    drawLine(
-                        Color(0xFF39D98A).copy(alpha = 0.75f),
-                        Offset(bwRight, 0f), Offset(bwRight, h),
-                        strokeWidth = 1.5f,
-                    )
-                }
-                if (vfoX >= -2f && vfoX <= w + 2f) {
-                    drawLine(
-                        Color.White.copy(alpha = 0.92f),
-                        Offset(vfoX, 0f), Offset(vfoX, h),
-                        strokeWidth = 2f,
-                    )
-                }
-            }
-            drawRect(Color(0xFF2A3A4F), style = Stroke(width = 1f))
-        }
-    }
-
-    val rightPane: @Composable ColumnScope.() -> Unit = {
-        Row(
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            val fftOptions = listOf(256, 512, 1024, 2048)
-            CycleButton("FFT", fft.toString(), Modifier.weight(1f)) {
-                fft = fftOptions[(fftOptions.indexOf(fft).coerceAtLeast(0) + 1) % fftOptions.size]
-                sendSpectrumConfig()
-            }
-            val spanMenu = buildSpanMenu(status, span, overlapPercent)
-            val spanItems = spanMenu.first
-            val spanSelected = spanMenu.second.coerceIn(0, spanItems.lastIndex)
-            ExposedDropdownMenuBox(
-                expanded = spanMenuExpanded,
-                onExpandedChange = { spanMenuExpanded = it },
-                modifier = Modifier.weight(1.35f),
-            ) {
-                OutlinedButton(
-                    onClick = { spanMenuExpanded = true },
-                    modifier = Modifier.menuAnchor().fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        "Огляд: ${spanItems[spanSelected].label}",
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                ExposedDropdownMenu(
-                    expanded = spanMenuExpanded,
-                    onDismissRequest = { spanMenuExpanded = false },
-                ) {
-                    spanItems.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Text(option.label, fontSize = 12.sp) },
-                            onClick = {
-                                spanMenuExpanded = false
-                                when (option.kind) {
-                                    "overlap" -> {
-                                        val percent = option.overlapPercent ?: return@DropdownMenuItem
-                                        overlapPercent = percent
-                                        SdrService.send(context, SdrService.ACTION_MULTI_OVERLAP) {
-                                            putExtra(SdrService.EXTRA_PERCENT, percent)
-                                        }
-                                    }
-                                    "rate" -> {
-                                        span = option.hz
-                                        SdrService.send(context, SdrService.ACTION_SAMPLE_RATE) {
-                                            putExtra(SdrService.EXTRA_HZ, option.hz)
-                                        }
-                                    }
-                                    "fixed" -> {
-                                        span = option.hz
-                                    }
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-            val avgOptions = listOf(1, 2, 3, 4, 6, 8, 10, 12)
-            CycleButton("Усередн.", avg.toString(), Modifier.weight(1f)) {
-                avg = avgOptions[(avgOptions.indexOf(avg).coerceAtLeast(0) + 1) % avgOptions.size]
-                sendSpectrumConfig()
-            }
-        }
-
-        Row(
-            Modifier.fillMaxWidth().padding(top = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Рівний шум", color = Muted, fontSize = 11.sp, modifier = Modifier.weight(1f))
-            Switch(
-                checked = flatten,
-                onCheckedChange = {
-                    flatten = it
-                    sendSpectrumConfig()
-                },
-            )
-        }
-
-        if (tabletLayout) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                VerticalSlider(
-                    "Зум", zoom, 1f..8f,
-                    String.format(Locale.US, "×%.2f", zoom),
-                ) { zoom = it }
-                VerticalSlider(
-                    "Контраст", contrast, 0.5f..4f,
-                    String.format(Locale.US, "%.2f", contrast),
-                ) { contrast = it }
-                VerticalSlider(
-                    "Зсув", offset, -0.5f..0.9f,
-                    String.format(Locale.US, "%+.2f", offset),
-                ) { offset = it }
-            }
-        } else {
-            SliderRow(
-                "Контраст", contrast, 0.5f..4f,
-                String.format(Locale.US, "%.2f", contrast),
-            ) { contrast = it }
-            SliderRow(
-                "Зсув", offset, -0.5f..0.9f,
-                String.format(Locale.US, "%+.2f", offset),
-            ) { offset = it }
-            SliderRow(
-                "Зум", zoom, 1f..8f,
-                String.format(Locale.US, "×%.2f", zoom),
-            ) { zoom = it }
-        }
-
-        Row(
-            Modifier.fillMaxWidth().padding(top = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            OutlinedButton(
-                onClick = {
-                    val bins = spec?.data
-                    if (bins != null && bins.isNotEmpty()) {
-                        val sorted = bins.map { it.toInt() and 0xFF }.sorted()
-                        val noise = sorted[(sorted.size * 0.35).toInt().coerceIn(0, sorted.size - 1)] / 255.0
-                        val peak = sorted[((sorted.size - 1) * 0.995).toInt().coerceIn(0, sorted.size - 1)] / 255.0
-                        if (peak - noise > 0.02) {
-                            contrast = ((0.92 - 0.04) / (peak - noise)).toFloat().coerceIn(0.5f, 4f)
-                            offset = (noise - 0.04 / contrast).toFloat().coerceIn(-0.5f, 0.9f)
-                        }
-                    }
-                },
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
-            ) { Text("Авто", fontSize = 11.sp) }
-            OutlinedButton(
-                onClick = {
-                    contrast = 2.342857f
-                    offset = 0.285714f
-                    zoom = 1f
-                },
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
-            ) { Text("Скинути", fontSize = 11.sp) }
-        }
-
-        val gainValue = gain
-        Row(
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "RF gain: " + if (gainValue == null) "авто" else String.format(Locale.US, "%.1f дБ", gainValue) +
-                    " · 0…" + String.format(Locale.US, "%.0f", gainMax) + " дБ",
-                color = Muted,
-                fontSize = 11.sp,
-                modifier = Modifier.weight(1f),
-            )
-            OutlinedButton(
-                onClick = {
-                    gain = null
-                    SdrService.send(context, SdrService.ACTION_GAIN) {
-                        putExtra(SdrService.EXTRA_DB, Double.NaN)
-                    }
-                },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-            ) { Text("Авто", fontSize = 11.sp) }
-        }
-        Slider(
-            value = (gainValue ?: 0.0).toFloat().coerceIn(0f, gainMax),
-            onValueChange = { gain = it.coerceIn(0f, gainMax).toDouble() },
-            onValueChangeFinished = {
-                SdrService.send(context, SdrService.ACTION_GAIN) {
-                    putExtra(SdrService.EXTRA_DB, (gain ?: 0.0).coerceAtMost(status.gainMaxDb))
-                }
-            },
-            valueRange = 0f..gainMax,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row(
-            Modifier.fillMaxWidth().padding(top = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text("IQ-запис (cu8)", color = Muted, fontSize = 11.sp)
-                Text(
-                    if (iqActive) "активний — кожен приймач пише свій файл"
-                    else "один або кілька приймачів; діапазон частот у назві",
-                    color = Muted,
-                    fontSize = 10.sp,
-                )
-            }
-            OutlinedButton(
-                onClick = { SdrService.send(context, SdrService.ACTION_IQ_TOGGLE) },
-                enabled = !iqBusy,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-            ) { Text(if (iqActive) "■ Зупинити IQ" else "⏺ Записати IQ", fontSize = 11.sp) }
-        }
-        Spacer(Modifier.height(8.dp))
-    }
-
-    if (LocalConfiguration.current.screenWidthDp >= 700) {
-        Column(Modifier.fillMaxSize()) {
-            // Windows-style compact toolbar across the full width above both panes.
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .background(Color(0xFF141C26))
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    String.format(Locale.US, "%.4f MHz", activeTuned / 1e6),
-                    color = Accent,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                )
-                Text(
-                    "${activeMode.uppercase()} · смуга ${String.format(Locale.US, "%.0f", visibleSpan / 1000.0)} кГц",
-                    color = Muted,
-                    fontSize = 10.sp,
-                )
-                OutlinedButton(
-                    onClick = { tuneStep(-25_000.0) },
-                    modifier = Modifier.height(30.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                ) { Text("− 25 кГц", fontSize = 10.sp) }
-                OutlinedButton(
-                    onClick = { tuneStep(25_000.0) },
-                    modifier = Modifier.height(30.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                ) { Text("+ 25 кГц", fontSize = 10.sp) }
-                OutlinedButton(
-                    onClick = { sendOffset(0.0) },
-                    modifier = Modifier.height(30.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                ) { Text("На центр", fontSize = 10.sp) }
-                OutlinedButton(
-                    onClick = { panStep(-1) },
-                    modifier = Modifier.height(30.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                ) { Text("◀ Діапазон", fontSize = 10.sp) }
-                OutlinedButton(
-                    onClick = { panStep(1) },
-                    modifier = Modifier.height(30.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                ) { Text("Діапазон ▶", fontSize = 10.sp) }
-                Box(Modifier.width(190.dp)) {
-                    ExposedDropdownMenuBox(
-                        expanded = liveFilterMenu,
-                        onExpandedChange = { liveFilterMenu = !liveFilterMenu },
-                    ) {
-                        OutlinedButton(
-                            onClick = { liveFilterMenu = true },
-                            modifier = Modifier.fillMaxWidth().height(30.dp).menuAnchor(),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        ) {
-                            Text(
-                                "Фільтр: " + (LIVE_MODES.firstOrNull { it.key == liveAudioFilter }?.label ?: "Вимкнено"),
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        ExposedDropdownMenu(
-                            expanded = liveFilterMenu,
-                            onDismissRequest = { liveFilterMenu = false },
-                        ) {
-                            LIVE_MODES.forEach { mode ->
-                                DropdownMenuItem(
-                                    text = { Text(mode.label, fontSize = 11.sp) },
-                                    onClick = {
-                                        liveFilterMenu = false
-                                        if (mode.key == "custom") {
-                                            liveAudioFilter = "custom"
-                                            specPrefs.edit().putString("live_filter", "custom").apply()
-                                            showLiveCustomDialog = true
-                                            SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
-                                                putExtra(SdrService.EXTRA_MODE, "custom")
-                                            }
-                                        } else {
-                                            liveAudioFilter = mode.key
-                                            specPrefs.edit().putString("live_filter", mode.key).apply()
-                                            SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
-                                                putExtra(SdrService.EXTRA_MODE, mode.key)
-                                            }
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-                Text(
-                    "Сигнал: ${"%.1f".format(status.rssi)} dBFS · SNR ${"%.1f".format(status.snr)} дБ",
-                    color = Muted,
-                    fontSize = 10.sp,
-                )
-            }
-            Row(
-                Modifier.weight(1f).fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .verticalScroll(rememberScrollState())
-                        .padding(start = 6.dp, top = 4.dp, bottom = 6.dp),
-                ) {
-                    plotsPane()
-                }
-                Column(
-                    Modifier
-                        .width(240.dp)
-                        .fillMaxHeight()
-                        .verticalScroll(rememberScrollState())
-                        .padding(top = 4.dp, end = 6.dp, bottom = 6.dp),
-                    content = rightPane,
-                )
-            }
-        }
-    } else {
-        Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(6.dp),
-        ) {
-            toolbarPane()
-            plotsPane()
-            rightPane()
-        }
-    }
-    val dialogDevices = iqDevices
-    if (dialogDevices != null && dialogDevices.isNotEmpty()) {
-        val checks = remember(dialogDevices) {
-            mutableStateListOf<Boolean>().apply {
-                addAll(dialogDevices.mapIndexed { index, _ -> index == 0 })
-            }
-        }
-        AlertDialog(
-            onDismissRequest = { SdrState.iqDevices.value = null },
-            title = { Text("Вибір приймачів для IQ") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(
-                        "Позначте один або кілька приймачів — кожен писатиме власний сирий IQ " +
-                            "(cu8) у файл із діапазоном частот у назві:",
-                        fontSize = 11.sp,
-                        color = Muted,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    dialogDevices.forEachIndexed { index, dev ->
-                        val checked = checks.getOrElse(index) { false }
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clickable { checks[index] = !checked }
-                                .padding(vertical = 1.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = { checks[index] = it },
-                            )
-                            Column(Modifier.padding(start = 2.dp)) {
-                                Text(
-                                    dev.name.ifBlank { dev.id },
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(dev.display(), fontSize = 10.sp, color = Muted)
-                            }
-                        }
-                    }
-                    TextButton(onClick = {
-                        for (index in checks.indices) checks[index] = true
-                    }) { Text("Усі приймачі") }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val ids = dialogDevices.mapIndexedNotNull { index, dev ->
-                        if (checks.getOrElse(index) { false } && dev.id.isNotBlank()) dev.id else null
-                    }
-                    if (ids.isNotEmpty()) {
-                        SdrService.send(context, SdrService.ACTION_IQ_START) {
-                            putExtra(SdrService.EXTRA_IDS, ids.joinToString(","))
-                        }
-                        SdrState.iqDevices.value = null
-                    }
-                }) { Text("Почати запис IQ") }
-            },
-            dismissButton = {
-                TextButton(onClick = { SdrState.iqDevices.value = null }) { Text("Скасувати") }
-            },
-        )
-    }
-    if (showLiveCustomDialog) {
-        LiveFilterCustomDialog(
-            initial = liveCustomSettings,
-            onSettingsChange = { settings ->
-                liveCustomSettings = normalizeLiveCustomSettings(settings)
-                specPrefs.edit()
-                    .putString("live_filter_custom", liveCustomSettings.toJson().toString())
-                    .putString("live_filter", "custom")
-                    .apply()
-            },
-            onDismiss = {
-                showLiveCustomDialog = false
-                SdrService.send(context, SdrService.ACTION_LIVE_FILTER) {
-                    putExtra(SdrService.EXTRA_MODE, "custom")
-                }
-            },
-        )
     }
 }
 
@@ -3875,7 +2850,7 @@ fun ParamField(label: String, value: String, modifier: Modifier = Modifier, onCh
 /* ---------------------------------------------------------------------- */
 /* Devices / work distribution                                            */
 /* ---------------------------------------------------------------------- */
-private fun deviceActivityLabel(dev: SdrDeviceInfo): String {
+internal fun deviceActivityLabel(dev: SdrDeviceInfo): String {
     if (!dev.connected) return "очікування підключення"
     return when (dev.activity) {
         "scanning" -> "сканерить частоти профілю"
@@ -3889,229 +2864,14 @@ private fun deviceActivityLabel(dev: SdrDeviceInfo): String {
     }
 }
 
-private fun deviceRoleLabel(role: String): String = when (role) {
+internal fun deviceRoleLabel(role: String): String = when (role) {
     "spectrum" -> "Тільки спектр / панорама"
     "scan" -> "Тільки сканер частот"
     "uvd" -> "UVD-декодер (740 МГц)"
     else -> "Універсальний (спектр + скан)"
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun DevicesTab(status: Status) {
-    if (LocalConfiguration.current.screenWidthDp >= 700) {
-        TvDevicesTab(status)
-    } else {
-        val context = LocalContext.current
-        val devices = status.devices
-        val multi = devices.size > 1 || status.multi == true
-        Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
-            Text(
-                "Пристрої та розподіл роботи",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color(0xFFE6EDF3),
-            )
-            Text(
-                "Роль визначає, чим займається приймач: «Спектр» тримає панораму й ручне " +
-                    "прослуховування, «Сканер» ходить по частотах профілю та записує сигнали, " +
-                    "«UVD-декодер» приймає 740 МГц для однойменної вкладки (без вибраного сканера декодер не працює). " +
-                    "Смуга (Fs) задається окремо для кожного приймача.",
-                fontSize = 11.sp,
-                color = Muted,
-                modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
-            )
-            if (devices.isEmpty()) {
-                Text("Немає підключених пристроїв.", color = Muted, fontSize = 12.sp)
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                ) {
-                    items(devices) { dev ->
-                        DeviceCard(dev, multi, context)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun TvDevicesTab(status: Status) {
-    val context = LocalContext.current
-    val devices = status.devices
-    val connectedCount = devices.count { it.connected }
-    Column(Modifier.fillMaxSize().padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF141C26))
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-        ) {
-            Text(
-                "Пристрої та розподіл роботи",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color(0xFFE6EDF3),
-            )
-            Text(
-                "$connectedCount з ${devices.size} підключено · один приймач можна призначити роль «UVD-декодер (740 МГц)» " +
-                    "або користуватись як універсальним.",
-                color = Muted,
-                fontSize = 10.sp,
-                modifier = Modifier.padding(top = 3.dp),
-            )
-            Text(
-                "Роль визначає, чим займається приймач: «Спектр» — панорама й ручне прослуховування, " +
-                    "«Сканер» — частоти профілю та запис сигналів, «Універсальний» — усе разом. " +
-                    "«UVD-декодер» приймає 740 МГц для окремої вкладки UVD. Смуга (Fs) задається окремо для кожного приймача.",
-                color = Muted,
-                fontSize = 10.sp,
-            )
-        }
-        LazyColumn(
-            Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = 12.dp),
-        ) {
-            items(devices) { dev ->
-                TvDeviceRow(dev, context)
-            }
-            if (devices.isEmpty()) item {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF141C26))
-                        .padding(14.dp),
-                ) {
-                    Text("Немає підключених пристроїв.", color = Muted, fontSize = 12.sp)
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun TvDeviceRow(dev: SdrDeviceInfo, context: Context) {
-    var role by remember(dev.id, dev.workRole) { mutableStateOf(dev.workRole.ifBlank { "both" }) }
-    var roleMenu by remember { mutableStateOf(false) }
-    var rate by remember(dev.id, dev.desiredRate) {
-        mutableStateOf(if (dev.desiredRate > 0) dev.desiredRate else dev.sampleRate)
-    }
-    var rateMenu by remember { mutableStateOf(false) }
-    val roleOptions = listOf("both", "spectrum", "scan", "uvd")
-    val rates = (dev.rateChoices.ifEmpty { listOf(dev.desiredRate) })
-        .filter { it > 0 }.distinct().sorted()
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF141C26))
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(dev.name.ifBlank { dev.id }, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Color(0xFFE6EDF3))
-            Text(
-                listOf(dev.driver, dev.id, dev.tuner).filter { it.isNotBlank() && it != dev.driver }.joinToString(" · "),
-                color = Muted,
-                fontSize = 9.sp,
-            )
-            Text(
-                deviceActivityLabel(dev),
-                color = if (dev.connected) Accent else Muted,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-            val parts = mutableListOf<String>()
-            if (dev.centerHz > 0) parts.add(String.format(Locale.US, "центр %.4f МГц", dev.centerHz / 1e6))
-            val span = if (dev.spanHz > 0) dev.spanHz else dev.desiredRate.toDouble()
-            if (span > 0) parts.add(String.format(Locale.US, "смуга %.3f МГц", span / 1e6))
-            if (dev.desiredRate > 0) parts.add(String.format(Locale.US, "Fs %.3f MS/s", dev.desiredRate / 1e6))
-            if (parts.isNotEmpty()) {
-                Text(parts.joinToString(" · "), color = Muted, fontSize = 9.sp)
-            }
-        }
-        Column(Modifier.width(240.dp)) {
-            Text("Роль у мульти-SDR", color = Muted, fontSize = 9.sp)
-            ExposedDropdownMenuBox(expanded = roleMenu, onExpandedChange = { if (dev.connected) roleMenu = it }) {
-                OutlinedTextField(
-                    value = deviceRoleLabel(role),
-                    onValueChange = {},
-                    readOnly = true,
-                    enabled = dev.connected,
-                    singleLine = true,
-                    textStyle = TextStyle(fontSize = 11.sp),
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = roleMenu) },
-                    modifier = Modifier.fillMaxWidth().menuAnchor(),
-                )
-                ExposedDropdownMenu(expanded = roleMenu, onDismissRequest = { roleMenu = false }) {
-                    roleOptions.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Text(deviceRoleLabel(option), fontSize = 11.sp) },
-                            onClick = {
-                                role = option
-                                roleMenu = false
-                                SdrService.send(context, SdrService.ACTION_DEVICE_CONFIG) {
-                                    putExtra(SdrService.EXTRA_ID, dev.id)
-                                    putExtra(SdrService.EXTRA_MODE, option)
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-        }
-        Column(Modifier.width(150.dp)) {
-            Text("Смуга (Fs), МГц", color = Muted, fontSize = 9.sp)
-            if (rates.size > 1 && role != "uvd") {
-                ExposedDropdownMenuBox(expanded = rateMenu, onExpandedChange = { if (dev.connected) rateMenu = it }) {
-                    OutlinedTextField(
-                        value = String.format(Locale.US, "%.3f MS/s", rate / 1e6),
-                        onValueChange = {},
-                        readOnly = true,
-                        enabled = dev.connected,
-                        singleLine = true,
-                        textStyle = TextStyle(fontSize = 11.sp),
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = rateMenu) },
-                        modifier = Modifier.fillMaxWidth().menuAnchor(),
-                    )
-                    ExposedDropdownMenu(expanded = rateMenu, onDismissRequest = { rateMenu = false }) {
-                        rates.forEach { option ->
-                            DropdownMenuItem(
-                                text = { Text(String.format(Locale.US, "%.3f MS/s", option / 1e6), fontSize = 11.sp) },
-                                onClick = {
-                                    rate = option
-                                    rateMenu = false
-                                    SdrService.send(context, SdrService.ACTION_DEVICE_CONFIG) {
-                                        putExtra(SdrService.EXTRA_ID, dev.id)
-                                        putExtra(SdrService.EXTRA_HZ, option)
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-            } else {
-                Text(
-                    String.format(Locale.US, "%.3f MS/s", rate / 1e6),
-                    color = if (dev.connected) Color(0xFFE6EDF3) else Muted,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-            }
-        }
-    }
-}
-
-private fun sendDeviceFields(context: Context, devId: String, fields: JSONObject) {
+internal fun sendDeviceFields(context: Context, devId: String, fields: JSONObject) {
     SdrService.send(context, SdrService.ACTION_DEVICE_CONFIG) {
         putExtra(SdrService.EXTRA_ID, devId)
         putExtra(SdrService.EXTRA_PAYLOAD, fields.toString())
@@ -4169,7 +2929,7 @@ private fun SwitchRow(label: String, checked: Boolean, enabled: Boolean, onChang
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DeviceCard(
+internal fun DeviceCard(
     dev: SdrDeviceInfo,
     multi: Boolean,
     context: Context,
@@ -4573,7 +3333,7 @@ private fun DeviceCard(
 /* UVD 740 MHz decoder                                                    */
 /* ---------------------------------------------------------------------- */
 @Composable
-fun UvdTab(status: Status) {
+internal fun UvdPhoneTab(status: Status) {
     val liveUvd by SdrState.uvd.collectAsState()
     val uvd = liveUvd ?: status.uvd
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
