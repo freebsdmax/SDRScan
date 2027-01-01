@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,6 +50,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -743,6 +747,160 @@ private val AgentHttpClient: OkHttpClient = OkHttpClient.Builder()
     .readTimeout(4, TimeUnit.SECONDS)
     .writeTimeout(3, TimeUnit.SECONDS)
     .build()
+
+internal val SharedHttp: OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(2, TimeUnit.SECONDS)
+    .readTimeout(3, TimeUnit.SECONDS)
+    .build()
+
+internal fun httpGetJsonObject(url: String): JSONObject {
+    val req = Request.Builder().url(url).get().build()
+    SharedHttp.newCall(req).execute().use { resp ->
+        val body = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}: ${body.take(160)}")
+        return JSONObject(body)
+    }
+}
+
+@Composable
+fun TaskManagerDialog(baseUrl: String, initial: JSONObject?, onDismiss: () -> Unit) {
+    var snapshot by remember { mutableStateOf(initial) }
+    var error by remember { mutableStateOf("") }
+    var loading by remember { mutableStateOf(initial == null) }
+    LaunchedEffect(baseUrl) {
+        if (baseUrl.isBlank()) {
+            error = "Немає адреси сервера"
+            loading = false
+            return@LaunchedEffect
+        }
+        while (true) {
+            try {
+                val obj = withContext(Dispatchers.IO) { httpGetJsonObject("${baseUrl.trimEnd('/')}/api/system") }
+                snapshot = obj
+                error = ""
+            } catch (e: Exception) {
+                if (snapshot == null) error = e.message ?: "Немає зв'язку з сервером"
+            }
+            loading = false
+            delay(1500)
+        }
+    }
+    val snap = snapshot
+    val processes = remember(snap) {
+        val arr = snap?.optJSONArray("processes")
+        val out = mutableListOf<JSONObject>()
+        if (arr != null) for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { out.add(it) }
+        out.sortedByDescending { it.optDouble("cpu_percent", 0.0) }
+    }
+    fun fmt(v: Double, decimals: Int = 1): String = String.format(Locale.US, "%.${decimals}f", v)
+    fun fmtRate(v: Double): String = if (v >= 100.0) fmt(v, 0) else fmt(v, 1)
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth(0.86f)
+                .fillMaxHeight(0.84f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF101922))
+                .border(1.dp, TabLine, RoundedCornerShape(12.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Диспетчер задач сервера", color = TabText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                TvButton("Закрити", onDismiss, fontSize = 10)
+            }
+            if (snap == null) {
+                Text(
+                    if (loading) "Отримання даних…" else "Немає звʼязку з сервером: ${error.ifBlank { "GET /api/system" }}",
+                    color = TabMuted,
+                    fontSize = 10.sp,
+                )
+            } else {
+                val host = snap.optString("hostname", "")
+                val os = snap.optString("os", "")
+                val cpus = snap.optInt("cpu_count", 0)
+                val cpu = snap.optDouble("cpu_percent", 0.0)
+                val memUsed = snap.optLong("mem_used", 0L) / 1048576.0
+                val memTotal = snap.optLong("mem_total", 0L) / 1048576.0
+                val memPct = snap.optDouble("mem_percent", 0.0)
+                val rx = snap.optDouble("net_rx_mbps", 0.0)
+                val tx = snap.optDouble("net_tx_mbps", 0.0)
+                val dr = snap.optDouble("disk_read_mbps", 0.0)
+                val dw = snap.optDouble("disk_write_mbps", 0.0)
+                Text(
+                    "$host · ОС: $os · ядер: $cpus · процесів: ${processes.size}",
+                    color = TabMuted,
+                    fontSize = 10.sp,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("CPU ${fmt(cpu)}%", color = Accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("RAM ${fmt(memUsed, 0)} / ${fmt(memTotal, 0)} МБ (${fmt(memPct)}%)", color = TabText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Мережа ↓${fmtRate(rx)} ↑${fmtRate(tx)} Мбіт/с", color = TabText, fontSize = 13.sp)
+                    Text("Диск R ${fmt(dr, 2)} / W ${fmt(dw, 2)} МБ/с", color = TabMuted, fontSize = 11.sp)
+                }
+                Text("GET /api/system · опитування кожні 1.5 с${if (error.isNotBlank()) " · повторна спроба…" else ""}", color = TabMuted, fontSize = 9.sp)
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 4.dp).background(Color(0xFF16212D)).padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("ПРОЦЕС", color = TabMuted, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    Text("PID", color = TabMuted, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(64.dp))
+                    Text("CPU %", color = TabMuted, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(64.dp))
+                    Text("RAM", color = TabMuted, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(190.dp))
+                    Text("ДИСК R/W, МБ/с", color = TabMuted, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(150.dp))
+                    Text("МЕРЕЖА ↓/↑, Мбіт/с", color = TabMuted, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(170.dp))
+                }
+                LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                    items(processes.take(300)) { p ->
+                        val ownNetRx = if (p.has("net_rx_mbps") && !p.isNull("net_rx_mbps")) p.optDouble("net_rx_mbps", 0.0) else null
+                        val ownNetTx = if (p.has("net_tx_mbps") && !p.isNull("net_tx_mbps")) p.optDouble("net_tx_mbps", 0.0) else null
+                        val memMb = p.optLong("mem_bytes", 0L) / 1048576.0
+                        val procCpu = p.optDouble("cpu_percent", 0.0)
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                p.optString("name", "?").ifBlank { "?" },
+                                color = TabText,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(p.optInt("pid", 0).toString(), color = TabMuted, fontSize = 10.sp, modifier = Modifier.width(64.dp))
+                            Text(fmt(procCpu, 1), color = if (procCpu > 10.0) Color(0xFFFFB020) else TabText, fontSize = 10.sp, modifier = Modifier.width(64.dp))
+                            Text(
+                                "${fmt(memMb, 1)} МБ (${fmt(p.optDouble("mem_percent", 0.0), 1)}%)",
+                                color = TabMuted,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                modifier = Modifier.width(190.dp),
+                            )
+                            Text(
+                                "${fmt(p.optDouble("disk_read_mbps", 0.0), 2)} / ${fmt(p.optDouble("disk_write_mbps", 0.0), 2)}",
+                                color = TabMuted,
+                                fontSize = 10.sp,
+                                modifier = Modifier.width(150.dp),
+                            )
+                            Text(
+                                if (ownNetRx != null || ownNetTx != null) {
+                                    "↓${fmtRate(ownNetRx ?: 0.0)} ↑${fmtRate(ownNetTx ?: 0.0)}"
+                                } else "—",
+                                color = TabMuted,
+                                fontSize = 10.sp,
+                                modifier = Modifier.width(170.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 private fun agentBaseUrl(): String? {
     val base = SdrState.baseUrl.value.trim().trimEnd('/')

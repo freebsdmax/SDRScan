@@ -79,6 +79,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -227,6 +228,25 @@ fun App(initialHost: String, initialPort: Int) {
     var host by remember { mutableStateOf(initialHost) }
     var port by remember { mutableStateOf(initialPort.toString()) }
     var tab by remember { mutableStateOf(0) }
+    val baseUrl by SdrState.baseUrl.collectAsState()
+    val appScope = rememberCoroutineScope()
+    var sysSnapshot by remember { mutableStateOf<JSONObject?>(null) }
+    var showTaskManager by remember { mutableStateOf(false) }
+    LaunchedEffect(connected, baseUrl) {
+        if (!connected || baseUrl.isBlank()) {
+            sysSnapshot = null
+            return@LaunchedEffect
+        }
+        while (true) {
+            try {
+                sysSnapshot = withContext(Dispatchers.IO) {
+                    httpGetJsonObject("${baseUrl.trimEnd('/')}/api/system")
+                }
+            } catch (_: Exception) {
+            }
+            delay(2000)
+        }
+    }
 
     // Live spectrum frames only while the Spectrum tab is visible; the server
     // pauses them for this client otherwise (saves Wi-Fi/mobile traffic).
@@ -275,6 +295,26 @@ fun App(initialHost: String, initialPort: Int) {
         }
     }
 
+    val titleTab: @Composable (Int, String) -> Unit = { index, title ->
+        val selected = tab == index
+        Box(
+            Modifier
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(5.dp))
+                .background(if (selected) Accent else Color.Transparent)
+                .clickable { tab = index }
+                .padding(horizontal = 9.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                title,
+                color = if (selected) Color(0xFF04110A) else Color(0xFFB8C7D6),
+                fontSize = 10.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+            )
+        }
+    }
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
@@ -301,32 +341,17 @@ fun App(initialHost: String, initialPort: Int) {
                         Box(Modifier.width(1.dp).height(14.dp).background(Color(0xFF2A3948)))
                         Spacer(Modifier.width(4.dp))
                         Row(
-                            Modifier.weight(1f).fillMaxHeight(),
+                            Modifier.fillMaxHeight(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(1.dp),
                         ) {
-                            tabTitles.forEachIndexed { index, title ->
-                                val selected = tab == index
-                                Box(
-                                    Modifier
-                                        .fillMaxHeight()
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(if (selected) Accent else Color.Transparent)
-                                        .clickable { tab = index }
-                                        .padding(horizontal = 9.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        title,
-                                        color = if (selected) Color(0xFF04110A) else Color(0xFFB8C7D6),
-                                        fontSize = 10.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 1,
-                                    )
-                                }
+                            for (index in 0 until 5) {
+                                androidx.compose.runtime.key(index) { titleTab(index, tabTitles[index]) }
                             }
                         }
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.weight(1f))
+                        titleTab(5, tabTitles[5])
+                        Spacer(Modifier.width(4.dp))
                         TopBarField(host, { host = it }, width = if (isTv) 82.dp else 104.dp, placeholder = "IP")
                         Text(":", color = Muted, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 2.dp))
                         TopBarField(port, { port = it }, width = 42.dp, placeholder = "порт")
@@ -337,7 +362,7 @@ fun App(initialHost: String, initialPort: Int) {
                             contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
                             shape = RoundedCornerShape(5.dp),
                         ) { Text(if (connected) "Off" else "On", fontSize = 10.sp) }
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(5.dp))
                         Box(
                             Modifier
                                 .size(6.dp)
@@ -349,19 +374,44 @@ fun App(initialHost: String, initialPort: Int) {
                             if (connected) "online" else "offline",
                             color = if (connected) Accent else Danger,
                             fontSize = 9.sp,
+                            maxLines = 1,
                         )
-                    }
-                    update?.let { info ->
-                        Text(
-                            "⬇ Доступне оновлення ${info.version} — завантажити",
-                            color = Color(0xFF04110A),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Accent)
-                                .clickable { Updater.openUrl(context, info.downloadUrl) }
-                                .padding(horizontal = 10.dp, vertical = 2.dp),
+                        Spacer(Modifier.width(6.dp))
+                        val sysCpu = sysSnapshot?.optDouble("cpu_percent", Double.NaN)
+                        val sysRam = sysSnapshot?.optDouble("mem_percent", Double.NaN)
+                        val sysRx = sysSnapshot?.optDouble("net_rx_mbps", Double.NaN)
+                        val sysTx = sysSnapshot?.optDouble("net_tx_mbps", Double.NaN)
+                        val monitorText = if (sysCpu != null && sysCpu.isFinite()) {
+                            "CPU ${fmtNum(sysCpu)}% · RAM ${fmtNum(sysRam ?: 0.0)}% · ↓${fmtNum(sysRx ?: 0.0)} ↑${fmtNum(sysTx ?: 0.0)}"
+                        } else {
+                            "CPU — · RAM — · ↓— ↑—"
+                        }
+                        TvButton(
+                            monitorText,
+                            { showTaskManager = true },
+                            fontSize = 8,
+                            enabled = connected,
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        TvButton(
+                            if (update != null) "⬇ ${update!!.version}" else "⟳ Оновлення",
+                            {
+                                val info = update
+                                if (info != null) {
+                                    Updater.openUrl(context, info.downloadUrl)
+                                } else {
+                                    appScope.launch {
+                                        val found = withContext(Dispatchers.IO) { Updater.check(context) }
+                                        if (found != null) {
+                                            SdrState.update.value = found
+                                            SdrState.message.value = "Доступна версія ${found.version}"
+                                        } else {
+                                            SdrState.message.value = "Оновлень немає"
+                                        }
+                                    }
+                                }
+                            },
+                            fontSize = 9,
                         )
                     }
                     Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp, vertical = 3.dp)) {
@@ -465,6 +515,13 @@ fun App(initialHost: String, initialPort: Int) {
                     )
                 }
             }
+        }
+        if (showTaskManager) {
+            TaskManagerDialog(
+                baseUrl = baseUrl,
+                initial = sysSnapshot,
+                onDismiss = { showTaskManager = false },
+            )
         }
     }
 }
