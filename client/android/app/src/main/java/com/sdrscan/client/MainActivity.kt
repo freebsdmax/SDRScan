@@ -483,13 +483,6 @@ fun App(initialHost: String, initialPort: Int, immersive: Boolean = false) {
                         Text("SDR", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color(0xFFE6EDF3))
                         Text("Scan", color = Accent, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                         Spacer(Modifier.width(5.dp))
-                        Box(
-                            Modifier
-                                .size(6.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(if (connected) Accent else Danger),
-                        )
-                        Spacer(Modifier.width(5.dp))
                         PhoneHeaderField(
                             value = host,
                             onValueChange = { host = it },
@@ -512,6 +505,20 @@ fun App(initialHost: String, initialPort: Int, immersive: Boolean = false) {
                         ) {
                             Text(if (connected) "Off" else "On", fontSize = 11.sp)
                         }
+                        Spacer(Modifier.width(4.dp))
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(if (connected) Accent else Danger),
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            if (connected) "online" else "offline",
+                            color = if (connected) Accent else Danger,
+                            fontSize = 9.sp,
+                            maxLines = 1,
+                        )
                     }
 
                     update?.let { info ->
@@ -2359,6 +2366,7 @@ fun RecordingRow(rec: Recording, onPlay: () -> Unit) {
             Text(rec.display(), fontSize = 12.sp)
         }
         TextButton(onClick = onPlay) { Text("▶") }
+        TextButton(onClick = { stopPlayback() }) { Text("⏹") }
     }
 }
 
@@ -3704,6 +3712,7 @@ fun RecordingsTab(signals: List<Recording>, local: List<LocalRecording>) {
                     TextButton(onClick = {
                         playSource(rec.path)
                     }) { Text("▶") }
+                    TextButton(onClick = { stopPlayback() }) { Text("⏹") }
                     TextButton(onClick = {
                         SdrService.send(context, SdrService.ACTION_DELETE) {
                             putExtra(SdrService.EXTRA_ID, rec.id)
@@ -3747,4 +3756,16 @@ fun playSource(source: String) {
         }
     } catch (_: Exception) {
     }
+}
+
+fun stopPlayback() {
+    try {
+        mediaPlayer?.stop()
+    } catch (_: Exception) {
+    }
+    try {
+        mediaPlayer?.release()
+    } catch (_: Exception) {
+    }
+    mediaPlayer = null
 }
