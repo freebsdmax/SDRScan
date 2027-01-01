@@ -5,17 +5,18 @@ plugins {
 }
 
 val appVersionName: String = rootProject.file("../../VERSION")
-    .takeIf { it.exists() }?.readText()?.trim().orEmpty().ifEmpty { "0.2.6f" }
+    .takeIf { it.exists() }?.readText()?.trim().orEmpty().ifEmpty { "0.2.6" }
 val appVersionCode: Int = run {
-    // 0.2.5a -> 20501, 0.2.6 -> 20600: beta suffixes sort above their base
-    // release but below the next patch (and above the old 205 scheme).
+    // 0.2.5a -> 20501, 0.2.6f -> 20606, 0.2.6 -> 20699: letter betas sort
+    // below the stable release of the same version but above the previous
+    // patch, so the final 0.2.6 APK updates over any 0.2.6a..f beta.
     val match = Regex("""^(\d+)\.(\d+)\.(\d+)([A-Za-z]*)(?:[.-].*)?$""").matchEntire(appVersionName)
     if (match != null) {
         val major = match.groupValues[1].toIntOrNull() ?: 0
         val minor = match.groupValues[2].toIntOrNull() ?: 0
         val patch = match.groupValues[3].toIntOrNull() ?: 0
         val suffix = match.groupValues[4].lowercase()
-        val pre = if (suffix.isEmpty()) 0 else {
+        val pre = if (suffix.isEmpty()) 99 else {
             val ch = suffix.first()
             if (ch in 'a'..'z') (ch - 'a' + 1).coerceIn(1, 99) else 1
         }

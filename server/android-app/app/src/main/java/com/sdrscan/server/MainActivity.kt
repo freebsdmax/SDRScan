@@ -2923,6 +2923,30 @@ private fun SettingsTab(
         }
     }
 
+    val actions: @Composable () -> Unit = {
+        Column {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PrimaryActionButton(text = "Зберегти налаштування", onClick = { saveAll() })
+                SecondaryButton(
+                    text = "📂 Конфіг",
+                    onClick = {
+                        val path = if (dataDir.isBlank()) File(context.filesDir, "server-data").absolutePath else dataDir
+                        savedMsg = "Тека даних: $path"
+                        savedIsError = false
+                    },
+                )
+            }
+            if (savedMsg.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(savedMsg, color = if (savedIsError) Danger else Accent, fontSize = 11.sp)
+            }
+        }
+    }
+
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 2.dp),
     ) {
@@ -2943,6 +2967,8 @@ private fun SettingsTab(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     serverCard()
                     rtlCard()
+                    Spacer(Modifier.height(2.dp))
+                    actions()
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     storageCard()
@@ -2957,27 +2983,9 @@ private fun SettingsTab(
                 storageCard()
                 autostartCard()
                 usbAutoCard()
+                Spacer(Modifier.height(2.dp))
+                actions()
             }
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            PrimaryActionButton(text = "Зберегти налаштування", onClick = { saveAll() })
-            SecondaryButton(
-                text = "📂 Конфіг",
-                onClick = {
-                    val path = if (dataDir.isBlank()) File(context.filesDir, "server-data").absolutePath else dataDir
-                    savedMsg = "Тека даних: $path"
-                    savedIsError = false
-                },
-            )
-        }
-        if (savedMsg.isNotBlank()) {
-            Spacer(Modifier.height(6.dp))
-            Text(savedMsg, color = if (savedIsError) Danger else Accent, fontSize = 11.sp)
         }
         Spacer(Modifier.height(16.dp))
     }
