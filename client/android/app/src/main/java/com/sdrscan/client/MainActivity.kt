@@ -598,10 +598,10 @@ data class UiEntry(
     companion object {
         fun from(entry: ScanEntry) = UiEntry(
             kind = entry.kind,
-            freq = entry.freqMhz?.toString() ?: "",
-            start = entry.startMhz?.toString() ?: "",
-            end = entry.endMhz?.toString() ?: "",
-            step = entry.stepKhz.toString(),
+            freq = entry.freqMhz?.takeIf { it.isFinite() }?.toString() ?: "",
+            start = entry.startMhz?.takeIf { it.isFinite() }?.toString() ?: "",
+            end = entry.endMhz?.takeIf { it.isFinite() }?.toString() ?: "",
+            step = entry.stepKhz.takeIf { it.isFinite() && it > 0.0 }?.toString() ?: "12.5",
             mode = entry.mode,
             name = entry.name ?: "",
             enabled = entry.enabled,
@@ -1483,7 +1483,31 @@ fun ProfileTab(profile: Profile, status: Status) {
         hang = profile.hangMs.toString()
     }
 
-    Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
+    val gainFromServer = status.gainDb?.takeIf { it.isFinite() }
+    val rawGainMax = status.gainMaxDb
+    val gainMax = if (rawGainMax.isFinite() && rawGainMax > 0.0) {
+        rawGainMax.coerceIn(1.0, 100.0).toFloat()
+    } else {
+        50f
+    }
+    var gainAuto by remember { mutableStateOf(gainFromServer == null) }
+    var gainValue by remember { mutableStateOf(0f) }
+    LaunchedEffect(gainFromServer, gainMax) {
+        if (gainFromServer == null) {
+            gainAuto = true
+        } else {
+            gainAuto = false
+            gainValue = gainFromServer.toFloat().coerceIn(0f, gainMax)
+        }
+    }
+    val safeGainValue = if (gainValue.isFinite()) gainValue.coerceIn(0f, gainMax) else 0f
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(top = 8.dp),
+    ) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedButton(onClick = { entries.add(UiEntry(kind = "freq")) }) { Text("+ Частота") }
             OutlinedButton(onClick = {
@@ -1491,12 +1515,12 @@ fun ProfileTab(profile: Profile, status: Status) {
             }) { Text("+ Діапазон") }
         }
 
-        LazyColumn(Modifier.weight(1f).padding(top = 6.dp)) {
-            itemsIndexed(entries) { index, entry ->
+        Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            entries.forEachIndexed { index, entry ->
                 EntryRow(
                     entry = entry,
-                    onChange = { entries[index] = it },
-                    onDelete = { entries.removeAt(index) },
+                    onChange = { if (index in entries.indices) entries[index] = it },
+                    onDelete = { if (index in entries.indices) entries.removeAt(index) },
                 )
             }
         }
@@ -1507,18 +1531,6 @@ fun ProfileTab(profile: Profile, status: Status) {
             ParamField("утримання", hang, Modifier.weight(1f)) { hang = it }
         }
 
-        val gainFromServer = status.gainDb
-        val gainMax = status.gainMaxDb.coerceIn(1.0, 100.0).toFloat()
-        var gainAuto by remember { mutableStateOf(true) }
-        var gainValue by remember { mutableStateOf(0f) }
-        LaunchedEffect(gainFromServer, status.gainMaxDb) {
-            if (gainFromServer == null) {
-                gainAuto = true
-            } else {
-                gainAuto = false
-                gainValue = gainFromServer.toFloat().coerceIn(0f, gainMax)
-            }
-        }
         Row(
             Modifier.fillMaxWidth().padding(top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1526,7 +1538,7 @@ fun ProfileTab(profile: Profile, status: Status) {
             Text("RF gain", color = Muted, fontSize = 12.sp)
             Spacer(Modifier.width(8.dp))
             Text(
-                (if (gainAuto) "авто" else String.format(Locale.US, "%.1f дБ", gainValue)) +
+                (if (gainAuto) "авто" else String.format(Locale.US, "%.1f дБ", safeGainValue)) +
                     " · 0…" + String.format(Locale.US, "%.0f", gainMax) + " дБ",
                 fontSize = 12.sp,
                 color = Accent,
@@ -1543,14 +1555,14 @@ fun ProfileTab(profile: Profile, status: Status) {
             ) { Text("Авто", fontSize = 11.sp) }
         }
         Slider(
-            value = gainValue.coerceIn(0f, gainMax),
+            value = safeGainValue,
             onValueChange = {
                 gainValue = it.coerceIn(0f, gainMax)
                 gainAuto = false
             },
             onValueChangeFinished = {
                 SdrService.send(context, SdrService.ACTION_GAIN) {
-                    putExtra(SdrService.EXTRA_DB, gainValue.toDouble().coerceAtMost(status.gainMaxDb))
+                    putExtra(SdrService.EXTRA_DB, safeGainValue.toDouble().coerceIn(0.0, gainMax.toDouble()))
                 }
             },
             valueRange = 0f..gainMax,
@@ -1575,7 +1587,7 @@ fun ProfileTab(profile: Profile, status: Status) {
         ) { Text("Застосувати профіль") }
 
         Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(

@@ -73,15 +73,21 @@ data class Profile(
             val entries = mutableListOf<ScanEntry>()
             val array = json.optJSONArray("entries") ?: JSONArray()
             for (index in 0 until array.length()) {
-                val item = array.getJSONObject(index)
+                val item = array.optJSONObject(index) ?: continue
+                fun mhz(key: String): Double? {
+                    if (item.isNull(key)) return null
+                    val raw = item.optDouble(key)
+                    return if (raw.isFinite()) raw / 1e6 else null
+                }
+                val rawStep = item.optDouble("step", 12500.0)
                 entries.add(
                     ScanEntry(
-                        kind = item.optString("kind", "freq"),
-                        freqMhz = if (item.isNull("freq")) null else item.optDouble("freq") / 1e6,
-                        startMhz = if (item.isNull("start")) null else item.optDouble("start") / 1e6,
-                        endMhz = if (item.isNull("end")) null else item.optDouble("end") / 1e6,
-                        stepKhz = item.optDouble("step", 12500.0) / 1000.0,
-                        mode = item.optString("mode", "nfm"),
+                        kind = item.optString("kind", "freq").ifBlank { "freq" },
+                        freqMhz = mhz("freq"),
+                        startMhz = mhz("start"),
+                        endMhz = mhz("end"),
+                        stepKhz = if (rawStep.isFinite() && rawStep > 0.0) rawStep / 1000.0 else 12.5,
+                        mode = item.optString("mode", "nfm").ifBlank { "nfm" },
                         name = if (item.isNull("name")) null else item.optString("name"),
                         enabled = item.optBoolean("enabled", true),
                     )
@@ -94,11 +100,12 @@ data class Profile(
                 ignored.add(ignoredArray.optLong(index))
             }
 
+            val squelch = json.optDouble("squelch_db", 8.5)
             return Profile(
-                name = json.optString("name", "default"),
+                name = json.optString("name", "default").ifBlank { "default" },
                 entries = entries,
                 ignoredFreqs = ignored,
-                squelchDb = json.optDouble("squelch_db", 8.5),
+                squelchDb = if (squelch.isFinite()) squelch else 8.5,
                 minSignalMs = json.optInt("min_signal_ms", 400),
                 hangMs = json.optInt("hang_ms", 1200),
                 settleMs = json.optInt("settle_ms", 60),
@@ -468,8 +475,9 @@ data class Status(
     companion object {
         fun fromJson(json: JSONObject): Status {
             val device = json.optJSONObject("device")
-            val gain = if (device != null && device.has("gain_db") && !device.isNull("gain_db"))
-                device.optDouble("gain_db") else null
+            val rawGain = if (device != null && device.has("gain_db") && !device.isNull("gain_db"))
+                device.optDouble("gain_db") else Double.NaN
+            val gain = if (rawGain.isFinite()) rawGain else null
             val bws = mutableMapOf<String, Int>()
             json.optJSONObject("bandwidth_by_mode")?.let { obj ->
                 val keys = obj.keys()
@@ -498,11 +506,12 @@ data class Status(
             }
             val connectedGainMax = devices.filter { it.connected }
                 .map { it.gainMaxDb }
-                .filter { it > 0.0 }
+                .filter { it.isFinite() && it > 0.0 }
                 .minOrNull()
-            val gainMaxDb = if (json.has("gain_max_db") && !json.isNull("gain_max_db"))
+            var gainMaxDb = if (json.has("gain_max_db") && !json.isNull("gain_max_db"))
                 json.optDouble("gain_max_db", connectedGainMax ?: 50.0)
             else connectedGainMax ?: 50.0
+            if (!gainMaxDb.isFinite() || gainMaxDb <= 0.0) gainMaxDb = 50.0
             return Status(
                 state = json.optString("state", "idle"),
                 freq = json.optLong("freq", 0),
