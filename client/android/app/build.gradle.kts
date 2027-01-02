@@ -5,7 +5,7 @@ plugins {
 }
 
 val appVersionName: String = rootProject.file("../../VERSION")
-    .takeIf { it.exists() }?.readText()?.trim().orEmpty().ifEmpty { "0.2.8" }
+    .takeIf { it.exists() }?.readText()?.trim().orEmpty().ifEmpty { "0.2.7" }
 val appVersionCode: Int = run {
     // 0.2.5a -> 20501, 0.2.6f -> 20606, 0.2.6 -> 20699: letter betas sort
     // below the stable release of the same version but above the previous
