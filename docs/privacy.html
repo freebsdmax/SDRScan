@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDR Scan — Політика конфіденційності / Privacy Policy</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0e151d; color: #e6edf5;
+         font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; line-height: 1.65; }
+  main { max-width: 900px; margin: 0 auto; padding: 32px 20px 56px; }
+  h1 { font-size: 30px; margin: 0 0 4px; }
+  h1 span { color: #39d98a; }
+  h2 { color: #39d98a; font-size: 20px; margin: 28px 0 8px; }
+  h3 { font-size: 16px; margin: 18px 0 6px; }
+  p, li { color: #c8d5e3; }
+  a { color: #39d98a; }
+  .meta { color: #8fa0b3; font-size: 13px; margin-bottom: 18px; }
+  .card { background: #141c26; border: 1px solid #26354a; border-radius: 12px; padding: 16px 20px; margin: 16px 0; }
+  ul { padding-left: 22px; }
+  hr { border: 0; border-top: 1px solid #26354a; margin: 28px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>SDR<span>Scan</span> — Політика конфіденційності</h1>
+  <div class="meta">Оновлено: 2 січня 2027 р. · Застосунки: SDR Scan Client (<code>com.sdrscan.client</code>) і SDR Scan Server (<code>com.sdrscan.server</code>) для Android</div>
+
+  <div class="card">
+    <b>Коротко:</b> SDR Scan не створює облікових записів, не показує рекламу, не містить аналітики/трекерів і не передає розробнику персональні дані чи записи ефіру. Усі налаштування, журнали та записи зберігаються локально на пристрої користувача.
+  </div>
+
+  <h2>1. Які дані ми не збираємо</h2>
+  <ul>
+    <li>немає реєстрації, входу в акаунт, імені, email, телефону чи геолокації;</li>
+    <li>немає рекламних мереж, SDK аналітики, лічильників і збору ідентифікаторів пристрою/реклами;</li>
+    <li>немає автоматичного надсилання записів, аудіо, IQ-даних, журналів чи налаштувань розробнику.</li>
+  </ul>
+
+  <h2>2. Дані, які зберігаються лише на пристрої</h2>
+  <p><b>Клієнт</b> локально зберігає адресу/порт підключення, режими й налаштування інтерфейсу, переваги, а також записи, збережені на пристрої. <b>Сервер</b> локально зберігає налаштування сервера, профіль сканування, журнали, WAV- та IQ-записи в теці даних застосунку або в обраній користувачем теці.</p>
+  <p>Ці дані не залишають пристрій, якщо користувач сам не підключить клієнт до свого сервера та не налаштує синхронізацію/експорт. Видалити їх можна в застосунку (кнопки видалення/очищення) або видаленням застосунку чи його даних у налаштуваннях Android.</p>
+
+  <h2>3. Мережеві з’єднання</h2>
+  <ul>
+    <li><b>Клієнт</b> підключається лише до сервера SDR Scan, адресу й порт якого вказав користувач (локальна мережа або власний сервер в інтернеті). Через це з’єднання передаються керуючі команди, стан, спектр, аудіо та (за бажанням) записи між клієнтом і сервером користувача.</li>
+    <li><b>Сервер</b> приймає підключення клієнтів на налаштованому порту (типово 47391) і може звертатися до пристроїв SDR через USB/USB-мережу.</li>
+    <li>З’єднання клієнт–сервер не шифрується (HTTP/WebSocket), тому використовуйте його лише в довіреній локальній мережі або через власний захищений тунель/VPN.</li>
+    <li>Застосунки можуть перевіряти наявність оновлень через публічний API GitHub (<code>api.github.com/repos/freebsdmax/SDRScan/releases</code>). Цей запит не містить персональних даних від застосунку, але GitHub може фіксувати стандартні технічні дані згідно з <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">політикою конфіденційності GitHub</a>.</li>
+  </ul>
+
+  <h2>4. Дозволи Android і навіщо вони</h2>
+  <ul>
+    <li><b>Інтернет / стан мережі / Wi‑Fi</b> — підключення до сервера SDR Scan і перевірка оновлень.</li>
+    <li><b>Сповіщення, фонові сервіси, Wake Lock</b> — утримувати з’єднання/потік SDR і показувати стан роботи, коли екран вимкнено.</li>
+    <li><b>USB Host</b> (сервер) — робота з USB SDR-приймачами (RTL-SDR, SDRplay RSP, Fobos, HackRF, USRP).</li>
+    <li><b>Доступ до аудіо/сховища</b> (сервер) — читання WAV-файлів для емулятора SDR і збереження/відтворення записів у вибраній користувачем теці.</li>
+    <li><b>Автозапуск після перезавантаження</b> (сервер, за бажанням) — відновлення роботи сервера, якщо користувач увімкнув автозапуск.</li>
+    <li><b>Спеціальні можливості</b> (сервер, за бажанням) — лише для автоматичного підтвердження системного діалогу доступу до USB-пристрою, коли користувач сам увімкнув «Автопідтвердження USB».</li>
+  </ul>
+
+  <h2>5. Діти</h2>
+  <p>Застосунки не спрямовані на дітей і не збирають свідомо жодних персональних даних дітей.</p>
+
+  <h2>6. Зміни політики</h2>
+  <p>Оновлення цієї політики публікуються на цій сторінці; дата останнього оновлення вказана вгорі.</p>
+
+  <h2>7. Контакти</h2>
+  <p>Питання щодо конфіденційності: <a href="https://github.com/freebsdmax/SDRScan/issues">github.com/freebsdmax/SDRScan/issues</a>.</p>
+
+  <hr>
+
+  <h1>English summary</h1>
+  <div class="meta">Last updated: 2 January 2027 · Apps: SDR Scan Client (<code>com.sdrscan.client</code>) and SDR Scan Server (<code>com.sdrscan.server</code>) for Android</div>
+  <p>SDR Scan does not collect personal data. There are no accounts, ads, analytics or tracking SDKs, and recordings/audio/IQ data are never sent to the developer. Settings, logs and recordings are stored locally on the user’s device and can be deleted in the app or by uninstalling it. The client connects only to the SDR Scan server address configured by the user; the server listens on the user-configured port and accesses SDR hardware via USB. The connection is not encrypted — use it on a trusted local network or via a VPN. The apps may query the public GitHub Releases API to check for updates (see GitHub’s privacy statement). Optional Android permissions (notifications, foreground service, USB host, storage/audio access, boot autostart, accessibility for automatic USB permission confirmation) are used solely for the described app functionality. Contact: <a href="https://github.com/freebsdmax/SDRScan/issues">github.com/freebsdmax/SDRScan/issues</a>.</p>
+</main>
+</body>
+</html>
