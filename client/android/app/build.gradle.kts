@@ -34,12 +34,12 @@ val appVersionCode: Int = run {
 
 android {
     namespace = "com.sdrscan.client"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.sdrscan.client"
         minSdk = 26
-        targetSdk = 34
+        targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersionName
     }
