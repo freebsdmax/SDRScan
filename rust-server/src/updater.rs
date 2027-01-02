@@ -932,10 +932,18 @@ impl Updater {
                     obj.insert("message".into(), json!(format!("Сервер оновлено до {current}")));
                 }
             } else {
+                let failed = version.clone();
+                let channel = status.get("channel").cloned().unwrap_or(Value::Null);
+                let err = format!("Оновлення до {failed} не відбулося — запущено {current}");
                 status = json!({
-                    "state": "idle", "progress": 0, "message": "",
-                    "version": Value::Null, "channel": Value::Null,
-                    "from_version": current, "error": "", "updated_at": unix_now(),
+                    "state": "error",
+                    "progress": 0,
+                    "message": format!("Оновлення до {failed} не відбулося"),
+                    "version": if failed.is_empty() { Value::Null } else { json!(failed) },
+                    "channel": channel,
+                    "from_version": current,
+                    "error": err,
+                    "updated_at": unix_now(),
                 });
             }
         } else if matches!(state.as_str(), "checking" | "downloading" | "verifying" | "applying") {

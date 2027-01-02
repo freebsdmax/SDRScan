@@ -343,13 +343,13 @@ def init(
                     )
                 else:
                     loaded = {
-                        "state": "idle",
+                        "state": "error",
                         "progress": 0,
-                        "message": "",
-                        "version": None,
-                        "channel": None,
+                        "message": f"Оновлення до {loaded_version} не відбулося",
+                        "version": loaded_version or None,
+                        "channel": loaded.get("channel"),
                         "from_version": current,
-                        "error": "",
+                        "error": f"Оновлення до {loaded_version} не відбулося — запущено {current}",
                     }
             elif loaded_state in ("checking", "downloading", "verifying", "applying"):
                 # The process restarted while a job was active (crash/update
